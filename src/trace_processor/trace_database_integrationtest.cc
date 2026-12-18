@@ -51,6 +51,7 @@
 #include "protos/perfetto/trace_processor/trace_processor.pbzero.h"
 #include "src/trace_processor/local_file_system.h"
 #include "src/trace_processor/rpc/rpc.h"
+#include "src/trace_processor/util/decompressor.h"
 
 #include "src/base/test/status_matchers.h"
 #include "src/base/test/utils.h"
@@ -1546,6 +1547,35 @@ TEST_F(TraceProcessorIntegrationTest, ExportArrowTar) {
   EXPECT_THAT(ParsePerfettoExport(reimport.get(), tar), IsError());
 }
 
+TEST_F(TraceProcessorIntegrationTest, ExportArrowZstdTar) {
+  ASSERT_OK(LoadTrace("track_event_callstack_weights.pftrace"));
+  if (!util::IsZstdSupported()) {
+    EXPECT_THAT(Processor()->Export(TraceProcessor::ExportFormat::kArrowZstdTar,
+                                    nullptr),
+                IsError());
+    return;
+  }
+
+  std::string tar =
+      ExportToString(Processor(), TraceProcessor::ExportFormat::kArrowZstdTar);
+  std::string uncompressed =
+      ExportToString(Processor(), TraceProcessor::ExportFormat::kArrowTar);
+  std::vector<TarMember> members = ReadTarMembers(tar);
+  std::vector<TarMember> uncompressed_members = ReadTarMembers(uncompressed);
+  ASSERT_EQ(members.size(), uncompressed_members.size());
+  for (size_t i = 0; i < members.size(); ++i) {
+    EXPECT_EQ(members[i].name, uncompressed_members[i].name);
+    ASSERT_GE(members[i].size, 6u);
+    EXPECT_EQ(tar.substr(members[i].data_offset, 6), "ARROW1")
+        << members[i].name;
+  }
+  EXPECT_LT(tar.size(), uncompressed.size());
+  EXPECT_EQ(tar.find("perfetto_manifest.json"), std::string::npos);
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  EXPECT_THAT(ParsePerfettoExport(reimport.get(), tar), IsError());
+}
+
 TEST_F(TraceProcessorPerfettoExportTest, PerfettoExportRoundTrip) {
   int64_t thread_count =
       QuerySingleInt(processor_, "SELECT count() FROM thread");
@@ -1695,12 +1725,36 @@ TEST_F(TraceProcessorPerfettoExportTest, PerfettoExportSchemaMismatchRejected) {
 }
 
 TEST_F(TraceProcessorPerfettoExportTest,
+       PerfettoExportDenseVsSparseNullabilityMismatchRejected) {
+  std::string tar = *tar_;
+
+  // Corrupt the manifest: change a sparse column's nullability to dense_null.
+  // Pad with JSON spaces after the colon so the tar entry size stays unchanged.
+  constexpr std::string_view kNeedle =
+      "\"nullability\":\"sparse_null_popcount_always\"";
+  size_t pos = tar.find(kNeedle);
+  ASSERT_NE(pos, std::string::npos);
+  std::string replacement = "\"nullability\":\"dense_null\"";
+  replacement.insert(14, kNeedle.size() - replacement.size(), ' ');
+  ASSERT_EQ(replacement.size(), kNeedle.size());
+  tar.replace(pos, kNeedle.size(), replacement);
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  auto status = ParsePerfettoExport(reimport.get(), tar);
+  EXPECT_THAT(status, IsError());
+  EXPECT_NE(status.message().find("schema mismatch"), std::string::npos)
+      << status.message();
+  EXPECT_NE(status.message().find("nullability"), std::string::npos)
+      << status.message();
+}
+
+TEST_F(TraceProcessorPerfettoExportTest,
        PerfettoExportVersionMismatchRejected) {
   std::string tar = *tar_;
 
-  size_t pos = tar.find("\"format\":1");
+  size_t pos = tar.find("\"format\":");
   ASSERT_NE(pos, std::string::npos);
-  tar.replace(pos, 10, "\"format\":9");
+  tar[pos + 9] = '9';
 
   auto reimport = TraceProcessor::CreateInstance(Config());
   auto status = ParsePerfettoExport(reimport.get(), tar);

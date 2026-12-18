@@ -61,7 +61,7 @@ export async function* checkAndroidTarget(
       return okResult(svcStatus.value.tracingServiceVersion ?? 'N/A');
     })(),
   };
-  if (svcStatus === undefined) return;
+  if (!svcStatus.ok) return;
   yield {
     name: 'Traced state',
     status: await (async (): Promise<Result<string>> => {

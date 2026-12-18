@@ -41,6 +41,15 @@ import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
 import {formatDuration} from '../../components/time_utils';
 import {Stack} from '../../widgets/stack';
+import {NUM} from '../../trace_processor/query_result';
+
+const MIN_NORMAL_SCHED_PRIORITY = 100;
+
+function formatWakeePriority(priority: number): string {
+  return priority < MIN_NORMAL_SCHED_PRIORITY
+    ? `priority: ${priority}, real-time`
+    : `priority: ${priority}`;
+}
 
 interface RelatedThreadStates {
   prev?: ThreadState;
@@ -48,6 +57,7 @@ interface RelatedThreadStates {
   waker?: ThreadState;
   wakerInterruptCtx?: boolean;
   wakee?: ThreadState[];
+  wakeePriorities?: Map<number, number>;
 }
 
 export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
@@ -130,6 +140,23 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
         ],
       },
     );
+    if (relatedStates.wakee.length > 0) {
+      const prioRes = await this.trace.engine.query(`
+        SELECT ts.id, s.priority
+        FROM thread_state ts
+        JOIN sched s ON s.utid = ts.utid AND s.ts = ts.ts + ts.dur
+        WHERE ts.waker_id = ${id}
+          AND (ts.irq_context IS NULL OR ts.irq_context = 0)
+          AND ts.state IN ('R', 'R+')
+          AND ts.dur >= 0
+      `);
+      const wakeePriorities = new Map<number, number>();
+      const it = prioRes.iter({id: NUM, priority: NUM});
+      for (; it.valid(); it.next()) {
+        wakeePriorities.set(it.id, it.priority);
+      }
+      relatedStates.wakeePriorities = wakeePriorities;
+    }
     this.relatedStates = relatedStates;
   }
 
@@ -275,27 +302,34 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
     };
 
     const renderWakees = (related: RelatedThreadStates) => {
-      if (related.wakee === undefined || related.wakee.length == 0) {
+      const wakees = related.wakee;
+      const firstWakee = wakees?.[0];
+      if (wakees === undefined || firstWakee === undefined) {
         return null;
       }
-      const hasInterruptCtx = related.wakee[0]!.wakerInterruptCtx !== undefined;
+      const hasInterruptCtx = firstWakee.wakerInterruptCtx !== undefined;
       return m(
         TreeNode,
         {
           left: hasInterruptCtx
-            ? 'Woken threads'
-            : 'Woken threads (maybe interrupt)',
+            ? `Woken threads (${wakees.length})`
+            : `Woken threads (${wakees.length}, maybe interrupt)`,
         },
-        related.wakee.map((state) =>
-          m(TreeNode, {
+        wakees.map((state) => {
+          const priority =
+            state.priority ?? related.wakeePriorities?.get(state.id);
+          return m(TreeNode, {
             left: m(Timestamp, {
               trace: this.trace,
               ts: state.ts,
               display: `+${formatDuration(this.trace, state.ts - startTs)}`,
             }),
-            right: renderRef(state, getFullThreadName(state.thread)),
-          }),
-        ),
+            right: [
+              renderRef(state, getFullThreadName(state.thread)),
+              priority !== undefined && ` (${formatWakeePriority(priority)})`,
+            ],
+          });
+        }),
       );
     };
 

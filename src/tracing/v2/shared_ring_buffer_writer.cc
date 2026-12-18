@@ -25,6 +25,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
 
@@ -36,13 +37,15 @@ constexpr uint32_t kMaxFallbackSleepUs = 100000;
 
 }  // namespace
 
-SharedRingBufferWriter::SharedRingBufferWriter(SharedRingBuffer* ring,
-                                               WriterID writer_id,
-                                               BufferID target_buffer)
-    : ring_(ring),
+SharedRingBufferWriter::SharedRingBufferWriter(
+    ProducerRingBufferArbiter* ring_buffer_arbiter,
+    WriterID writer_id,
+    BufferID target_buffer)
+    : ring_buffer_arbiter_(ring_buffer_arbiter),
+      ring_(ring_buffer_arbiter_->ring_buffer()),
       writer_id_(writer_id),
       target_buffer_(target_buffer),
-      chunk_size_(ring->chunk_size()),
+      chunk_size_(ring_->chunk_size()),
       max_fragment_size_(MaxFragmentSizeForEmptyChunk(chunk_size_)) {
   // The WriterID goes into every chunk that this writer claims. The caller
   // controls its lifetime.
@@ -94,6 +97,7 @@ SharedRingBufferWriter::BeginFragmentSlowPath(uint32_t min_size,
 SharedRingBufferWriter::BeginFragmentResult
 SharedRingBufferWriter::AcquireNewChunk(uint32_t continuation_flags) {
   PERFETTO_DCHECK(!cur_chunk_);
+  ring_buffer_arbiter_->MaybeRequestDrain();
 
   // A new chunk must preserve loss from either source:
   // - data_loss_pending_: this writer has a loss to report.
@@ -303,8 +307,8 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
     //   longer applies. The unpublished fragment starts a new packet because
     //   EndFragment(..., /*continues_on_next=*/true) prevents further fragments
     //   in the old chunk.
-    // - The reader handles the old loss. The delegate tracks that gap for the
-    //   next complete packet. Repeating the flag would discard the replacement.
+    // - A reused chunk never carries kFlagDataLoss, because OnChunkPublished()
+    //   discards the handle of a chunk published with the flag.
     //
     // kFlagContinuesOnNextChunk comes from this call's continues_on_next value.
     const uint32_t inherited_flags =
@@ -324,8 +328,8 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
       return EndFragmentResult::kSuccess;
     }
 
-    // AcquireNewChunk() also includes data_loss_pending_. A loss recorded after
-    // the old publication must survive even if the reader handled the old flag.
+    // AcquireNewChunk() also includes data_loss_pending_, so a loss recorded
+    // after the previous publication moves to the replacement chunk.
     const BeginFragmentResult claim = AcquireNewChunk(relocated_flags);
     if (claim != BeginFragmentResult::kSuccess) {
       // Keep the saved fragment. The caller retries or drops it.

@@ -21,7 +21,7 @@ structured output for consumption by various tools.
 
 import os
 import re
-from typing import List, Tuple, Optional
+from typing import Optional
 
 from python.generators.sql_processing.docs_parse import DocParseOptions, ParsedModule, parse_module
 from python.generators.sql_processing.pfsql import parse_modules
@@ -32,8 +32,8 @@ def parse_all_modules(
     pfsql_binary: str,
     include_internal: bool = False,
     name_filter: Optional[str] = None,
-    pfsql_modules: Optional[List[dict]] = None,
-) -> List[Tuple[str, str, str, ParsedModule]]:
+    pfsql_modules: Optional[list[dict]] = None,
+) -> list[tuple[str, str, str, ParsedModule]]:
   """Parses all SQL modules in the stdlib with pfsql.
 
   Args:

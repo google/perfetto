@@ -19,8 +19,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <unordered_set>
-#include <vector>
+#include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
@@ -36,7 +37,6 @@
 #include "src/trace_processor/importers/proto/v8_module.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/android_tables_py.h"
-#include "src/trace_processor/util/sort.h"
 
 #include "protos/perfetto/trace/android/cpu_per_uid_data.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -168,24 +168,15 @@ ModuleResult AndroidCpuPerUidModule::TokenizePacket(
 }
 
 void AndroidCpuPerUidModule::OnEventsFullyExtracted() {
-  std::vector<tables::AndroidCpuPerUidTrackTable::Row> rows;
-  rows.reserve(cumulative_.size());
+  auto* table = context_->storage->mutable_android_cpu_per_uid_track_table();
   for (auto it = cumulative_.GetIterator(); it; ++it) {
-    tables::AndroidCpuPerUidTrackTable::Row row;
-    row.uid = it.key() >> 32;
-    row.cluster = it.key() & 0xffffffff;
-    row.total_cpu_millis = static_cast<int64_t>(it.value());
-    row.track_id = context_->track_tracker->InternTrack(
-        kCpuPerUidBlueprint, tracks::Dimensions(row.uid, row.cluster));
-    rows.push_back(row);
+    auto* row_number = track_rows_.Find(it.key());
+    PERFETTO_CHECK(row_number);
+    row_number->ToRowReference(table).set_total_cpu_millis(
+        static_cast<int64_t>(it.value()));
   }
-
-  SortByKey(rows.begin(), rows.end(),
-            [](const auto& row) { return row.track_id.value; });
-
-  for (const auto& row : rows) {
-    context_->storage->mutable_android_cpu_per_uid_track_table()->Insert(row);
-  }
+  cumulative_.Clear();
+  track_rows_.Clear();
 }
 
 void AndroidCpuPerUidModule::ComputeTotals(uint32_t uid,
@@ -206,6 +197,23 @@ void AndroidCpuPerUidModule::UpdateCounter(int64_t ts,
                                            uint64_t value) {
   TrackId track = context_->track_tracker->InternTrack(
       kCpuPerUidBlueprint, tracks::Dimensions(uid, cluster));
+  uint64_t key = MakeKey(uid, cluster);
+  if (!track_rows_.Find(key)) {
+    auto* table = context_->storage->mutable_android_cpu_per_uid_track_table();
+    // TrackTracker is scoped per (trace, machine) and kCpuPerUidBlueprint is
+    // private to this module, so the first InternTrack for a (uid, cluster) in
+    // a reader always allocates a brand-new TrackId strictly greater than all
+    // existing rows, preserving ColumnFlag.SORTED on track_id.
+    PERFETTO_DCHECK(table->row_count() == 0 ||
+                    (*table)[table->row_count() - 1].track_id() < track);
+    tables::AndroidCpuPerUidTrackTable::Row row;
+    row.track_id = track;
+    row.uid = uid;
+    row.cluster = cluster;
+    row.total_cpu_millis = 0;
+    auto id_and_row = table->Insert(row);
+    track_rows_.Insert(key, id_and_row.row_number);
+  }
   context_->sparse_counter_tracker->PushCounter(ts, track, double(value));
 }
 

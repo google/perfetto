@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -32,22 +31,16 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-// The output type of a key column. Id columns become Uint32.
-StorageType KeyType(const ColumnView& column) {
-  if (column.kind() == ColumnView::Kind::kSequence || column.type().Is<Id>()) {
-    return StorageType{Uint32{}};
-  }
-  return column.type();
-}
-
 template <typename T>
 void WriteValues(const GroupTable& groups,
                  uint32_t k,
                  uint32_t first,
                  uint32_t count,
                  T* out) {
+  const int64_t* key = groups.group_row(first) + 1 + k;
+  uint64_t stride = groups.row_stride();
   for (uint32_t i = 0; i < count; ++i) {
-    out[i] = static_cast<T>(groups.Key(first + i, k));
+    out[i] = static_cast<T>(key[i * stride]);
   }
 }
 
@@ -87,18 +80,18 @@ ColumnView WriteKeys(const GroupTable& groups,
 
 HashAggregate::HashAggregate(HashAggregateSpec spec) : spec_(std::move(spec)) {
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(MakeAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call.function));
     offsets_.push_back(state_words_);
     state_words_ += functions_.back()->state_words();
   }
 }
-HashAggregate::~HashAggregate() = default;
-HashAggregate::State::~State() = default;
 
-std::unique_ptr<Breaker::State> HashAggregate::CreateState() const {
-  auto state = std::make_unique<State>();
+Breaker::State* HashAggregate::CreateState(Context& context) const {
+  auto state = context.NewState<State>();
   state->groups.set_payload_words(state_words_);
-  state->seen.resize(functions_.size());
+  for (size_t a = 0; a < functions_.size(); ++a) {
+    state->seen.push_back(&state->NewForRun<SeenBytes>());
+  }
   state->total.push_back_multiple(0, state_words_);
   return state;
 }
@@ -132,13 +125,13 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     row_groups = s.row_groups.data();
     if (std::optional<uint32_t> bad =
             s.groups.FindOrCreate(in, spec_.key_columns, row_groups)) {
-      s.status = base::ErrStatus(
-          "AGGREGATE: key %u must be a column holding one type", *bad + 1);
+      s.Fail(base::ErrStatus(
+          "AGGREGATE: key %u must be a column holding one type", *bad + 1));
       return false;
     }
     if (s.key_types.empty()) {
       for (uint32_t column : spec_.key_columns) {
-        s.key_types.push_back(KeyType(in.column(column)));
+        s.key_types.push_back(in.column(column).type());
       }
     }
   }
@@ -156,7 +149,7 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     }
     GroupStates states{payloads + offsets_[a], stride};
     if (function.tracks_seen()) {
-      states.seen = s.seen[a].For(GroupCount(s), input.valid != nullptr);
+      states.seen = s.seen[a]->For(GroupCount(s), input.valid != nullptr);
     }
     if (row_groups) {
       function.Update(input, row_groups, states, &overflow);
@@ -165,7 +158,7 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     }
   }
   if (overflow) {
-    s.status = base::ErrStatus("AGGREGATE: integer overflow");
+    s.Fail(base::ErrStatus("AGGREGATE: integer overflow"));
     return false;
   }
 
@@ -185,10 +178,10 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
   // Output up to a full batch of groups.
   uint32_t count = std::min(kMaxBatchRows, groups - s.emitted);
   s.served_rows.resize(count);
-  std::iota(s.served_rows.begin(), s.served_rows.end(), *s.emitted);
+  std::iota(s.served_rows.begin(), s.served_rows.end(), s.emitted);
   const uint32_t* rows = s.served_rows.data();
   for (uint32_t k = 0; k < spec_.key_columns.size(); ++k) {
-    ColumnBuffer buffer = s.context->TakeBuffer(ValueWidth(s.key_types[k]));
+    ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(s.key_types[k]));
     ColumnView view =
         WriteKeys(s.groups, k, s.emitted, count, s.key_types[k], buffer);
     out.AddColumn(view, std::move(buffer));
@@ -200,10 +193,10 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
     if (functions_[a]->tracks_seen()) {
       // Without keys there is always one group, even with no rows. In that
       // case it has no value.
-      states.seen = s.seen[a].For(groups, !s.consumed);
+      states.seen = s.seen[a]->For(groups, !s.consumed);
     }
     ColumnBuffer buffer =
-        FinalizeToBuffer(*s.context, *functions_[a], states, rows, count);
+        FinalizeToBuffer(s.context(), *functions_[a], states, rows, count);
     // Take the view before moving the buffer, since argument evaluation order
     // is unspecified.
     ColumnView view = ResultView(buffer);

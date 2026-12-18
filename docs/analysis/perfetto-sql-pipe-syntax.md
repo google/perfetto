@@ -71,6 +71,7 @@ Diagram(Choice(0,
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
   Link(Terminal('TREE ACCUMULATE'), '#tree-accumulate'),
   Link(Terminal('TREE KEY PATHS'), '#tree-key-paths'),
+  Link(Terminal('TREE MERGE PATHS'), '#tree-merge-paths'),
   Link(Terminal('AGGREGATE'), '#aggregate'),
   Link(Terminal('SELECT'), '#select'),
   Link(Terminal('EXTEND'), '#extend'),
@@ -404,6 +405,32 @@ Diagram(
   keeps every row and a negative offset skips none.
 - Keeps all columns and aliases.
 
+### `JOIN` {#join}
+
+Adds to each row the columns of the row of another relation whose key
+matches:
+
+```railroad
+Diagram(
+  Optional(Choice(0, Terminal('INNER'), Terminal('LEFT'))), Terminal('JOIN'),
+  NonTerminal('source'),
+  Choice(0,
+    Sequence(Terminal('ON'), NonTerminal('column'), Terminal('='),
+             NonTerminal('column')),
+    Sequence(Terminal('USING'), Terminal('('), NonTerminal('column'),
+             Terminal(')'))))
+```
+
+- `ON` names one column of each side, which must be equal. `USING` names a
+  column both sides have, and keeps only the input's.
+- The right side's keys must be a sequence, as a table's ids are: each one
+  more than the one before. Any other right side fails when the pipeline
+  runs. Keys are read as integers.
+- An inner join drops rows without a match, and a left join keeps them, with
+  nulls for the right side's columns.
+- Outputs the input's columns, then the right side's. The rows have no known
+  order. The right side's alias, if it has one, qualifies its columns.
+
 ### `INTERVAL FLATTEN` {#interval-flatten}
 
 Splits overlapping intervals into segments and aggregates the rows active in
@@ -530,14 +557,42 @@ Diagram(
   include the new columns.
 - **Errors:** The same as `TREE ACCUMULATE`, also only checked if a later stage
   reads a key. A column changing type between rows.
+- `ORDER BY` after the columns, which keys only adjacent nodes together, is not
+  supported yet.
 
-To build a tree with one node per distinct path, aggregate by the keys:
+To build a tree with one node per distinct path, use
+[`TREE MERGE PATHS`](#tree-merge-paths).
+
+### `TREE MERGE PATHS` {#tree-merge-paths}
+
+Merges the nodes with the same root-to-node path of some columns into one:
+
+```railroad
+Diagram(
+  Terminal('TREE'), Terminal('MERGE'), Terminal('PATHS'), Terminal('BY'),
+  OneOrMore(NonTerminal('column'), Terminal(',')),
+  Terminal('AGGREGATE'), NonTerminal('aggregate-list'))
+```
+
+- **Tree:** Bare `id` and `parent_id`. Roots have `parent_id IS NULL`.
+- **Merging:** Nodes are merged when [`TREE KEY PATHS`](#tree-key-paths)
+  would give them the same key. Sibling nodes which agree on the columns merge,
+  and so do their children, giving one node per distinct path. Roots which
+  agree on the columns merge too.
+- **Aggregates:** At least one; see [Aggregates](#aggregates). They combine the
+  rows of each merged node.
+- **Output:** `id` and `parent_id` for the merged tree, the columns, then the
+  aggregates. Every other column and all aliases are dropped. The ids are not
+  stable across queries.
+- **Errors:** The same as `TREE KEY PATHS`.
+- `ORDER BY` after the columns is not supported yet, as in `TREE KEY PATHS`.
+
+For example, a flamegraph of callstacks:
 
 ```
 FROM callstacks
-|> TREE KEY PATHS BY name AS (node_id, parent_node_id)
-|> AGGREGATE SUM(self_weight) AS self_weight
-   GROUP BY node_id, parent_node_id, name;
+|> TREE MERGE PATHS BY name AGGREGATE SUM(self_weight) AS self_weight
+|> TREE ACCUMULATE UP SUM(self_weight) AS total_weight;
 ```
 
 ### `AGGREGATE` {#aggregate}

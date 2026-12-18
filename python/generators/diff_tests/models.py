@@ -17,7 +17,7 @@ import os
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import Optional
 
 from .testing import DiffTestBlueprint
 
@@ -28,13 +28,13 @@ TestName = str
 class DiscoveredTests:
   """In-memory database of all discovered tests."""
   # All tests which match the given name filter and module constraints.
-  runnable: List['TestCase']
+  runnable: list['TestCase']
 
   # All tests which are skipped because they don't match the name filter.
-  skipped_name_filter: List[str]
+  skipped_name_filter: list[str]
 
   # All tests which are skipped due to a missing module.
-  skipped_module_missing: List[Tuple[str, str]]
+  skipped_module_missing: list[tuple[str, str]]
 
 
 @dataclass
@@ -44,11 +44,11 @@ class Config:
   trace_processor_path: str
   trace_descriptor: str
   no_colors: bool
-  override_sql_package_paths: List[str]
+  override_sql_package_paths: list[str]
   test_dir: str
   quiet: bool
   summary_descriptor: str
-  metrics_descriptor_paths: List[str]
+  metrics_descriptor_paths: list[str]
   chrome_extensions: str
   test_extensions: str
   winscope_extensions: str
@@ -94,7 +94,7 @@ class PerfResult:
   ingest_time_ns: int
   real_time_ns: int
 
-  def __init__(self, test: 'TestCase', perf_lines: List[str]):
+  def __init__(self, test: 'TestCase', perf_lines: list[str]):
     self.test = test
 
     assert len(perf_lines) == 1
@@ -110,7 +110,7 @@ class TestResult:
   """Data gathered from running the test."""
   test: 'TestCase'
   trace: str
-  cmd: List[str]
+  cmd: list[str]
   expected: str
   actual: str
   passed: bool
@@ -122,12 +122,12 @@ class TestResult:
       self,
       test: 'TestCase',
       gen_trace_path: str,
-      cmd: List[str],
+      cmd: list[str],
       expected_text: str,
       actual_text: str,
       stderr: str,
       exit_code: int,
-      perf_lines: List[str],
+      perf_lines: list[str],
   ) -> None:
     self.test = test
     self.trace = gen_trace_path

@@ -30,6 +30,7 @@ import {Icons} from '../base/semantic_icons';
 import {Intent} from '../widgets/common';
 import {Router} from './router';
 import {getErrorMessage} from '../base/errors';
+import {CORE_OWNER, setOwner} from './ownership';
 
 // A map of command id -> hotkey.
 export type HotkeyOverlay = Record<string, Hotkey>;
@@ -162,7 +163,10 @@ export class CommandManagerImpl implements CommandManager {
   private readonly macros = new Registry<string>((macroId) => macroId);
   private isExecutingStartupCommands = false;
 
-  constructor(private omnibox: OmniboxManagerImpl) {}
+  constructor(
+    private omnibox: OmniboxManagerImpl,
+    private readonly onUserCommand?: (command: Command) => void,
+  ) {}
 
   getCommand(commandId: string): Command | undefined {
     const cmd = this.registry.tryGet(commandId);
@@ -179,7 +183,18 @@ export class CommandManagerImpl implements CommandManager {
   }
 
   registerCommand(cmd: Command): Disposable {
+    // Plugins register commands through a proxy that has already set the
+    // owner, and setOwner keeps the first owner. A command registered here
+    // directly comes from core, so it defaults to core's owner.
+    setOwner(cmd, CORE_OWNER);
     return this.registry.register(cmd);
+  }
+
+  // Attempts to run a command and reports it via onUserCommand.
+  runCommandFromUser(id: string): Promise<unknown> {
+    const cmd = this.registry.tryGet(id);
+    if (cmd !== undefined) this.onUserCommand?.(cmd);
+    return this.runCommand(id);
   }
 
   async runCommand(id: string, ...args: unknown[]): Promise<unknown> {

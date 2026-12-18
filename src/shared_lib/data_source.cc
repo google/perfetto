@@ -20,7 +20,6 @@
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -51,11 +50,15 @@
 namespace {
 
 using ::perfetto::internal::DataSourceInstanceThreadLocalState;
+using ::perfetto::internal::DataSourceStaticState;
 using ::perfetto::internal::DataSourceThreadLocalState;
 using ::perfetto::internal::DataSourceType;
+using ::perfetto::internal::TracingMuxer;
+using ::perfetto::internal::TracingTLS;
 
-thread_local DataSourceThreadLocalState*
-    g_tls_cache[perfetto::internal::kMaxDataSources];
+// Caches the TracingTLS of the calling thread, so that a trace point does not
+// ask the Platform for it every time.
+thread_local TracingTLS* g_root_tls = nullptr;
 
 }  // namespace
 
@@ -71,6 +74,8 @@ struct PerfettoDsImpl {
   PerfettoDsOnStopCb on_stop_cb = nullptr;
   PerfettoDsOnDestroyCb on_destroy_cb = nullptr;
   PerfettoDsOnFlushCb on_flush_cb = nullptr;
+  PerfettoDsWillClearIncrementalStateCb will_clear_incremental_state_cb =
+      nullptr;
 
   // These are called to create/delete custom thread-local instance state.
   PerfettoDsOnCreateCustomState on_create_tls_cb = nullptr;
@@ -128,12 +133,20 @@ namespace perfetto::shlib {
 
 // These are only exposed to tests.
 
-void ResetDataSourceTls() {
-  memset(g_tls_cache, 0, sizeof(g_tls_cache));
-}
-
 void DsImplDestroy(struct PerfettoDsImpl* ds_impl) {
   delete ds_impl;
+}
+
+void ClaimDataSourceTls(struct PerfettoDsImpl* ds_impl) {
+  DataSourceStaticState* static_state = ds_impl->cpp_type.static_state();
+  PERFETTO_DCHECK(static_state->index < perfetto::internal::kMaxDataSources);
+  TracingTLS* root_tls = TracingMuxer::Get()->GetOrCreateTracingTLS();
+  DataSourceThreadLocalState* tls =
+      root_tls->data_sources_tls[static_state->index].get();
+  // Re-point the state instead of freeing it. A C++ DataSource<T> that had
+  // this index can still cache a pointer to it in its tls_state_.
+  if (tls)
+    tls->static_state = static_state;
 }
 
 }  // namespace perfetto::shlib
@@ -205,6 +218,15 @@ class ShlibDataSource : public perfetto::DataSourceBase {
     }
   }
 
+  void WillClearIncrementalState(
+      const ClearIncrementalStateArgs& args) override {
+    if (type_.will_clear_incremental_state_cb) {
+      type_.will_clear_incremental_state_cb(
+          &type_, args.internal_instance_index, type_.cb_user_arg, inst_ctx_,
+          nullptr);
+    }
+  }
+
   const PerfettoDsImpl& type() const { return type_; }
 
   void* inst_ctx() const { return inst_ctx_; }
@@ -216,9 +238,9 @@ class ShlibDataSource : public perfetto::DataSourceBase {
 
 struct DataSourceTraits {
   static DataSourceThreadLocalState* GetDataSourceTLS(
-      perfetto::internal::DataSourceStaticState* static_state,
-      perfetto::internal::TracingTLS* root_tls) {
-    auto* ds_tls = &root_tls->data_sources_tls[static_state->index];
+      DataSourceStaticState* static_state,
+      TracingTLS* root_tls) {
+    auto* ds_tls = root_tls->GetOrCreateDataSourceTLS(static_state->index);
     // ds_tls->static_state can be:
     // * nullptr
     // * equal to static_state
@@ -308,6 +330,13 @@ void PerfettoDsSetOnFlushCallback(struct PerfettoDsImpl* ds_impl,
                                   PerfettoDsOnFlushCb cb) {
   PERFETTO_CHECK(!ds_impl->IsRegistered());
   ds_impl->on_flush_cb = cb;
+}
+
+void PerfettoDsSetWillClearIncrementalStateCallback(
+    struct PerfettoDsImpl* ds_impl,
+    PerfettoDsWillClearIncrementalStateCb cb) {
+  PERFETTO_CHECK(!ds_impl->IsRegistered());
+  ds_impl->will_clear_incremental_state_cb = cb;
 }
 
 void PerfettoDsSetOnCreateTls(struct PerfettoDsImpl* ds_impl,
@@ -555,32 +584,36 @@ void* PerfettoDsImplGetIncrementalState(struct PerfettoDsImpl* ds_impl,
 
 struct PerfettoDsImplTracerIterator PerfettoDsImplTraceIterateBegin(
     struct PerfettoDsImpl* ds_impl) {
-  DataSourceThreadLocalState** tls =
-      &g_tls_cache[ds_impl->cpp_type.static_state()->index];
-
   struct PerfettoDsImplTracerIterator ret = {0, nullptr, nullptr};
   uint32_t cached_instances =
       ds_impl->cpp_type.valid_instances()->load(std::memory_order_relaxed);
   if (!cached_instances) {
     return ret;
   }
+  if (PERFETTO_UNLIKELY(!g_root_tls)) {
+    g_root_tls = TracingMuxer::Get()->GetOrCreateTracingTLS();
+  }
+  DataSourceStaticState* static_state = ds_impl->cpp_type.static_state();
+  PERFETTO_DCHECK(static_state->index < perfetto::internal::kMaxDataSources);
+  DataSourceThreadLocalState* tls =
+      g_root_tls->data_sources_tls[static_state->index].get();
   bool res =
       ds_impl->cpp_type.TracePrologue<DataSourceTraits, TracePointTraits>(
-          tls, &cached_instances, &ds_impl->cpp_type);
+          &tls, &cached_instances, &ds_impl->cpp_type);
   if (!res) {
     return ret;
   }
   DataSourceType::InstancesIterator it =
-      ds_impl->cpp_type.BeginIteration<TracePointTraits>(cached_instances, *tls,
+      ds_impl->cpp_type.BeginIteration<TracePointTraits>(cached_instances, tls,
                                                          &ds_impl->cpp_type);
   ret.inst_id = it.i;
-  (*tls)->root_tls->cached_instances = it.cached_instances;
+  tls->root_tls->cached_instances = it.cached_instances;
   ret.tracer = reinterpret_cast<struct PerfettoDsTracerImpl*>(it.instance);
   if (!ret.tracer) {
-    ds_impl->cpp_type.TraceEpilogue(*tls);
+    ds_impl->cpp_type.TraceEpilogue(tls);
   }
 
-  ret.tls = reinterpret_cast<struct PerfettoDsTlsImpl*>(*tls);
+  ret.tls = reinterpret_cast<struct PerfettoDsTlsImpl*>(tls);
   return ret;
 }
 

@@ -52,6 +52,13 @@ class Selection {
     return prefix_ ? i : indices_[i];
   }
 
+  // The batch rows kept, unless prefix(): the first size() are in use. For
+  // loops which would otherwise read prefix() again for every row.
+  const uint16_t* indices() const {
+    PERFETTO_DCHECK(!prefix_);
+    return indices_;
+  }
+
   // Keeps all of `rows` rows.
   void Reset(uint32_t rows) {
     PERFETTO_DCHECK(rows <= kMaxBatchRows);
@@ -69,6 +76,14 @@ class Selection {
 
   // Keeps the batch rows `rows`, which are kept already, in the order given.
   void Reorder(base::Span<const uint32_t> rows);
+
+  // Narrows the selection to rows where `values[row] == value` (if `equal`)
+  // or `values[row] != value` (if not). `values` has one entry per batch
+  // row.
+  void KeepMatching(const uint32_t* values, uint32_t value, bool equal);
+
+  // Reverses the order of the rows kept.
+  void Reverse();
 
   // Keeps `count` of the rows kept, from the `first`.
   void KeepRange(uint32_t first, uint32_t count);

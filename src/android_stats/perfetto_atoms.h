@@ -79,6 +79,8 @@ enum class PerfettoStatsdAtom {
   kTracedEnableTracingExclusiveSessionRejected = 63,
   kTracedEnableTracingExclusiveSessionNotAllowed = 64,
   kTracedEnableTracingDuplicateBufferName = 65,
+  kTracedEnableTracingInvalidMaxRetention = 70,
+  kTracedEnableTracingProtovmConfigInvalid = 71,
 
   // Checkpoints inside perfetto_cmd after tracing has finished.
   kOnTracingDisabled = 4,

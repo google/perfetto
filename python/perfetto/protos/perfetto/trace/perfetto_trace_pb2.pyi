@@ -3118,6 +3118,26 @@ class GpuCounterDescriptor(_message.Message):
     MEMORY: GpuCounterDescriptor.GpuCounterGroup
     COMPUTE: GpuCounterDescriptor.GpuCounterGroup
     RAY_TRACING: GpuCounterDescriptor.GpuCounterGroup
+    class StandardCounter(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        STANDARD_COUNTER_UNSPECIFIED: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_ACTIVE_CYCLES: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_INPUT_PRIMITIVES: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_SHADED_FRAGMENTS: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_SHADER_ALU_UTILIZATION: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_TEXTURE_UTILIZATION: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_MEMORY_READ_BANDWIDTH: _ClassVar[GpuCounterDescriptor.StandardCounter]
+        STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH: _ClassVar[GpuCounterDescriptor.StandardCounter]
+    STANDARD_COUNTER_UNSPECIFIED: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_ACTIVE_CYCLES: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_INPUT_PRIMITIVES: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_SHADED_FRAGMENTS: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_SHADER_ALU_UTILIZATION: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_TEXTURE_UTILIZATION: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_MEMORY_READ_BANDWIDTH: GpuCounterDescriptor.StandardCounter
+    STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH: GpuCounterDescriptor.StandardCounter
     class MeasureUnit(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         NONE: _ClassVar[GpuCounterDescriptor.MeasureUnit]
@@ -3161,6 +3181,7 @@ class GpuCounterDescriptor(_message.Message):
         KELVIN: _ClassVar[GpuCounterDescriptor.MeasureUnit]
         PERCENT: _ClassVar[GpuCounterDescriptor.MeasureUnit]
         INSTRUCTION: _ClassVar[GpuCounterDescriptor.MeasureUnit]
+        CYCLE: _ClassVar[GpuCounterDescriptor.MeasureUnit]
     NONE: GpuCounterDescriptor.MeasureUnit
     BIT: GpuCounterDescriptor.MeasureUnit
     KILOBIT: GpuCounterDescriptor.MeasureUnit
@@ -3202,8 +3223,9 @@ class GpuCounterDescriptor(_message.Message):
     KELVIN: GpuCounterDescriptor.MeasureUnit
     PERCENT: GpuCounterDescriptor.MeasureUnit
     INSTRUCTION: GpuCounterDescriptor.MeasureUnit
+    CYCLE: GpuCounterDescriptor.MeasureUnit
     class GpuCounterSpec(_message.Message):
-        __slots__ = ("counter_id", "name", "description", "int_peak_value", "double_peak_value", "numerator_units", "denominator_units", "select_by_default", "groups", "value_direction")
+        __slots__ = ("counter_id", "name", "description", "int_peak_value", "double_peak_value", "numerator_units", "denominator_units", "select_by_default", "groups", "value_direction", "short_description", "value_type", "standard_counter")
         class ValueDirection(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
             __slots__ = ()
             VALUE_DIRECTION_UNSPECIFIED: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueDirection]
@@ -3212,6 +3234,20 @@ class GpuCounterDescriptor(_message.Message):
         VALUE_DIRECTION_UNSPECIFIED: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
         VALUE_DIRECTION_BACKWARDS_LOOKING: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
         VALUE_DIRECTION_FORWARDS_LOOKING: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
+        class ValueType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+            __slots__ = ()
+            VALUE_TYPE_UNSPECIFIED: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_INCREMENTAL_SUM: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_PER_TIME_RATE: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_PERCENT: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_RATIO: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+            VALUE_TYPE_INSTANTANEOUS: _ClassVar[GpuCounterDescriptor.GpuCounterSpec.ValueType]
+        VALUE_TYPE_UNSPECIFIED: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_INCREMENTAL_SUM: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_PER_TIME_RATE: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_PERCENT: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_RATIO: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        VALUE_TYPE_INSTANTANEOUS: GpuCounterDescriptor.GpuCounterSpec.ValueType
         COUNTER_ID_FIELD_NUMBER: _ClassVar[int]
         NAME_FIELD_NUMBER: _ClassVar[int]
         DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
@@ -3222,6 +3258,9 @@ class GpuCounterDescriptor(_message.Message):
         SELECT_BY_DEFAULT_FIELD_NUMBER: _ClassVar[int]
         GROUPS_FIELD_NUMBER: _ClassVar[int]
         VALUE_DIRECTION_FIELD_NUMBER: _ClassVar[int]
+        SHORT_DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+        VALUE_TYPE_FIELD_NUMBER: _ClassVar[int]
+        STANDARD_COUNTER_FIELD_NUMBER: _ClassVar[int]
         counter_id: int
         name: str
         description: str
@@ -3232,7 +3271,10 @@ class GpuCounterDescriptor(_message.Message):
         select_by_default: bool
         groups: _containers.RepeatedScalarFieldContainer[GpuCounterDescriptor.GpuCounterGroup]
         value_direction: GpuCounterDescriptor.GpuCounterSpec.ValueDirection
-        def __init__(self, counter_id: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., int_peak_value: _Optional[int] = ..., double_peak_value: _Optional[float] = ..., numerator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., denominator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., select_by_default: bool = ..., groups: _Optional[_Iterable[_Union[GpuCounterDescriptor.GpuCounterGroup, str]]] = ..., value_direction: _Optional[_Union[GpuCounterDescriptor.GpuCounterSpec.ValueDirection, str]] = ...) -> None: ...
+        short_description: str
+        value_type: GpuCounterDescriptor.GpuCounterSpec.ValueType
+        standard_counter: GpuCounterDescriptor.StandardCounter
+        def __init__(self, counter_id: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., int_peak_value: _Optional[int] = ..., double_peak_value: _Optional[float] = ..., numerator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., denominator_units: _Optional[_Iterable[_Union[GpuCounterDescriptor.MeasureUnit, str]]] = ..., select_by_default: bool = ..., groups: _Optional[_Iterable[_Union[GpuCounterDescriptor.GpuCounterGroup, str]]] = ..., value_direction: _Optional[_Union[GpuCounterDescriptor.GpuCounterSpec.ValueDirection, str]] = ..., short_description: _Optional[str] = ..., value_type: _Optional[_Union[GpuCounterDescriptor.GpuCounterSpec.ValueType, str]] = ..., standard_counter: _Optional[_Union[GpuCounterDescriptor.StandardCounter, str]] = ...) -> None: ...
     class GpuCounterBlock(_message.Message):
         __slots__ = ("block_id", "block_capacity", "name", "description", "counter_ids")
         BLOCK_ID_FIELD_NUMBER: _ClassVar[int]
@@ -5044,7 +5086,7 @@ class TestConfig(_message.Message):
     def __init__(self, message_count: _Optional[int] = ..., max_messages_per_second: _Optional[int] = ..., seed: _Optional[int] = ..., message_size: _Optional[int] = ..., send_batch_on_register: bool = ..., dummy_fields: _Optional[_Union[TestConfig.DummyFields, _Mapping]] = ...) -> None: ...
 
 class TrackEventConfig(_message.Message):
-    __slots__ = ("disabled_categories", "enabled_categories", "disabled_tags", "enabled_tags", "disable_incremental_timestamps", "timestamp_unit_multiplier", "filter_debug_annotations", "enable_thread_time_sampling", "thread_time_subsampling_ns", "filter_dynamic_event_names")
+    __slots__ = ("disabled_categories", "enabled_categories", "disabled_tags", "enabled_tags", "disable_incremental_timestamps", "timestamp_unit_multiplier", "filter_debug_annotations", "enable_thread_time_sampling", "thread_time_subsampling_ns", "filter_dynamic_event_names", "experimental_raw_proto_events")
     DISABLED_CATEGORIES_FIELD_NUMBER: _ClassVar[int]
     ENABLED_CATEGORIES_FIELD_NUMBER: _ClassVar[int]
     DISABLED_TAGS_FIELD_NUMBER: _ClassVar[int]
@@ -5055,6 +5097,7 @@ class TrackEventConfig(_message.Message):
     ENABLE_THREAD_TIME_SAMPLING_FIELD_NUMBER: _ClassVar[int]
     THREAD_TIME_SUBSAMPLING_NS_FIELD_NUMBER: _ClassVar[int]
     FILTER_DYNAMIC_EVENT_NAMES_FIELD_NUMBER: _ClassVar[int]
+    EXPERIMENTAL_RAW_PROTO_EVENTS_FIELD_NUMBER: _ClassVar[int]
     disabled_categories: _containers.RepeatedScalarFieldContainer[str]
     enabled_categories: _containers.RepeatedScalarFieldContainer[str]
     disabled_tags: _containers.RepeatedScalarFieldContainer[str]
@@ -5065,10 +5108,11 @@ class TrackEventConfig(_message.Message):
     enable_thread_time_sampling: bool
     thread_time_subsampling_ns: int
     filter_dynamic_event_names: bool
-    def __init__(self, disabled_categories: _Optional[_Iterable[str]] = ..., enabled_categories: _Optional[_Iterable[str]] = ..., disabled_tags: _Optional[_Iterable[str]] = ..., enabled_tags: _Optional[_Iterable[str]] = ..., disable_incremental_timestamps: bool = ..., timestamp_unit_multiplier: _Optional[int] = ..., filter_debug_annotations: bool = ..., enable_thread_time_sampling: bool = ..., thread_time_subsampling_ns: _Optional[int] = ..., filter_dynamic_event_names: bool = ...) -> None: ...
+    experimental_raw_proto_events: bool
+    def __init__(self, disabled_categories: _Optional[_Iterable[str]] = ..., enabled_categories: _Optional[_Iterable[str]] = ..., disabled_tags: _Optional[_Iterable[str]] = ..., enabled_tags: _Optional[_Iterable[str]] = ..., disable_incremental_timestamps: bool = ..., timestamp_unit_multiplier: _Optional[int] = ..., filter_debug_annotations: bool = ..., enable_thread_time_sampling: bool = ..., thread_time_subsampling_ns: _Optional[int] = ..., filter_dynamic_event_names: bool = ..., experimental_raw_proto_events: bool = ...) -> None: ...
 
 class DataSourceConfig(_message.Message):
-    __slots__ = ("name", "target_buffer", "target_buffer_name", "trace_duration_ms", "prefer_suspend_clock_for_duration", "stop_timeout_ms", "enable_extra_guardrails", "session_initiator", "tracing_session_id", "buffer_exhausted_policy", "priority_boost", "protovm_config", "supports_tracing_v2", "experimental_tracing_v2", "ftrace_config", "inode_file_config", "process_stats_config", "sys_stats_config", "heapprofd_config", "java_hprof_config", "android_power_config", "android_log_config", "gpu_counter_config", "android_game_intervention_list_config", "packages_list_config", "perf_event_config", "vulkan_memory_config", "track_event_config", "android_polled_state_config", "android_system_property_config", "statsd_tracing_config", "system_info_config", "frozen_ftrace_config", "chrome_config", "v8_config", "interceptor_config", "network_packet_trace_config", "surfaceflinger_layers_config", "surfaceflinger_transactions_config", "android_sdk_sysprop_guard_config", "etw_config", "protolog_config", "android_input_event_config", "pixel_modem_config", "windowmanager_config", "chromium_system_metrics", "kernel_wakelocks_config", "gpu_renderstages_config", "chromium_histogram_samples", "app_wakelocks_config", "cpu_per_uid_config", "user_list_config", "inputmethod_config", "android_aflags_config", "journald_config", "display_video_config", "chromium_stack_sampling_profiler", "chromium_sampling_heap_profiler", "android_process_state_config", "process_smaps_config", "qnx_config", "cgroup_config", "legacy_config", "for_testing")
+    __slots__ = ("name", "target_buffer", "target_buffer_name", "trace_duration_ms", "prefer_suspend_clock_for_duration", "stop_timeout_ms", "enable_extra_guardrails", "session_initiator", "tracing_session_id", "buffer_exhausted_policy", "priority_boost", "protovm_config", "supports_tracing_v2", "shared_ring_buffer_size_kb", "experimental_tracing_v2", "ftrace_config", "inode_file_config", "process_stats_config", "sys_stats_config", "heapprofd_config", "java_hprof_config", "android_power_config", "android_log_config", "gpu_counter_config", "android_game_intervention_list_config", "packages_list_config", "perf_event_config", "vulkan_memory_config", "track_event_config", "android_polled_state_config", "android_system_property_config", "statsd_tracing_config", "system_info_config", "frozen_ftrace_config", "chrome_config", "v8_config", "interceptor_config", "network_packet_trace_config", "surfaceflinger_layers_config", "surfaceflinger_transactions_config", "android_sdk_sysprop_guard_config", "etw_config", "protolog_config", "android_input_event_config", "pixel_modem_config", "windowmanager_config", "chromium_system_metrics", "kernel_wakelocks_config", "gpu_renderstages_config", "chromium_histogram_samples", "app_wakelocks_config", "cpu_per_uid_config", "user_list_config", "inputmethod_config", "android_aflags_config", "journald_config", "display_video_config", "chromium_stack_sampling_profiler", "chromium_sampling_heap_profiler", "android_process_state_config", "process_smaps_config", "qnx_config", "cgroup_config", "legacy_config", "for_testing")
     class SessionInitiator(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         SESSION_INITIATOR_UNSPECIFIED: _ClassVar[DataSourceConfig.SessionInitiator]
@@ -5114,6 +5158,7 @@ class DataSourceConfig(_message.Message):
     PRIORITY_BOOST_FIELD_NUMBER: _ClassVar[int]
     PROTOVM_CONFIG_FIELD_NUMBER: _ClassVar[int]
     SUPPORTS_TRACING_V2_FIELD_NUMBER: _ClassVar[int]
+    SHARED_RING_BUFFER_SIZE_KB_FIELD_NUMBER: _ClassVar[int]
     EXPERIMENTAL_TRACING_V2_FIELD_NUMBER: _ClassVar[int]
     FTRACE_CONFIG_FIELD_NUMBER: _ClassVar[int]
     INODE_FILE_CONFIG_FIELD_NUMBER: _ClassVar[int]
@@ -5178,6 +5223,7 @@ class DataSourceConfig(_message.Message):
     priority_boost: PriorityBoostConfig
     protovm_config: ProtoVmConfig
     supports_tracing_v2: bool
+    shared_ring_buffer_size_kb: int
     experimental_tracing_v2: DataSourceConfig.ExperimentalTracingV2Config
     ftrace_config: FtraceConfig
     inode_file_config: InodeFileConfig
@@ -5229,7 +5275,7 @@ class DataSourceConfig(_message.Message):
     cgroup_config: CgroupConfig
     legacy_config: str
     for_testing: TestConfig
-    def __init__(self, name: _Optional[str] = ..., target_buffer: _Optional[int] = ..., target_buffer_name: _Optional[str] = ..., trace_duration_ms: _Optional[int] = ..., prefer_suspend_clock_for_duration: bool = ..., stop_timeout_ms: _Optional[int] = ..., enable_extra_guardrails: bool = ..., session_initiator: _Optional[_Union[DataSourceConfig.SessionInitiator, str]] = ..., tracing_session_id: _Optional[int] = ..., buffer_exhausted_policy: _Optional[_Union[DataSourceConfig.BufferExhaustedPolicy, str]] = ..., priority_boost: _Optional[_Union[PriorityBoostConfig, _Mapping]] = ..., protovm_config: _Optional[_Union[ProtoVmConfig, _Mapping]] = ..., supports_tracing_v2: bool = ..., experimental_tracing_v2: _Optional[_Union[DataSourceConfig.ExperimentalTracingV2Config, _Mapping]] = ..., ftrace_config: _Optional[_Union[FtraceConfig, _Mapping]] = ..., inode_file_config: _Optional[_Union[InodeFileConfig, _Mapping]] = ..., process_stats_config: _Optional[_Union[ProcessStatsConfig, _Mapping]] = ..., sys_stats_config: _Optional[_Union[SysStatsConfig, _Mapping]] = ..., heapprofd_config: _Optional[_Union[HeapprofdConfig, _Mapping]] = ..., java_hprof_config: _Optional[_Union[JavaHprofConfig, _Mapping]] = ..., android_power_config: _Optional[_Union[AndroidPowerConfig, _Mapping]] = ..., android_log_config: _Optional[_Union[AndroidLogConfig, _Mapping]] = ..., gpu_counter_config: _Optional[_Union[GpuCounterConfig, _Mapping]] = ..., android_game_intervention_list_config: _Optional[_Union[AndroidGameInterventionListConfig, _Mapping]] = ..., packages_list_config: _Optional[_Union[PackagesListConfig, _Mapping]] = ..., perf_event_config: _Optional[_Union[PerfEventConfig, _Mapping]] = ..., vulkan_memory_config: _Optional[_Union[VulkanMemoryConfig, _Mapping]] = ..., track_event_config: _Optional[_Union[TrackEventConfig, _Mapping]] = ..., android_polled_state_config: _Optional[_Union[AndroidPolledStateConfig, _Mapping]] = ..., android_system_property_config: _Optional[_Union[AndroidSystemPropertyConfig, _Mapping]] = ..., statsd_tracing_config: _Optional[_Union[StatsdTracingConfig, _Mapping]] = ..., system_info_config: _Optional[_Union[SystemInfoConfig, _Mapping]] = ..., frozen_ftrace_config: _Optional[_Union[FrozenFtraceConfig, _Mapping]] = ..., chrome_config: _Optional[_Union[ChromeConfig, _Mapping]] = ..., v8_config: _Optional[_Union[V8Config, _Mapping]] = ..., interceptor_config: _Optional[_Union[InterceptorConfig, _Mapping]] = ..., network_packet_trace_config: _Optional[_Union[NetworkPacketTraceConfig, _Mapping]] = ..., surfaceflinger_layers_config: _Optional[_Union[SurfaceFlingerLayersConfig, _Mapping]] = ..., surfaceflinger_transactions_config: _Optional[_Union[SurfaceFlingerTransactionsConfig, _Mapping]] = ..., android_sdk_sysprop_guard_config: _Optional[_Union[AndroidSdkSyspropGuardConfig, _Mapping]] = ..., etw_config: _Optional[_Union[EtwConfig, _Mapping]] = ..., protolog_config: _Optional[_Union[ProtoLogConfig, _Mapping]] = ..., android_input_event_config: _Optional[_Union[AndroidInputEventConfig, _Mapping]] = ..., pixel_modem_config: _Optional[_Union[PixelModemConfig, _Mapping]] = ..., windowmanager_config: _Optional[_Union[WindowManagerConfig, _Mapping]] = ..., chromium_system_metrics: _Optional[_Union[ChromiumSystemMetricsConfig, _Mapping]] = ..., kernel_wakelocks_config: _Optional[_Union[KernelWakelocksConfig, _Mapping]] = ..., gpu_renderstages_config: _Optional[_Union[GpuRenderStagesConfig, _Mapping]] = ..., chromium_histogram_samples: _Optional[_Union[ChromiumHistogramSamplesConfig, _Mapping]] = ..., app_wakelocks_config: _Optional[_Union[AppWakelocksConfig, _Mapping]] = ..., cpu_per_uid_config: _Optional[_Union[CpuPerUidConfig, _Mapping]] = ..., user_list_config: _Optional[_Union[AndroidUserListConfig, _Mapping]] = ..., inputmethod_config: _Optional[_Union[InputMethodConfig, _Mapping]] = ..., android_aflags_config: _Optional[_Union[AndroidAflagsConfig, _Mapping]] = ..., journald_config: _Optional[_Union[SystemdJournaldConfig, _Mapping]] = ..., display_video_config: _Optional[_Union[DisplayVideoConfig, _Mapping]] = ..., chromium_stack_sampling_profiler: _Optional[_Union[ChromiumStackSamplingProfilerConfig, _Mapping]] = ..., chromium_sampling_heap_profiler: _Optional[_Union[ChromiumSamplingHeapProfilerConfig, _Mapping]] = ..., android_process_state_config: _Optional[_Union[AndroidProcessStateConfig, _Mapping]] = ..., process_smaps_config: _Optional[_Union[ProcessSmapsConfig, _Mapping]] = ..., qnx_config: _Optional[_Union[QnxConfig, _Mapping]] = ..., cgroup_config: _Optional[_Union[CgroupConfig, _Mapping]] = ..., legacy_config: _Optional[str] = ..., for_testing: _Optional[_Union[TestConfig, _Mapping]] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., target_buffer: _Optional[int] = ..., target_buffer_name: _Optional[str] = ..., trace_duration_ms: _Optional[int] = ..., prefer_suspend_clock_for_duration: bool = ..., stop_timeout_ms: _Optional[int] = ..., enable_extra_guardrails: bool = ..., session_initiator: _Optional[_Union[DataSourceConfig.SessionInitiator, str]] = ..., tracing_session_id: _Optional[int] = ..., buffer_exhausted_policy: _Optional[_Union[DataSourceConfig.BufferExhaustedPolicy, str]] = ..., priority_boost: _Optional[_Union[PriorityBoostConfig, _Mapping]] = ..., protovm_config: _Optional[_Union[ProtoVmConfig, _Mapping]] = ..., supports_tracing_v2: bool = ..., shared_ring_buffer_size_kb: _Optional[int] = ..., experimental_tracing_v2: _Optional[_Union[DataSourceConfig.ExperimentalTracingV2Config, _Mapping]] = ..., ftrace_config: _Optional[_Union[FtraceConfig, _Mapping]] = ..., inode_file_config: _Optional[_Union[InodeFileConfig, _Mapping]] = ..., process_stats_config: _Optional[_Union[ProcessStatsConfig, _Mapping]] = ..., sys_stats_config: _Optional[_Union[SysStatsConfig, _Mapping]] = ..., heapprofd_config: _Optional[_Union[HeapprofdConfig, _Mapping]] = ..., java_hprof_config: _Optional[_Union[JavaHprofConfig, _Mapping]] = ..., android_power_config: _Optional[_Union[AndroidPowerConfig, _Mapping]] = ..., android_log_config: _Optional[_Union[AndroidLogConfig, _Mapping]] = ..., gpu_counter_config: _Optional[_Union[GpuCounterConfig, _Mapping]] = ..., android_game_intervention_list_config: _Optional[_Union[AndroidGameInterventionListConfig, _Mapping]] = ..., packages_list_config: _Optional[_Union[PackagesListConfig, _Mapping]] = ..., perf_event_config: _Optional[_Union[PerfEventConfig, _Mapping]] = ..., vulkan_memory_config: _Optional[_Union[VulkanMemoryConfig, _Mapping]] = ..., track_event_config: _Optional[_Union[TrackEventConfig, _Mapping]] = ..., android_polled_state_config: _Optional[_Union[AndroidPolledStateConfig, _Mapping]] = ..., android_system_property_config: _Optional[_Union[AndroidSystemPropertyConfig, _Mapping]] = ..., statsd_tracing_config: _Optional[_Union[StatsdTracingConfig, _Mapping]] = ..., system_info_config: _Optional[_Union[SystemInfoConfig, _Mapping]] = ..., frozen_ftrace_config: _Optional[_Union[FrozenFtraceConfig, _Mapping]] = ..., chrome_config: _Optional[_Union[ChromeConfig, _Mapping]] = ..., v8_config: _Optional[_Union[V8Config, _Mapping]] = ..., interceptor_config: _Optional[_Union[InterceptorConfig, _Mapping]] = ..., network_packet_trace_config: _Optional[_Union[NetworkPacketTraceConfig, _Mapping]] = ..., surfaceflinger_layers_config: _Optional[_Union[SurfaceFlingerLayersConfig, _Mapping]] = ..., surfaceflinger_transactions_config: _Optional[_Union[SurfaceFlingerTransactionsConfig, _Mapping]] = ..., android_sdk_sysprop_guard_config: _Optional[_Union[AndroidSdkSyspropGuardConfig, _Mapping]] = ..., etw_config: _Optional[_Union[EtwConfig, _Mapping]] = ..., protolog_config: _Optional[_Union[ProtoLogConfig, _Mapping]] = ..., android_input_event_config: _Optional[_Union[AndroidInputEventConfig, _Mapping]] = ..., pixel_modem_config: _Optional[_Union[PixelModemConfig, _Mapping]] = ..., windowmanager_config: _Optional[_Union[WindowManagerConfig, _Mapping]] = ..., chromium_system_metrics: _Optional[_Union[ChromiumSystemMetricsConfig, _Mapping]] = ..., kernel_wakelocks_config: _Optional[_Union[KernelWakelocksConfig, _Mapping]] = ..., gpu_renderstages_config: _Optional[_Union[GpuRenderStagesConfig, _Mapping]] = ..., chromium_histogram_samples: _Optional[_Union[ChromiumHistogramSamplesConfig, _Mapping]] = ..., app_wakelocks_config: _Optional[_Union[AppWakelocksConfig, _Mapping]] = ..., cpu_per_uid_config: _Optional[_Union[CpuPerUidConfig, _Mapping]] = ..., user_list_config: _Optional[_Union[AndroidUserListConfig, _Mapping]] = ..., inputmethod_config: _Optional[_Union[InputMethodConfig, _Mapping]] = ..., android_aflags_config: _Optional[_Union[AndroidAflagsConfig, _Mapping]] = ..., journald_config: _Optional[_Union[SystemdJournaldConfig, _Mapping]] = ..., display_video_config: _Optional[_Union[DisplayVideoConfig, _Mapping]] = ..., chromium_stack_sampling_profiler: _Optional[_Union[ChromiumStackSamplingProfilerConfig, _Mapping]] = ..., chromium_sampling_heap_profiler: _Optional[_Union[ChromiumSamplingHeapProfilerConfig, _Mapping]] = ..., android_process_state_config: _Optional[_Union[AndroidProcessStateConfig, _Mapping]] = ..., process_smaps_config: _Optional[_Union[ProcessSmapsConfig, _Mapping]] = ..., qnx_config: _Optional[_Union[QnxConfig, _Mapping]] = ..., cgroup_config: _Optional[_Union[CgroupConfig, _Mapping]] = ..., legacy_config: _Optional[str] = ..., for_testing: _Optional[_Union[TestConfig, _Mapping]] = ...) -> None: ...
 
 class TraceConfig(_message.Message):
     __slots__ = ("buffers", "experimental_trace_buffer_v2_compaction", "data_sources", "builtin_data_sources", "duration_ms", "prefer_suspend_clock_for_duration", "enable_extra_guardrails", "lockdown_mode", "producers", "statsd_metadata", "write_into_file", "output_path", "file_write_period_ms", "max_file_size_bytes", "guardrail_overrides", "deferred_start", "flush_period_ms", "flush_timeout_ms", "data_source_stop_timeout_ms", "notify_traceur", "bugreport_score", "bugreport_filename", "trigger_config", "activate_triggers", "incremental_state_config", "allow_user_build_tracing", "unique_session_name", "compression_type", "compression", "incident_report_config", "statsd_logging", "trace_uuid_msb", "trace_uuid_lsb", "trace_filter", "android_report_config", "cmd_trace_start_delay", "session_semaphores", "priority_boost", "exclusive_prio", "write_flush_mode", "fflush_post_write", "trace_all_machines", "trace_attributes", "persist_trace_across_reboots")
@@ -5298,8 +5344,10 @@ class TraceConfig(_message.Message):
                 __slots__ = ()
                 def __init__(self) -> None: ...
             class V3(_message.Message):
-                __slots__ = ()
-                def __init__(self) -> None: ...
+                __slots__ = ("max_retention_ms",)
+                MAX_RETENTION_MS_FIELD_NUMBER: _ClassVar[int]
+                max_retention_ms: int
+                def __init__(self, max_retention_ms: _Optional[int] = ...) -> None: ...
             V1_FIELD_NUMBER: _ClassVar[int]
             V2_FIELD_NUMBER: _ClassVar[int]
             V3_FIELD_NUMBER: _ClassVar[int]
@@ -5357,14 +5405,16 @@ class TraceConfig(_message.Message):
         enable_concurrent_session_events: bool
         def __init__(self, disable_clock_snapshotting: bool = ..., disable_trace_config: bool = ..., disable_system_info: bool = ..., disable_service_events: bool = ..., primary_trace_clock: _Optional[_Union[BuiltinClock, str]] = ..., snapshot_interval_ms: _Optional[int] = ..., prefer_suspend_clock_for_snapshot: bool = ..., disable_chunk_usage_histograms: bool = ..., disable_extension_descriptors: bool = ..., enable_concurrent_session_events: bool = ...) -> None: ...
     class ProducerConfig(_message.Message):
-        __slots__ = ("producer_name", "shm_size_kb", "page_size_kb")
+        __slots__ = ("producer_name", "shm_size_kb", "page_size_kb", "experimental_shared_ring_buffer_size_kb")
         PRODUCER_NAME_FIELD_NUMBER: _ClassVar[int]
         SHM_SIZE_KB_FIELD_NUMBER: _ClassVar[int]
         PAGE_SIZE_KB_FIELD_NUMBER: _ClassVar[int]
+        EXPERIMENTAL_SHARED_RING_BUFFER_SIZE_KB_FIELD_NUMBER: _ClassVar[int]
         producer_name: str
         shm_size_kb: int
         page_size_kb: int
-        def __init__(self, producer_name: _Optional[str] = ..., shm_size_kb: _Optional[int] = ..., page_size_kb: _Optional[int] = ...) -> None: ...
+        experimental_shared_ring_buffer_size_kb: int
+        def __init__(self, producer_name: _Optional[str] = ..., shm_size_kb: _Optional[int] = ..., page_size_kb: _Optional[int] = ..., experimental_shared_ring_buffer_size_kb: _Optional[int] = ...) -> None: ...
     class StatsdMetadata(_message.Message):
         __slots__ = ("triggering_alert_id", "triggering_config_uid", "triggering_config_id", "triggering_subscription_id")
         TRIGGERING_ALERT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -5686,12 +5736,14 @@ class TraceStats(_message.Message):
         BUFFER_TYPE_V2: TraceStats.BufferStats.BufferType
         BUFFER_TYPE_V3: TraceStats.BufferStats.BufferType
         class ExperimentalV3Stats(_message.Message):
-            __slots__ = ("bundles_written", "uncompressed_bytes_written", "compressed_bytes_written", "bundles_overwritten", "uncompressed_bytes_overwritten", "bundles_too_large", "bundling_max_us", "bundling_time_us_histogram_def", "bundling_time_us_histogram_counts", "bundling_time_us_histogram_sum", "staging_space_passes")
+            __slots__ = ("bundles_written", "uncompressed_bytes_written", "compressed_bytes_written", "bundles_overwritten", "uncompressed_bytes_overwritten", "bundles_expired", "uncompressed_bytes_expired", "bundles_too_large", "bundling_max_us", "bundling_time_us_histogram_def", "bundling_time_us_histogram_counts", "bundling_time_us_histogram_sum", "staging_space_passes")
             BUNDLES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
             UNCOMPRESSED_BYTES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
             COMPRESSED_BYTES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
             BUNDLES_OVERWRITTEN_FIELD_NUMBER: _ClassVar[int]
             UNCOMPRESSED_BYTES_OVERWRITTEN_FIELD_NUMBER: _ClassVar[int]
+            BUNDLES_EXPIRED_FIELD_NUMBER: _ClassVar[int]
+            UNCOMPRESSED_BYTES_EXPIRED_FIELD_NUMBER: _ClassVar[int]
             BUNDLES_TOO_LARGE_FIELD_NUMBER: _ClassVar[int]
             BUNDLING_MAX_US_FIELD_NUMBER: _ClassVar[int]
             BUNDLING_TIME_US_HISTOGRAM_DEF_FIELD_NUMBER: _ClassVar[int]
@@ -5703,13 +5755,15 @@ class TraceStats(_message.Message):
             compressed_bytes_written: int
             bundles_overwritten: int
             uncompressed_bytes_overwritten: int
+            bundles_expired: int
+            uncompressed_bytes_expired: int
             bundles_too_large: int
             bundling_max_us: int
             bundling_time_us_histogram_def: _containers.RepeatedScalarFieldContainer[int]
             bundling_time_us_histogram_counts: _containers.RepeatedScalarFieldContainer[int]
             bundling_time_us_histogram_sum: _containers.RepeatedScalarFieldContainer[int]
             staging_space_passes: int
-            def __init__(self, bundles_written: _Optional[int] = ..., uncompressed_bytes_written: _Optional[int] = ..., compressed_bytes_written: _Optional[int] = ..., bundles_overwritten: _Optional[int] = ..., uncompressed_bytes_overwritten: _Optional[int] = ..., bundles_too_large: _Optional[int] = ..., bundling_max_us: _Optional[int] = ..., bundling_time_us_histogram_def: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_counts: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_sum: _Optional[_Iterable[int]] = ..., staging_space_passes: _Optional[int] = ...) -> None: ...
+            def __init__(self, bundles_written: _Optional[int] = ..., uncompressed_bytes_written: _Optional[int] = ..., compressed_bytes_written: _Optional[int] = ..., bundles_overwritten: _Optional[int] = ..., uncompressed_bytes_overwritten: _Optional[int] = ..., bundles_expired: _Optional[int] = ..., uncompressed_bytes_expired: _Optional[int] = ..., bundles_too_large: _Optional[int] = ..., bundling_max_us: _Optional[int] = ..., bundling_time_us_histogram_def: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_counts: _Optional[_Iterable[int]] = ..., bundling_time_us_histogram_sum: _Optional[_Iterable[int]] = ..., staging_space_passes: _Optional[int] = ...) -> None: ...
         BUFFER_SIZE_FIELD_NUMBER: _ClassVar[int]
         BUFFER_TYPE_FIELD_NUMBER: _ClassVar[int]
         BYTES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
@@ -16775,7 +16829,7 @@ class InternedGraphicsContext(_message.Message):
     def __init__(self, iid: _Optional[int] = ..., pid: _Optional[int] = ..., api: _Optional[_Union[InternedGraphicsContext.Api, str]] = ...) -> None: ...
 
 class InternedGpuRenderStageSpecification(_message.Message):
-    __slots__ = ("iid", "name", "description", "category")
+    __slots__ = ("iid", "name", "description", "category", "hw_queue_id")
     class RenderStageCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         OTHER: _ClassVar[InternedGpuRenderStageSpecification.RenderStageCategory]
@@ -16788,11 +16842,13 @@ class InternedGpuRenderStageSpecification(_message.Message):
     NAME_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
     CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    HW_QUEUE_ID_FIELD_NUMBER: _ClassVar[int]
     iid: int
     name: str
     description: str
     category: InternedGpuRenderStageSpecification.RenderStageCategory
-    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., category: _Optional[_Union[InternedGpuRenderStageSpecification.RenderStageCategory, str]] = ...) -> None: ...
+    hw_queue_id: int
+    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., category: _Optional[_Union[InternedGpuRenderStageSpecification.RenderStageCategory, str]] = ..., hw_queue_id: _Optional[int] = ...) -> None: ...
 
 class InternedComputeKernel(_message.Message):
     __slots__ = ("iid", "name", "demangled_name", "arch", "args")
@@ -16865,7 +16921,7 @@ class VulkanMemoryEventAnnotation(_message.Message):
     def __init__(self, key_iid: _Optional[int] = ..., int_value: _Optional[int] = ..., double_value: _Optional[float] = ..., string_iid: _Optional[int] = ...) -> None: ...
 
 class VulkanMemoryEvent(_message.Message):
-    __slots__ = ("source", "operation", "timestamp", "pid", "memory_address", "memory_size", "caller_iid", "allocation_scope", "annotations", "device", "device_memory", "memory_type", "heap", "object_handle")
+    __slots__ = ("source", "operation", "timestamp", "pid", "tid", "memory_address", "memory_size", "caller_iid", "allocation_scope", "annotations", "device", "device_memory", "memory_type", "heap", "memory_property_flags", "object_handle", "offset", "usage_flags")
     class Source(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         SOURCE_UNSPECIFIED: _ClassVar[VulkanMemoryEvent.Source]
@@ -16912,6 +16968,7 @@ class VulkanMemoryEvent(_message.Message):
     OPERATION_FIELD_NUMBER: _ClassVar[int]
     TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
     PID_FIELD_NUMBER: _ClassVar[int]
+    TID_FIELD_NUMBER: _ClassVar[int]
     MEMORY_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     MEMORY_SIZE_FIELD_NUMBER: _ClassVar[int]
     CALLER_IID_FIELD_NUMBER: _ClassVar[int]
@@ -16921,11 +16978,15 @@ class VulkanMemoryEvent(_message.Message):
     DEVICE_MEMORY_FIELD_NUMBER: _ClassVar[int]
     MEMORY_TYPE_FIELD_NUMBER: _ClassVar[int]
     HEAP_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_PROPERTY_FLAGS_FIELD_NUMBER: _ClassVar[int]
     OBJECT_HANDLE_FIELD_NUMBER: _ClassVar[int]
+    OFFSET_FIELD_NUMBER: _ClassVar[int]
+    USAGE_FLAGS_FIELD_NUMBER: _ClassVar[int]
     source: VulkanMemoryEvent.Source
     operation: VulkanMemoryEvent.Operation
     timestamp: int
     pid: int
+    tid: int
     memory_address: int
     memory_size: int
     caller_iid: int
@@ -16935,8 +16996,11 @@ class VulkanMemoryEvent(_message.Message):
     device_memory: int
     memory_type: int
     heap: int
+    memory_property_flags: int
     object_handle: int
-    def __init__(self, source: _Optional[_Union[VulkanMemoryEvent.Source, str]] = ..., operation: _Optional[_Union[VulkanMemoryEvent.Operation, str]] = ..., timestamp: _Optional[int] = ..., pid: _Optional[int] = ..., memory_address: _Optional[int] = ..., memory_size: _Optional[int] = ..., caller_iid: _Optional[int] = ..., allocation_scope: _Optional[_Union[VulkanMemoryEvent.AllocationScope, str]] = ..., annotations: _Optional[_Iterable[_Union[VulkanMemoryEventAnnotation, _Mapping]]] = ..., device: _Optional[int] = ..., device_memory: _Optional[int] = ..., memory_type: _Optional[int] = ..., heap: _Optional[int] = ..., object_handle: _Optional[int] = ...) -> None: ...
+    offset: int
+    usage_flags: int
+    def __init__(self, source: _Optional[_Union[VulkanMemoryEvent.Source, str]] = ..., operation: _Optional[_Union[VulkanMemoryEvent.Operation, str]] = ..., timestamp: _Optional[int] = ..., pid: _Optional[int] = ..., tid: _Optional[int] = ..., memory_address: _Optional[int] = ..., memory_size: _Optional[int] = ..., caller_iid: _Optional[int] = ..., allocation_scope: _Optional[_Union[VulkanMemoryEvent.AllocationScope, str]] = ..., annotations: _Optional[_Iterable[_Union[VulkanMemoryEventAnnotation, _Mapping]]] = ..., device: _Optional[int] = ..., device_memory: _Optional[int] = ..., memory_type: _Optional[int] = ..., heap: _Optional[int] = ..., memory_property_flags: _Optional[int] = ..., object_handle: _Optional[int] = ..., offset: _Optional[int] = ..., usage_flags: _Optional[int] = ...) -> None: ...
 
 class InternedString(_message.Message):
     __slots__ = ("iid", "str")
@@ -19127,20 +19191,32 @@ class ProfilePacket(_message.Message):
         buckets: _containers.RepeatedCompositeFieldContainer[ProfilePacket.Histogram.Bucket]
         def __init__(self, buckets: _Optional[_Iterable[_Union[ProfilePacket.Histogram.Bucket, _Mapping]]] = ...) -> None: ...
     class ProcessStats(_message.Message):
-        __slots__ = ("unwinding_errors", "heap_samples", "map_reparses", "unwinding_time_us", "total_unwinding_time_us", "client_spinlock_blocked_us")
+        __slots__ = ("unwinding_errors", "heap_samples", "map_reparses", "unwinding_time_us", "total_unwinding_time_us", "client_spinlock_blocked_us", "stale_map_samples", "stale_map_after_reparse_samples", "unknown_mapping_samples", "unknown_mapping_frames", "unknown_frame_samples", "unknown_frames")
         UNWINDING_ERRORS_FIELD_NUMBER: _ClassVar[int]
         HEAP_SAMPLES_FIELD_NUMBER: _ClassVar[int]
         MAP_REPARSES_FIELD_NUMBER: _ClassVar[int]
         UNWINDING_TIME_US_FIELD_NUMBER: _ClassVar[int]
         TOTAL_UNWINDING_TIME_US_FIELD_NUMBER: _ClassVar[int]
         CLIENT_SPINLOCK_BLOCKED_US_FIELD_NUMBER: _ClassVar[int]
+        STALE_MAP_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        STALE_MAP_AFTER_REPARSE_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_MAPPING_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_MAPPING_FRAMES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_FRAME_SAMPLES_FIELD_NUMBER: _ClassVar[int]
+        UNKNOWN_FRAMES_FIELD_NUMBER: _ClassVar[int]
         unwinding_errors: int
         heap_samples: int
         map_reparses: int
         unwinding_time_us: ProfilePacket.Histogram
         total_unwinding_time_us: int
         client_spinlock_blocked_us: int
-        def __init__(self, unwinding_errors: _Optional[int] = ..., heap_samples: _Optional[int] = ..., map_reparses: _Optional[int] = ..., unwinding_time_us: _Optional[_Union[ProfilePacket.Histogram, _Mapping]] = ..., total_unwinding_time_us: _Optional[int] = ..., client_spinlock_blocked_us: _Optional[int] = ...) -> None: ...
+        stale_map_samples: int
+        stale_map_after_reparse_samples: int
+        unknown_mapping_samples: int
+        unknown_mapping_frames: int
+        unknown_frame_samples: int
+        unknown_frames: int
+        def __init__(self, unwinding_errors: _Optional[int] = ..., heap_samples: _Optional[int] = ..., map_reparses: _Optional[int] = ..., unwinding_time_us: _Optional[_Union[ProfilePacket.Histogram, _Mapping]] = ..., total_unwinding_time_us: _Optional[int] = ..., client_spinlock_blocked_us: _Optional[int] = ..., stale_map_samples: _Optional[int] = ..., stale_map_after_reparse_samples: _Optional[int] = ..., unknown_mapping_samples: _Optional[int] = ..., unknown_mapping_frames: _Optional[int] = ..., unknown_frame_samples: _Optional[int] = ..., unknown_frames: _Optional[int] = ...) -> None: ...
     class ProcessHeapSamples(_message.Message):
         __slots__ = ("pid", "from_startup", "rejected_concurrent", "disconnected", "buffer_overran", "client_error", "buffer_corrupted", "hit_guardrail", "heap_name", "sampling_interval_bytes", "orig_sampling_interval_bytes", "timestamp", "start_timestamp", "stats", "samples")
         class ClientError(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):

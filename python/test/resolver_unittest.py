@@ -40,13 +40,14 @@ class SimpleResolver(TraceUriResolver):
     yield self.bar.encode() if self.bar else b''
 
   def resolve(self):
+    metadata = {}
+    if self.foo is not None:
+      metadata['foo'] = self.foo
+    if self.bar is not None:
+      metadata['bar'] = self.bar
     return [
         TraceUriResolver.Result(self.foo_gen()),
-        TraceUriResolver.Result(
-            self.bar_gen(), metadata={
-                'foo': self.foo,
-                'bar': self.bar
-            })
+        TraceUriResolver.Result(self.bar_gen(), metadata=metadata)
     ]
 
 
@@ -225,8 +226,11 @@ class TestResolver(unittest.TestCase):
         tuple(foo_res.generator), (foo.encode() if foo else ''.encode(),))
     self.assertEqual(
         tuple(bar_res.generator), (bar.encode() if bar else ''.encode(),))
-    self.assertEqual(
-        bar_res.metadata, {
-            'foo': foo_metadata if foo_metadata else foo,
-            'bar': bar_metadata if bar_metadata else bar
-        })
+    expected_metadata = {}
+    foo_val = foo_metadata if foo_metadata else foo
+    if foo_val is not None:
+      expected_metadata['foo'] = foo_val
+    bar_val = bar_metadata if bar_metadata else bar
+    if bar_val is not None:
+      expected_metadata['bar'] = bar_val
+    self.assertEqual(bar_res.metadata, expected_metadata)

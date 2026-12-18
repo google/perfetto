@@ -33,6 +33,7 @@
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 
@@ -102,7 +103,7 @@ class RuntimeDataframeBuilder {
       : coulumn_count_(static_cast<uint32_t>(names.size())),
         builder_(std::move(names), pool, options),
         pool_(pool),
-        pooled_(coulumn_count_) {}
+        pooled_(FlexVector<Pooled>::CreateFilled(coulumn_count_, Pooled{})) {}
   ~RuntimeDataframeBuilder() = default;
 
   // Movable but not copyable
@@ -223,7 +224,7 @@ class RuntimeDataframeBuilder {
     bool likely = true;
     uint32_t block = 0;
   };
-  std::vector<Pooled> pooled_;
+  FlexVector<Pooled> pooled_;
 };
 
 }  // namespace perfetto::trace_processor::core::dataframe

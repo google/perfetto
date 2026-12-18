@@ -67,6 +67,7 @@
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/log_tables_py.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/tables/track_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -95,6 +96,7 @@
 #include "protos/perfetto/trace/ftrace/power.pbzero.h"
 #include "protos/perfetto/trace/ftrace/sched.pbzero.h"
 #include "protos/perfetto/trace/ftrace/task.pbzero.h"
+#include "protos/perfetto/trace/gpu/vulkan_memory_event.pbzero.h"
 #include "protos/perfetto/trace/interned_data/interned_data.pbzero.h"
 #include "protos/perfetto/trace/profiling/profile_common.pbzero.h"
 #include "protos/perfetto/trace/profiling/profile_packet.pbzero.h"
@@ -744,6 +746,97 @@ TEST_F(ProtoTraceParserTest, LoadGpuFreqStats) {
   context_.sorter->ExtractEventsForced();
 
   EXPECT_EQ(context_.storage->track_table().row_count(), 1u);
+}
+
+TEST_F(ProtoTraceParserTest, LoadVulkanMemoryEventNativeOffsetAndTid) {
+  auto* packet1 = trace_->add_packet();
+  packet1->set_timestamp(1000);
+  auto* event1 = packet1->set_vulkan_memory_event();
+  event1->set_source(protos::pbzero::VulkanMemoryEvent::SOURCE_IMAGE);
+  event1->set_operation(protos::pbzero::VulkanMemoryEvent::OP_BIND);
+  event1->set_timestamp(1000);
+  event1->set_pid(42);
+  event1->set_device_memory(0x1000);
+  event1->set_object_handle(0x2000);
+  event1->set_memory_size(4096);
+  event1->set_offset(512);
+  event1->set_tid(43);
+
+  auto* packet2 = trace_->add_packet();
+  packet2->set_timestamp(2000);
+  auto* event2 = packet2->set_vulkan_memory_event();
+  event2->set_source(protos::pbzero::VulkanMemoryEvent::SOURCE_DEVICE_MEMORY);
+  event2->set_operation(protos::pbzero::VulkanMemoryEvent::OP_CREATE);
+  event2->set_timestamp(2000);
+  event2->set_pid(42);
+  event2->set_device_memory(0x1000);
+  event2->set_object_handle(0x1000);
+  event2->set_memory_size(8192);
+  // Explicit tid=0 should be ignored rather than polluting thread(tid=0).
+  event2->set_tid(0);
+
+  auto* packet3 = trace_->add_packet();
+  packet3->set_timestamp(3000);
+  auto* event3 = packet3->set_vulkan_memory_event();
+  event3->set_source(protos::pbzero::VulkanMemoryEvent::SOURCE_BUFFER);
+  event3->set_operation(protos::pbzero::VulkanMemoryEvent::OP_BIND);
+  event3->set_timestamp(3000);
+  event3->set_pid(42);
+  event3->set_device_memory(0x1000);
+  event3->set_object_handle(0x3000);
+  event3->set_memory_size(1024);
+  // Explicit offset=0 must still populate offset (as distinct from absent).
+  event3->set_offset(0);
+
+  auto* packet4 = trace_->add_packet();
+  packet4->set_timestamp(4000);
+  auto* event4 = packet4->set_vulkan_memory_event();
+  event4->set_source(protos::pbzero::VulkanMemoryEvent::SOURCE_DRIVER);
+  event4->set_operation(protos::pbzero::VulkanMemoryEvent::OP_CREATE);
+  event4->set_timestamp(4000);
+  event4->set_memory_size(256);
+  // Missing pid (or pid=0) must use GetOrCreateThread instead of UpdateThread.
+  event4->set_tid(55);
+
+  auto* packet5 = trace_->add_packet();
+  packet5->set_timestamp(5000);
+  auto* event5 = packet5->set_vulkan_memory_event();
+  event5->set_source(protos::pbzero::VulkanMemoryEvent::SOURCE_DRIVER);
+  event5->set_operation(protos::pbzero::VulkanMemoryEvent::OP_CREATE);
+  event5->set_timestamp(5000);
+  event5->set_pid(0);
+  event5->set_memory_size(128);
+  event5->set_tid(56);
+
+  EXPECT_CALL(*process_, GetOrCreateProcess(42))
+      .Times(3)
+      .WillRepeatedly(Return(1u));
+  EXPECT_CALL(*process_, GetOrCreateProcess(0))
+      .Times(2)
+      .WillRepeatedly(Return(0u));
+  EXPECT_CALL(*process_, UpdateThread(43, 42)).WillOnce(Return(7u));
+  EXPECT_CALL(*process_, UpdateThread(55, _)).Times(0);
+  EXPECT_CALL(*process_, UpdateThread(56, _)).Times(0);
+
+  Tokenize();
+  context_.sorter->ExtractEventsForced();
+
+  const auto& allocs = context_.storage->vulkan_memory_allocations_table();
+  ASSERT_EQ(allocs.row_count(), 5u);
+  EXPECT_EQ(allocs[0].offset(), 512);
+  EXPECT_EQ(allocs[0].utid(), std::optional<UniqueTid>(7u));
+  EXPECT_EQ(allocs[1].offset(), std::nullopt);
+  EXPECT_EQ(allocs[1].utid(), std::nullopt);
+  EXPECT_EQ(allocs[2].offset(), 0);
+  EXPECT_EQ(allocs[2].utid(), std::nullopt);
+  ASSERT_TRUE(allocs[3].utid().has_value());
+  EXPECT_EQ(context_.storage->thread_table()[*allocs[3].utid()].tid(), 55);
+  EXPECT_EQ(context_.storage->thread_table()[*allocs[3].utid()].upid(),
+            std::nullopt);
+  ASSERT_TRUE(allocs[4].utid().has_value());
+  EXPECT_EQ(context_.storage->thread_table()[*allocs[4].utid()].tid(), 56);
+  EXPECT_EQ(context_.storage->thread_table()[*allocs[4].utid()].upid(),
+            std::nullopt);
 }
 
 TEST_F(ProtoTraceParserTest, LoadMemInfo) {

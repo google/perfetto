@@ -57,7 +57,7 @@ class TraceBufferFactory {
 
  private:
   // Checks the types in |types| from the highest field number down and creates
-  // the first one this build supports, or V1 if none is supported.
+  // the first one this build supports, or V2 if none is supported.
   // Returns nullptr if allocation fails.
   std::unique_ptr<TraceBuffer> CreateLatestSupportedVersion(
       const protos::gen::TraceConfig_BufferConfig_BufferTypeConfig& types,

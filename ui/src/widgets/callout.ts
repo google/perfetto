@@ -23,6 +23,9 @@ interface CalloutAttrs extends HTMLAttrs {
   // An icon to show to the left of the callout content.
   readonly icon?: string;
 
+  // Optional title shown above the main content.
+  readonly title?: string;
+
   // Color the callout by specifying an intent.
   readonly intent?: Intent;
 
@@ -37,6 +40,7 @@ export class Callout implements m.ClassComponent<CalloutAttrs> {
   view({attrs, children}: m.CVnode<CalloutAttrs>) {
     const {
       icon,
+      title,
       intent = Intent.None,
       className,
       dismissible = false,
@@ -50,13 +54,17 @@ export class Callout implements m.ClassComponent<CalloutAttrs> {
         className: classNames(classForIntent(intent), className),
         ...htmlAttrs,
       },
-      icon && m(Icon, {className: 'pf-left-icon', icon}),
-      m('span.pf-callout__content', children),
+      icon && m('span.pf-callout__icon', m(Icon, {icon})),
+      m(
+        '.pf-callout__body',
+        title && m('.pf-callout__title', title),
+        m('.pf-callout__content', children),
+      ),
       dismissible &&
         m(Button, {
+          className: 'pf-callout__dismiss',
           icon: 'close',
           onclick: onDismiss,
-          compact: true,
           title: 'Dismiss callout',
         }),
     );

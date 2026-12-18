@@ -17,11 +17,10 @@
 #include "src/trace_processor/plugins/android_process_state/android_process_state_module.h"
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 
 #include "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h"
-#include "src/trace_processor/storage/trace_storage.h"
-#include "src/trace_processor/tables/slice_tables_py.h"
-#include "src/trace_processor/types/trace_processor_context.h"
 
 #include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_trace_packet.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_track_event.pbzero.h"
@@ -33,8 +32,8 @@ namespace fb = com::android::internal::pbzero;
 
 AndroidProcessStateModule::AndroidProcessStateModule(
     ProtoImporterModuleContext* module_context,
-    AndroidProcessStateTracker* tracker)
-    : ProtoImporterModule(module_context), tracker_(tracker) {
+    std::unique_ptr<AndroidProcessStateTracker> tracker)
+    : ProtoImporterModule(module_context), tracker_(std::move(tracker)) {
   RegisterForField(
       fb::FrameworksBaseTracePacket::kAndroidProcessStateFieldNumber);
   RegisterForField(
@@ -68,11 +67,12 @@ void AndroidProcessStateModule::OnEventsFullyExtracted() {
 
 AndroidProcessStateExtensionParser::AndroidProcessStateExtensionParser(
     TrackEventExtensionParserContext* context,
-    TraceProcessorContext*,
     AndroidProcessStateTracker* tracker)
     : TrackEventExtensionParser(context), tracker_(tracker) {
   RegisterTrackEventExtension(
       fb::FrameworksBaseTrackEvent::kProcessStateChangedEventFieldNumber);
+  RegisterTrackEventExtension(
+      fb::FrameworksBaseTrackEvent::kProcessStateDiedEventFieldNumber);
   RegisterTrackEventExtension(
       fb::FrameworksBaseTrackEvent::kFreezerEventFieldNumber);
   RegisterTrackEventExtension(
@@ -96,6 +96,11 @@ AndroidProcessStateExtensionParser::OnTrackEventField(
           ts,
           field
               .Cast<fb::FrameworksBaseTrackEvent::kProcessStateChangedEvent>());
+      break;
+    case fb::FrameworksBaseTrackEvent::kProcessStateDiedEventFieldNumber:
+      tracker_->ParseProcessStateDied(
+          ts,
+          field.Cast<fb::FrameworksBaseTrackEvent::kProcessStateDiedEvent>());
       break;
     case fb::FrameworksBaseTrackEvent::kFreezerEventFieldNumber:
       tracker_->ParseFreezerEvent(

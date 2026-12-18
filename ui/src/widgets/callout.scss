@@ -15,26 +15,72 @@
 @use "../assets/theme" as *;
 
 .pf-callout {
+  $icon-size: 1.2em;
+  $title-size: 1.1em;
+
   @mixin color-theme($base-color) {
     color: $base-color;
     background: color-mix(in srgb, $base-color 15%, transparent);
   }
 
   display: flex;
-  align-items: start;
+  align-items: baseline;
   background: var(--pf-color-background-secondary);
-  border-radius: $border-radius;
-  padding: 4px 6px;
+  border-radius: $border-radius-medium;
+  padding: 6px 10px;
   border: solid 1px color-mix(in srgb, currentColor, transparent 50%);
-  gap: 0.2em;
+  gap: 0.4em;
 
-  & > .pf-left-icon {
-    margin-left: -0.2em;
-    align-items: baseline;
+  &__icon {
+    display: flex;
+    align-items: center;
+    margin-left: -2px;
+    flex-shrink: 0;
+    line-height: 1;
+
+    &::before {
+      // Establish a text baseline in the surrounding font as the first flex
+      // item; the larger icon centers vertically against it, so the icon stays
+      // centered on the first line of content under align-items: baseline.
+      content: "\200B";
+    }
+
+    .pf-icon {
+      font-size: $icon-size;
+    }
+  }
+
+  &:has(> .pf-callout__body > .pf-callout__title) > .pf-callout__icon::before {
+    font-size: $title-size;
+  }
+
+  &__body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__title {
+    font-size: $title-size;
+    font-weight: 500;
+  }
+
+  &__title + &__content:not(:empty) {
+    margin-top: 4px;
   }
 
   &__content {
-    flex: 1;
+    > p:first-child {
+      margin-top: 0;
+    }
+
+    > p:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  &__dismiss {
+    margin-block: -2px;
+    margin-inline: -4px;
   }
 
   &.pf-intent-primary {

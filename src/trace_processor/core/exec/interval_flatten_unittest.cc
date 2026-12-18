@@ -25,11 +25,13 @@
 
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -81,14 +83,15 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
   spec.lanes.group_column = 4;
   spec.aggregates = {{AggregateCall::Function::kCountStar, 0},
                      {AggregateCall::Function::kSum, 3}};
-  IntervalFlatten op(spec);
-  auto state = op.MakeState(test::TestContext());
+  Context context;
+  IntervalFlatten op(std::move(spec));
+  auto state = op.MakeState(context);
   // Refill the same vectors for each input batch, published in a buffer each,
   // as a source refilling its storage would. Retained group keys must survive
   // this.
   for (uint32_t chunk : {1u, 17u, kMaxBatchRows}) {
     SCOPED_TRACE(chunk);
-    state->EndRun();
+    test::NewRun(state->context());
     std::vector<int64_t> ts(chunk), dur(chunk), key(chunk), weight(chunk);
     std::vector<uint32_t> groups(chunk);
     auto key_valid = BitVector::CreateWithSize(chunk);
@@ -119,7 +122,6 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
         weight_valid.change(row, value.present);
       }
       in.Reset();
-      Context& context = test::TestContext();
       test::AddCopy(context, ts, nullptr, &in);
       test::AddCopy(context, dur, nullptr, &in);
       test::AddCopy(context, key, &key_valid, &in);
@@ -131,7 +133,8 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
       do {
         ASSERT_LT(calls++, expected.size());
         result = op.Execute(in, out, *state);
-        ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+        ASSERT_NE(result, OpResult::kError)
+            << state->context().error().message();
         if (out.size())
           collect();
       } while (result == OpResult::kHaveMoreOutput);
@@ -142,7 +145,7 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
     do {
       ASSERT_LT(calls++, expected.size());
       result = op.Finish(out, *state);
-      ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+      ASSERT_NE(result, OpResult::kError) << state->context().error().message();
       if (out.size())
         collect();
     } while (result == OpResult::kHaveMoreOutput);
@@ -157,21 +160,22 @@ TEST(IntervalFlattenTest, ErrorLeavesNoRowsForTheNextRun) {
   spec.lanes.ts_column = 0;
   spec.lanes.dur_column = 1;
   spec.aggregates = {{AggregateCall::Function::kCountStar, 0}};
-  IntervalFlatten op(spec);
-  auto state = op.MakeState(test::TestContext());
+  Context context;
+  IntervalFlatten op(std::move(spec));
+  auto state = op.MakeState(context);
   RowBatch in, out;
   auto fill = [&](const std::vector<int64_t>& ts,
                   const std::vector<int64_t>& dur) {
     in.Reset();
-    test::AddCopy(test::TestContext(), ts, nullptr, &in);
-    test::AddCopy(test::TestContext(), dur, nullptr, &in);
+    test::AddCopy(context, ts, nullptr, &in);
+    test::AddCopy(context, dur, nullptr, &in);
     in.SetRowCount(static_cast<uint32_t>(ts.size()));
   };
 
   // The second row's negative duration fails with the first still unaggregated.
   fill({0, 1}, {10, -1});
   ASSERT_EQ(op.Execute(in, out, *state), OpResult::kError);
-  state->EndRun();
+  test::NewRun(state->context());
 
   fill({0}, {10});
   ASSERT_NE(op.Execute(in, out, *state), OpResult::kError);
@@ -192,13 +196,14 @@ TEST(IntervalFlattenTest, RunningTotalsMatchTheTree) {
     dur.push_back(hash % 7 == 0 ? 0 : (hash >> 20) % 400);
     value.push_back(static_cast<int64_t>(hash >> 8) - (1 << 23));
   }
-  auto run = [&](std::vector<AggregateCall> aggregates) {
+  auto run = [&](FlexVector<AggregateCall> aggregates) {
     IntervalFlattenSpec spec;
     spec.lanes.ts_column = 0;
     spec.lanes.dur_column = 1;
     spec.aggregates = std::move(aggregates);
-    IntervalFlatten op(spec);
-    auto state = op.MakeState(test::TestContext());
+    Context context;
+    IntervalFlatten op(std::move(spec));
+    auto state = op.MakeState(context);
     std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t>> rows;
     RowBatch in, out;
     auto collect = [&] {
@@ -253,6 +258,7 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
     weight.insert(weight.end(), {kMax, 0});
     weight_valid.set(2 * i);
   }
+  Context context;
   RowBatch in, out;
   in.AddBorrowedColumn(ColumnView::Reference(StorageType{Int64{}}, ts.data()));
   in.AddBorrowedColumn(ColumnView::Reference(StorageType{Int64{}}, dur.data()));
@@ -263,8 +269,8 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
   spec.lanes.ts_column = 0;
   spec.lanes.dur_column = 1;
   spec.aggregates = {{AggregateCall::Function::kSum, 2}};
-  IntervalFlatten op(spec);
-  auto state = op.MakeState(test::TestContext());
+  IntervalFlatten op(std::move(spec));
+  auto state = op.MakeState(context);
   std::vector<std::optional<int64_t>> sums;
   auto collect = [&] {
     for (std::optional<int64_t> sum : test::ReadNullableColumn<int64_t>(out, 2))
@@ -273,12 +279,12 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
   OpResult result;
   do {
     result = op.Execute(in, out, *state);
-    ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+    ASSERT_NE(result, OpResult::kError) << state->context().error().message();
     collect();
   } while (result == OpResult::kHaveMoreOutput);
   do {
     result = op.Finish(out, *state);
-    ASSERT_NE(result, OpResult::kError) << op.status(*state).message();
+    ASSERT_NE(result, OpResult::kError) << state->context().error().message();
     collect();
   } while (result == OpResult::kHaveMoreOutput);
   ASSERT_EQ(sums.size(), 3 * kPairs);

@@ -85,12 +85,13 @@ bool ParseString(Reader& reader, std::string& out) {
 
 bool ParseBuildId(const perf_event_header& header,
                   TraceBlobView blob,
+                  ByteOrder order,
                   BuildId& out) {
-  Reader reader(std::move(blob));
+  Reader reader(std::move(blob), order);
 
   BuildIdRecord build_id;
 
-  if (!reader.Read(out.pid) || !reader.Read(build_id) ||
+  if (!reader.Read(out.pid) || !reader.Read(&build_id, sizeof(build_id)) ||
       !reader.ReadStringUntilEndOrNull(out.filename)) {
     return false;
   }
@@ -113,23 +114,33 @@ bool ParseBuildId(const perf_event_header& header,
 
 base::Status ParseEventTypeInfo(std::string value, SimpleperfMetaInfo& out) {
   for (const auto& line : base::SplitString(value, "\n")) {
-    auto tokens = base::SplitString(line, ",");
-    if (tokens.size() < 3) {
+    // Event names can contain commas inside PMU options (e.g.
+    // "arm_spe_0/ts_enable=1,pa_enable=1/,13,3,0,0,0,0"), so locate the
+    // delimiter comma after any closing '/'.
+    size_t last_slash = line.rfind('/');
+    size_t search_start = last_slash != std::string::npos ? last_slash + 1 : 0;
+    size_t comma_pos = line.find(',', search_start);
+    if (comma_pos == std::string::npos || comma_pos == 0) {
       return base::ErrStatus("Invalid event_type_info: '%s'", line.c_str());
     }
 
-    auto type = base::StringToUInt32(tokens[1]);
-    if (!type) {
-      return base::ErrStatus("Could not parse type in event_type_info: '%s'",
-                             tokens[1].c_str());
-    }
-    auto config = base::StringToUInt64(tokens[2]);
-    if (!config) {
-      return base::ErrStatus("Could not parse config in event_type_info: '%s'",
-                             tokens[2].c_str());
+    auto tokens = base::SplitString(line.substr(comma_pos + 1), ",");
+    if (tokens.size() < 2) {
+      return base::ErrStatus("Invalid event_type_info: '%s'", line.c_str());
     }
 
-    out.event_type_info.Insert({*type, *config}, std::move(tokens[0]));
+    auto type = base::StringToUInt32(tokens[0]);
+    if (!type) {
+      return base::ErrStatus("Could not parse type in event_type_info: '%s'",
+                             tokens[0].c_str());
+    }
+    auto config = base::StringToUInt64(tokens[1]);
+    if (!config) {
+      return base::ErrStatus("Could not parse config in event_type_info: '%s'",
+                             tokens[1].c_str());
+    }
+
+    out.event_type_info.Insert({*type, *config}, line.substr(0, comma_pos));
   }
 
   return base::OkStatus();
@@ -153,8 +164,9 @@ base::Status ParseSimpleperfMetaInfoEntry(
 
 // static
 base::Status BuildId::Parse(TraceBlobView bytes,
+                            ByteOrder order,
                             std::function<base::Status(BuildId)> cb) {
-  Reader reader(std::move(bytes));
+  Reader reader(std::move(bytes), order);
   while (reader.size_left() != 0) {
     perf_event_header header;
     TraceBlobView payload;
@@ -172,7 +184,7 @@ base::Status BuildId::Parse(TraceBlobView bytes,
     }
 
     BuildId build_id;
-    if (!ParseBuildId(header, std::move(payload), build_id)) {
+    if (!ParseBuildId(header, std::move(payload), order, build_id)) {
       return base::ErrStatus(
           "Failed to parse feature BuildId. Could not read entry.");
     }
@@ -214,8 +226,9 @@ base::Status SimpleperfMetaInfo::Parse(const TraceBlobView& bytes,
 // static
 base::Status EventDescription::Parse(
     TraceBlobView bytes,
+    ByteOrder order,
     std::function<base::Status(EventDescription)> cb) {
-  Reader reader(std::move(bytes));
+  Reader reader(std::move(bytes), order);
   uint32_t nr;
   uint32_t attr_size;
   if (!reader.Read(nr) || !reader.Read(attr_size)) {
@@ -242,8 +255,9 @@ base::Status EventDescription::Parse(
 }
 
 base::Status ParseSimpleperfFile2(TraceBlobView bytes,
+                                  ByteOrder order,
                                   std::function<void(TraceBlobView)> cb) {
-  Reader reader(std::move(bytes));
+  Reader reader(std::move(bytes), order);
   while (reader.size_left() != 0) {
     uint32_t len;
     if (!reader.Read(len)) {
@@ -260,8 +274,10 @@ base::Status ParseSimpleperfFile2(TraceBlobView bytes,
 }
 
 // static
-base::Status HeaderGroupDesc::Parse(TraceBlobView bytes, HeaderGroupDesc& out) {
-  Reader reader(std::move(bytes));
+base::Status HeaderGroupDesc::Parse(TraceBlobView bytes,
+                                    ByteOrder order,
+                                    HeaderGroupDesc& out) {
+  Reader reader(std::move(bytes), order);
   uint32_t nr;
   if (!reader.Read(nr)) {
     return base::ErrStatus("Failed to parse header for HEADER_GROUP_DESC");
@@ -279,8 +295,9 @@ base::Status HeaderGroupDesc::Parse(TraceBlobView bytes, HeaderGroupDesc& out) {
   return base::OkStatus();
 }
 
-base::StatusOr<std::vector<std::string>> ParseCmdline(TraceBlobView bytes) {
-  Reader reader(std::move(bytes));
+base::StatusOr<std::vector<std::string>> ParseCmdline(TraceBlobView bytes,
+                                                      ByteOrder order) {
+  Reader reader(std::move(bytes), order);
   uint32_t nr;
   if (!reader.Read(nr)) {
     return base::ErrStatus("Failed to parse nr for CMDLINE");
@@ -297,8 +314,9 @@ base::StatusOr<std::vector<std::string>> ParseCmdline(TraceBlobView bytes) {
   return args;
 }
 
-base::StatusOr<std::string> ParseOsRelease(TraceBlobView bytes) {
-  Reader reader(std::move(bytes));
+base::StatusOr<std::string> ParseOsRelease(TraceBlobView bytes,
+                                           ByteOrder order) {
+  Reader reader(std::move(bytes), order);
   std::string str;
   if (!ParseString(reader, str)) {
     return base::ErrStatus("Failed to parse string for OS_RELEASE");

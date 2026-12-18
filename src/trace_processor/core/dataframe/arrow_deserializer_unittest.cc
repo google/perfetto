@@ -22,15 +22,18 @@
 #include <optional>
 #include <vector>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/base/test/status_matchers.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/dataframe/arrow_internal.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/util/decompressor.h"
 #include "src/trace_processor/util/flatbuffer_reader.h"
 #include "src/trace_processor/util/trace_blob_view_reader.h"
 #include "test/gtest_and_gmock.h"
@@ -44,27 +47,13 @@ using arrow_test::RoundTrip;
 using arrow_test::Serialize;
 using perfetto::base::gtest_matchers::IsError;
 
-struct TestFieldNode {
-  int64_t length;
-  int64_t null_count;
-};
-
-struct TestArrowBuffer {
-  int64_t offset;
-  int64_t length;
-};
-
-struct TestBlock {
-  int64_t offset;
-  int32_t metadata_length;
-  int32_t padding;
-  int64_t body_length;
-};
+using TestFieldNode = arrow_internal::FieldNode;
+using TestArrowBuffer = arrow_internal::ArrowBuffer;
+using TestBlock = arrow_internal::Block;
 
 uint8_t* FollowMutableOffset(std::vector<uint8_t>* bytes,
                              const uint8_t* offset_location) {
-  uint32_t relative_offset;
-  memcpy(&relative_offset, offset_location, sizeof(relative_offset));
+  uint32_t relative_offset = base::LoadLE<uint32_t>(offset_location);
   size_t location = static_cast<size_t>(offset_location - bytes->data());
   return bytes->data() + location + relative_offset;
 }
@@ -75,45 +64,40 @@ uint8_t* MutableVectorData(std::vector<uint8_t>* bytes,
   const uint8_t* vector_offset = table.FieldRaw(field, sizeof(uint32_t));
   EXPECT_NE(vector_offset, nullptr);
   uint8_t* vector = FollowMutableOffset(bytes, vector_offset);
-  uint32_t count;
-  memcpy(&count, vector, sizeof(count));
+  uint32_t count = base::LoadLE<uint32_t>(vector);
   EXPECT_GT(count, 0u);
   return vector + sizeof(count);
 }
 
 size_t FooterOffset(const std::vector<uint8_t>& bytes) {
-  uint32_t footer_size;
-  memcpy(&footer_size, bytes.data() + bytes.size() - 10, sizeof(footer_size));
+  uint32_t footer_size =
+      base::LoadLE<uint32_t>(bytes.data() + bytes.size() - 10);
   return bytes.size() - 10 - footer_size;
 }
 
-TestBlock ReadBlock(const std::vector<uint8_t>& bytes) {
+util::FlatBufferReader ReadFooter(const std::vector<uint8_t>& bytes) {
   size_t footer_offset = FooterOffset(bytes);
-  uint32_t footer_size =
-      static_cast<uint32_t>(bytes.size() - 10 - footer_offset);
-  auto footer = util::FlatBufferReader::GetRoot(bytes.data() + footer_offset,
-                                                footer_size);
+  auto footer = util::FlatBufferReader::GetRoot(
+      bytes.data() + footer_offset,
+      static_cast<uint32_t>(bytes.size() - 10 - footer_offset));
   EXPECT_TRUE(footer.has_value());
-  auto blocks = footer->VecScalar<TestBlock>(3);
+  return footer.value_or(util::FlatBufferReader{});
+}
+
+TestBlock ReadBlock(const std::vector<uint8_t>& bytes) {
+  auto blocks = ReadFooter(bytes).VecScalar<TestBlock>(3);
   EXPECT_EQ(blocks.size(), 1u);
   return blocks[0];
 }
 
 uint8_t* MutableBlock(std::vector<uint8_t>* bytes) {
-  size_t footer_offset = FooterOffset(*bytes);
-  uint32_t footer_size =
-      static_cast<uint32_t>(bytes->size() - 10 - footer_offset);
-  auto footer = util::FlatBufferReader::GetRoot(bytes->data() + footer_offset,
-                                                footer_size);
-  EXPECT_TRUE(footer.has_value());
-  return MutableVectorData(bytes, *footer, 3);
+  return MutableVectorData(bytes, ReadFooter(*bytes), 3);
 }
 
 util::FlatBufferReader MutableRecordBatch(std::vector<uint8_t>* bytes) {
   TestBlock block = ReadBlock(*bytes);
-  uint32_t metadata_size;
-  memcpy(&metadata_size, bytes->data() + block.offset + 4,
-         sizeof(metadata_size));
+  uint32_t metadata_size =
+      base::LoadLE<uint32_t>(bytes->data() + block.offset + 4);
   auto message = util::FlatBufferReader::GetRoot(
       bytes->data() + block.offset + 8, metadata_size);
   EXPECT_TRUE(message.has_value());
@@ -123,13 +107,7 @@ util::FlatBufferReader MutableRecordBatch(std::vector<uint8_t>* bytes) {
 }
 
 TestBlock ReadDictionaryBlock(const std::vector<uint8_t>& bytes) {
-  size_t footer_offset = FooterOffset(bytes);
-  uint32_t footer_size =
-      static_cast<uint32_t>(bytes.size() - 10 - footer_offset);
-  auto footer = util::FlatBufferReader::GetRoot(bytes.data() + footer_offset,
-                                                footer_size);
-  EXPECT_TRUE(footer.has_value());
-  auto blocks = footer->VecScalar<TestBlock>(2);
+  auto blocks = ReadFooter(bytes).VecScalar<TestBlock>(2);
   EXPECT_EQ(blocks.size(), 1u);
   return blocks[0];
 }
@@ -137,9 +115,8 @@ TestBlock ReadDictionaryBlock(const std::vector<uint8_t>& bytes) {
 util::FlatBufferReader MutableDictionaryRecordBatch(
     std::vector<uint8_t>* bytes) {
   TestBlock block = ReadDictionaryBlock(*bytes);
-  uint32_t metadata_size;
-  memcpy(&metadata_size, bytes->data() + block.offset + 4,
-         sizeof(metadata_size));
+  uint32_t metadata_size =
+      base::LoadLE<uint32_t>(bytes->data() + block.offset + 4);
   auto message = util::FlatBufferReader::GetRoot(
       bytes->data() + block.offset + 8, metadata_size);
   EXPECT_TRUE(message.has_value());
@@ -319,11 +296,100 @@ TEST(ArrowDeserializerTest, RoundTripPlainSparseNull) {
   EXPECT_EQ(Serialize(dst, pool), serialized);
 }
 
+TEST(ArrowDeserializerTest, RoundTripSplitSparseAcrossWordBoundary) {
+  StringPool pool;
+  auto src = Dataframe::CreateFromTypedSpec(kInt64SparsePopcountAlways, &pool);
+  for (int64_t i = 0; i < 200; i++) {
+    src.InsertUnchecked(kInt64SparsePopcountAlways, std::monostate{},
+                        i % 3 == 0 ? std::optional<int64_t>{}
+                                   : std::optional<int64_t>{i * 100});
+  }
+  auto dst = RoundTrip(kInt64SparsePopcountAlways, src, &pool,
+                       ArrowSparseColumns::kSplit);
+
+  ASSERT_EQ(dst.row_count(), 200u);
+  for (uint32_t i = 0; i < 200; i++) {
+    auto expected = i % 3 == 0 ? std::optional<int64_t>{}
+                               : std::optional<int64_t>{int64_t{i} * 100};
+    EXPECT_EQ((dst.GetCellUnchecked<1>(kInt64SparsePopcountAlways, i)),
+              expected)
+        << "row " << i;
+  }
+}
+
+TEST(ArrowDeserializerTest, RoundTripSplitPlainSparseNull) {
+  StringPool pool;
+  auto src =
+      MakeDataframe(kInt32Sparse, &pool, std::optional<int32_t>{},
+                    std::optional<int32_t>{-2}, std::optional<int32_t>{7});
+  auto dst = RoundTrip(kInt32Sparse, src, &pool, ArrowSparseColumns::kSplit);
+
+  // Plain SparseNull has no random-access API.
+  EXPECT_EQ(Serialize(dst, pool), Serialize(src, pool));
+}
+
+TEST(ArrowDeserializerTest, RoundTripSplitSparseWithoutNulls) {
+  StringPool pool;
+  auto src =
+      MakeDataframe(kInt64SparsePopcountAlways, &pool,
+                    std::optional<int64_t>{1}, std::optional<int64_t>{2});
+  auto dst = RoundTrip(kInt64SparsePopcountAlways, src, &pool,
+                       ArrowSparseColumns::kSplit);
+
+  ASSERT_EQ(dst.row_count(), 2u);
+  EXPECT_EQ((dst.GetCellUnchecked<1>(kInt64SparsePopcountAlways, 0)), 1);
+  EXPECT_EQ((dst.GetCellUnchecked<1>(kInt64SparsePopcountAlways, 1)), 2);
+}
+
+TEST(ArrowDeserializerTest, RoundTripSplitSparseChunkedInput) {
+  StringPool pool;
+  auto src = Dataframe::CreateFromTypedSpec(kInt64SparsePopcountAlways, &pool);
+  for (int64_t i = 0; i < 25; ++i) {
+    std::optional<int64_t> value =
+        i % 3 == 0 ? std::nullopt : std::optional<int64_t>{i * 10};
+    src.InsertUnchecked(kInt64SparsePopcountAlways, std::monostate{}, value);
+  }
+  std::vector<uint8_t> bytes =
+      Serialize(src, pool, ArrowSerializer::IdColumnMode::kOmit,
+                ArrowSparseColumns::kSplit);
+
+  auto dst_or = Deserialize(bytes, &pool, src.CreateSpec(), /*chunk_size=*/7,
+                            ArrowSparseColumns::kSplit);
+  ASSERT_OK(dst_or);
+  Dataframe dst = std::move(*dst_or);
+  ASSERT_EQ(dst.row_count(), 25u);
+  for (uint32_t i = 0; i < 25; ++i) {
+    std::optional<int64_t> expected =
+        i % 3 == 0 ? std::nullopt : std::optional<int64_t>{int64_t{i} * 10};
+    EXPECT_EQ((dst.GetCellUnchecked<1>(kInt64SparsePopcountAlways, i)),
+              expected)
+        << "row " << i;
+  }
+}
+
+TEST(ArrowDeserializerTest, RejectsMismatchedSparseLayout) {
+  StringPool pool;
+  auto src = MakeDataframe(kInt64SparsePopcountAlways, &pool,
+                           std::optional<int64_t>{1}, std::optional<int64_t>{});
+  std::vector<uint8_t> expanded = Serialize(src, pool);
+  std::vector<uint8_t> split =
+      Serialize(src, pool, ArrowSerializer::IdColumnMode::kOmit,
+                ArrowSparseColumns::kSplit);
+
+  EXPECT_THAT(Deserialize(expanded, &pool, src.CreateSpec(), 0,
+                          ArrowSparseColumns::kSplit),
+              IsError());
+  EXPECT_THAT(Deserialize(split, &pool, src.CreateSpec()), IsError());
+}
+
 TEST(ArrowDeserializerTest, RoundTripEmptySparseColumn) {
   StringPool pool;
   auto src = Dataframe::CreateFromTypedSpec(kInt32Sparse, &pool);
   auto dst = RoundTrip(kInt32Sparse, src, &pool);
   EXPECT_EQ(dst.row_count(), 0u);
+  auto split_dst =
+      RoundTrip(kInt32Sparse, src, &pool, ArrowSparseColumns::kSplit);
+  EXPECT_EQ(split_dst.row_count(), 0u);
 }
 
 TEST(ArrowDeserializerTest, RoundTripAllNullSparseColumn) {
@@ -444,6 +510,27 @@ TEST(ArrowDeserializerTest, RoundTripStringSparseNull) {
   EXPECT_EQ(pool.Get(*v2).ToStdString(), "world");
 }
 
+TEST(ArrowDeserializerTest, RoundTripSplitStringSparseNull) {
+  StringPool pool;
+  auto hello = pool.InternString(base::StringView("hello"));
+  auto world = pool.InternString(base::StringView("world"));
+  auto src = MakeDataframe(
+      kStringSparse, &pool, std::optional<StringPool::Id>{},
+      std::optional<StringPool::Id>{hello}, std::optional<StringPool::Id>{},
+      std::optional<StringPool::Id>{world});
+  auto dst = RoundTrip(kStringSparse, src, &pool, ArrowSparseColumns::kSplit);
+
+  ASSERT_EQ(dst.row_count(), 4u);
+  EXPECT_FALSE((dst.GetCellUnchecked<1>(kStringSparse, 0)).has_value());
+  auto v1 = dst.GetCellUnchecked<1>(kStringSparse, 1);
+  ASSERT_TRUE(v1.has_value());
+  EXPECT_EQ(pool.Get(*v1).ToStdString(), "hello");
+  EXPECT_FALSE((dst.GetCellUnchecked<1>(kStringSparse, 2)).has_value());
+  auto v3 = dst.GetCellUnchecked<1>(kStringSparse, 3);
+  ASSERT_TRUE(v3.has_value());
+  EXPECT_EQ(pool.Get(*v3).ToStdString(), "world");
+}
+
 inline constexpr auto kStringDenseNull = CreateTypedDataframeSpec(
     {"_auto_id", "name"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
@@ -489,10 +576,161 @@ TEST(ArrowDeserializerTest, RoundTripMultiColumn) {
   EXPECT_FALSE((dst.GetCellUnchecked<3>(kMultiColumn, 1)).has_value());
 }
 
+TEST(ArrowDeserializerTest, RoundTripAllNullDenseColumnAmongOthers) {
+  StringPool pool;
+  auto a = pool.InternString(base::StringView("a"));
+  auto src = Dataframe::CreateFromTypedSpec(kMultiColumn, &pool);
+  src.InsertUnchecked(kMultiColumn, std::monostate{}, int64_t{100}, a,
+                      std::optional<double>{});
+  src.InsertUnchecked(kMultiColumn, std::monostate{}, int64_t{200}, a,
+                      std::optional<double>{});
+  auto dst = RoundTrip(kMultiColumn, src, &pool);
+
+  ASSERT_EQ(dst.row_count(), 2u);
+  EXPECT_EQ((dst.GetCellUnchecked<1>(kMultiColumn, 1)), 200);
+  EXPECT_EQ(pool.Get(dst.GetCellUnchecked<2>(kMultiColumn, 1)).ToStdString(),
+            "a");
+  EXPECT_FALSE((dst.GetCellUnchecked<3>(kMultiColumn, 0)).has_value());
+  EXPECT_FALSE((dst.GetCellUnchecked<3>(kMultiColumn, 1)).has_value());
+}
+
+TEST(ArrowDeserializerTest, RoundTripAllNullStringColumn) {
+  StringPool pool;
+  auto src =
+      MakeDataframe(kStringDenseNull, &pool, std::optional<StringPool::Id>{},
+                    std::optional<StringPool::Id>{});
+  auto dst = RoundTrip(kStringDenseNull, src, &pool);
+
+  ASSERT_EQ(dst.row_count(), 2u);
+  EXPECT_FALSE((dst.GetCellUnchecked<1>(kStringDenseNull, 0)).has_value());
+  EXPECT_FALSE((dst.GetCellUnchecked<1>(kStringDenseNull, 1)).has_value());
+}
+
+TEST(ArrowDeserializerTest, RejectsNullTypeForNonNullColumn) {
+  StringPool pool;
+  auto src = MakeDataframe(kInt64SparsePopcountAlways, &pool,
+                           std::optional<int64_t>{});
+  std::vector<uint8_t> bytes = Serialize(src, pool);
+
+  auto dst = Dataframe::CreateFromTypedSpec(kUint32NonNull, &pool);
+  EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
+}
+
+inline constexpr auto kMixedNullability = CreateTypedDataframeSpec(
+    {"_auto_id", "ts", "sparse", "name", "dense", "empty"},
+    CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
+    CreateTypedColumnSpec(Int64{}, NonNull{}, Sorted{}),
+    CreateTypedColumnSpec(Int32{}, SparseNullWithPopcountAlways{}, Unsorted{}),
+    CreateTypedColumnSpec(String{}, SparseNullWithPopcountAlways{}, Unsorted{}),
+    CreateTypedColumnSpec(Double{}, DenseNull{}, Unsorted{}),
+    CreateTypedColumnSpec(Int64{}, SparseNullWithPopcountAlways{}, Unsorted{}));
+
+TEST(ArrowDeserializerTest, RoundTripSplitMixedColumns) {
+  StringPool pool;
+  auto a = pool.InternString(base::StringView("a"));
+  auto src = Dataframe::CreateFromTypedSpec(kMixedNullability, &pool);
+  src.InsertUnchecked(kMixedNullability, std::monostate{}, int64_t{10},
+                      std::optional<int32_t>{},
+                      std::optional<StringPool::Id>{a},
+                      std::optional<double>{1.5}, std::optional<int64_t>{});
+  src.InsertUnchecked(kMixedNullability, std::monostate{}, int64_t{20},
+                      std::optional<int32_t>{5},
+                      std::optional<StringPool::Id>{}, std::optional<double>{},
+                      std::optional<int64_t>{});
+  auto dst =
+      RoundTrip(kMixedNullability, src, &pool, ArrowSparseColumns::kSplit);
+
+  ASSERT_EQ(dst.row_count(), 2u);
+  EXPECT_EQ((dst.GetCellUnchecked<1>(kMixedNullability, 1)), 20);
+  EXPECT_FALSE((dst.GetCellUnchecked<2>(kMixedNullability, 0)).has_value());
+  EXPECT_EQ((dst.GetCellUnchecked<2>(kMixedNullability, 1)), 5);
+  auto name = dst.GetCellUnchecked<3>(kMixedNullability, 0);
+  ASSERT_TRUE(name.has_value());
+  EXPECT_EQ(pool.Get(*name).ToStdString(), "a");
+  EXPECT_FALSE((dst.GetCellUnchecked<3>(kMixedNullability, 1)).has_value());
+  EXPECT_EQ((dst.GetCellUnchecked<4>(kMixedNullability, 0)), 1.5);
+  EXPECT_FALSE((dst.GetCellUnchecked<4>(kMixedNullability, 1)).has_value());
+  EXPECT_FALSE((dst.GetCellUnchecked<5>(kMixedNullability, 0)).has_value());
+}
+
+Dataframe MakeMixedDataframe(StringPool* pool, uint32_t rows) {
+  auto a = pool->InternString(base::StringView("a"));
+  auto src = Dataframe::CreateFromTypedSpec(kMixedNullability, pool);
+  for (uint32_t i = 0; i < rows; ++i) {
+    src.InsertUnchecked(
+        kMixedNullability, std::monostate{}, int64_t{i} * 10,
+        i % 3 ? std::optional<int32_t>{static_cast<int32_t>(i)}
+              : std::optional<int32_t>{},
+        i % 2 ? std::optional<StringPool::Id>{a}
+              : std::optional<StringPool::Id>{},
+        i % 5 ? std::optional<double>{i * 0.5} : std::optional<double>{},
+        std::optional<int64_t>{});
+  }
+  return src;
+}
+
+TEST(ArrowDeserializerTest, RoundTripCompressed) {
+  if (!util::IsZstdSupported()) {
+    GTEST_SKIP() << "zstd not supported";
+  }
+  StringPool pool;
+  Dataframe src = MakeMixedDataframe(&pool, 1000);
+  std::vector<uint8_t> compressed =
+      Serialize(src, pool, ArrowSerializer::IdColumnMode::kOmit,
+                ArrowSparseColumns::kSplit, ArrowCompression::kZstd);
+  std::vector<uint8_t> uncompressed =
+      Serialize(src, pool, ArrowSerializer::IdColumnMode::kOmit,
+                ArrowSparseColumns::kSplit);
+  EXPECT_LT(compressed.size(), uncompressed.size());
+
+  // Small chunks split compressed buffers across pieces.
+  for (size_t chunk_size : {size_t{0}, size_t{7}}) {
+    auto dst = Deserialize(compressed, &pool, src.CreateSpec(), chunk_size,
+                           ArrowSparseColumns::kSplit);
+    ASSERT_OK(dst);
+    EXPECT_EQ(Serialize(*dst, pool), Serialize(src, pool));
+  }
+}
+
+TEST(ArrowDeserializerTest, RejectsWrongUncompressedLength) {
+  if (!util::IsZstdSupported()) {
+    GTEST_SKIP() << "zstd not supported";
+  }
+  StringPool pool;
+  Dataframe src = MakeMixedDataframe(&pool, 100);
+  std::vector<uint8_t> bytes =
+      Serialize(src, pool, ArrowSerializer::IdColumnMode::kOmit,
+                ArrowSparseColumns::kSplit, ArrowCompression::kZstd);
+
+  TestBlock block = ReadBlock(bytes);
+  auto buffers =
+      MutableRecordBatch(&bytes).VecScalar<TestArrowBuffer>(/*buffers=*/2);
+  ASSERT_GT(buffers.size(), 1u);
+  // Buffer 1 holds the ts values.
+  size_t prefix = static_cast<size_t>(block.offset + block.metadata_length +
+                                      buffers[1].offset);
+  int64_t length;
+  memcpy(&length, bytes.data() + prefix, sizeof(length));
+  ++length;
+  memcpy(bytes.data() + prefix, &length, sizeof(length));
+
+  EXPECT_THAT(Deserialize(bytes, &pool, src.CreateSpec(), 0,
+                          ArrowSparseColumns::kSplit),
+              IsError());
+}
+
 TEST(ArrowDeserializerTest, RoundTripEmptyDataframe) {
   StringPool pool;
   auto src = Dataframe::CreateFromTypedSpec(kMultiColumn, &pool);
   auto dst = RoundTrip(kMultiColumn, src, &pool);
+  EXPECT_EQ(dst.row_count(), 0u);
+}
+
+TEST(ArrowDeserializerTest, RoundTripSplitEmptyMixedColumns) {
+  StringPool pool;
+  auto src = Dataframe::CreateFromTypedSpec(kMixedNullability, &pool);
+  auto dst =
+      RoundTrip(kMixedNullability, src, &pool, ArrowSparseColumns::kSplit);
   EXPECT_EQ(dst.row_count(), 0u);
 }
 
@@ -582,8 +820,23 @@ TEST(ArrowDeserializerTest, RejectsCorruptFooterSize) {
   auto src = MakeDataframe(kUint32NonNull, &pool, uint32_t{1});
   std::vector<uint8_t> bytes = Serialize(src, pool);
 
-  uint32_t huge = 0x7FFFFFFF;
-  memcpy(bytes.data() + bytes.size() - 10, &huge, 4);
+  base::StoreLE<uint32_t>(bytes.data() + bytes.size() - 10, 0x7FFFFFFF);
+  auto dst = Dataframe::CreateFromTypedSpec(kUint32NonNull, &pool);
+  EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
+}
+
+TEST(ArrowDeserializerTest, RejectsBigEndianSchema) {
+  StringPool pool;
+  auto src = MakeDataframe(kUint32NonNull, &pool, uint32_t{1});
+  std::vector<uint8_t> bytes = Serialize(src, pool);
+
+  const uint8_t* endianness =
+      ReadFooter(bytes)
+          .Table(arrow_internal::footer_field::kSchema)
+          .FieldRaw(arrow_internal::schema_field::kEndianness, sizeof(int16_t));
+  ASSERT_NE(endianness, nullptr);
+  base::StoreLE<int16_t>(bytes.data() + (endianness - bytes.data()), 1);
+
   auto dst = Dataframe::CreateFromTypedSpec(kUint32NonNull, &pool);
   EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
 }
@@ -593,10 +846,9 @@ TEST(ArrowDeserializerTest, RejectsInconsistentBlockLength) {
   auto src = MakeDataframe(kUint32NonNull, &pool, uint32_t{1});
   std::vector<uint8_t> bytes = Serialize(src, pool);
 
-  TestBlock block;
-  memcpy(&block, MutableBlock(&bytes), sizeof(block));
+  TestBlock block = base::LoadLE<TestBlock>(MutableBlock(&bytes));
   block.body_length += 8;
-  memcpy(MutableBlock(&bytes), &block, sizeof(block));
+  base::StoreLE(MutableBlock(&bytes), block);
 
   auto dst = Dataframe::CreateFromTypedSpec(kUint32NonNull, &pool);
   EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
@@ -620,10 +872,9 @@ TEST(ArrowDeserializerTest, RejectsInconsistentFieldNode) {
 
   auto record_batch = MutableRecordBatch(&bytes);
   uint8_t* node_data = MutableVectorData(&bytes, record_batch, 1);
-  TestFieldNode node;
-  memcpy(&node, node_data, sizeof(node));
+  TestFieldNode node = base::LoadLE<TestFieldNode>(node_data);
   node.null_count = 1;
-  memcpy(node_data, &node, sizeof(node));
+  base::StoreLE(node_data, node);
 
   auto dst = Dataframe::CreateFromTypedSpec(kUint32NonNull, &pool);
   EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
@@ -636,11 +887,10 @@ TEST(ArrowDeserializerTest, RejectsInvalidEmptyValidityBufferOffset) {
 
   auto record_batch = MutableRecordBatch(&bytes);
   uint8_t* buffer_data = MutableVectorData(&bytes, record_batch, 2);
-  TestArrowBuffer buffer;
-  memcpy(&buffer, buffer_data, sizeof(buffer));
+  TestArrowBuffer buffer = base::LoadLE<TestArrowBuffer>(buffer_data);
   ASSERT_EQ(buffer.length, 0);
   buffer.offset = -1;
-  memcpy(buffer_data, &buffer, sizeof(buffer));
+  base::StoreLE(buffer_data, buffer);
 
   auto dst = Dataframe::CreateFromTypedSpec(kUint32NonNull, &pool);
   EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
@@ -655,13 +905,37 @@ TEST(ArrowDeserializerTest, RejectsInvalidStringOffsets) {
   TestBlock block = ReadDictionaryBlock(bytes);
   auto record_batch = MutableDictionaryRecordBatch(&bytes);
   uint8_t* buffer_data = MutableVectorData(&bytes, record_batch, 2);
-  TestArrowBuffer offsets_buffer;
-  memcpy(&offsets_buffer, buffer_data + sizeof(TestArrowBuffer),
-         sizeof(offsets_buffer));
-  int32_t invalid_offset = -1;
+  TestArrowBuffer offsets_buffer =
+      base::LoadLE<TestArrowBuffer>(buffer_data + sizeof(TestArrowBuffer));
+  base::StoreLE<int32_t>(bytes.data() + block.offset + block.metadata_length +
+                             offsets_buffer.offset + sizeof(int32_t),
+                         -1);
+
+  auto dst = Dataframe::CreateFromTypedSpec(kStringNonNull, &pool);
+  EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
+}
+
+TEST(ArrowDeserializerTest, RejectsWrongDictionaryStringsLength) {
+  if (!util::IsZstdSupported()) {
+    GTEST_SKIP() << "zstd not supported";
+  }
+  StringPool pool;
+  auto value = pool.InternString(base::StringView("value"));
+  auto src = MakeDataframe(kStringNonNull, &pool, value);
+  std::vector<uint8_t> bytes =
+      Serialize(src, pool, ArrowSerializer::IdColumnMode::kOmit,
+                ArrowSparseColumns::kExpand, ArrowCompression::kZstd);
+
+  TestBlock block = ReadDictionaryBlock(bytes);
+  auto record_batch = MutableDictionaryRecordBatch(&bytes);
+  uint8_t* buffer_data = MutableVectorData(&bytes, record_batch, 2);
+  TestArrowBuffer strings_buffer;
+  memcpy(&strings_buffer, buffer_data + 2 * sizeof(TestArrowBuffer),
+         sizeof(strings_buffer));
+  int64_t length = int64_t{1} << 62;
   memcpy(bytes.data() + block.offset + block.metadata_length +
-             offsets_buffer.offset + sizeof(int32_t),
-         &invalid_offset, sizeof(invalid_offset));
+             strings_buffer.offset,
+         &length, sizeof(length));
 
   auto dst = Dataframe::CreateFromTypedSpec(kStringNonNull, &pool);
   EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());
@@ -676,13 +950,11 @@ TEST(ArrowDeserializerTest, RejectsOutOfRangeDictionaryIndex) {
   TestBlock block = ReadBlock(bytes);
   auto record_batch = MutableRecordBatch(&bytes);
   uint8_t* buffer_data = MutableVectorData(&bytes, record_batch, 2);
-  TestArrowBuffer indices_buffer;
-  memcpy(&indices_buffer, buffer_data + sizeof(TestArrowBuffer),
-         sizeof(indices_buffer));
-  int32_t invalid_index = 1;
-  memcpy(bytes.data() + block.offset + block.metadata_length +
-             indices_buffer.offset,
-         &invalid_index, sizeof(invalid_index));
+  TestArrowBuffer indices_buffer =
+      base::LoadLE<TestArrowBuffer>(buffer_data + sizeof(TestArrowBuffer));
+  base::StoreLE<int32_t>(bytes.data() + block.offset + block.metadata_length +
+                             indices_buffer.offset,
+                         1);
 
   auto dst = Dataframe::CreateFromTypedSpec(kStringNonNull, &pool);
   EXPECT_THAT(Deserialize(bytes, &pool, dst.CreateSpec()), IsError());

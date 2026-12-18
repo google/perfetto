@@ -26,6 +26,8 @@ import {Animation} from '../animation';
 import {EngineStatusBadge} from './engine_status_badge';
 import {ServiceWorkerStatusBadge} from './service_worker_status_badge';
 import {SidebarSection} from './sidebar_section';
+import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
+import {CORE_OWNER} from '../../core/ownership';
 
 const GITILES_URL = 'https://github.com/google/perfetto';
 
@@ -43,6 +45,7 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
     return m(
       'nav.pf-sidebar',
       {
+        [OWNER_ATTRIBUTE]: CORE_OWNER,
         class: sidebar.visible ? undefined : 'pf-sidebar--hidden',
         // 150 here matches --sidebar-timing in the css.
         // TODO(hjd): Should link to the CSS variable.
@@ -58,31 +61,33 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
       this.renderSidebarHeader(app),
       this.renderSidebarContent(app),
       this.renderSidebarFooter(app),
+      this.renderSidebarLegal(),
     );
   }
 
   private renderSidebarHeader(app: AppImpl) {
     const sidebar = app.sidebar;
+    const branding = app.embedder.branding;
+    const badge = branding?.badge;
+    const brandAsset = branding?.sidebarLogo ?? 'assets/brand.png';
     return m(
       `header.pf-sidebar__header`,
       {
         className: `pf-sidebar__header--${getCurrentChannel()}`,
       },
-      m(`img[src=${assetSrc('assets/brand.png')}].pf-sidebar__brand`),
-      app.embedder.brandingBadge &&
+      m(`img[src=${assetSrc(brandAsset)}].pf-sidebar__brand`),
+      badge &&
         m(
           'span.pf-sidebar__branding-badge',
-          {style: {color: app.embedder.brandingBadge.color}},
-          app.embedder.brandingBadge.image
-            ? m('img.pf-sidebar__branding-badge-img', {
-                src: app.embedder.brandingBadge.image,
-              })
-            : app.embedder.brandingBadge.icon &&
+          {style: {color: badge.color}},
+          badge.image
+            ? m('img.pf-sidebar__branding-badge-img', {src: badge.image})
+            : badge.icon &&
                 m(Icon, {
-                  icon: app.embedder.brandingBadge.icon,
+                  icon: badge.icon,
                   className: 'pf-sidebar__branding-badge-icon',
                 }),
-          app.embedder.brandingBadge.text,
+          badge.text,
         ),
       m(
         'button.pf-sidebar-button',
@@ -119,6 +124,35 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
             target: '_blank',
           },
           VERSION,
+        ),
+      ),
+    );
+  }
+
+  private renderSidebarLegal() {
+    return m(
+      '.pf-sidebar__legal',
+      m('span', 'by Google'),
+      m(
+        '.pf-sidebar__legal-links',
+        m(
+          'a',
+          {
+            href: 'https://policies.google.com/privacy',
+            target: '_blank',
+            rel: 'noopener',
+          },
+          'Privacy',
+        ),
+        m('span.pf-sidebar__legal-sep', '·'),
+        m(
+          'a',
+          {
+            href: 'https://policies.google.com/terms',
+            target: '_blank',
+            rel: 'noopener',
+          },
+          'Terms',
         ),
       ),
     );

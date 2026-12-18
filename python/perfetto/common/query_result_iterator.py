@@ -13,41 +13,55 @@
 # limitations under the License.
 
 import itertools
-from typing import List, Sized, Union
+from collections.abc import Sized
+from typing import TYPE_CHECKING, Any, Final, Optional, TypeVar, Union
 
 from perfetto.common.exceptions import PerfettoException
 
-try:
+if TYPE_CHECKING:
   import pandas as pd
-  HAS_PANDAS = True
-except ModuleNotFoundError:
-  HAS_PANDAS = False
-except ImportError:
-  HAS_PANDAS = False
-
-try:
   import numpy as np
-  HAS_NUMPY = True
-except ModuleNotFoundError:
-  HAS_NUMPY = False
-except ImportError:
-  HAS_NUMPY = False
-
-try:
   import polars as pl
-  HAS_POLARS = True
-except ModuleNotFoundError:
-  HAS_POLARS = False
-except ImportError:
-  HAS_POLARS = False
-
-try:
   import pyarrow as pa
-  HAS_PYARROW = True
-except ModuleNotFoundError:
-  HAS_PYARROW = False
-except ImportError:
-  HAS_PYARROW = False
+
+  HAS_PANDAS: Final[bool] = True
+  HAS_NUMPY: Final[bool] = True
+  HAS_POLARS: Final[bool] = True
+  HAS_PYARROW: Final[bool] = True
+else:
+  try:
+    import pandas as pd
+    HAS_PANDAS = True
+  except ModuleNotFoundError:
+    HAS_PANDAS = False
+  except ImportError:
+    HAS_PANDAS = False
+
+  try:
+    import numpy as np
+    HAS_NUMPY = True
+  except ModuleNotFoundError:
+    HAS_NUMPY = False
+  except ImportError:
+    HAS_NUMPY = False
+
+  try:
+    import polars as pl
+    HAS_POLARS = True
+  except ModuleNotFoundError:
+    HAS_POLARS = False
+  except ImportError:
+    HAS_POLARS = False
+
+  try:
+    import pyarrow as pa
+    HAS_PYARROW = True
+  except ModuleNotFoundError:
+    HAS_PYARROW = False
+  except ImportError:
+    HAS_PYARROW = False
+
+_SelfT = TypeVar("_SelfT", bound="QueryResultIterator")
 
 # Values of these constants correspond to the QueryResponse message at
 # protos/perfetto/trace_processor/trace_processor.proto
@@ -65,12 +79,12 @@ def _extract_strings(x: Union[str, bytes]):
   # in the string_cells field. If this is the case, string_cells is
   # a bytestring which needs to be decoded (but passing ignore so that
   # we don't fail in decoding).
-  try:
-    input: str = x.decode('utf-8', 'ignore')
-  except AttributeError:
-    # AttributeError can occur when |x| is an str which happens when everything
+  if isinstance(x, bytes):
+    input = x.decode('utf-8', 'ignore')
+  else:
+    # Can occur when |x| is a str which happens when everything
     # in it is UTF-8 (protobuf automatically does the conversion if it can).
-    input: str = x
+    input = x
   res = input.split('\0')
   if res:
     res.pop()
@@ -117,13 +131,25 @@ class QueryResultIterator(Sized):
     # Required for pytype to correctly infer attributes from Row objects
     _HAS_DYNAMIC_ATTRIBUTES = True
 
+    if TYPE_CHECKING:
+
+      def __getattr__(self, name: str) -> Any:
+        ...
+
     def __str__(self):
       return str(self.__dict__)
 
     def __repr__(self):
       return repr(self.__dict__)
 
-  def __init__(self, column_names: List[str], batches: List):
+  column_names: list[str]
+  column_count: int
+  cell_count: int
+  row_count: int
+  cell_index: int
+  cells: Union["np.ndarray[tuple[int], np.dtype[np.object_]]", list[Any]]
+
+  def __init__(self, column_names: list[str], batches: list):
     self.column_names = list(column_names)
     self.column_count = len(column_names)
 
@@ -176,7 +202,7 @@ class QueryResultIterator(Sized):
             cell_offsets[ct]] if ct != QUERY_CELL_NULL_FIELD_ID else None
         cell_offsets[ct] += 1
 
-  def _columns(self) -> List[_Column]:
+  def _columns(self) -> list[_Column]:
     n = self.column_count
     return [
         _Column(name, self.cells[i::n], self._cell_types[i::n])
@@ -186,7 +212,7 @@ class QueryResultIterator(Sized):
   # To use the query result as a populated Pandas dataframe, this
   # function must be called directly after calling query inside
   # TraceProcessor / Bigtrace.
-  def as_pandas_dataframe(self):
+  def as_pandas_dataframe(self) -> "pd.DataFrame":
     if HAS_PANDAS and HAS_NUMPY:
       assert isinstance(self.cells, np.ndarray)
       return pd.DataFrame(
@@ -200,7 +226,7 @@ class QueryResultIterator(Sized):
   # To use the query result as a populated Polars dataframe, this
   # function must be called directly after calling query inside
   # TraceProcessor.
-  def as_polars_dataframe(self):
+  def as_polars_dataframe(self) -> "pl.DataFrame":
     if not HAS_POLARS:
       raise PerfettoException(
           'polars dependency missing. Please run `pip3 install polars`')
@@ -219,7 +245,7 @@ class QueryResultIterator(Sized):
   # Each column is typed from the cells in it. A column mixing integers and
   # floats becomes float64. Raises PerfettoException for a column which mixes
   # strings or blobs with other types, as Arrow requires one type per column.
-  def as_arrow_table(self):
+  def as_arrow_table(self) -> "pa.Table":
     if not HAS_PYARROW:
       raise PerfettoException(
           'pyarrow dependency missing. Please run `pip3 install pyarrow`')
@@ -235,7 +261,8 @@ class QueryResultIterator(Sized):
 
   # Implements the Arrow PyCapsule interface, so the result can be passed
   # directly to pyarrow, polars, DuckDB and other Arrow consumers.
-  def __arrow_c_stream__(self, requested_schema=None):
+  def __arrow_c_stream__(self,
+                         requested_schema: Optional[object] = None) -> object:
     return self.as_arrow_table().__arrow_c_stream__(requested_schema)
 
   @staticmethod
@@ -257,13 +284,13 @@ class QueryResultIterator(Sized):
       return pa.string()
     return pa.binary()
 
-  def __len__(self):
+  def __len__(self) -> int:
     return self.row_count
 
-  def __iter__(self):
+  def __iter__(self: _SelfT) -> _SelfT:
     return self
 
-  def __next__(self):
+  def __next__(self) -> Row:
     if self.cell_index == self.cell_count:
       raise StopIteration
     result = QueryResultIterator.Row()

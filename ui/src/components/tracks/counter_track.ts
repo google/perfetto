@@ -95,7 +95,7 @@ const CHART_HEIGHT_LABELS: [string, ChartHeightSize][] = [
 ];
 const yModeDescriptor: TrackSettingDescriptor<YMode> = {
   name: 'Y Mode',
-  description: 'TODO',
+  description: 'value, delta, rate',
   render(setter, values) {
     const value = valueIfAllEqual(values);
     return m(MenuItem, {label: `Mode (currently: ${value ?? 'mixed'})`}, [
@@ -202,6 +202,33 @@ const yRangeRoundingDescriptor: TrackSettingDescriptor<
       icon,
       onclick: () => {
         setter(value === 'strict' ? 'human_readable' : 'strict');
+      },
+    });
+  },
+};
+
+const yRangeSharingDescriptor: TrackSettingDescriptor<boolean> = {
+  name: 'Share y-axis scale',
+  description: 'Share y-axis range with other tracks in the same group',
+  render(setter, values) {
+    const value = valueIfAllEqual(values);
+
+    const icon = (() => {
+      switch (value) {
+        case true:
+          return Icons.Checkbox;
+        case false:
+          return Icons.BlankCheckbox;
+        default:
+          return Icons.IndeterminateCheckbox;
+      }
+    })();
+
+    return m(MenuItem, {
+      label: 'Share y-axis scale',
+      icon,
+      onclick: () => {
+        setter(!(value ?? true));
       },
     });
   },
@@ -396,6 +423,7 @@ export class CounterTrack implements TrackRenderer {
   // reference equality.
   get settings(): ReadonlyArray<TrackSetting> {
     const setting = <T>(x: TrackSetting<T>) => x;
+    const yRangeSharingKey = this.yRangeSharingKey;
 
     return [
       setting({
@@ -426,6 +454,17 @@ export class CounterTrack implements TrackRenderer {
           this.yRangeRounding = value;
         },
       }),
+      ...(yRangeSharingKey !== undefined
+        ? [
+            setting({
+              descriptor: yRangeSharingDescriptor,
+              value: this.rangeSharer.isEnabled(yRangeSharingKey),
+              update: (value) => {
+                this.rangeSharer.setEnabled(yRangeSharingKey, value);
+              },
+            }),
+          ]
+        : []),
       setting({
         descriptor: chartSizeDescriptor,
         value: this.chartHeightSize,

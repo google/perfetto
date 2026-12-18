@@ -20,16 +20,15 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/util/bit_vector.h"
@@ -42,66 +41,61 @@ namespace {
 // node seen.
 class AccumulateState : public OperatorState {
  public:
-  AccumulateState(
-      Context& c,
-      const std::vector<std::unique_ptr<AggregateFunction>>& functions)
-      : context(&c) {
-    seen.resize(functions.size());
+  AccumulateState(Context& c,
+                  base::Span<const AggregateFunction* const> functions)
+      : OperatorState(c) {
     for (const auto& function : functions) {
+      seen.push_back(&NewForRun<SeenBytes>());
       stride += function->state_words();
     }
   }
-  ~AccumulateState() override;
 
-  // What each batch's columns are written in.
-  Context* context;
   // Words of state per node.
   uint32_t stride = 0;
 
-  Held<base::Status> status{this};
-
   // The aggregates' state of every node seen.
   // By node, `stride` words apart: each aggregate's state in turn.
-  Held<FlexVector<int64_t>> states{this};
+  FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
   // By aggregate: see GroupStates::seen.
-  Held<RunEach<SeenBytes>> seen{this};
+  FlexVector<SeenBytes*>& seen = NewForState<FlexVector<SeenBytes*>>();
 
   // Scratch for one call.
   // The batch's nodes and parents, flattened.
-  CallScratch<std::vector<uint32_t>> node_scratch;
-  CallScratch<std::vector<uint32_t>> parent_scratch;
+  FlexVector<uint32_t>& node_scratch = NewScratch<FlexVector<uint32_t>>();
+  FlexVector<uint32_t>& parent_scratch = NewScratch<FlexVector<uint32_t>>();
   // The edges of the batch's rows with a parent, in row order.
-  CallScratch<FlexVector<GroupMerge>> merges;
-  CallScratch<AggregateInputLoader> input;
+  FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
+  AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
   // The rows kept's results, before they're written at the batch's rows.
-  CallScratch<FlexVector<int64_t>> values;
-  CallScratch<BitVector> valid;
+  FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
+  BitVector& valid = NewScratch<BitVector>();
 };
-
-AccumulateState::~AccumulateState() = default;
 
 // The column's values at the rows kept, laid out flat, gathering once unless
 // the rows kept are the first ones.
 const uint32_t* Flatten(const ColumnView& column,
                         const Selection& selection,
-                        std::vector<uint32_t>* scratch) {
+                        FlexVector<uint32_t>* scratch) {
   const auto* data =
       static_cast<const uint32_t*>(column.data()) + column.start();
   if (selection.prefix()) {
     return data;
   }
-  scratch->resize(selection.size());
-  for (uint32_t row = 0; row < selection.size(); ++row) {
-    (*scratch)[row] = data[selection[row]];
+  uint32_t count = selection.size();
+  scratch->resize(count);
+  uint32_t* out = scratch->data();
+  const uint16_t* indices = selection.indices();
+  for (uint32_t row = 0; row < count; ++row) {
+    out[row] = data[indices[row]];
   }
-  return scratch->data();
+  return out;
 }
 
-std::vector<std::unique_ptr<AggregateFunction>> MakeFunctions(
+FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
-  std::vector<std::unique_ptr<AggregateFunction>> functions;
+  FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(MakeAggregateFunction(call.function));
+    functions.push_back(&GetAggregateFunction(call.function));
   }
   return functions;
 }
@@ -110,12 +104,11 @@ std::vector<std::unique_ptr<AggregateFunction>> MakeFunctions(
 // up adds each node's state into its parent's, rows child first; down adds
 // each parent's state into its node's, rows parent first. Either way every
 // row's node is complete by the time the batch is done.
-bool Accumulate(
-    const TreeAccumulateSpec& spec,
-    const std::vector<std::unique_ptr<AggregateFunction>>& functions,
-    bool up,
-    RowBatch& batch,
-    AccumulateState& s) {
+bool Accumulate(const TreeAccumulateSpec& spec,
+                base::Span<const AggregateFunction* const> functions,
+                bool up,
+                RowBatch& batch,
+                AccumulateState& s) {
   const ColumnView& node_column = batch.column(spec.node_column);
   const ColumnView& parent_column = batch.column(spec.parent_column);
   // TreeNumberNodes produces these columns.
@@ -155,15 +148,15 @@ bool Accumulate(
     GroupStates states{s.states.data() + offset, stride};
     offset += function.state_words();
     if (function.tracks_seen()) {
-      states.seen = s.seen[a].For(static_cast<uint32_t>(nodes_needed),
-                                  input.valid != nullptr);
+      states.seen = s.seen[a]->For(static_cast<uint32_t>(nodes_needed),
+                                   input.valid != nullptr);
     }
     function.Update(input, nodes, states, &overflow);
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, &overflow);
 
     // Written at the batch's rows, as every column of it is.
-    ColumnBuffer buffer = s.context->TakeBuffer(sizeof(int64_t));
+    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
     ColumnChunk& chunk = buffer.chunk();
     int64_t* values = chunk.Values<int64_t>();
     chunk.SizeValidity();
@@ -173,9 +166,11 @@ bool Accumulate(
       s.values.resize(count);
       s.valid.resize(count);
       function.Finalize(states, nodes, count, s.values.data(), &s.valid);
+      const uint16_t* indices = selection.indices();
+      const int64_t* kept_values = s.values.data();
       for (uint32_t row = 0; row < count; ++row) {
-        values[selection[row]] = s.values[row];
-        chunk.validity.change(selection[row], s.valid.is_set(row));
+        values[indices[row]] = kept_values[row];
+        chunk.validity.change(indices[row], s.valid.is_set(row));
       }
     }
     batch.AddColumn(
@@ -183,7 +178,7 @@ bool Accumulate(
         std::move(buffer));
   }
   if (overflow) {
-    s.status = base::ErrStatus("TREE ACCUMULATE: integer overflow");
+    s.Fail(base::ErrStatus("TREE ACCUMULATE: integer overflow"));
     return false;
   }
   return true;
@@ -193,26 +188,15 @@ bool Accumulate(
 
 TreeAccumulateUp::TreeAccumulateUp(TreeAccumulateSpec spec)
     : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
-TreeAccumulateUp::~TreeAccumulateUp() = default;
 
 TreeAccumulateDown::TreeAccumulateDown(TreeAccumulateSpec spec)
     : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
-TreeAccumulateDown::~TreeAccumulateDown() = default;
 
-std::unique_ptr<OperatorState> TreeAccumulateUp::MakeState(
-    Context& context) const {
-  return std::make_unique<AccumulateState>(context, functions_);
+OperatorState* TreeAccumulateUp::MakeState(Context& context) const {
+  return context.NewState<AccumulateState>(functions_);
 }
-std::unique_ptr<OperatorState> TreeAccumulateDown::MakeState(
-    Context& context) const {
-  return std::make_unique<AccumulateState>(context, functions_);
-}
-
-base::Status TreeAccumulateUp::status(const OperatorState& state) const {
-  return state.Cast<const AccumulateState>().status;
-}
-base::Status TreeAccumulateDown::status(const OperatorState& state) const {
-  return state.Cast<const AccumulateState>().status;
+OperatorState* TreeAccumulateDown::MakeState(Context& context) const {
+  return context.NewState<AccumulateState>(functions_);
 }
 
 bool TreeAccumulateUp::Process(RowBatch& batch, OperatorState& state) const {

@@ -18,7 +18,7 @@ import {getOrCreate} from '../../../base/utils';
 import type {ProbesSchema} from '../serialization_schema';
 import type {TargetPlatformId} from '../interfaces/target_platform';
 import {type RecordProbe, supportsPlatform} from './config_interfaces';
-import {DEFAULT_BUFFER_ID, TraceConfigBuilder} from './trace_config_builder';
+import {TraceConfigBuilder} from './trace_config_builder';
 
 /**
  * ConfigManager holds all the state required for config generation (everything
@@ -106,15 +106,7 @@ export class ConfigManager {
     // We approach trace config generation similar to vdom rendering: we start
     // fresh all the time and let the various probes add things to the
     // TraceConfigBuilder.
-
-    this._traceConfig.dataSources.clear();
-
-    // Clear all buffers other than the default one.
-    for (const bufId of this._traceConfig.buffers.keys()) {
-      if (bufId !== DEFAULT_BUFFER_ID) {
-        this._traceConfig.buffers.delete(bufId);
-      }
-    }
+    this._traceConfig.clearProbeConfig();
 
     // Now regenerate the config. Go in probe registration order, but
     // respect dependencies (deps come first).

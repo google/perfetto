@@ -22,7 +22,6 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_or.h"
-#include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -34,7 +33,7 @@ class StringPool;
 
 namespace perfetto::trace_processor::pipeline {
 
-class Compiler;
+class LogicalPlan;
 struct OutputProperties;
 class PlanCodec;
 
@@ -56,19 +55,10 @@ struct Expr {
   std::vector<Literal> literals;
 };
 
-// Whether the IS at AST node `expr` is IS NULL rather than IS NOT NULL.
-// Anything else is refused.
-base::StatusOr<bool> CompileIsNull(Compiler*,
-                                   uint32_t expr,
-                                   const SyntaqliteIsExpr& node);
-
-// Compiles the expression at AST node `expr` against the row in scope.
-base::Status CompileExpr(Compiler*, uint32_t expr, Expr* out);
-
-// The type of `expr`, checked as far as the column types known when the plan
-// is built allow. Unknown if it reads a column of unknown type. A failure
-// names what was expected, for Compiler::Expected.
-base::StatusOr<PlanType> CheckExprType(const Compiler&, const Expr&);
+// The type of `expr`, checked as far as the column types known in `plan`
+// allow. Unknown if it reads a column of unknown type. A failure names what
+// was expected.
+base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr&);
 
 // Marks the columns `expr` reads.
 void MarkExprColumns(const Expr&, std::vector<bool>* needed);

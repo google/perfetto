@@ -237,6 +237,16 @@ base::StringView KernelSymbolMap::TokenTable::Lookup(TokenId id) {
 
 size_t KernelSymbolMap::Parse(int fd) {
   PERFETTO_METATRACE_SCOPED(TAG_PRODUCER, KALLSYMS_PARSE);
+  if (fd < 0) {
+    PERFETTO_ELOG("Invalid kallsyms fd");
+    return 0;
+  }
+
+  // Declared before |tokens| and |symbol_tokens| so the allocator purge runs
+  // after those containers are destroyed (for Scudo, b/170217718).
+  auto release_mem =
+      base::OnScopeExit([] { base::MaybeReleaseAllocatorMemToOS(); });
+
   using SymAddr = uint64_t;
 
   struct TokenInfo {
@@ -263,11 +273,6 @@ size_t KernelSymbolMap::Parse(int fd) {
 
   // Based on `cat /proc/kallsyms | egrep "\b[tT]\b" | wc -l`.
   symbol_tokens.reserve(128 * 1024);
-
-  if (fd < 0) {
-    PERFETTO_ELOG("Invalid kallsyms fd");
-    return 0;
-  }
 
   ForEachSym(fd, [&](SymAddr addr, char type, base::StringView name) {
     // Special cases:
@@ -387,7 +392,6 @@ size_t KernelSymbolMap::Parse(int fd) {
 
   buf_.resize(static_cast<size_t>(wptr - buf_.data()));
   buf_.shrink_to_fit();
-  base::MaybeReleaseAllocatorMemToOS();  // For Scudo, b/170217718.
 
   if (num_syms_ == 0) {
     PERFETTO_ELOG(

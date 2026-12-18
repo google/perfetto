@@ -71,7 +71,7 @@ export class Textarea implements ProbeSetting {
         ],
       ),
       m(`textarea.extra-input${this.attrs.cssClass ?? ''}`, {
-        onchange: (e: Event) => {
+        oninput: (e: Event) => {
           this.setText((e.target as HTMLTextAreaElement).value);
           this.attrs.onChange?.(this._text);
         },

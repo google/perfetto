@@ -18,7 +18,7 @@ import os
 import subprocess
 import tempfile
 from binascii import unhexlify
-from typing import Any, List
+from typing import Any
 
 from google.protobuf import text_format
 
@@ -37,11 +37,11 @@ class TestExecutor(abc.ABC):
   """Abstract base class for test executors."""
 
   def __init__(self, trace_processor_path: str,
-               override_sql_package_paths: List[str]):
+               override_sql_package_paths: list[str]):
     self.trace_processor_path = trace_processor_path
     self.override_sql_package_paths = override_sql_package_paths
 
-  def _execute_trace_processor(self, cmd: List[str]):
+  def _execute_trace_processor(self, cmd: list[str]):
     tp = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -93,7 +93,7 @@ class QueryTestExecutor(TestExecutor):
   """Executor for query-based tests."""
 
   def _execute_and_analyze(self, test: TestCase, trace_path: str,
-                           cmd: List[str], perf_file_path: str):
+                           cmd: list[str], perf_file_path: str):
     (stdout, stderr), returncode = self._execute_trace_processor(cmd)
     actual = stdout.decode('utf8')
     if test.blueprint.is_out_binaryproto():
@@ -136,13 +136,13 @@ class MetricTestExecutor(TestExecutor):
   """Executor for metric-based tests."""
 
   def __init__(self, trace_processor_path: str,
-               override_sql_package_paths: List[str],
+               override_sql_package_paths: list[str],
                metrics_message_factory: Any):
     super().__init__(trace_processor_path, override_sql_package_paths)
     self.metrics_message_factory = metrics_message_factory
 
   def _execute_and_analyze(self, test: TestCase, trace_path: str,
-                           cmd: List[str], is_json_output: bool,
+                           cmd: list[str], is_json_output: bool,
                            perf_file_path: str):
     (stdout, stderr), returncode = self._execute_trace_processor(cmd)
 
@@ -205,7 +205,7 @@ class MetricV2TestExecutor(TestExecutor):
   """Executor for Metric v2 tests."""
 
   def __init__(self, trace_processor_path: str,
-               override_sql_package_paths: List[str], keep_input: bool,
+               override_sql_package_paths: list[str], keep_input: bool,
                summary_spec_message_factory: Any, summary_message_factory: Any):
     super().__init__(trace_processor_path, override_sql_package_paths)
     self.keep_input = keep_input
@@ -213,7 +213,7 @@ class MetricV2TestExecutor(TestExecutor):
     self.summary_message_factory = summary_message_factory
 
   def _execute_and_analyze(self, test: TestCase, trace_path: str,
-                           cmd: List[str], perf_file_path: str):
+                           cmd: list[str], perf_file_path: str):
     (stdout, stderr), returncode = self._execute_trace_processor(cmd)
 
     # Expected will be in text proto format and we'll need to parse it to
@@ -284,12 +284,12 @@ class StructuredQueryTestExecutor(TestExecutor):
   """Executor for structured query tests."""
 
   def __init__(self, trace_processor_path: str,
-               override_sql_package_paths: List[str], keep_input: bool):
+               override_sql_package_paths: list[str], keep_input: bool):
     super().__init__(trace_processor_path, override_sql_package_paths)
     self.keep_input = keep_input
 
   def _execute_and_analyze(self, test: TestCase, trace_path: str,
-                           cmd: List[str], perf_file_path: str):
+                           cmd: list[str], perf_file_path: str):
     (stdout, stderr), returncode = self._execute_trace_processor(cmd)
     actual = stdout.decode('utf8')
 

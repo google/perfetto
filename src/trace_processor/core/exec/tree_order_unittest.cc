@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -59,9 +60,8 @@ class RowSource final : public Source {
   RowSource(std::vector<Row> rows, uint32_t chunk_rows)
       : rows_(std::move(rows)), chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -89,9 +89,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.payloads, nullptr, &out);
+    test::AddCopy(s.context(), s.ids, nullptr, &out);
+    test::AddCopy(s.context(), s.parents, &s.validity, &out);
+    test::AddCopy(s.context(), s.payloads, nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -99,37 +99,42 @@ class RowSource final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<int64_t> ids;
-    std::vector<int64_t> parents;
-    std::vector<int64_t> payloads;
-    BitVector validity;
+    std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& payloads = NewForState<std::vector<int64_t>>();
+    BitVector& validity = NewForState<BitVector>();
   };
 
   std::vector<Row> rows_;
   uint32_t chunk_rows_;
 };
 
-RowSource::State::~State() = default;
-
 // Drives a plan the way an executor does: it creates the state and owns the
 // batch, leaving the plan const.
 class Execution {
  public:
   explicit Execution(const Source& source)
-      : source_(source), state_(source.MakeState(test::TestContext())) {}
+      : source_(source), state_(source.MakeState(context_)) {}
+
+  // As above, for a plan whose other pipelines are `pipelines`.
+  Execution(const Source& source, const Pipelines& pipelines)
+      : source_(source) {
+    context_.SetPipelines(&pipelines);
+    state_ = source.MakeState(context_);
+  }
 
   RowBatch* Next() {
     return source_.GetData(batch_, *state_) ? &batch_ : nullptr;
   }
-  base::Status status() const { return source_.status(*state_); }
+  base::Status status() const { return state_->context().error(); }
   void Rewind() { Restart(source_, *state_); }
 
  private:
   const Source& source_;
-  std::unique_ptr<OperatorState> state_;
+  Context context_;
+  OperatorState* state_;
   RowBatch batch_;
 };
 
@@ -169,9 +174,9 @@ Output Drain(const Source& source) {
   return Drain(&run);
 }
 
-std::vector<Pipeline::Step> Number() {
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
+FlexVector<Pipeline::Step> Number(ObjectArena& arena) {
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
   return ops;
 }
 
@@ -189,18 +194,20 @@ enum class Direction { kChildFirst, kParentFirst };
 constexpr Direction kDirections[] = {Direction::kChildFirst,
                                      Direction::kParentFirst};
 
-Pipeline::Step Order(Direction direction, uint32_t node, uint32_t parent) {
+// Numbers the nodes of `input`, then orders the rows, and drains them.
+Output NumberAndOrder(const Source& input, Direction direction) {
+  ObjectArena arena;
   if (direction == Direction::kChildFirst) {
-    return std::make_unique<TreeChildFirst>(node, parent);
+    // Child first holds every row, so ends the pipeline numbering them.
+    test::AfterBreaker run(input, Number(arena),
+                           arena.New<TreeChildFirst>(3u, 4u));
+    Execution execution(run.pipeline(), run.pipelines());
+    return Drain(&execution);
   }
-  return std::make_unique<TreeParentFirst>(node, parent);
-}
-
-// Numbers the nodes, then orders the rows.
-std::vector<Pipeline::Step> NumberAndOrder(Direction direction) {
-  std::vector<Pipeline::Step> ops = Number();
-  ops.push_back(Order(direction, 3, 4));
-  return ops;
+  FlexVector<Pipeline::Step> ops = Number(arena);
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  Pipeline order(input, std::move(ops));
+  return Drain(order);
 }
 
 // Checks that every row is output exactly once, after its parent if parent
@@ -238,8 +245,7 @@ TEST(TreeChildFirstTest, PassesThroughReversesOrSortsTheRows) {
   };
   for (const Case& c : cases) {
     RowSource source(c.rows, 2);
-    Pipeline order(source, NumberAndOrder(Direction::kChildFirst));
-    Output out = Drain(order);
+    Output out = NumberAndOrder(source, Direction::kChildFirst);
     ASSERT_TRUE(out.status.ok()) << out.status.message();
     ExpectOrdered(out, Direction::kChildFirst, c.rows.size());
     if (!c.payload.empty()) {
@@ -256,9 +262,7 @@ TEST(TreeParentFirstTest, RowsLetGoSpanBatches) {
   }
   rows.push_back({0, std::nullopt, 0});
   RowSource source(rows, 1000);
-  Pipeline order(source, NumberAndOrder(Direction::kParentFirst));
-
-  Output out = Drain(order);
+  Output out = NumberAndOrder(source, Direction::kParentFirst);
   ASSERT_TRUE(out.status.ok()) << out.status.message();
   EXPECT_EQ(out.payload.front(), 0);
   ExpectOrdered(out, Direction::kParentFirst, rows.size());
@@ -276,8 +280,7 @@ TEST(TreeOrderTest, AShuffledTreeComesOutInOrder) {
 
   for (Direction direction : kDirections) {
     RowSource source(rows, 256);
-    Pipeline order(source, NumberAndOrder(direction));
-    Output out = Drain(order);
+    Output out = NumberAndOrder(source, direction);
     ASSERT_TRUE(out.status.ok()) << out.status.message();
     ExpectOrdered(out, direction, rows.size());
   }
@@ -299,8 +302,7 @@ TEST(TreeOrderTest, ABadTreeIsReported) {
   for (Direction direction : kDirections) {
     for (const Case& c : cases) {
       RowSource source(c.rows, 2);
-      Pipeline order(source, NumberAndOrder(direction));
-      Output out = Drain(order);
+      Output out = NumberAndOrder(source, direction);
       EXPECT_FALSE(out.status.ok());
       EXPECT_THAT(out.status.message(),
                   testing::HasSubstr(direction == Direction::kChildFirst
@@ -322,6 +324,7 @@ inline constexpr auto kIdTree = dataframe::CreateTypedDataframeSpec(
 // Passing rows keep an implicit id while released rows carry a gathered one,
 // so a consumer retaining both sees the id column change representation.
 TEST(TreeOrderTest, DownThenUpOverAnImplicitIdColumn) {
+  ObjectArena arena;
   StringPool pool;
   dataframe::Dataframe df =
       dataframe::Dataframe::CreateFromTypedSpec(kIdTree, &pool);
@@ -333,15 +336,14 @@ TEST(TreeOrderTest, DownThenUpOverAnImplicitIdColumn) {
                      int64_t{102});
   df.Finalize();
 
-  DataframeScan scan(
-      {df.shared_column(0), df.shared_column(1), df.shared_column(2)},
-      df.row_count(), ReadDirection::kForwards);
-  auto ops = Number();
-  ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
-  ops.push_back(std::make_unique<TreeChildFirst>(3, 4));
-  Pipeline pipeline(scan, std::move(ops));
+  DataframeScan scan({&df.column(0), &df.column(1), &df.column(2)},
+                     df.row_count(), ReadDirection::kForwards);
+  auto ops = Number(arena);
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  test::AfterBreaker order(scan, std::move(ops),
+                           arena.New<TreeChildFirst>(3u, 4u));
 
-  Execution run(pipeline);
+  Execution run(order.pipeline(), order.pipelines());
   std::vector<uint32_t> ids;
   while (RowBatch* batch = run.Next()) {
     std::vector<uint32_t> batch_ids = test::ReadColumn<uint32_t>(*batch, 0);

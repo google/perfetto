@@ -17,7 +17,7 @@
 // must slugify the same input -- the heading's inline-rendered HTML, e.g.
 // "Using <code>foo</code>" -- or a search result's #fragment won't match the
 // page.
-export function headingAnchor(renderedText, level) {
+function slugifyHeading(renderedText, level) {
   // An explicit {#anchor} wins at any level.
   const explicit = /{#([\w-_.]+)}/.exec(renderedText);
   if (explicit) {
@@ -39,4 +39,22 @@ export function headingAnchor(renderedText, level) {
     ); // Drop consecutive '-'s.
   }
   return "";
+}
+
+// Returns a per-page headingAnchor(renderedText, level) function that
+// deduplicates repeated headings on the same page by appending `-2`, `-3`, ...
+export function createHeadingAnchor() {
+  const used = new Set();
+  return (renderedText, level) => {
+    const base = slugifyHeading(renderedText, level);
+    if (!base) {
+      return "";
+    }
+    let anchor = base;
+    for (let i = 2; used.has(anchor); i++) {
+      anchor = `${base}-${i}`;
+    }
+    used.add(anchor);
+    return anchor;
+  };
 }

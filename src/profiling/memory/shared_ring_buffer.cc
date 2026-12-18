@@ -22,13 +22,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <limits>
 #include <type_traits>
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/temp_file.h"
+#include "perfetto/ext/base/utils.h"
 #include "src/profiling/memory/scoped_spinlock.h"
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
@@ -48,14 +51,69 @@ constexpr auto kGuardSize = 1024 * 1024 * 64;  // 64 MB.
 constexpr auto kFDSeals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
 #endif
 
-size_t meta_page_size() {
-  return base::GetSysPageSize();
+// Largest metadata page size accepted when attaching to a ring buffer created
+// by a process with a larger page size (e.g. a 16 KiB or 64 KiB daemon sharing
+// a ring buffer with a 4 KiB compat process).
+constexpr size_t kMaxMetaPageSize = 65536;
+
+// Derives the metadata page size and ring buffer data size from the backing
+// file's total size. The creator always sizes the file as:
+//   size_with_meta = data_size + creator_page_size
+// where both terms are powers of two and data_size >= creator_page_size.
+// - If data_size == creator_page_size, size_with_meta has 1 set bit
+//   (2 * creator_page_size), so both equal size_with_meta / 2.
+// - If data_size > creator_page_size, size_with_meta has 2 set bits, where the
+//   lowest set bit is creator_page_size and the remaining bit is data_size.
+bool DeriveBufferLayout(size_t size_with_meta,
+                        size_t local_page_size,
+                        size_t* out_meta_size,
+                        size_t* out_data_size) {
+  PERFETTO_DCHECK(base::IsPowerOfTwo(local_page_size));
+  if (size_with_meta == 0)
+    return false;
+
+  size_t meta_size = 0;
+  size_t data_size = 0;
+  if (base::IsPowerOfTwo(size_with_meta)) {
+    meta_size = size_with_meta / 2;
+    data_size = size_with_meta / 2;
+  } else {
+    meta_size = size_with_meta & (~size_with_meta + 1);
+    data_size = size_with_meta - meta_size;
+  }
+
+  const size_t max_meta_size =
+      std::max<size_t>(local_page_size, kMaxMetaPageSize);
+  if (!base::IsPowerOfTwo(data_size) || meta_size < local_page_size ||
+      meta_size > max_meta_size) {
+    return false;
+  }
+
+  const size_t max_size_for_mmap =
+      (std::numeric_limits<size_t>::max() - meta_size - kGuardSize) / 2;
+  if (data_size > max_size_for_mmap)
+    return false;
+
+  *out_meta_size = meta_size;
+  *out_data_size = data_size;
+  return true;
 }
 
 }  // namespace
 
 SharedRingBuffer::SharedRingBuffer(CreateFlag, size_t size) {
-  size_t size_with_meta = size + meta_page_size();
+  const size_t page_size = base::GetSysPageSize();
+  const size_t max_size_for_mmap =
+      (std::numeric_limits<size_t>::max() - page_size - kGuardSize) / 2;
+  const uint64_t max_size_for_off =
+      static_cast<uint64_t>(std::numeric_limits<off_t>::max()) - page_size;
+  if (size < page_size || size % page_size || (size & (size - 1)) ||
+      size > max_size_for_mmap ||
+      static_cast<uint64_t>(size) > max_size_for_off) {
+    PERFETTO_ELOG("SharedRingBuffer size is invalid (%zu)", size);
+    return;
+  }
+  size_t size_with_meta = size + page_size;
   base::ScopedFile fd;
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
   bool is_memfd = false;
@@ -84,6 +142,21 @@ SharedRingBuffer::SharedRingBuffer(CreateFlag, size_t size) {
   PERFETTO_CHECK(fd);
   int res = ftruncate(fd.get(), static_cast<off_t>(size_with_meta));
   PERFETTO_CHECK(res == 0);
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+  // Pre-allocate backing pages in the creator (heapprofd) so Linux cgroup v2
+  // charges the ring buffer's shmem folios to heapprofd's memcg rather than
+  // the profiled target process's memcg on first write fault.
+  res = PERFETTO_EINTR(fallocate(fd.get(), /*mode=*/0, /*offset=*/0,
+                                 static_cast<off_t>(size_with_meta)));
+  if (res != 0) {
+    if (errno != EOPNOTSUPP && errno != ENOSYS) {
+      PERFETTO_PLOG("fallocate() failed");
+      return;
+    }
+    PERFETTO_DPLOG("fallocate() unsupported, leaving ring buffer sparse");
+  }
+#endif
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
   if (is_memfd) {
     res = fcntl(*fd, F_ADD_SEALS, kFDSeals);
@@ -108,7 +181,7 @@ SharedRingBuffer::~SharedRingBuffer() {
                 "MetadataPage must be trivially destructible");
 
   if (is_valid()) {
-    size_t outer_size = meta_page_size() + size_ * 2 + kGuardSize;
+    size_t outer_size = meta_page_size_ + size_ * 2 + kGuardSize;
     munmap(meta_, outer_size);
   }
 
@@ -146,19 +219,17 @@ void SharedRingBuffer::Initialize(base::ScopedFile mem_fd) {
     return;
   }
   auto size_with_meta = static_cast<size_t>(stat_buf.st_size);
-  auto size = size_with_meta - meta_page_size();
-
-  // |size_with_meta| must be a power of two number of pages + 1 page (for
-  // metadata).
-  if (size_with_meta < 2 * base::GetSysPageSize() ||
-      size % base::GetSysPageSize() || (size & (size - 1))) {
+  size_t meta_size = 0;
+  size_t size = 0;
+  if (!DeriveBufferLayout(size_with_meta, base::GetSysPageSize(), &meta_size,
+                          &size)) {
     PERFETTO_ELOG("SharedRingBuffer size is invalid (%zu)", size_with_meta);
     return;
   }
 
   // First of all reserve the whole virtual region to fit the buffer twice
   // + metadata page + red zone at the end.
-  size_t outer_size = meta_page_size() + size * 2 + kGuardSize;
+  size_t outer_size = meta_size + size * 2 + kGuardSize;
   uint8_t* region = reinterpret_cast<uint8_t*>(
       mmap(nullptr, outer_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
   if (region == MAP_FAILED) {
@@ -174,7 +245,7 @@ void SharedRingBuffer::Initialize(base::ScopedFile mem_fd) {
   // [ METADATA ] [ RING BUFFER SHMEM ] [ RING BUFFER SHMEM ]
   void* reg2 = mmap(region + size_with_meta, size, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_FIXED, *mem_fd,
-                    /*offset=*/static_cast<ssize_t>(meta_page_size()));
+                    /*offset=*/static_cast<off_t>(meta_size));
 
   if (reg1 != region || reg2 != region + size_with_meta) {
     PERFETTO_PLOG("mmap(MAP_SHARED) failed");
@@ -182,8 +253,9 @@ void SharedRingBuffer::Initialize(base::ScopedFile mem_fd) {
     return;
   }
   set_size(size);
+  meta_page_size_ = meta_size;
   meta_ = reinterpret_cast<MetadataPage*>(region);
-  mem_ = region + meta_page_size();
+  mem_ = region + meta_size;
   mem_fd_ = std::move(mem_fd);
 }
 
@@ -323,10 +395,11 @@ SharedRingBuffer& SharedRingBuffer::operator=(
   if (this == &other)
     return *this;
   mem_fd_ = std::move(other.mem_fd_);
-  std::tie(meta_, mem_, size_, size_mask_) =
-      std::tie(other.meta_, other.mem_, other.size_, other.size_mask_);
-  std::tie(other.meta_, other.mem_, other.size_, other.size_mask_) =
-      std::make_tuple(nullptr, nullptr, 0, 0);
+  std::tie(meta_, mem_, meta_page_size_, size_, size_mask_) =
+      std::tie(other.meta_, other.mem_, other.meta_page_size_, other.size_,
+               other.size_mask_);
+  std::tie(other.meta_, other.mem_, other.meta_page_size_, other.size_,
+           other.size_mask_) = std::make_tuple(nullptr, nullptr, 0, 0, 0);
   return *this;
 }
 

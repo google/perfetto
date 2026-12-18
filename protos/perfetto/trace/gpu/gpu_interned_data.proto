@@ -31,5 +31,11 @@ message GpuInternedData {
 
     // Names for ExtraComputeArg key fields.
     repeated InternedComputeArgName compute_arg_names = 1001;
+
+    // Reusable GPU execution graphs (DAG topology metadata).
+    repeated InternedGpuGraph gpu_graphs = 1002;
+
+    // Nodes and DAG dependencies belonging to an InternedGpuGraph.
+    repeated InternedGpuGraphNode gpu_graph_nodes = 1003;
   }
 }

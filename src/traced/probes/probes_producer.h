@@ -28,7 +28,6 @@
 #include "perfetto/ext/base/weak_ptr.h"
 #include "perfetto/ext/tracing/core/producer.h"
 #include "perfetto/ext/tracing/core/tracing_service.h"
-#include "src/traced/probes/filesystem/lru_inode_cache.h"
 #include "src/traced/probes/ftrace/ftrace_controller.h"
 #include "src/traced/probes/ftrace/ftrace_metadata.h"
 #include "src/traced/probes/probes_data_source.h"
@@ -37,8 +36,6 @@ namespace perfetto {
 
 class ProbesDataSource;
 
-const uint64_t kLRUInodeCacheSize = 1000;
-
 class ProbesProducer : public Producer, public FtraceController::Observer {
  public:
   ProbesProducer();
@@ -46,8 +43,6 @@ class ProbesProducer : public Producer, public FtraceController::Observer {
 
   ProbesProducer(const ProbesProducer&) = delete;
   ProbesProducer& operator=(const ProbesProducer&) = delete;
-
-  static ProbesProducer* GetInstance();
 
   // Producer Impl:
   void OnConnect() override;
@@ -82,12 +77,6 @@ class ProbesProducer : public Producer, public FtraceController::Observer {
   void SetAllDataSourcesRegisteredCb(std::function<void()> cb) {
     all_data_sources_registered_cb_ = std::move(cb);
   }
-
-  // Wired up to base::Watchdog as the fatal handler: when the watchdog is
-  // about to crash the process, this is called (on the producer's task runner)
-  // so we can flush ftrace data before the actual crash, to better debug
-  // traced_probes' wdog crashes.
-  void FlushForWatchdogAndCrash(base::WatchdogCrashInfo);
 
  private:
   static ProbesProducer* instance_;
@@ -142,9 +131,6 @@ class ProbesProducer : public Producer, public FtraceController::Observer {
   std::function<void()> all_data_sources_registered_cb_;
 
   std::unordered_map<DataSourceInstanceID, base::Watchdog::Timer> watchdogs_;
-  LRUInodeCache cache_{kLRUInodeCacheSize};
-  std::map<BlockDeviceID, std::unordered_map<Inode, InodeMapValue>>
-      system_inodes_;
 
   std::unique_ptr<base::LinuxFileWatch> sock_inotify_;
   base::WeakPtrFactory<ProbesProducer> weak_factory_;  // Keep last.

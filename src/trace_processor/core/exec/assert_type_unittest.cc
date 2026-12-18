@@ -18,12 +18,12 @@
 
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
@@ -42,7 +42,7 @@ using testing::ElementsAre;
 struct Asserted {
   Asserted(std::vector<Variant> cells, AssertTypeTarget type)
       : op(0, type, "a"),
-        state(op.MakeState(test::TestContext())),
+        state(op.MakeState(context)),
         values(std::move(cells)) {
     input.AddBorrowedColumn(ColumnView::Variants(values.data()));
     test::Window(&input, 0, static_cast<uint32_t>(values.size()));
@@ -53,15 +53,16 @@ struct Asserted {
     batch.CopyFrom(input);
     return op.Process(batch, *state);
   }
-  base::Status status() const { return op.status(*state); }
+  base::Status status() const { return state->context().error(); }
 
   template <typename T>
   std::vector<T> Read() {
     return test::ReadColumn<T>(batch, 0);
   }
 
+  Context context;
   AssertType op;
-  std::unique_ptr<OperatorState> state;
+  OperatorState* state;
   std::vector<Variant> values;
   RowBatch input;
   // The batch converted in place.
@@ -110,6 +111,7 @@ TEST(AssertTypeTest, AValueTheTypeCannotHoldIsReported) {
   int64_t rounded = (int64_t{1} << 53) + 1;
   double fraction = 1.5;
   uint32_t narrow = 7;
+  Context context;
   struct FlatCase {
     StorageType stored;
     const void* value;
@@ -124,12 +126,13 @@ TEST(AssertTypeTest, AValueTheTypeCannotHoldIsReported) {
             "an integer"},
        }) {
     AssertType op(0, c.type, "a");
-    std::unique_ptr<OperatorState> state = op.MakeState(test::TestContext());
+    OperatorState* state = op.MakeState(context);
     RowBatch batch;
     batch.AddBorrowedColumn(ColumnView::Reference(c.stored, c.value));
     batch.SetRowCount(1);
     EXPECT_FALSE(op.Process(batch, *state));
-    EXPECT_THAT(op.status(*state).message(), testing::HasSubstr(c.message));
+    EXPECT_THAT(state->context().error().message(),
+                testing::HasSubstr(c.message));
   }
 }
 
@@ -137,8 +140,9 @@ TEST(AssertTypeTest, WideningASelectedFlatColumnRemapsValidity) {
   std::vector<uint32_t> values = {7, 8, 9};
   BitVector validity = BitVector::CreateWithSize(3);
   validity.set(1);
+  Context context;
   AssertType op(0, AssertTypeTarget{Int64{}}, "a");
-  std::unique_ptr<OperatorState> state = op.MakeState(test::TestContext());
+  OperatorState* state = op.MakeState(context);
   RowBatch batch;
   batch.AddBorrowedColumn(
       ColumnView::Reference(StorageType{Uint32{}}, values.data(), &validity));

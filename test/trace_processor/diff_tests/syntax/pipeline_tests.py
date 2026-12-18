@@ -115,6 +115,84 @@ class PerfettoPipeline(TestSuite):
         0,0,"[NULL]"
         """))
 
+  def test_tree_merge_paths(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE calls AS
+        SELECT 1 AS id, NULL AS parent_id, 'main' AS fn, 100 AS dur
+        UNION ALL SELECT 2, 1, 'alloc', 20
+        UNION ALL SELECT 3, 1, 'parse', 60
+        UNION ALL SELECT 4, 1, 'alloc', 15;
+
+        CREATE PERFETTO TABLE merged AS
+        FROM calls
+        |> TREE MERGE PATHS BY fn AGGREGATE SUM(dur) AS dur, COUNT(*) AS n;
+
+        SELECT c.fn, p.fn AS parent, c.dur, c.n
+        FROM merged c LEFT JOIN merged p ON c.parent_id = p.id
+        ORDER BY c.dur;
+        """,
+        out=Csv("""
+        "fn","parent","dur","n"
+        "alloc","main",35,2
+        "parse","main",60,1
+        "main","[NULL]",100,1
+        """))
+
+  # Children of merged nodes merge too, as do roots, giving a flamegraph.
+  def test_tree_merge_paths_flamegraph(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE stacks AS
+        SELECT 0 AS id, NULL AS parent_id, 'main' AS name, 1 AS self
+        UNION ALL SELECT 1, 0, 'a', 2
+        UNION ALL SELECT 2, 1, 'b', 4
+        UNION ALL SELECT 3, NULL, 'main', 8
+        UNION ALL SELECT 4, 3, 'a', 16
+        UNION ALL SELECT 5, 4, 'b', 32
+        UNION ALL SELECT 6, 4, 'c', 64
+        UNION ALL SELECT 7, NULL, 'other', 128;
+
+        CREATE PERFETTO TABLE flame AS
+        FROM stacks
+        |> TREE MERGE PATHS BY name AGGREGATE SUM(self) AS self
+        |> TREE ACCUMULATE UP SUM(self) AS total;
+
+        SELECT c.name, p.name AS parent, c.self, c.total
+        FROM flame c LEFT JOIN flame p ON c.parent_id = p.id
+        ORDER BY c.total;
+        """,
+        out=Csv("""
+        "name","parent","self","total"
+        "b","a",36,36
+        "c","a",64,64
+        "a","main",18,118
+        "main","[NULL]",9,127
+        "other","[NULL]",128,128
+        """))
+
+  # Only id, parent_id, the BY columns and the aggregates come out.
+  def test_tree_merge_paths_output(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE tree AS
+        SELECT 0 AS id, NULL AS parent_id, 1 AS k, NULL AS tag, 5 AS other;
+        CREATE PERFETTO TABLE merged AS
+        FROM tree AS t
+        |> TREE MERGE PATHS BY t.k, tag, k AGGREGATE COUNT(*) AS n;
+        SELECT * FROM merged;
+        """,
+        out=Csv("""
+        "id","parent_id","k","tag","n"
+        0,"[NULL]",1,"[NULL]",1
+        """))
+
   # A stage walks the tree its own id and parent_id describe, even when an
   # earlier stage walked another.
   def test_tree_accumulate_after_the_tree_changes(self):
@@ -535,16 +613,121 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('aggregate AVG is not supported yet'))
 
-  # JOIN, INTERVAL MERGE and INTERVALS FROM EVENTS parse, but nothing lowers
-  # them yet.
-  def test_join_is_not_supported_yet(self):
+  # A JOIN whose right-side keys are consecutive, as a table's ids are.
+  def test_join_using_a_sequence(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT 1 AS id) |> LEFT JOIN (SELECT 1 AS id) AS t USING (id);
+        CREATE PERFETTO TABLE l AS
+        SELECT 2 AS k, 'b' AS a UNION ALL SELECT 4, 'd'
+        UNION ALL SELECT NULL, 'n' UNION ALL SELECT 3, 'c';
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        FROM l |> JOIN r USING (k) |> ORDER BY a;
         """,
-        out=ExpectedError('JOIN is not supported yet'))
+        out=Csv("""
+        "k","a","b"
+        2,"b","y"
+        3,"c","z"
+        """))
+
+  def test_left_join_keeps_rows_without_a_match(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 2 AS k, 'b' AS a UNION ALL SELECT 4, 'd'
+        UNION ALL SELECT NULL, 'n' UNION ALL SELECT 3, 'c';
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        FROM l |> LEFT JOIN r USING (k) |> ORDER BY a;
+        """,
+        out=Csv("""
+        "k","a","b"
+        2,"b","y"
+        3,"c","z"
+        4,"d","[NULL]"
+        "[NULL]","n","[NULL]"
+        """))
+
+  def test_join_on_columns_of_each_side(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS SELECT 2 AS x UNION ALL SELECT 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS id, 'x' AS b
+        UNION ALL SELECT 2, 'y';
+        FROM l |> JOIN r AS t ON t.id = x |> SELECT x, t.id, b |> ORDER BY x;
+        """,
+        out=Csv("""
+        "x","id","b"
+        1,1,"x"
+        2,2,"y"
+        """))
+
+  def test_join_on_double_equals(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS id, 'x' AS b
+        UNION ALL SELECT 2, 'y';
+        FROM (SELECT 2 AS x) |> JOIN r AS t ON x == t.id |> SELECT x, b;
+        """,
+        out=Csv("""
+        "x","b"
+        2,"y"
+        """))
+
+  def test_join_on_keys_not_a_sequence_is_not_supported_yet(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 1 AS k UNION ALL SELECT 5;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('keys are a sequence'))
+
+  def test_join_on_a_string_right_side_key_is_an_error(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT 'a' AS k;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('an integer key'))
+
+  def test_join_on_a_null_first_key_is_not_supported_yet(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE r AS SELECT NULL AS k UNION ALL SELECT 1;
+        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        """,
+        out=ExpectedError('keys are a sequence'))
+
+  def test_join_using_case_insensitive_and_sql_right_side(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 2 AS k, 'b' AS a UNION ALL SELECT 1, 'a';
+        FROM l
+        |> JOIN (SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y') AS r USING (K)
+        |> ORDER BY k;
+        """,
+        out=Csv("""
+        "k","a","b"
+        1,"a","x"
+        2,"b","y"
+        """))
 
   def test_join_needs_on_or_using(self):
     return DiffTestBlueprint(
@@ -553,7 +736,7 @@ class PerfettoPipeline(TestSuite):
         PERFETTO PRAGMA pipelines = 1;
         FROM (SELECT 1 AS id) |> JOIN (SELECT 1 AS id) AS t;
         """,
-        out=ExpectedError('JOIN needs ON or USING'))
+        out=ExpectedError('ON or USING'))
 
   def test_interval_merge_is_not_supported_yet(self):
     return DiffTestBlueprint(
@@ -565,15 +748,16 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('INTERVAL MERGE is not supported yet'))
 
-  def test_tree_merge_siblings_is_not_supported_yet(self):
+  def test_tree_merge_paths_order_by_is_not_supported_yet(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
         FROM (SELECT 0 AS id, NULL AS parent_id, 1 AS a)
-        |> TREE MERGE SIBLINGS BY a AGGREGATE COUNT(*) AS n;
+        |> TREE MERGE PATHS BY a ORDER BY id AGGREGATE COUNT(*) AS n;
         """,
-        out=ExpectedError('TREE MERGE SIBLINGS is not supported yet'))
+        out=ExpectedError(
+            'TREE MERGE PATHS with ORDER BY is not supported yet'))
 
   def test_intervals_from_events_is_not_supported_yet(self):
     return DiffTestBlueprint(

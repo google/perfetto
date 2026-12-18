@@ -16,9 +16,11 @@
 
 #include "src/trace_processor/core/exec/filter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <numeric>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -37,12 +39,16 @@
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
+using testing::Contains;
 using testing::ElementsAre;
+using testing::IsEmpty;
+using testing::Not;
 
 // A value as SQLite would pass it.
 using Value = std::variant<std::nullptr_t, int64_t, double, const char*>;
@@ -96,7 +102,7 @@ std::vector<int64_t> KeptIn(const RowBatch& batch,
                             const StringPool& pool) {
   Filter filter({{0, In{}, 0}}, &pool);
   Context context;
-  std::unique_ptr<OperatorState> state = filter.MakeState(context);
+  OperatorState* state = filter.MakeState(context);
   List fetcher;
   fetcher.v = std::move(list);
   ParamValue cast[1];
@@ -156,11 +162,15 @@ class FilterTest : public ::testing::Test {
           c.column == 0 ? StorageType{Int64{}} : StorageType{String{}};
       GetParamCaster<Values>(type, c.op)(fetcher, c.index, pool_,
                                          &(*cast)[c.index]);
+      // As a plan's literal would be.
+      if (c.op.Is<Glob>()) {
+        AttachGlob(&(*cast)[c.index]);
+      }
     }
   }
 
-  static std::vector<Filter::Condition> Conditions(const std::vector<On>& on) {
-    std::vector<Filter::Condition> conditions;
+  static FlexVector<Filter::Condition> Conditions(const std::vector<On>& on) {
+    FlexVector<Filter::Condition> conditions;
     for (const On& c : on) {
       conditions.push_back({c.column, c.op, c.index});
     }
@@ -173,7 +183,7 @@ class FilterTest : public ::testing::Test {
                             const RowBatch* in = nullptr) {
     Filter filter(Conditions(on), &pool_);
     Context context;
-    std::unique_ptr<OperatorState> state = filter.MakeState(context);
+    OperatorState* state = filter.MakeState(context);
     std::vector<ParamValue> cast;
     CastAll(on, values, &cast);
     context.SetParams(base::Span<const ParamValue>(cast));
@@ -216,6 +226,58 @@ TEST_F(FilterTest, KeepsTheRowsEveryConditionHoldsFor) {
               ElementsAre(40));
 }
 
+// Once enough rows have been matched with a pattern, every string in the pool
+// is matched at once; a string interned after that is still matched.
+TEST_F(FilterTest, GlobMatchesThePoolOnceForAPattern) {
+  std::vector<On> on = {{1, Glob{}}};
+  Filter filter(Conditions(on), &pool_);
+  Context context;
+  OperatorState* state = filter.MakeState(context);
+  std::vector<ParamValue> cast;
+  CastAll(on, {"[ab]*"}, &cast);
+  context.SetParams(base::Span<const ParamValue>(cast));
+  for (uint32_t i = 0; i < 3; ++i) {
+    test::NewRun(state->context());
+    RowBatch batch;
+    batch.CopyFrom(batch_);
+    ASSERT_TRUE(filter.Process(batch, *state));
+    EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 20, 40));
+  }
+  std::vector<StringPool::Id> late;
+  for (const char* s : {"bz", "c", "d", "bz", "a"}) {
+    late.push_back(pool_.InternString(s));
+  }
+  RowBatch batch;
+  batch.AddBorrowedColumn(
+      ColumnView::Reference(StorageType{Int64{}}, numbers_, &validity_));
+  batch.AddBorrowedColumn(
+      ColumnView::Reference(StorageType{String{}}, late.data(), nullptr));
+  batch.SetRowCount(5);
+  ASSERT_TRUE(filter.Process(batch, *state));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 40, 50));
+}
+
+// Over a large pool, rows are matched one at a time until enough have been
+// to pay for matching every string in it.
+TEST_F(FilterTest, GlobMatchesRowsOneAtATimeOverALargePool) {
+  for (uint32_t i = 0; i < 1000; ++i) {
+    pool_.InternString(base::StringView(std::to_string(i)));
+  }
+  std::vector<On> on = {{1, Glob{}}};
+  Filter filter(Conditions(on), &pool_);
+  Context context;
+  OperatorState* state = filter.MakeState(context);
+  std::vector<ParamValue> cast;
+  CastAll(on, {"[ab]*"}, &cast);
+  context.SetParams(base::Span<const ParamValue>(cast));
+  for (uint32_t i = 0; i < 4; ++i) {
+    RowBatch batch;
+    batch.CopyFrom(batch_);
+    ASSERT_TRUE(filter.Process(batch, *state));
+    EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 20, 40));
+  }
+}
+
 // A batch whose rows are already narrowed keeps only rows among them, and
 // rows of a window are read where the window starts.
 TEST_F(FilterTest, NarrowsTheRowsKeptOfAWindow) {
@@ -253,7 +315,7 @@ TEST_F(FilterTest, RunsAgainWithNewValues) {
   std::vector<On> on = {{1, Lt{}, 0}, {1, Ne{}, 1}};
   Filter filter(Conditions(on), &pool_);
   Context context;
-  std::unique_ptr<OperatorState> state = filter.MakeState(context);
+  OperatorState* state = filter.MakeState(context);
   std::vector<ParamValue> cast;
   auto run = [&](const char* lt, const char* ne) {
     CastAll(on, {lt, ne}, &cast);
@@ -274,7 +336,7 @@ TEST_F(FilterTest, RunsAgainWithANewPattern) {
   std::vector<On> on = {{1, Regex{}, 0}};
   Filter filter(Conditions(on), &pool_);
   Context context;
-  std::unique_ptr<OperatorState> state = filter.MakeState(context);
+  OperatorState* state = filter.MakeState(context);
   std::vector<ParamValue> cast;
   auto run = [&](const char* pattern) {
     CastAll(on, {pattern}, &cast);
@@ -290,28 +352,28 @@ TEST_F(FilterTest, RunsAgainWithANewPattern) {
   EXPECT_THAT(run("c"), ElementsAre(0));
 }
 
-// An Id column holds the row each value is stored at, from where the window
-// starts.
+// A sequence holds the row each value is stored at, from where the window
+// starts, and is compared as any Uint32 column is.
 TEST(FilterIdTest, ComparesIdsByWhereTheyAre) {
   StringPool pool;
   Filter filter({{0, Ge{}, 0}}, &pool);
   Context context;
-  std::unique_ptr<OperatorState> state = filter.MakeState(context);
+  OperatorState* state = filter.MakeState(context);
   Values fetcher;
   fetcher.v = {int64_t{12}};
   ParamValue cast[1];
-  GetParamCaster<Values>(StorageType{Id{}}, Ge{})(fetcher, 0, pool, &cast[0]);
+  GetParamCaster<Values>(StorageType{Uint32{}}, Ge{})(fetcher, 0, pool,
+                                                      &cast[0]);
   context.SetParams(base::Span<const ParamValue>(cast));
   RowBatch batch;
-  batch.AddBorrowedColumn(
-      ColumnView::Reference(StorageType{Id{}}, nullptr, nullptr, 10));
+  batch.AddBorrowedColumn(ColumnView::Sequence(nullptr, 10));
   batch.SetRowCount(4);
   ASSERT_TRUE(filter.Process(batch, *state));
   EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0), ElementsAre(12u, 13u));
 }
 
-// IN keeps the rows whose value is listed, and never a null. Ids are read from
-// where the window starts, whether the list is dense or not.
+// IN keeps the rows whose value is listed, and never a null. Sequences are
+// read from where the window starts, whether the list is dense or not.
 TEST(FilterInTest, KeepsTheRowsWhoseValueIsListed) {
   StringPool pool;
   int64_t numbers[] = {10, 20, 0, 40, 50};
@@ -345,13 +407,12 @@ TEST(FilterInTest, KeepsTheRowsWhoseValueIsListed) {
   EXPECT_THAT(KeptIn(by_string, StorageType{String{}}, {"a", "zz"}, pool),
               ElementsAre(20, 40));
 
-  RowBatch dense =
-      batch(ColumnView::Reference(StorageType{Id{}}, nullptr, nullptr, 2));
-  EXPECT_THAT(KeptIn(dense, StorageType{Id{}}, {int64_t{3}, int64_t{5}}, pool),
-              ElementsAre(20, 40));
-  RowBatch sparse =
-      batch(ColumnView::Reference(StorageType{Id{}}, nullptr, nullptr, 1000));
-  EXPECT_THAT(KeptIn(sparse, StorageType{Id{}},
+  RowBatch dense = batch(ColumnView::Sequence(nullptr, 2));
+  EXPECT_THAT(
+      KeptIn(dense, StorageType{Uint32{}}, {int64_t{3}, int64_t{5}}, pool),
+      ElementsAre(20, 40));
+  RowBatch sparse = batch(ColumnView::Sequence(nullptr, 1000));
+  EXPECT_THAT(KeptIn(sparse, StorageType{Uint32{}},
                      {int64_t{1001}, int64_t{1003}, int64_t{7}}, pool),
               ElementsAre(20, 40));
 }
@@ -367,7 +428,7 @@ TEST(FilterNullTest, ReadsVariantColumns) {
   auto kept = [&](Op op) {
     Filter filter({{0, op}}, &pool);
     Context context;
-    std::unique_ptr<OperatorState> state = filter.MakeState(context);
+    OperatorState* state = filter.MakeState(context);
     RowBatch batch;
     batch.AddBorrowedColumn(ColumnView::Variants(variants, 1));
     batch.AddBorrowedColumn(
@@ -378,6 +439,103 @@ TEST(FilterNullTest, ReadsVariantColumns) {
   };
   EXPECT_THAT(kept(IsNull{}), ElementsAre(10, 40));
   EXPECT_THAT(kept(IsNotNull{}), ElementsAre(20, 30));
+}
+
+// A batch is checked for nulls as a whole before row by row, which must see a
+// null in the batch's window and nothing outside it.
+TEST(FilterNullTest, FindsTheOnlyNullOfABatch) {
+  constexpr uint32_t kStart = 5;
+  constexpr uint32_t kRows = 150;
+  StringPool pool;
+  std::vector<StringPool::Id> strings(kStart + kRows + 1,
+                                      pool.InternString("a"));
+  std::vector<int64_t> ids(kRows);
+  std::iota(ids.begin(), ids.end(), 0);
+  auto kept = [&](Op op, uint32_t null_at) {
+    BitVector validity = BitVector::CreateWithSize(strings.size(), true);
+    validity.clear(null_at);
+    Filter filter({{0, op, 0}}, &pool);
+    Context context;
+    OperatorState* state = filter.MakeState(context);
+    ParamValue cast[1];
+    if (op.Is<Lt>()) {
+      Values fetcher;
+      fetcher.v = {"b"};
+      GetParamCaster<Values>(StorageType{String{}}, op)(fetcher, 0, pool,
+                                                        &cast[0]);
+    }
+    context.SetParams(base::Span<const ParamValue>(cast));
+    RowBatch batch;
+    batch.AddBorrowedColumn(ColumnView::Reference(
+        StorageType{String{}}, strings.data(), &validity, kStart));
+    batch.AddBorrowedColumn(
+        ColumnView::Reference(StorageType{Int64{}}, ids.data(), nullptr));
+    batch.SetRowCount(kRows);
+    PERFETTO_CHECK(filter.Process(batch, *state));
+    return test::ReadColumn<int64_t>(batch, 1);
+  };
+  for (int64_t row : {0, 64, 149}) {
+    uint32_t at = kStart + static_cast<uint32_t>(row);
+    EXPECT_THAT(kept(IsNull{}, at), ElementsAre(row));
+    EXPECT_THAT(kept(IsNotNull{}, at), Not(Contains(row)));
+    EXPECT_THAT(kept(Lt{}, at), Not(Contains(row)));
+    EXPECT_EQ(kept(Lt{}, at).size(), kRows - 1);
+  }
+  for (uint32_t at : {kStart - 1, kStart + kRows}) {
+    EXPECT_THAT(kept(IsNull{}, at), IsEmpty());
+    EXPECT_EQ(kept(IsNotNull{}, at).size(), kRows);
+    EXPECT_EQ(kept(Lt{}, at).size(), kRows);
+  }
+}
+
+// A nullable flat column is compared before its nulls are dropped, so a null
+// row whose slot holds a matching value must still be dropped.
+TEST(FilterNullTest, DenseNullDropsMatchingNullSlots) {
+  StringPool pool;
+  StringPool::Id a = pool.InternString("a");
+  StringPool::Id b = pool.InternString("b");
+  // Rows 1 and 3 are null, though their slots hold values which match.
+  StringPool::Id strings[] = {a, a, b, StringPool::Id::Null(), a};
+  int64_t numbers[] = {0, 0, 10, 10, 20};
+  int64_t ids[] = {0, 1, 2, 3, 4};
+  BitVector validity = BitVector::CreateWithSize(5, true);
+  validity.clear(1);
+  validity.clear(3);
+
+  auto run = [&](ColumnView col, StorageType type, Op op, Value v) {
+    Filter filter({{0, op, 0}}, &pool);
+    Context context;
+    OperatorState* state = filter.MakeState(context);
+    Values fetcher;
+    fetcher.v = {v};
+    ParamValue cast[1];
+    GetParamCaster<Values>(type, op)(fetcher, 0, pool, &cast[0]);
+    context.SetParams(base::Span<const ParamValue>(cast));
+    RowBatch batch;
+    batch.AddBorrowedColumn(col);
+    batch.AddBorrowedColumn(
+        ColumnView::Reference(StorageType{Int64{}}, ids, nullptr));
+    batch.SetRowCount(5);
+    PERFETTO_CHECK(filter.Process(batch, *state));
+    return test::ReadColumn<int64_t>(batch, 1);
+  };
+
+  ColumnView str_col =
+      ColumnView::Reference(StorageType{String{}}, strings, &validity);
+  EXPECT_THAT(run(str_col, StorageType{String{}}, Eq{}, "a"),
+              ElementsAre(0, 4));
+  EXPECT_THAT(run(str_col, StorageType{String{}}, Ne{}, "a"), ElementsAre(2));
+  EXPECT_THAT(run(str_col, StorageType{String{}}, Lt{}, "b"),
+              ElementsAre(0, 4));
+
+  ColumnView num_col =
+      ColumnView::Reference(StorageType{Int64{}}, numbers, &validity);
+  EXPECT_THAT(run(num_col, StorageType{Int64{}}, Eq{}, int64_t{0}),
+              ElementsAre(0));
+  EXPECT_THAT(run(num_col, StorageType{Int64{}}, Ne{}, int64_t{0}),
+              ElementsAre(2, 4));
+  EXPECT_THAT(run(num_col, StorageType{Int64{}}, Lt{}, int64_t{15}),
+              ElementsAre(0, 2));
 }
 
 }  // namespace

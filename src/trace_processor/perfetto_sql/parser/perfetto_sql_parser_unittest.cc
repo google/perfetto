@@ -30,9 +30,8 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_test_utils.h"
-#include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
+#include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/perfetto_sql/pipeline/test_catalog.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/sqlite/sqlite_connection.h"
@@ -82,12 +81,12 @@ class PerfettoSqlParserTest : public ::testing::Test {
     parser.Reset(std::move(sql));
     std::vector<PerfettoSqlParser::Statement> results;
     while (parser.Next()) {
-      results.push_back(parser.statement());
+      results.push_back(parser.TakeStatement());
     }
     if (!parser.status().ok()) {
       return parser.status();
     }
-    return results;
+    return std::move(results);
   }
 
   // Registers a user-defined macro visible to `Parse()`, as if it had been
@@ -124,7 +123,7 @@ class PerfettoSqlParserTest : public ::testing::Test {
     PERFETTO_CHECK(parsed.size() == 1);
     const auto* pipeline = std::get_if<Pipeline>(&parsed[0]);
     PERFETTO_CHECK(pipeline);
-    return pipeline::LogicalPlanToString(pipeline->plan);
+    return pipeline::PreparedStatementToString(pipeline->statement);
   }
 
   base::FlatHashMap<std::string, PerfettoSqlParser::Macro> macros_;
@@ -176,62 +175,65 @@ TEST_F(PerfettoSqlParserTest, MultipleStmts) {
 TEST_F(PerfettoSqlParserTest, CreatePerfettoFunctionScalar) {
   auto res = SqlSource::FromExecuteQuery(
       "create perfetto function foo() returns INT as select 1");
-  ASSERT_THAT(*Parse(res), testing::ElementsAre(CreateFn{
-                               false,
-                               FunctionPrototype{"foo", {}},
-                               CreateFn::Returns{
-                                   false,
-                                   sql_argument::Type::kLong,
-                                   {},
-                               },
-                               FindSubstr(res, "select 1"),
-                               "",
-                               std::nullopt,
-                           }));
+  ASSERT_THAT(*Parse(res),
+              testing::ElementsAre(testing::VariantWith<CreateFn>(CreateFn{
+                  false,
+                  FunctionPrototype{"foo", {}},
+                  CreateFn::Returns{
+                      false,
+                      sql_argument::Type::kLong,
+                      {},
+                  },
+                  FindSubstr(res, "select 1"),
+                  "",
+                  std::nullopt,
+              })));
 
   res = SqlSource::FromExecuteQuery(
       "create perfetto function bar(x INT, y LONG) returns STRING as "
       "select 'foo'");
-  ASSERT_THAT(*Parse(res), testing::ElementsAre(CreateFn{
-                               false,
-                               FunctionPrototype{
-                                   "bar",
-                                   {
-                                       {"$x", sql_argument::Type::kLong},
-                                       {"$y", sql_argument::Type::kLong},
-                                   },
-                               },
-                               CreateFn::Returns{
-                                   false,
-                                   sql_argument::Type::kString,
-                                   {},
-                               },
-                               FindSubstr(res, "select 'foo'"),
-                               "",
-                               std::nullopt,
-                           }));
+  ASSERT_THAT(*Parse(res),
+              testing::ElementsAre(testing::VariantWith<CreateFn>(CreateFn{
+                  false,
+                  FunctionPrototype{
+                      "bar",
+                      {
+                          {"$x", sql_argument::Type::kLong},
+                          {"$y", sql_argument::Type::kLong},
+                      },
+                  },
+                  CreateFn::Returns{
+                      false,
+                      sql_argument::Type::kString,
+                      {},
+                  },
+                  FindSubstr(res, "select 'foo'"),
+                  "",
+                  std::nullopt,
+              })));
 
   res = SqlSource::FromExecuteQuery(
       "CREATE perfetto FuNcTiOn bar(x INT, y LONG) returnS STRING As "
       "select 'foo'");
-  ASSERT_THAT(*Parse(res), testing::ElementsAre(CreateFn{
-                               false,
-                               FunctionPrototype{
-                                   "bar",
-                                   {
-                                       {"$x", sql_argument::Type::kLong},
-                                       {"$y", sql_argument::Type::kLong},
-                                   },
-                               },
-                               CreateFn::Returns{
-                                   false,
-                                   sql_argument::Type::kString,
-                                   {},
-                               },
-                               FindSubstr(res, "select 'foo'"),
-                               "",
-                               std::nullopt,
-                           }));
+  ASSERT_THAT(*Parse(res),
+              testing::ElementsAre(testing::VariantWith<CreateFn>(CreateFn{
+                  false,
+                  FunctionPrototype{
+                      "bar",
+                      {
+                          {"$x", sql_argument::Type::kLong},
+                          {"$y", sql_argument::Type::kLong},
+                      },
+                  },
+                  CreateFn::Returns{
+                      false,
+                      sql_argument::Type::kString,
+                      {},
+                  },
+                  FindSubstr(res, "select 'foo'"),
+                  "",
+                  std::nullopt,
+              })));
 }
 
 TEST_F(PerfettoSqlParserTest, CreatePerfettoFunctionVariadicWithOtherArgs) {
@@ -473,8 +475,8 @@ TEST_F(PerfettoSqlParserTest, PipelinePushesPruningIntoSql) {
       "INTERVAL INTERSECTION OF (sql_spans AS a, (SELECT * FROM sql_spans) AS "
       "b) |> SELECT ts, dur, b.utid"));
   ASSERT_TRUE(parser.Next()) << parser.status().message();
-  auto sql = pipeline::SelectPipelineSql(
-      std::get<Pipeline>(parser.statement()).plan, pipeline::PlanKey(0, 0));
+  auto sql = std::move(std::get<Pipeline>(parser.TakeStatement()).statement)
+                 .ToSqliteSql(pipeline::PlanKey(0, 0));
   ASSERT_TRUE(sql.ok()) << sql.status().message();
   EXPECT_THAT(
       *sql,
@@ -727,28 +729,33 @@ TEST_F(PerfettoSqlParserTest, PipelinePermissionChangesWithTheSource) {
 // The new keywords are not reserved and `|` `>` in an expression is still
 // bitwise OR then a comparison.
 TEST_F(PerfettoSqlParserTest, PipelineSyntaxDoesNotLeakIntoSql) {
-  ASSERT_EQ(*Parse(SqlSource::FromExecuteQuery(
-                "SELECT tree, accumulate, up, down FROM t")),
-            std::vector<Statement>{Statement(SqliteSql{})});
-  ASSERT_EQ(*Parse(SqlSource::FromExecuteQuery(
-                "SELECT * FROM a JOIN b ON a.x | b.y > 3")),
-            std::vector<Statement>{Statement(SqliteSql{})});
-  ASSERT_EQ(*Parse(SqlSource::FromExecuteQuery(
-                "SELECT (interval / 1e9), (interval) FROM t")),
-            std::vector<Statement>{Statement(SqliteSql{})});
-  ASSERT_EQ(*Parse(SqlSource::FromExecuteQuery(
-                "SELECT (graph), nodes, edges, bfs, dfs, dominator FROM t")),
-            std::vector<Statement>{Statement(SqliteSql{})});
-  ASSERT_EQ(*Parse(SqlSource::FromExecuteQuery(
-                "SELECT merge, overlapping, consecutive, intervals, events, "
-                "stop, keeping, last, open, closing, at FROM t")),
-            std::vector<Statement>{Statement(SqliteSql{})});
-  ASSERT_EQ(
+  ASSERT_THAT(
       *Parse(SqlSource::FromExecuteQuery(
-          "SELECT paths, siblings, parent, indirect, invert, expand, charge, "
+          "SELECT tree, accumulate, up, down FROM t")),
+      testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
+  ASSERT_THAT(
+      *Parse(SqlSource::FromExecuteQuery(
+          "SELECT * FROM a JOIN b ON a.x | b.y > 3")),
+      testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
+  ASSERT_THAT(
+      *Parse(SqlSource::FromExecuteQuery(
+          "SELECT (interval / 1e9), (interval) FROM t")),
+      testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
+  ASSERT_THAT(
+      *Parse(SqlSource::FromExecuteQuery(
+          "SELECT (graph), nodes, edges, bfs, dfs, dominator FROM t")),
+      testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
+  ASSERT_THAT(
+      *Parse(SqlSource::FromExecuteQuery(
+          "SELECT merge, overlapping, consecutive, intervals, events, "
+          "stop, keeping, last, open, closing, at FROM t")),
+      testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
+  ASSERT_THAT(
+      *Parse(SqlSource::FromExecuteQuery(
+          "SELECT paths, parent, indirect, invert, expand, charge, "
           "leaf, root, find, nearest, ancestor, descendant, self, "
           "contract, absorb, prune, reparent FROM t")),
-      std::vector<Statement>{Statement(SqliteSql{})});
+      testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
 }
 
 TEST_F(PerfettoSqlParserTest, TreeFindOnlyTakesLeft) {
@@ -776,7 +783,9 @@ TEST_F(PerfettoSqlParserTest, TreeGrammarRejections) {
            "TREE PRUNE AT t OVER t",
            "TREE KEEP IF DESCENDANT OF t",
            "TREE FLATTEN RECURSION BY a",
-           "TREE MERGE SIBLINGS BY a ORDERED AGGREGATE SUM(b) AS b",
+           "TREE MERGE SIBLINGS BY a AGGREGATE SUM(b) AS b",
+           "TREE MERGE CONSECUTIVE PATHS BY a AGGREGATE SUM(b) AS b",
+           "TREE MERGE PATHS BY a ORDERED AGGREGATE SUM(b) AS b",
            "TREE EXPAND DOWN t BY a ORDERED BY b",
        }) {
     std::string sql = std::string("FROM (SELECT 1 AS a) AS s |> ") + stage;
@@ -793,15 +802,6 @@ TEST_F(PerfettoSqlParserTest, StagesNotSupportedYet) {
     const char* name;
   };
   for (const Case& c : std::initializer_list<Case>{
-           {"JOIN t USING (a)", "JOIN"},
-           {"JOIN t AS x USING (a, b)", "JOIN"},
-           {"LEFT JOIN (SELECT 1 AS a) AS x ON x.a = s.a", "JOIN"},
-           {"LEFT OUTER JOIN t ON TRUE", "JOIN"},
-           {"INNER JOIN (FROM t |> DISTINCT) AS x USING (a)", "JOIN"},
-           {"RIGHT JOIN t USING (a)", "JOIN"},
-           {"FULL OUTER JOIN t USING (a)", "JOIN"},
-           {"CROSS JOIN t ON TRUE", "JOIN"},
-           {"NATURAL JOIN t USING (a)", "JOIN"},
            {"INTERVAL MERGE OVERLAPPING AGGREGATE COUNT(*) AS n",
             "INTERVAL MERGE"},
            {"INTERVAL MERGE OVERLAPPING PER a, b AGGREGATE COUNT(*) AS n",
@@ -836,10 +836,10 @@ TEST_F(PerfettoSqlParserTest, StagesNotSupportedYet) {
             "TREE ABSORB"},
            {"TREE PRUNE AT t", "TREE PRUNE"},
            {"TREE REPARENT TO NEAREST ANCESTOR IN t", "TREE REPARENT"},
-           {"TREE MERGE SIBLINGS BY a AGGREGATE SUM(b) AS b",
-            "TREE MERGE SIBLINGS"},
-           {"TREE MERGE CONSECUTIVE SIBLINGS BY a, b AGGREGATE SUM(c) AS c",
-            "TREE MERGE SIBLINGS"},
+           {"TREE KEY PATHS BY a, b ORDER BY c, x AS (k, p)",
+            "TREE KEY PATHS with ORDER BY"},
+           {"TREE MERGE PATHS BY a, b ORDER BY c, x AGGREGATE SUM(c) AS c",
+            "TREE MERGE PATHS with ORDER BY"},
            {"TREE MERGE INTO PARENT BY a AGGREGATE SUM(b) AS b",
             "TREE MERGE INTO PARENT"},
            {"TREE MERGE INTO PARENT BY a INDIRECT AGGREGATE SUM(b) AS b",
@@ -866,7 +866,7 @@ TEST_F(PerfettoSqlParserTest, JoinNeedsOnOrUsing) {
     std::string sql =
         std::string("FROM (SELECT 1 AS a) AS s |> ") + stage + " |> DISTINCT";
     EXPECT_THAT(Parse(SqlSource::FromExecuteQuery(sql)).status().message(),
-                HasSubstr("JOIN needs ON or USING"))
+                HasSubstr("ON or USING"))
         << sql;
   }
 }
@@ -905,7 +905,7 @@ TEST_F(PerfettoSqlParserTest, PipelineOnlyAsAStatementTableBodyOrSource) {
   ASSERT_EQ(parsed->size(), 1u);
   const auto* table = std::get_if<CreateTable>(&(*parsed)[0]);
   ASSERT_NE(table, nullptr);
-  EXPECT_TRUE(std::holds_alternative<pipeline::LogicalPlan>(table->body));
+  EXPECT_TRUE(std::holds_alternative<pipeline::PreparedStatement>(table->body));
 }
 
 TEST_F(PerfettoSqlParserTest, Subpipelines) {

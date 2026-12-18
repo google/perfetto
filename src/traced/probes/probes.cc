@@ -21,7 +21,6 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
-#include "perfetto/ext/base/flags.h"
 #include "perfetto/ext/base/getopt.h"
 #include "perfetto/ext/base/lock_free_task_runner.h"
 #include "perfetto/ext/base/sd_notify.h"
@@ -120,17 +119,7 @@ int PERFETTO_EXPORT_ENTRYPOINT ProbesMain(int argc, char** argv) {
                            base::kWatchdogDefaultMemoryWindow);
   watchdog->SetCpuLimit(base::kWatchdogDefaultCpuLimit,
                         base::kWatchdogDefaultCpuWindow);
-  // Give us a chance to flush ftrace data before the watchdog force-crashes
-  // the process, to better debug traced_probes wdog crashes.
-  if constexpr (PERFETTO_FLAGS(TRIGGER_PERFETTO_ON_TRACED_PROBES_DISCONNECT)) {
-    watchdog->Start(&task_runner, [](base::WatchdogCrashInfo info) {
-      auto* probes_producer = ProbesProducer::GetInstance();
-      if (probes_producer)
-        probes_producer->FlushForWatchdogAndCrash(info);
-    });
-  } else {
-    watchdog->Start(&task_runner);
-  }
+  watchdog->Start();
 
   // If the TRACED_PROBES_NOTIFY_FD env var is set, write 1 and close the FD,
   // when all data sources have been registered. This is used for //src/tracebox

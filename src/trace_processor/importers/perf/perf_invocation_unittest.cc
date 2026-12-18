@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "perfetto/base/endian.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
@@ -279,8 +280,8 @@ TEST(PerfInvocationTest, FindAttrInRecordWithId) {
   ASSERT_TRUE(session.ok());
 
   struct {
-    uint64_t ip = 1234;
-    uint64_t id = 2;
+    uint64_t ip = base::HostToLE(1234ull);
+    uint64_t id = base::HostToLE(2ull);
   } data;
 
   perf_event_header header;
@@ -292,7 +293,7 @@ TEST(PerfInvocationTest, FindAttrInRecordWithId) {
   EXPECT_THAT((*attr_ptr)->read_format(), Eq(2u));
 
   header.type = PERF_RECORD_MMAP2;
-  data.id = 1;
+  data.id = base::HostToLE(1ull);
   attr_ptr = (*session)->FindAttrForRecord(
       header, TraceBlobView(TraceBlob::CopyFrom(&data, sizeof(data))));
 
@@ -324,13 +325,13 @@ TEST(PerfInvocationTest, FindAttrInRecordWithIdentifier) {
   ASSERT_TRUE(session.ok());
 
   struct {
-    uint64_t identifier = 2;
-    uint64_t ip = 1234;
+    uint64_t identifier = base::HostToLE(2ull);
+    uint64_t ip = base::HostToLE(1234ull);
   } sample;
 
   struct {
-    uint64_t ip = 1234;
-    uint64_t identifier = 1;
+    uint64_t ip = base::HostToLE(1234ull);
+    uint64_t identifier = base::HostToLE(1ull);
   } mmap;
 
   perf_event_header header;
@@ -362,6 +363,28 @@ TEST(PerfInvocationTest, SimpleperfMetaInfoEventTypeInfoWithExtraFields) {
   auto* name = meta_info.event_type_info.Find({0, 0});
   ASSERT_NE(name, nullptr);
   EXPECT_EQ(*name, "cpu-cycles");
+}
+
+TEST(PerfInvocationTest, SimpleperfMetaInfoEventTypeInfoWithCommasInName) {
+  std::string raw_meta_info = std::string(
+      "event_type_info\0"
+      "arm_spe_0/ts_enable=1,pa_enable=1/,13,3,0,0,0,0\n"
+      "arm_spe_0/load_filter=1,min_latency=50/:k,13,2,0,50,0,0\0",
+      120);
+  feature::SimpleperfMetaInfo meta_info;
+  TraceBlobView view(
+      TraceBlob::CopyFrom(raw_meta_info.data(), raw_meta_info.size()));
+
+  base::Status status = feature::SimpleperfMetaInfo::Parse(view, meta_info);
+
+  ASSERT_TRUE(status.ok()) << status.message();
+  auto* ts_pa = meta_info.event_type_info.Find({13, 3});
+  ASSERT_NE(ts_pa, nullptr);
+  EXPECT_EQ(*ts_pa, "arm_spe_0/ts_enable=1,pa_enable=1/");
+
+  auto* load = meta_info.event_type_info.Find({13, 2});
+  ASSERT_NE(load, nullptr);
+  EXPECT_EQ(*load, "arm_spe_0/load_filter=1,min_latency=50/:k");
 }
 
 }  // namespace

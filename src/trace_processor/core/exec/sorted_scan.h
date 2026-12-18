@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
@@ -29,6 +28,7 @@
 #include "src/trace_processor/core/exec/dataframe_windows.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -47,7 +47,7 @@ class SortedSearches {
       // = on a column with SmallValueEq storage.
       kSmallValueEq,
     };
-    std::shared_ptr<const dataframe::Column> column;
+    const dataframe::Column* column = nullptr;
     Kind kind = Kind::kBinarySearch;
     // One of =, <, <=, >, >=. Only = for kSetIdEq and kSmallValueEq.
     Op op{Eq{}};
@@ -56,7 +56,7 @@ class SortedSearches {
   };
 
   // `pool` must outlive the searches.
-  SortedSearches(std::vector<Search> searches, const StringPool* pool);
+  SortedSearches(FlexVector<Search> searches, const StringPool* pool);
   ~SortedSearches();
 
   // The rows of `rows` which every search keeps, for the run's params.
@@ -76,9 +76,9 @@ class SortedSearches {
   Range FindAll(const Context& context, Range rows) const;
   Range FindIdEq(const Context& context, Range rows) const;
 
-  std::vector<Search> searches_;
-  // Parallel to searches_; used only by binary searches.
-  std::vector<Sorted> sorted_;
+  FlexVector<Search> searches_;
+  // Parallel to searches_; read by binary searches and SetIdEq.
+  FlexVector<Sorted> sorted_;
   const StringPool* pool_;
   // The hottest lookup, id = ?, skips the general search loop.
   bool only_id_eq_ = false;
@@ -94,15 +94,14 @@ class SortedScan final : public Source {
 
   using Search = SortedSearches::Search;
 
-  // `pool` must outlive the scan.
-  SortedScan(std::vector<std::shared_ptr<const dataframe::Column>> columns,
+  // `columns` and `pool` must outlive the scan.
+  SortedScan(FlexVector<const dataframe::Column*> columns,
              uint32_t row_count,
-             std::vector<Search> searches,
+             FlexVector<Search> searches,
              const StringPool* pool,
              ReadDirection direction);
-  ~SortedScan() override;
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
 
@@ -110,13 +109,12 @@ class SortedScan final : public Source {
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    ~State() override;
+    explicit State(Context& context) : OperatorState(context) {}
     RangeReader reader;
-    const Context* context = nullptr;
     bool searched = false;
   };
 
-  std::vector<std::shared_ptr<const dataframe::Column>> columns_;
+  FlexVector<const dataframe::Column*> columns_;
   uint32_t row_count_;
   SortedSearches searches_;
   ReadDirection direction_;

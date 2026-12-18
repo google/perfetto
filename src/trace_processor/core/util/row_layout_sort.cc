@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
@@ -61,10 +60,10 @@ struct Rows {
 struct Scratch {
   FlexVector<KeyedIndex> tokens;
   FlexVector<KeyedIndex> spare;
-  std::vector<uint64_t> first_words;
-  std::vector<uint64_t> differing_bits;
-  std::vector<uint8_t> differs;
-  std::vector<uint32_t> varying;
+  FlexVector<uint64_t> first_words;
+  FlexVector<uint64_t> differing_bits;
+  FlexVector<uint8_t> differs;
+  FlexVector<uint32_t> varying;
 };
 
 // Resizes `v` to `size` elements and returns them.
@@ -113,9 +112,12 @@ ExistingOrder FindExistingOrder(const Rows& rows) {
   bool few_runs = true;
   bool descending = true;
   const uint8_t* row = rows[0];
-  for (uint32_t r = 1; r < rows.count && (few_runs || descending); ++r) {
-    int cmp = CompareRows(row, row + rows.stride, rows.stride);
-    row += rows.stride;
+  // Locals: growing the runs could otherwise change them.
+  uint32_t count = rows.count;
+  uint32_t stride = rows.stride;
+  for (uint32_t r = 1; r < count && (few_runs || descending); ++r) {
+    int cmp = CompareRows(row, row + stride, stride);
+    row += stride;
     descending &= cmp > 0;
     if (cmp > 0 && few_runs) {
       few_runs = order.runs.size() < max_runs;
@@ -135,7 +137,7 @@ ExistingOrder FindExistingOrder(const Rows& rows) {
 // Sets `scratch.varying` to the positions of the bytes which differ between
 // any two rows.
 void FindVaryingBytes(const Rows& rows, Scratch& scratch) {
-  std::vector<uint8_t>& differs = scratch.differs;
+  FlexVector<uint8_t>& differs = scratch.differs;
   differs.assign(rows.stride, 0);
   if (rows.stride >= 8) {
     // A word at a time, the last of which may overlap the one before it.
@@ -143,8 +145,8 @@ void FindVaryingBytes(const Rows& rows, Scratch& scratch) {
     auto word_at = [&rows](uint32_t w) {
       return std::min(w * 8, rows.stride - 8);
     };
-    std::vector<uint64_t>& first = scratch.first_words;
-    std::vector<uint64_t>& diff = scratch.differing_bits;
+    FlexVector<uint64_t>& first = scratch.first_words;
+    FlexVector<uint64_t>& diff = scratch.differing_bits;
     first.resize(words);
     diff.assign(words, 0);
     for (uint32_t w = 0; w < words; ++w) {
@@ -166,9 +168,15 @@ void FindVaryingBytes(const Rows& rows, Scratch& scratch) {
       }
     }
   } else {
-    for (uint32_t r = 0; r < rows.count; ++r) {
-      for (uint32_t b = 0; b < rows.stride; ++b) {
-        differs[b] |= rows[r][b] != rows[0][b];
+    // Locals: the bytes written could otherwise alias the rows' fields.
+    const uint8_t* first = rows[0];
+    const uint8_t* row = first;
+    uint32_t count = rows.count;
+    uint32_t stride = rows.stride;
+    uint8_t* out = differs.data();
+    for (uint32_t r = 0; r < count; ++r, row += stride) {
+      for (uint32_t b = 0; b < stride; ++b) {
+        out[b] |= row[b] != first[b];
       }
     }
   }
@@ -248,7 +256,7 @@ void InsertionSort(KeyedIndex* tokens, uint32_t count) {
 void SortTies(KeyedIndex* tokens,
               uint32_t count,
               const Rows& rows,
-              const std::vector<uint32_t>& varying,
+              base::Span<const uint32_t> varying,
               uint32_t from,
               KeyedIndex* spare) {
   auto key_bytes = static_cast<uint32_t>(
@@ -332,7 +340,8 @@ void SortRowLayout(base::Span<const uint8_t> row_layout,
     // Whichever buffer the sort did not leave its result in is free.
     KeyedIndex* free_buffer =
         sorted == tokens ? Resize(scratch.spare, count) : tokens;
-    SortTies(sorted, count, rows, scratch.varying, kMaxKeyBytes, free_buffer);
+    SortTies(sorted, count, rows, scratch.varying.span(), kMaxKeyBytes,
+             free_buffer);
   }
   for (uint32_t r = 0; r < count; ++r) {
     indices->b[r] = sorted[r].value;

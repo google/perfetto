@@ -71,21 +71,49 @@ export class Agent {
    */
   constructor(
     private readonly gateway: LlmGateway,
-    private readonly tools: ToolRegistry,
-    private readonly systemPrompt: string,
+    private readonly tools: ToolRegistry | (() => ToolRegistry),
+    private readonly systemPrompt: string | (() => string),
     private readonly eagerTools: boolean = true,
   ) {}
 
+  private getTools(): ToolRegistry {
+    return typeof this.tools === 'function' ? this.tools() : this.tools;
+  }
+
+  private getSystemPrompt(): string {
+    return typeof this.systemPrompt === 'function'
+      ? this.systemPrompt()
+      : this.systemPrompt;
+  }
+
   reset(): void {
     this.history = [];
+  }
+
+  /** The full conversation history, e.g. for persisting the conversation. */
+  getHistory(): readonly Message[] {
+    return this.history;
+  }
+
+  /** Replace the conversation history, e.g. when restoring a conversation. */
+  setHistory(history: readonly Message[]): void {
+    this.history = [...history];
+  }
+
+  /**
+   * True when history ends on a message expecting a model response (a user
+   * message or tool results), so a failed turn can be retried in place.
+   */
+  canRetry(): boolean {
+    const last = this.history[this.history.length - 1];
+    return last?.role === 'user' || last?.role === 'tool-result';
   }
 
   /**
    * Run one user turn to completion, yielding events as they stream.
    *
    * @param userText - The user's message for this turn.
-   * @param model - Optional model path. When omitted, picks the first
-   *     configured model advertising the 'agentic' role.
+   * @param model - Model path to send the request to.
    * @param signal - Optional cancellation signal. An aborted turn stops
    *     cleanly and what completed stays in the history (the transcript stays
    *     truthful).
@@ -103,7 +131,32 @@ export class Agent {
     dequeueFollowUp?: () => string | undefined,
   ): AsyncGenerator<AgentEvent, void, void> {
     this.history.push({role: 'user', text: userText});
+    yield* this.runLoop(model, signal, dequeueFollowUp);
+  }
 
+  /**
+   * Retry the latest turn from the existing history without re-appending a
+   * user message.
+   *
+   * @yields Events as the retried turn streams.
+   */
+  async *retry(
+    model: ModelPath,
+    signal?: AbortSignal,
+    dequeueFollowUp?: () => string | undefined,
+  ): AsyncGenerator<AgentEvent, void, void> {
+    if (!this.canRetry()) {
+      yield {type: 'error', message: 'Nothing to retry.'};
+      return;
+    }
+    yield* this.runLoop(model, signal, dequeueFollowUp);
+  }
+
+  private async *runLoop(
+    model: ModelPath,
+    signal?: AbortSignal,
+    dequeueFollowUp?: () => string | undefined,
+  ): AsyncGenerator<AgentEvent, void, void> {
     // createStream requires a signal; use a never-aborting fallback when the
     // caller didn't supply one.
     const abortSignal = signal ?? new AbortController().signal;
@@ -112,7 +165,11 @@ export class Agent {
     // every tool up front; in lazy mode it starts empty and grows as the model
     // pulls tools in via more_tools.
     const loaded = new Set<string>(
-      this.eagerTools ? this.tools.list().map((t) => t.name) : [],
+      this.eagerTools
+        ? this.getTools()
+            .list()
+            .map((t) => t.name)
+        : [],
     );
 
     for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
@@ -132,7 +189,7 @@ export class Agent {
       for await (const evt of this.gateway.createStream(
         model,
         {
-          systemPrompt: this.systemPrompt,
+          systemPrompt: this.getSystemPrompt(),
           messages: this.history,
           tools: toolDefs,
         },
@@ -180,7 +237,6 @@ export class Agent {
         // No tool calls -> the model is done with this turn.
         return;
       }
-      this.history.push({role: 'tool-call', calls});
 
       // Execute every requested tool, threading results back. Tool errors
       // (bad SQL, invalid args) become tool results the model can self-correct
@@ -189,9 +245,14 @@ export class Agent {
       for (const call of calls) {
         if (signal?.aborted) return;
         const {result, isError} = await this.runTool(call, loaded);
+        if (signal?.aborted) return;
         yield {type: 'toolresult', name: call.name, isError, result};
         results.push({id: call.id, name: call.name, result, isError});
       }
+      // Record the tool-call and tool-result pair together once all tools
+      // finish so an abort mid-round never leaves an orphaned tool-call in
+      // history.
+      this.history.push({role: 'tool-call', calls});
       this.history.push({role: 'tool-result', results});
     }
 
@@ -210,9 +271,10 @@ export class Agent {
     call: ToolCall,
     loaded: Set<string>,
   ): Promise<{result: string; isError: boolean}> {
+    const tools = this.getTools();
     try {
       if (call.name === 'list_tools') {
-        const list = this.tools.list().map((t) => ({
+        const list = tools.list().map((t) => ({
           name: t.name,
           description: firstLine(t.description),
         }));
@@ -222,15 +284,15 @@ export class Agent {
         const names = z
           .object({names: z.array(z.string())})
           .parse(call.args).names;
-        const unknown = names.filter((n) => this.tools.get(n) === undefined);
-        names.forEach((n) => this.tools.get(n) && loaded.add(n));
+        const unknown = names.filter((n) => tools.get(n) === undefined);
+        names.forEach((n) => tools.get(n) && loaded.add(n));
         const msg =
           unknown.length > 0
             ? `Loaded. Unknown (ignored): ${unknown.join(', ')}.`
             : 'Loaded. The requested tools are now available.';
         return {result: msg, isError: unknown.length > 0};
       }
-      const result = await this.tools.call(call.name, call.args);
+      const result = await tools.call(call.name, call.args);
       return {result, isError: false};
     } catch (e) {
       return {result: `Error: ${String(e)}`, isError: true};
@@ -267,7 +329,7 @@ export class Agent {
         },
       );
     }
-    for (const tool of this.tools.list()) {
+    for (const tool of this.getTools().list()) {
       if (loaded.has(tool.name)) {
         defs.push({
           name: tool.name,

@@ -25,7 +25,11 @@ import type {TracedWebsocketTarget} from '../../dev.perfetto.RecordTraceV2/trace
 import {isDebuggableAndroidBuild} from '../utils';
 import type {ConnectionResult} from '../views/connection';
 import {download} from '../../../base/download_utils';
-import {ProfileSession, type ProfileState} from './profile_session';
+import {
+  ProfileSession,
+  type ProfileOptions,
+  type ProfileState,
+} from './profile_session';
 
 export interface ProfileView {
   readonly pid: number;
@@ -34,6 +38,7 @@ export interface ProfileView {
   readonly bufferUsagePct?: number;
   /** Wall-clock timestamp (ms) at which profiling started. */
   readonly startMs: number;
+  readonly recordVideo: boolean;
 }
 
 const SNAPSHOT_INTERVAL_MS = 3_000; // How over to take a snapshot of the runnign trace and extract data.
@@ -131,6 +136,10 @@ export class LiveSession {
   // Active process profile (if any). Undefined when no profile is running.
   private profileImpl?: {session: ProfileSession; startMs: number};
 
+  get supportsDisplayVideo(): boolean {
+    return this.linuxTarget === undefined;
+  }
+
   get profile(): ProfileView | undefined {
     const p = this.profileImpl;
     if (p === undefined) return undefined;
@@ -140,6 +149,7 @@ export class LiveSession {
       state: p.session.state,
       bufferUsagePct: p.session.bufferUsagePct,
       startMs: p.startMs,
+      recordVideo: p.session.recordVideo,
     };
   }
 
@@ -174,7 +184,11 @@ export class LiveSession {
   }
 
   /** Starts a heap profiling session for a single process. */
-  async startProfile(pid: number, processName: string): Promise<void> {
+  async startProfile(
+    pid: number,
+    processName: string,
+    options: ProfileOptions = {},
+  ): Promise<void> {
     if (this.profileImpl) {
       await this.profileImpl.session.cancel();
     }
@@ -182,6 +196,10 @@ export class LiveSession {
       this.linuxTarget ?? this.device!,
       pid,
       processName,
+      {
+        ...options,
+        recordVideo: options.recordVideo && this.supportsDisplayVideo,
+      },
     );
     this.profileImpl = {session, startMs: Date.now()};
   }
@@ -240,10 +258,19 @@ export class LiveSession {
       this.engine[Symbol.dispose]();
       this.engine = undefined;
     }
-    if (this.session) {
-      const session = this.session;
-      this.session = undefined;
-      await session.cancel();
+    try {
+      if (this.profileImpl) {
+        const profile = this.profileImpl.session;
+        this.profileImpl = undefined;
+        await profile.cancel();
+      }
+      if (this.session) {
+        const session = this.session;
+        this.session = undefined;
+        await session.cancel();
+      }
+    } finally {
+      this.device?.close();
     }
   }
 
@@ -280,7 +307,9 @@ export class LiveSession {
         this.status = `Snapshot failed: ${cloneResult.error}`;
         return;
       }
-      this.lastTraceBuffer = cloneResult.value.buffer as ArrayBuffer;
+      // The snapshot is a view into a larger growable buffer: copy only the
+      // trace bytes, not the whole backing buffer.
+      this.lastTraceBuffer = cloneResult.value.slice().buffer;
       const tClone = performance.now();
 
       // dispose() may have been called while we were awaiting the snapshot.

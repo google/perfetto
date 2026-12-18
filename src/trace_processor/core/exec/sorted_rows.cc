@@ -21,13 +21,14 @@
 #include <cstring>
 #include <numeric>
 #include <optional>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/row_layout.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/string_ranks.h"
@@ -35,7 +36,6 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/layout_column.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -51,14 +51,25 @@ void AppendStrings(const ColumnView& column,
                    FlexVector<StringPool::Id>* ids,
                    BitVector* present,
                    StringRanks* ranks) {
-  FlatColumnReader<StringPool::Id> reader(column, selection);
-  for (uint32_t row = 0; row < selection.size(); ++row) {
-    StringPool::Id id = StringPool::Id::Null();
-    bool has = reader.Read(row, &id);
-    ids->push_back(id);
-    present->push_back(has);
-    if (has) {
-      ranks->Add(id);
+  bool sparse = column.kind() == ColumnView::Kind::kSparse;
+  const auto* data = static_cast<const StringPool::Id*>(
+      sparse ? column.sparse_data() : column.data());
+  const BitVector* validity = column.validity();
+  const uint32_t* popcount = sparse ? column.popcount() : nullptr;
+  uint32_t start = column.start();
+  uint32_t count = selection.size();
+  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  for (uint32_t row = 0; row < count; ++row) {
+    uint32_t index = start + (indices ? indices[row] : row);
+    bool valid = !validity || validity->is_set(index);
+    if (valid && sparse) {
+      index =
+          filter::IndexToStorageIndex<SparseNull>(index, validity, popcount);
+    }
+    ids->push_back(valid ? data[index] : StringPool::Id::Null());
+    present->push_back(valid);
+    if (valid) {
+      ranks->Add(data[index]);
     }
   }
 }
@@ -72,7 +83,11 @@ std::optional<SortedRows::KeyType> SortedRows::GetKeyType(
     case ColumnView::Kind::kSequence:
       return KeyType{RowLayout::Type::kUint32, false};
     case ColumnView::Kind::kFlat:
+    case ColumnView::Kind::kSparse:
       switch (column.type().index()) {
+        case StorageType::GetTypeIndex<Id>():
+          // Only a sparse column stores ids: as their positions in storage.
+          return KeyType{RowLayout::Type::kUint32, false};
         case StorageType::GetTypeIndex<Uint32>():
           return KeyType{RowLayout::Type::kUint32, false};
         case StorageType::GetTypeIndex<Int32>():
@@ -96,14 +111,14 @@ std::optional<SortedRows::KeyType> SortedRows::GetKeyType(
 }
 
 base::Status SortedRows::Append(const RowBatch& in,
-                                const std::vector<SortKey>& keys,
+                                base::Span<const SortKey> keys,
                                 const StringPool* pool,
                                 Context& context) {
   return Store(in, keys, pool, context, nullptr);
 }
 
 base::Status SortedRows::AppendLaidOut(const RowBatch& in,
-                                       const std::vector<SortKey>& keys,
+                                       base::Span<const SortKey> keys,
                                        const StringPool* pool,
                                        Context& context,
                                        const uint8_t* laid_out) {
@@ -111,7 +126,7 @@ base::Status SortedRows::AppendLaidOut(const RowBatch& in,
 }
 
 base::Status SortedRows::Store(const RowBatch& in,
-                               const std::vector<SortKey>& keys,
+                               base::Span<const SortKey> keys,
                                const StringPool* pool,
                                Context& context,
                                const uint8_t* laid_out) {
@@ -137,7 +152,7 @@ base::Status SortedRows::Store(const RowBatch& in,
 }
 
 base::Status SortedRows::CheckKeys(const RowBatch& in,
-                                   const std::vector<SortKey>& keys,
+                                   base::Span<const SortKey> keys,
                                    const StringPool* pool) {
   bool first = types_.empty() && !keys.empty();
   for (uint32_t k = 0; k < keys.size(); ++k) {
@@ -159,7 +174,7 @@ base::Status SortedRows::CheckKeys(const RowBatch& in,
       types_.push_back(*GetKeyType(in.column(keys[k].column), true));
       columns_.push_back({types_[k].layout, true, keys[k].descending});
     }
-    layout_.Assign(columns_);
+    layout_.Assign(columns_.span());
     strings_.resize(keys.size());
     pool_ = pool;
   }
@@ -167,12 +182,14 @@ base::Status SortedRows::CheckKeys(const RowBatch& in,
 }
 
 void SortedRows::LayOutKeys(const RowBatch& in,
-                            const std::vector<SortKey>& keys,
+                            base::Span<const SortKey> keys,
                             uint8_t* rows) const {
   for (uint32_t k = 0; k < keys.size(); ++k) {
     const ColumnView& column = in.column(keys[k].column);
     const RowLayout::Slot& slot = layout_.slot(k);
-    if (column.kind() == ColumnView::Kind::kSequence) {
+    bool sparse = column.kind() == ColumnView::Kind::kSparse;
+    if (column.kind() == ColumnView::Kind::kSequence ||
+        (sparse && column.type().Is<Id>())) {
       WriteLayoutColumn<uint32_t>(column, in.selection(), slot, rows,
                                   [](uint32_t index) { return index; });
       continue;
@@ -180,7 +197,7 @@ void SortedRows::LayOutKeys(const RowBatch& in,
     if (types_[k].string) {
       continue;
     }
-    const void* data = column.data();
+    const void* data = sparse ? column.sparse_data() : column.data();
     switch (types_[k].layout) {
       case RowLayout::Type::kUint32:
         WriteLayoutColumn<uint32_t>(
@@ -268,14 +285,23 @@ uint32_t SortedRows::GatherInPlace(RowBatch* out,
       out, base::Span<const uint32_t>(begin, begin + count), context);
 }
 
-void SortedRows::EndRun() {
+void SortedRows::Place() {
+  base::Span<const uint32_t> order(order_.data(), order_.data() + size());
+  placed_ = rows_.Place(order, &in_place_);
+}
+
+void SortedRows::EndRun(uint64_t kept) {
   types_.clear();
   strings_.clear();
   ranks_.Clear();
   pool_ = nullptr;
-  EndRunOf(&keys_);
-  rows_.EndRun();
-  EndRunOf(&order_);
+  Empty(&keys_, kept);
+  Empty(&rows_, kept);
+  Empty(&order_, kept);
+  in_place_.batches.clear();
+  placed_ = false;
+  Empty(&in_place_.batch, kept);
+  Empty(&in_place_.row, kept);
 }
 
 void SortedRows::Clear() {
@@ -286,6 +312,10 @@ void SortedRows::Clear() {
   keys_.clear();
   rows_.Clear();
   order_.clear();
+  in_place_.batches.clear();
+  placed_ = false;
+  in_place_.batch.clear();
+  in_place_.row.clear();
 }
 
 }  // namespace perfetto::trace_processor::core::exec

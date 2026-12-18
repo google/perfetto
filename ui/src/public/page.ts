@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {FeatureName} from '../base/feature_name';
 
 /**
  * Allows to register custom page endpoints that response to given routes, e.g.
@@ -45,6 +46,11 @@ export interface PageHandler {
    * This field is automatically populated by the internal implementation.
    */
   readonly pluginId?: string;
+
+  /**
+   * Optional sub-feature name for usage attribution, created with featureName().
+   */
+  readonly feature?: FeatureName;
 
   /**
    * Renders the page content.

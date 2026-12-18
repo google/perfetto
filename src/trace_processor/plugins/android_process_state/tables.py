@@ -35,6 +35,7 @@ ANDROID_PROCESS_STATE_TABLE = Table(
           CppOptional(CppInt64()),
           cpp_access=CppAccess.READ,
           cpp_access_duration=CppAccessDuration.POST_FINALIZATION),
+        C('state_start_ts', CppOptional(CppInt64())),
         C('upid', CppTableId(PROCESS_TABLE), cpp_access=CppAccess.READ),
         C('proc_state', CppOptional(CppString())),
         C('oom_score', CppOptional(CppInt32())),
@@ -56,6 +57,17 @@ ANDROID_PROCESS_STATE_TABLE = Table(
         columns={
             'ts':
                 'Timestamp of event; NULL for initial backfill row.',
+            'state_start_ts':
+                'For initial backfill rows: trace time at which the process '
+                'entered the initial proc_state, converted from the '
+                'CLOCK_BOOTTIME prev_proc_state_start_ns of the earliest change '
+                'or died event or, for processes without such events, '
+                'proc_state_start_ns of the trace-stop snapshot. NULL if unknown '
+                '(not reported, <= 0, not convertible, or after the event or '
+                'snapshot reporting it) and for change rows, whose start is '
+                'ts. Negative values and values after the reporting event or '
+                'snapshot are dropped and reported via the '
+                'android_process_state_invalid_start_ts stat.',
             'upid':
                 'Unique process ID.',
             'proc_state':
@@ -110,6 +122,8 @@ ANDROID_FREEZER_STATE_TABLE = Table(
         C('unfreeze_reason',
           CppOptional(CppString()),
           cpp_access=CppAccess.READ),
+        C('unfrozen_start_ts', CppOptional(CppInt64())),
+        C('frozen_start_ts', CppOptional(CppInt64())),
         C('is_initial', CppUint32(), cpp_access=CppAccess.READ),
     ],
     tabledoc=TableDoc(
@@ -126,6 +140,24 @@ ANDROID_FREEZER_STATE_TABLE = Table(
                 'Time since last frozen in milliseconds.',
             'unfreeze_reason':
                 'Reason for unfreezing.',
+            'unfrozen_start_ts':
+                'Trace time at which the process was last unfrozen, converted '
+                'from CLOCK_BOOTTIME unfrozen_start_ns. Set on freeze events '
+                'and on initial rows of processes unfrozen at trace stop. NULL '
+                'if unknown (not reported, <= 0, not convertible, or after '
+                'the event or snapshot reporting it). Negative values and '
+                'values after the reporting event or snapshot are dropped and '
+                'reported via the android_process_state_invalid_start_ts '
+                'stat.',
+            'frozen_start_ts':
+                'Trace time at which the process was last frozen, converted '
+                'from CLOCK_BOOTTIME frozen_start_ns. Set on unfreeze events '
+                'and on initial rows of processes frozen at trace stop. NULL '
+                'if unknown (not reported, <= 0, not convertible, or after '
+                'the event or snapshot reporting it). Negative values and '
+                'values after the reporting event or snapshot are dropped and '
+                'reported via the android_process_state_invalid_start_ts '
+                'stat.',
             'is_initial':
                 '1 for synthesized initial state row, 0 for track event.',
         },

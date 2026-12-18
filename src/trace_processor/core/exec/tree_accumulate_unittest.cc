@@ -27,6 +27,7 @@
 
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -35,6 +36,7 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -69,9 +71,8 @@ class RowSource final : public Source {
     }
   }
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -99,9 +100,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.values, nullptr, &out);
+    test::AddCopy(s.context(), s.ids, nullptr, &out);
+    test::AddCopy(s.context(), s.parents, &s.validity, &out);
+    test::AddCopy(s.context(), s.values, nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -109,13 +110,12 @@ class RowSource final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<int64_t> ids;
-    std::vector<int64_t> parents;
-    std::vector<int64_t> values;
-    BitVector validity;
+    std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& values = NewForState<std::vector<int64_t>>();
+    BitVector& validity = NewForState<BitVector>();
   };
 
   std::vector<int64_t> parents_;
@@ -123,8 +123,6 @@ class RowSource final : public Source {
   uint32_t chunk_rows_;
   std::vector<uint32_t> order_;
 };
-
-RowSource::State::~State() = default;
 
 // The two folds written out directly: up sums everything below a node, down
 // sums everything above it.
@@ -165,40 +163,54 @@ Result Accumulate(const std::vector<int64_t>& parent,
                   bool up,
                   std::vector<uint32_t> order = {},
                   bool already_ordered = false) {
+  ObjectArena arena;
   RowSource source(parent, value, chunk_rows, std::move(order));
   // Ids become node numbers before anything else sees them.
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
-  if (!already_ordered) {
-    if (up) {
-      ops.push_back(std::make_unique<TreeChildFirst>(3, 4));
-    } else {
-      ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
-    }
-  }
-  TreeAccumulateSpec spec{3, 4, {Sum(2)}};
+  FlexVector<Pipeline::Step> number;
+  number.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  FlexVector<Pipeline::Step> accumulate;
   if (up) {
-    ops.push_back(std::make_unique<TreeAccumulateUp>(spec));
+    accumulate.push_back(
+        arena.New<TreeAccumulateUp>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   } else {
-    ops.push_back(std::make_unique<TreeAccumulateDown>(spec));
+    accumulate.push_back(
+        arena.New<TreeAccumulateDown>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   }
-  Pipeline pipeline(source, std::move(ops));
-
-  std::unique_ptr<OperatorState> state =
-      pipeline.MakeState(test::TestContext());
-  RowBatch batch;
   Result result;
   result.totals.assign(parent.size(), 0);
-  while (pipeline.GetData(batch, *state)) {
+  auto read = [&result](const RowBatch& batch) {
     ++result.batches;
     std::vector<int64_t> ids = test::ReadColumn<int64_t>(batch, 0);
     std::vector<int64_t> totals = test::ReadColumn<int64_t>(batch, 5);
     for (uint32_t row = 0; row < batch.size(); ++row) {
       result.totals[static_cast<size_t>(ids[row])] = totals[row];
     }
+  };
+  base::Status status;
+  if (up && !already_ordered) {
+    // Child first holds every row, so ends the pipeline numbering them.
+    test::AfterBreaker run(source, std::move(number),
+                           arena.New<TreeChildFirst>(3u, 4u),
+                           std::move(accumulate));
+    status = run.Drain(read);
+  } else {
+    FlexVector<Pipeline::Step> ops = std::move(number);
+    if (!already_ordered) {
+      ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+    }
+    for (auto& step : accumulate) {
+      ops.push_back(std::move(step));
+    }
+    Context context;
+    Pipeline pipeline(source, std::move(ops));
+    OperatorState* state = pipeline.MakeState(context);
+    RowBatch batch;
+    while (pipeline.GetData(batch, *state)) {
+      read(batch);
+    }
+    status = state->context().error();
   }
-  EXPECT_TRUE(pipeline.status(*state).ok())
-      << pipeline.status(*state).message();
+  EXPECT_TRUE(status.ok()) << status.message();
   return result;
 }
 
@@ -239,25 +251,26 @@ TEST(TreeAccumulateTest, IntegerOverflowIsReported) {
   std::vector<uint32_t> down_nodes = {0, 1};
   std::vector<uint32_t> down_parents = {kNoNode, 0};
   std::vector<int64_t> values = {std::numeric_limits<int64_t>::max(), 1};
+  Context context;
   RowBatch out;
 
   TreeAccumulateDown down({0, 1, {Sum(2)}});
-  std::unique_ptr<OperatorState> down_state =
-      down.MakeState(test::TestContext());
+  OperatorState* down_state = down.MakeState(context);
   RowBatch in = Batch(down_nodes, down_parents, values);
   EXPECT_FALSE(test::ProcessCopy(down, in, out, *down_state));
-  EXPECT_THAT(down.status(*down_state).message(),
+  EXPECT_THAT(down_state->context().error().message(),
               testing::HasSubstr("overflow"));
 
   TreeAccumulateUp up({0, 1, {Sum(2)}});
-  std::unique_ptr<OperatorState> up_state = up.MakeState(test::TestContext());
+  OperatorState* up_state = up.MakeState(context);
   in = Batch(up_nodes, up_parents, values);
   EXPECT_FALSE(test::ProcessCopy(up, in, out, *up_state));
-  EXPECT_THAT(up.status(*up_state).message(), testing::HasSubstr("overflow"));
+  EXPECT_THAT(up_state->context().error().message(),
+              testing::HasSubstr("overflow"));
   values[0] = 1;
-  up_state->EndRun();
+  test::NewRun(up_state->context());
   EXPECT_TRUE(test::ProcessCopy(up, in, out, *up_state));
-  EXPECT_TRUE(up.status(*up_state).ok());
+  EXPECT_TRUE(up_state->context().error().ok());
 }
 
 TEST(TreeAccumulateTest, NullsAreSkipped) {
@@ -271,8 +284,9 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   BitVector up_valid = BitVector::CreateWithSize(3);
   up_valid.set(0);
   up_valid.set(1);
+  Context context;
   TreeAccumulateUp up({0, 1, {min, max}});
-  std::unique_ptr<OperatorState> up_state = up.MakeState(test::TestContext());
+  OperatorState* up_state = up.MakeState(context);
   RowBatch out;
   RowBatch in = Batch(up_nodes, up_parents, up_values, &up_valid);
   ASSERT_TRUE(test::ProcessCopy(up, in, out, *up_state));
@@ -287,8 +301,7 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   down_valid.set(1);
   down_valid.set(2);
   TreeAccumulateDown down({0, 1, {min, max, Sum(2)}});
-  std::unique_ptr<OperatorState> down_state =
-      down.MakeState(test::TestContext());
+  OperatorState* down_state = down.MakeState(context);
   in = Batch(down_nodes, down_parents, down_values, &down_valid);
   ASSERT_TRUE(test::ProcessCopy(down, in, out, *down_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
@@ -308,8 +321,9 @@ TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
   std::vector<uint32_t> no_parent = {kNoNode};
   std::vector<int64_t> root_value = {99};
   BitVector none = BitVector::CreateWithSize(1);
+  Context context;
   TreeAccumulateUp op({0, 1, {Sum(2)}});
-  std::unique_ptr<OperatorState> state = op.MakeState(test::TestContext());
+  OperatorState* state = op.MakeState(context);
   RowBatch out;
   RowBatch first = Batch(children, to_root, child_values);
   ASSERT_TRUE(test::ProcessCopy(op, first, out, *state));

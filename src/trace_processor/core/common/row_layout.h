@@ -21,11 +21,12 @@
 #include <cstring>
 #include <limits>
 #include <type_traits>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core {
 
@@ -51,10 +52,10 @@ class RowLayout {
   static_assert(sizeof(Slot) <= 8);
 
   RowLayout() = default;
-  explicit RowLayout(const std::vector<Column>& columns) { Assign(columns); }
+  explicit RowLayout(base::Span<const Column> columns) { Assign(columns); }
 
   // Lays out `columns` instead, reusing the storage already allocated.
-  void Assign(const std::vector<Column>& columns) {
+  void Assign(base::Span<const Column> columns) {
     slots_.clear();
     stride_ = 0;
     for (const Column& column : columns) {
@@ -146,7 +147,7 @@ class RowLayout {
     return Encode(bits);
   }
 
-  std::vector<Slot> slots_;
+  FlexVector<Slot> slots_;
   uint32_t stride_ = 0;
 };
 

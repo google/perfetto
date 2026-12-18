@@ -26,6 +26,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/public/compiler.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "src/trace_processor/sqlite/scoped_db.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/sqlite/sqlite_database.h"
@@ -156,12 +157,6 @@ SqliteConnection::SqliteConnection(std::shared_ptr<SqliteDatabase> database)
   // An authorizer blocks ATTACH/DETACH unless explicitly enabled, and still
   // blocks VACUUM INTO even when read-only ATTACH is enabled.
   ApplyAttachCreateWriteConfig(db, /*enabled=*/false);
-#ifdef SQLITE_DBCONFIG_FP_DIGITS
-  // SQLite 3.52 went from 15 to 17 significant digits when turning a double
-  // into text. Keep the 15 older versions produce.
-  PERFETTO_CHECK(sqlite3_db_config(db, SQLITE_DBCONFIG_FP_DIGITS, 15,
-                                   nullptr) == SQLITE_OK);
-#endif
   InitializeSqlite(db);
   db_.reset(db);
   PERFETTO_CHECK(sqlite3_set_authorizer(db_.get(),
@@ -336,6 +331,12 @@ void* SqliteConnection::SetCommitCallback(CommitCallback callback, void* ctx) {
 void* SqliteConnection::SetRollbackCallback(RollbackCallback callback,
                                             void* ctx) {
   return sqlite3_rollback_hook(db_.get(), callback, ctx);
+}
+
+void SqliteConnection::SetProgressCallback(int steps,
+                                           ProgressCallback callback,
+                                           void* ctx) {
+  sqlite::db::ProgressHandler(db_.get(), steps, callback, ctx);
 }
 
 SqliteConnection::PreparedStatement::PreparedStatement(ScopedStmt stmt,

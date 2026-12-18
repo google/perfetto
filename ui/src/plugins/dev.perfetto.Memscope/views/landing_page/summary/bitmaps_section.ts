@@ -21,7 +21,6 @@ import {AsyncMemo} from '../../../../../base/async_memo';
 import {Icons} from '../../../../../base/semantic_icons';
 import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
-import HeapDumpExplorerPlugin from '../../../../com.android.HeapDumpExplorer';
 import {
   LONG,
   NUM,
@@ -30,21 +29,21 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Anchor} from '../../../../../widgets/anchor';
 import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
-  formatBytes,
   formatCountDelta,
   formatDelta,
   statCard,
 } from '../mem_format';
 import {nearestByTs} from '../selection';
+import {memoryOverviewHref} from '../memory_overview_route';
+import type {SnapshotSelection} from '../snapshot_clusters';
 import {
   deltaCell,
   emptyPanel,
-  heapDumpBitmapsHref,
   loadingPanel,
   shortClassName,
   topTable,
@@ -52,6 +51,7 @@ import {
 import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Bitmaps';
 
@@ -262,6 +262,7 @@ function groupByDims(
 export interface BitmapsSectionAttrs {
   readonly trace: Trace;
   readonly upid: number;
+  readonly snapSelection: SnapshotSelection;
   // The page-wide selection (by ts). Undefined → latest dump.
   readonly selTs?: time;
   readonly baseTs?: time;
@@ -275,7 +276,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
   }
 
   view({attrs}: m.Vnode<BitmapsSectionAttrs>): m.Children {
-    const {trace, upid, selTs, baseTs} = attrs;
+    const {trace, upid, snapSelection, selTs, baseTs} = attrs;
     const data = this.slot.use({
       key: {traceId: trace.traceInfo.uuid, upid},
       compute: () => loadBitmapsData(trace, upid),
@@ -302,7 +303,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
     const cur = nearestByTs(data.dumps, selTs)!;
     const baseDump =
       baseTs !== undefined ? nearestByTs(data.dumps, baseTs) : undefined;
-    const comparing = baseDump !== undefined && baseDump.ts !== cur.ts;
+    const comparing = baseDump !== undefined;
     const groups = data.groupsByTs.get(cur.ts) ?? [];
     const baseGroups = comparing
       ? (data.groupsByTs.get(baseDump.ts) ?? [])
@@ -364,13 +365,13 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
           ' bitmaps of ',
           m('b', largest.key),
           ' alone account for ',
-          m('b', formatBytes(largest.bytes)),
+          m('b', formatBytesIec(largest.bytes)),
           ashmemBytes > heapBytes
             ? [
                 '. Most bitmap bytes live in ',
                 m('b', 'ashmem'),
-                ` (${formatBytes(ashmemBytes)}) rather than the Java heap ` +
-                  `(${formatBytes(heapBytes)}).`,
+                ` (${formatBytesIec(ashmemBytes)}) rather than the Java heap ` +
+                  `(${formatBytesIec(heapBytes)}).`,
               ]
             : '.',
           retainerNote,
@@ -395,7 +396,7 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             formatCountDelta,
           ),
           deltaCell(
-            formatBytes(d.bytes),
+            formatBytesIec(d.bytes),
             base !== undefined ? d.bytes - base.bytes : undefined,
             comparing,
           ),
@@ -415,27 +416,30 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Reachable android.graphics.Bitmap instances from the selected ' +
+          'Java heap graph (heap_graph_bitmaps). Dimensions require ART ' +
+          'HPROF dumps with field values.',
         controls: m(
           Anchor,
           {
-            href: heapDumpBitmapsHref(),
-            onclick: () =>
-              trace.plugins
-                .getPlugin(HeapDumpExplorerPlugin)
-                .updateHeadDump(upid, cur.ts),
+            href: memoryOverviewHref.javaBitmaps(upid, snapSelection),
             icon: Icons.UpdateSelection,
           },
-          'Open in Heap Dump Explorer',
+          'View Bitmaps',
         ),
       }),
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          m(Callout, {intent: Intent.Primary}, insight),
+          m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([
               {
                 label: 'Total bitmaps',
+                desc:
+                  'Count of reachable android.graphics.Bitmap instances in ' +
+                  'the selected heap dump.',
                 value: totalCount.toLocaleString(),
                 sub: comparing
                   ? deltaText(
@@ -448,13 +452,17 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
             statCard([
               {
                 label: 'Bitmap memory',
-                value: formatBytes(totalBytes),
+                desc:
+                  'Combined Java shallow and registered native size of ' +
+                  'reachable bitmaps, plus estimated pixel bytes ' +
+                  '(width × height × 4) for ashmem and hardware-backed bitmaps.',
+                value: formatBytesIec(totalBytes),
                 sub: comparing
                   ? deltaText(
                       totalBytes - baseBytes,
                       `Δ ${formatDelta(totalBytes - baseBytes)} vs baseline`,
                     )
-                  : `${formatBytes(heapBytes)} heap - ${formatBytes(
+                  : `${formatBytesIec(heapBytes)} heap - ${formatBytesIec(
                       ashmemBytes,
                     )} ashmem (est.)`,
               },
@@ -463,7 +471,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
               statCard([
                 {
                   label: 'Largest group',
-                  value: formatBytes(largest.bytes),
+                  desc:
+                    'Total memory held by the single bitmap dimension bucket ' +
+                    '(width × height) consuming the most bytes.',
+                  value: formatBytesIec(largest.bytes),
                   sub: `${largest.key} ×${largest.count}`,
                 },
               ]),
@@ -471,6 +482,10 @@ export class BitmapsSection implements m.ClassComponent<BitmapsSectionAttrs> {
               statCard([
                 {
                   label: 'Of Java retained',
+                  desc:
+                    'Bitmap Java shallow + registered native bytes as a ' +
+                    'percentage of total reachable Java heap + native ' +
+                    'registry bytes (excludes estimated non-heap pixels).',
                   value: `${Math.round(javaRetainedPct)}%`,
                   sub: comparing
                     ? deltaText(

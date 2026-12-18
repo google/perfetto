@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {FeatureName} from '../base/feature_name';
 import type {DrawerPanelVisibility} from '../widgets/drawer_panel';
 
 export interface TabManager {
@@ -37,6 +38,8 @@ export interface TabDescriptor {
   uri: string; // TODO(stevegolton): Maybe optional for ephemeral tabs.
   content: Tab;
   isEphemeral?: boolean; // Defaults false
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
   onHide?(): void;
   onShow?(): void;
 }

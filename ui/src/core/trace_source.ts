@@ -42,12 +42,15 @@ export interface TraceMultipleFilesSource {
 export interface TraceUrlSource {
   readonly type: 'URL';
   readonly url: string;
+  readonly title?: string;
 }
 
 export interface TraceStreamSource {
   readonly type: 'STREAM';
   readonly stream: TraceStream;
   readonly title?: string;
+  readonly pluginArgs?: {[pluginId: string]: {[key: string]: unknown}};
+  readonly getTraceFile?: () => Promise<Blob>;
 }
 
 export interface TraceHttpRpcSource {

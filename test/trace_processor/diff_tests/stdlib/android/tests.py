@@ -293,8 +293,8 @@ class AndroidStdlib(TestSuite):
       """,
         out=Csv("""
         "process_name","pid","upid","error_id","ts","subject","timer_delay","anr_type","anr_dur_ms","default_anr_dur_ms"
-        "com.google.android.videos",4464,1765,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
-        "com.google.android.gms.persistent",30647,112,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
+        "com.google.android.videos",4464,1767,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
+        "com.google.android.gms.persistent",30647,116,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
       """))
 
   def test_binder_sync_binder_metrics(self):
@@ -457,6 +457,74 @@ class AndroidStdlib(TestSuite):
         out=Csv("""
           "blocking_method","blocked_method","short_blocking_method","short_blocked_method"
           "boolean com.android.server.am.ActivityManagerService.forceStopPackageLocked(java.lang.String, int, boolean, boolean, boolean, boolean, boolean, int, java.lang.String)","boolean com.android.server.am.ActivityManagerService.isUidActive(int, java.lang.String)","com.android.server.am.ActivityManagerService.forceStopPackageLocked","com.android.server.am.ActivityManagerService.isUidActive"
+        """))
+
+  def test_monitor_contention_lock_name(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            process_tree {
+              processes { pid: 1000 ppid: 1 cmdline: "system_server" }
+              threads { tid: 1000 tgid: 1000 name: "holder" }
+              threads { tid: 1001 tgid: 1000 name: "t_adjacent" }
+              threads { tid: 1002 tgid: 1000 name: "t_child" }
+              threads { tid: 1003 tgid: 1000 name: "t_uninstrumented" }
+              threads { tid: 1004 tgid: 1000 name: "t_acquire_only" }
+              threads { tid: 1005 tgid: 1000 name: "t_mismatch" }
+            }
+          }
+          packet {
+            ftrace_events {
+              cpu: 0
+              # Scenario A: immediate adjacency (ams_lock_acquire -> contention -> ams_lock_held).
+              event { timestamp: 1000 pid: 1001 print { buf: "B|1000|ams_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1001 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1001 print { buf: "B|1000|ams_lock_held\n" } }
+              event { timestamp: 2000 pid: 1001 print { buf: "E|1000\n" } }
+              # Scenario B: child 'Lock contention' slice before wms_lock_held.
+              event { timestamp: 1000 pid: 1002 print { buf: "B|1000|wms_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1002 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1150 pid: 1002 print { buf: "B|1000|Lock contention on a monitor lock\n" } }
+              event { timestamp: 1350 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1400 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1002 print { buf: "B|1000|wms_lock_held\n" } }
+              event { timestamp: 2000 pid: 1002 print { buf: "E|1000\n" } }
+              # Uninstrumented track (no lock slices).
+              event { timestamp: 1000 pid: 1003 print { buf: "B|1000|other_work\n" } }
+              event { timestamp: 1050 pid: 1003 print { buf: "E|1000\n" } }
+              event { timestamp: 1100 pid: 1003 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1003 print { buf: "E|1000\n" } }
+              # Partially instrumented track (_lock_acquire without _lock_held).
+              event { timestamp: 1000 pid: 1004 print { buf: "B|1000|pms_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1004 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1004 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1004 print { buf: "E|1000\n" } }
+              # Mismatched acquire/held lock names.
+              event { timestamp: 1000 pid: 1005 print { buf: "B|1000|ams_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1005 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1005 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1005 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1005 print { buf: "B|1000|wms_lock_held\n" } }
+              event { timestamp: 2000 pid: 1005 print { buf: "E|1000\n" } }
+            }
+          }
+        """),
+        query="""
+          INCLUDE PERFETTO MODULE android.monitor_contention;
+          SELECT blocked_thread_name, lock_name
+          FROM android_monitor_contention
+          ORDER BY blocked_thread_name;
+        """,
+        out=Csv("""
+          "blocked_thread_name","lock_name"
+          "t_acquire_only","[NULL]"
+          "t_adjacent","ams"
+          "t_child","wms"
+          "t_mismatch","[NULL]"
+          "t_uninstrumented","[NULL]"
         """))
 
   def test_monitor_contention_chain_blocked_functions(self):
@@ -3402,6 +3470,99 @@ class AndroidStdlib(TestSuite):
         2000,-1,500,"IMPORTANT_FOREGROUND","BOUND_FOREGROUND_SERVICE",0,6,"OOM_ADJ_REASON_BIND_SERVICE"
         """))
 
+  def test_android_process_state_intervals_start_ts(self):
+    return DiffTestBlueprint(
+        trace=Path(
+            '../../parser/android/android_process_state_start_ts.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT
+          ts,
+          dur,
+          pid,
+          state,
+          prev_state,
+          prev_state_duration,
+          state_rank,
+          state_change_reason
+        FROM _android_process_state_intervals
+        ORDER BY pid, ts, state_rank;
+        """,
+        out=Csv("""
+        "ts","dur","pid","state","prev_state","prev_state_duration","state_rank","state_change_reason"
+        1000,-1,100,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        1200,800,200,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        2000,1000,200,"IMPORTANT_FOREGROUND","TOP",800,6,"OOM_ADJ_REASON_START_RECEIVER"
+        3000,-1,200,"CACHED_ACTIVITY","IMPORTANT_FOREGROUND",1000,16,"OOM_ADJ_REASON_BIND_SERVICE"
+        1000,1000,300,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        2000,-1,300,"IMPORTANT_FOREGROUND","TOP",1000,6,"OOM_ADJ_REASON_START_RECEIVER"
+        1000,-1,400,"FOREGROUND_SERVICE","[NULL]","[NULL]",4,"[NULL]"
+        1500,-1,500,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        1000,1000,600,"SERVICE","[NULL]","[NULL]",10,"[NULL]"
+        2000,-1,600,"CACHED_EMPTY","SERVICE",1000,19,"OOM_ADJ_REASON_START_RECEIVER"
+        1000,1000,700,"SERVICE","[NULL]","[NULL]",10,"[NULL]"
+        2000,-1,700,"CACHED_EMPTY","SERVICE",1000,19,"OOM_ADJ_REASON_START_RECEIVER"
+        1000,-1,800,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        1000,-1,900,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        1500,-1,1000,"RECEIVER","[NULL]","[NULL]",11,"[NULL]"
+        2000,1000,1100,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        3000,-1,1100,"CACHED_EMPTY","TOP",1000,19,"OOM_ADJ_REASON_START_RECEIVER"
+        2000,0,1200,"TOP","[NULL]","[NULL]",2,"[NULL]"
+        2000,-1,1200,"CACHED_EMPTY","TOP",0,19,"OOM_ADJ_REASON_START_RECEIVER"
+        """))
+
+  def test_android_process_state_intervals_died(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_process_state_died.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT
+          ts,
+          dur,
+          pid,
+          state,
+          prev_state,
+          prev_state_duration
+        FROM _android_process_state_intervals
+        ORDER BY pid, ts;
+        """,
+        out=Csv("""
+        "ts","dur","pid","state","prev_state","prev_state_duration"
+        500,1000,100,"TOP","[NULL]","[NULL]"
+        1500,1001,100,"CACHED_EMPTY","TOP",1000
+        2501,-1,100,"EXITED","CACHED_EMPTY",1001
+        1000,2501,200,"FOREGROUND_SERVICE","[NULL]","[NULL]"
+        3501,-1,200,"EXITED","FOREGROUND_SERVICE",2501
+        500,3501,300,"SERVICE","[NULL]","[NULL]"
+        4001,-1,300,"EXITED","SERVICE",3501
+        700,1300,400,"SERVICE","[NULL]","[NULL]"
+        2000,2501,400,"RECEIVER","SERVICE",1300
+        4501,-1,400,"EXITED","RECEIVER",2501
+        1300,-1,500,"CACHED_EMPTY","[NULL]","[NULL]"
+        """))
+
+  def test_android_process_state_intervals_public(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_process_state.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.process_state;
+        SELECT ts, dur, pid, process_name, state
+        FROM android_process_state_intervals
+        ORDER BY pid, ts, state;
+        """,
+        out=Csv("""
+        "ts","dur","pid","process_name","state"
+        2000,-1,100,"proc100","TOP"
+        2000,2000,200,"proc200","IMPORTANT_FOREGROUND"
+        2000,0,200,"proc200","TOP"
+        4000,-1,200,"proc200","CACHED_ACTIVITY"
+        2000,-1,300,"proc300","PERSISTENT"
+        2000,-1,400,"proc400","FOREGROUND_SERVICE"
+        2000,0,500,"proc500","BOUND_FOREGROUND_SERVICE"
+        2000,-1,500,"proc500","IMPORTANT_FOREGROUND"
+        2000,0,500,"proc500","TOP"
+        """))
+
   def test_android_process_state_concurrency(self):
     return DiffTestBlueprint(
         trace=Path('../../parser/android/android_process_state.textproto'),
@@ -3692,6 +3853,7 @@ class AndroidStdlib(TestSuite):
             type: TYPE_INSTANT
             [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
               pid: 100 prev_oom_score: 0 cur_oom_score: 200
+              reason: OOM_ADJ_REASON_START_SERVICE
             }
           }
         }
@@ -3712,6 +3874,7 @@ class AndroidStdlib(TestSuite):
             type: TYPE_INSTANT
             [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
               pid: 100 prev_oom_score: 200 cur_oom_score: 900
+              reason: OOM_ADJ_REASON_UNBIND_SERVICE
             }
           }
         }
@@ -3724,17 +3887,17 @@ class AndroidStdlib(TestSuite):
         """),
         query="""
         INCLUDE PERFETTO MODULE android.process_state;
-        SELECT o.ts, p.pid, o.oom_score
+        SELECT o.ts, p.pid, o.oom_score, o.reason
         FROM _android_process_oom_scores AS o
         JOIN process AS p USING (upid);
         """,
         out=Csv("""
-        "ts","pid","oom_score"
-        1000,100,0
-        1500,300,-900
-        2000,100,200
-        2500,200,0
-        3000,100,900
+        "ts","pid","oom_score","reason"
+        1000,100,0,"[NULL]"
+        1500,300,-900,"[NULL]"
+        2000,100,200,"OOM_ADJ_REASON_START_SERVICE"
+        2500,200,0,"[NULL]"
+        3000,100,900,"OOM_ADJ_REASON_UNBIND_SERVICE"
         """))
 
   def test_is_relevant_notifications_blocking_call(self):

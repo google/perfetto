@@ -30,7 +30,9 @@
 #include "src/trace_processor/core/exec/hash_aggregate.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 // GROUP BY one Int64 key with one to four aggregates. Most queries use one to
 // three. The aggregates are, in order:
@@ -48,8 +50,8 @@ namespace {
 using F = AggregateCall::Function;
 
 // The first `count` of the aggregates listed at the top.
-std::vector<AggregateCall> FirstCalls(uint32_t count) {
-  std::vector<AggregateCall> calls = {
+FlexVector<AggregateCall> FirstCalls(uint32_t count) {
+  FlexVector<AggregateCall> calls = {
       {F::kCountStar, 0}, {F::kSum, 1}, {F::kSum, 2}, {F::kSum, 3}};
   calls.resize(count);
   return calls;
@@ -59,7 +61,8 @@ void Run(benchmark::State& state,
          bool keyed,
          uint32_t distinct,
          uint32_t batch_count,
-         std::vector<AggregateCall> calls) {
+         FlexVector<AggregateCall> calls) {
+  ObjectArena arena;
   uint32_t rows = batch_count * kMaxBatchRows;
   std::vector<uint32_t> order(rows);
   std::iota(order.begin(), order.end(), 0);
@@ -85,20 +88,12 @@ void Run(benchmark::State& state,
     }
     batch.SetRowCount(kMaxBatchRows);
   }
-  HashAggregate op(HashAggregateSpec{
-      keyed ? std::vector<uint32_t>{0} : std::vector<uint32_t>{},
-      std::move(calls)});
-  Context context;
-  std::unique_ptr<OperatorState> op_state = op.MakeState(context);
-  RowBatch out;
+  test::BreakerRun run(
+      batches, arena.New<HashAggregate>(HashAggregateSpec{
+                   keyed ? FlexVector<uint32_t>{0} : FlexVector<uint32_t>{},
+                   std::move(calls)}));
   for (auto _ : state) {
-    for (const RowBatch& batch : batches) {
-      op.Execute(batch, out, *op_state);
-    }
-    while (op.Finish(out, *op_state) == OpResult::kHaveMoreOutput) {
-      benchmark::DoNotOptimize(out.size());
-    }
-    op_state->EndRun();
+    benchmark::DoNotOptimize(run.Run());
   }
   state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * rows);
 }

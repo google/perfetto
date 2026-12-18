@@ -404,31 +404,16 @@ export class DistributionPanel implements m.ClassComponent<DistributionPanelAttr
         onclick: () =>
           extensions.addDebugSliceTrack({
             trace: attrs.trace,
-            data: {sqlSource: this.buildInstancesQuery(attrs)},
+            data: {sqlSource: buildInstancesQuery(attrs, this.brush)},
             title: panelTitle(attrs),
           }),
       }),
       m(CopyToClipboardButton, {
         label: 'Copy SQL query',
         title: 'Copy the SQL query backing this table to the clipboard',
-        textToCopy: () => this.buildInstancesQuery(attrs),
+        textToCopy: () => buildInstancesQuery(attrs, this.brush),
       }),
     ];
-  }
-
-  // The query that produces the instances grid, narrowed to the brushed range
-  // when the histogram has an active selection.
-  private buildInstancesQuery(attrs: DistributionPanelAttrs): string {
-    const baseQuery = buildSourceQuery(attrs, [
-      attrs.idColumn,
-      attrs.valueColumn,
-      ...attrs.displayColumns,
-    ]);
-    const brush = this.brush;
-    return brush === undefined
-      ? baseQuery
-      : `SELECT * FROM (${baseQuery}) WHERE ${attrs.valueColumn} ` +
-          `BETWEEN ${brush.start} AND ${brush.end}`;
   }
 
   onremove(): void {
@@ -546,6 +531,26 @@ export class DistributionPanel implements m.ClassComponent<DistributionPanelAttr
       cell,
     );
   }
+}
+
+// Instances (id, value and display columns) of the distribution, restricted to
+// the brushed value range when there is one.
+export function buildInstancesQuery(
+  attrs: Pick<
+    DistributionPanelAttrs,
+    'dataset' | 'filter' | 'idColumn' | 'valueColumn' | 'displayColumns'
+  >,
+  brush: {readonly start: number; readonly end: number} | undefined,
+): string {
+  const baseQuery = buildSourceQuery(attrs, [
+    attrs.idColumn,
+    attrs.valueColumn,
+    ...attrs.displayColumns,
+  ]);
+  return brush === undefined
+    ? baseQuery
+    : `SELECT * FROM (${baseQuery}) WHERE ${attrs.valueColumn} ` +
+        `BETWEEN ${brush.start} AND ${brush.end}`;
 }
 
 function panelTitle(attrs: DistributionPanelAttrs): string {

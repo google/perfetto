@@ -19,12 +19,14 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/android_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
@@ -68,6 +70,10 @@ class AndroidCpuPerUidModule : public ProtoImporterModule {
 
   // Cumulative duration per uid/cluster (key is uid << 32 | cluster).
   base::FlatHashMap<uint64_t, uint64_t> cumulative_;
+
+  // Track summary table row per uid/cluster (key is uid << 32 | cluster).
+  base::FlatHashMap<uint64_t, tables::AndroidCpuPerUidTrackTable::RowNumber>
+      track_rows_;
 
   // Map from cluster to total cumulative app (uid >= 10000) duration.
   base::FlatHashMap<uint32_t, uint64_t> app_totals_;

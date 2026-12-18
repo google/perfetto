@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/time.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/paged_memory.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
@@ -63,13 +64,15 @@ namespace internal {
 //   +---------------+------------------------+
 //   |<-------------- bundle_size ----------->|
 //
-// - |bundle_header| has four uint32_t fields.
+// - |bundle_header| has four uint32_t fields and one int64_t field.
 //   - |bundle_size| is the size of the whole bundle, including this header.
 //   - |bundle_id| uniquely identifies the bundle among stored bundles.
 //   - |num_sequences| counts the sequences with packets in the bundle.
 //     The sequences live in the SequenceStateMap. This is the upper bound for
 //     looking them up, so an overwrite doesn't have to decompress the bundle.
 //   - |uncompressed_packets_size| is the size of |packet_data| below.
+//   - |store_time_ms| is the time when the bundle was stored, in ms of
+//     base::GetWallTimeMs() (CLOCK_MONOTONIC).
 // - |compressed_packet_data| is one zstd frame.
 //   It decompresses to |packet_data|, a sequence of packets with their headers.
 //
@@ -89,6 +92,7 @@ struct BundleHeader {
   uint32_t bundle_id = 0;
   uint32_t num_sequences = 0;
   uint32_t uncompressed_packets_size = 0;
+  int64_t store_time_ms = 0;
 };
 
 class BundleBuffer {
@@ -108,7 +112,8 @@ class BundleBuffer {
   // The bundle must fit in free_size().
   void PushBack(uint32_t num_sequences,
                 uint32_t uncompressed_packets_size,
-                protozero::ConstBytes compressed_packet_data);
+                protozero::ConstBytes compressed_packet_data,
+                int64_t store_time_ms = 0);
 
   BundleHeader PeekFrontHeader() const;
 
@@ -206,8 +211,9 @@ class BundleBuffer {
 // packets straight from staging, with slices into its chunks.
 //
 // We bundle packets out of staging with BundleStaging() in two places.
-// - Checkpoint pass: OnWriteCheckpoint(), at a write cycle's end, once staging
-//   holds at least |target_packet_data_size_| bytes.
+// - Checkpoint pass: OnWriteCheckpoint(), at a write cycle's end, once at least
+//   |target_packet_data_size_| bytes have been written to staging since it was
+//   last drained.
 // - Space pass: MaybeFreeStagingSpace(), before a copy that might wrap or
 //   overwrite staging. We bundle all readable packets to make space.
 //
@@ -221,11 +227,14 @@ class TraceBufferV3 : public TraceBuffer {
 
   // Reserves |size_in_bytes| each for |bundle_buf_| and the staging
   // TraceBufferV2, and compresses bundles with |codec|.
+  // If |max_retention_ms| is nonzero, reads drop the bundles stored more than
+  // that before the last stored bundle. This only works with kOverwrite.
   // Returns nullptr if memory allocation fails.
   static std::unique_ptr<TraceBufferV3> Create(
       size_t size_in_bytes,
       OverwritePolicy,
-      std::shared_ptr<ZstdFrameCodec> codec);
+      std::shared_ptr<ZstdFrameCodec> codec,
+      uint32_t max_retention_ms);
 
   ~TraceBufferV3() override;
 
@@ -263,12 +272,13 @@ class TraceBufferV3 : public TraceBuffer {
   void RecordChunkV2DataLoss(ProducerID, WriterID) override;
   void RecordAbiViolation() override;
 
-  // Bundles readable staging packets once staging holds
-  // |target_packet_data_size_| bytes.
+  // Runs a bundling pass once at least |target_packet_data_size_| bytes have
+  // been written to staging since a pass or a read last drained it.
   // Does nothing after kDiscard stops accepting writes.
   void OnWriteCheckpoint() override;
 
   // Invalidates earlier slices but keeps the unread part of the decoded bundle.
+  // Then drops expired bundles, see DropExpiredBundles().
   void BeginRead() override;
 
   // Returns the next packet from these sources, in order.
@@ -301,6 +311,9 @@ class TraceBufferV3 : public TraceBuffer {
   // return the packets left in staging.
   void set_read_only() override;
 
+  // Sets |max_retention_ms_| to 0, so later reads keep every bundle.
+  void ClearMaxRetentionMs() override;
+
   const TraceStats::BufferStats& stats() const override;
 
   const WriterStats& writer_stats() const override;
@@ -326,10 +339,12 @@ class TraceBufferV3 : public TraceBuffer {
       size_t size_in_bytes,
       OverwritePolicy,
       size_t target_packet_data_size,
-      std::shared_ptr<ZstdFrameCodec> codec);
+      std::shared_ptr<ZstdFrameCodec> codec,
+      uint32_t max_retention_ms);
 
   TraceBufferV3(size_t target_packet_data_size,
-                std::shared_ptr<ZstdFrameCodec> codec);
+                std::shared_ptr<ZstdFrameCodec> codec,
+                uint32_t max_retention_ms);
   TraceBufferV3(const TraceBufferV3&) = delete;
   TraceBufferV3& operator=(const TraceBufferV3&) = delete;
 
@@ -375,7 +390,8 @@ class TraceBufferV3 : public TraceBuffer {
                                     uint32_t sequence_index);
 
   // Reads the next nonempty packet from |staging_buf_|.
-  // Returns false if no packet is readable.
+  // Returns false if no packet is readable, and records the staging drain point
+  // in |staging_bytes_written_at_last_drain_| for OnWriteCheckpoint().
   bool ReadNextStagedPacket(TracePacket* packet,
                             PacketSequenceProperties* sequence_properties,
                             uint32_t* loss_reasons);
@@ -397,11 +413,22 @@ class TraceBufferV3 : public TraceBuffer {
   // A dropped bundle's loss goes on the next packet from |staging_buf_|.
   void FinalizeNextBundle();
 
+  // Why PopFrontBundle() removes a bundle.
+  enum class PopReason {
+    kOverwrite,  // A new bundle needs the space.
+    kExpired,    // Stored more than |max_retention_ms_| before the last one.
+  };
+
   // Passes the front bundle to |protovms_|, then removes it from |bundle_buf_|.
   // Decodes it only if a producer in the bundle has a ProtoVM.
-  // Its sequences report DATA_LOSS_OVERWRITE and the bundle's recorded loss
-  // on their next packet after this bundle.
-  void PopFrontBundle();
+  // Its sequences report the bundle's recorded loss on their next packet,
+  // with DATA_LOSS_OVERWRITE on an overwrite or DATA_LOSS_PRESENT on expiry.
+  void PopFrontBundle(PopReason reason);
+
+  // Pops the front bundles stored more than |max_retention_ms_| before the
+  // last stored bundle. Bundles are in time order, so this drops a prefix.
+  // Staged packets have no store time yet, so they're never dropped.
+  void DropExpiredBundles();
 
   // Decompresses the front bundle's packet data into |dst|.
   void DecompressFrontBundle(uint8_t* dst, size_t dst_size);
@@ -409,8 +436,7 @@ class TraceBufferV3 : public TraceBuffer {
   // Decodes the front bundle of |bundle_buf_| into |decoded_bundle_|.
   void DecodeNextBundle();
 
-  // The threshold that kicks off bundling. OnWriteCheckpoint() starts bundling
-  // once staging holds at least this many bytes.
+  // The threshold that kicks off bundling. See OnWriteCheckpoint().
   const size_t target_packet_data_size_;
 
   // Holds chunks until bundling or a read takes their packets.
@@ -420,6 +446,12 @@ class TraceBufferV3 : public TraceBuffer {
   // Declared before |bundle_sequences_|, because a lease calls into its
   // SequenceState when it ends.
   std::unique_ptr<TraceBufferV2> staging_buf_;
+
+  // Value of staging_buf_->stats().bytes_written() when a bundling pass or a
+  // read last drained all readable packets from staging.
+  // Set by ReadNextStagedPacket() and used by OnWriteCheckpoint() to count new
+  // writes since then.
+  uint64_t staging_bytes_written_at_last_drain_ = 0;
 
   // Reused for |staging_buf_| reads so its slice vector keeps its capacity.
   // Cleared after bundling because compaction can move the referenced chunks.
@@ -495,6 +527,18 @@ class TraceBufferV3 : public TraceBuffer {
     size_t read_offset = 0;
   };
   DecodedBundle decoded_bundle_;
+
+  // How far back from last stored bundle reads keep bundles. 0 disables expiry.
+  // ClearMaxRetentionMs() can set it to 0.
+  uint32_t max_retention_ms_ = 0;
+
+  // Stamps bundles. It's a pointer rather than a direct base::GetWallTimeMs()
+  // call, so tests can control time.
+  using ClockFunction = base::TimeMillis (*)();
+  ClockFunction get_time_ms_ = &base::GetWallTimeMs;
+
+  // |store_time_ms| of the last stored bundle. Set by FinalizeNextBundle().
+  int64_t last_store_time_ms_ = 0;
 
   // Bundle counters and maximum bundling time.
   TraceStats::BufferStats::ExperimentalV3Stats v3_stats_;

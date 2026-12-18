@@ -20,7 +20,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -92,11 +91,6 @@ class Slices {
   dataframe::Dataframe df_;
 };
 
-const Slices& GetSlices() {
-  static const Slices* slices = new Slices();
-  return *slices;
-}
-
 using Value = std::variant<int64_t, std::string>;
 
 struct OneValue : ValueFetcher {
@@ -126,11 +120,11 @@ void RunExecutor(benchmark::State& state,
                  uint32_t column,
                  Op op,
                  const Value& value) {
-  const Slices& s = GetSlices();
+  const Slices s;
   const dataframe::Dataframe& df = s.df();
   Filter filter({{1, op, 0}}, &s.pool());
-  DataframeScan scan({df.shared_column(kId), df.shared_column(column)},
-                     df.row_count(), ReadDirection::kForwards);
+  DataframeScan scan({&df.column(kId), &df.column(column)}, df.row_count(),
+                     ReadDirection::kForwards);
   ParamCaster<OneValue> caster =
       GetParamCaster<OneValue>(df.column_type(column), op);
   OneValue fetcher(value);
@@ -138,8 +132,8 @@ void RunExecutor(benchmark::State& state,
 
   Context context;
   context.SetParams(base::Span<const ParamValue>(cast));
-  std::unique_ptr<OperatorState> scan_state = scan.MakeState(context);
-  std::unique_ptr<OperatorState> filter_state = filter.MakeState(context);
+  OperatorState* scan_state = scan.MakeState(context);
+  OperatorState* filter_state = filter.MakeState(context);
   RowBatch batch;
   for (auto _ : state) {
     caster(fetcher, 0, s.pool(), &cast[0]);
@@ -159,7 +153,7 @@ void RunInterpreter(benchmark::State& state,
                     uint32_t column,
                     Op op,
                     const Value& value) {
-  const Slices& s = GetSlices();
+  const Slices s;
   const dataframe::Dataframe& df = s.df();
   std::vector<dataframe::FilterSpec> specs = {{column, 0, op, std::nullopt}};
   auto plan = df.PlanQuery(specs, {}, {}, {}, uint64_t{1} << kId);

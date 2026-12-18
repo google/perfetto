@@ -350,7 +350,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          PKG_VER="${VERSION#v}"
+          PKG_VER="0.${VERSION#v}"
           set +e
           gcloud artifacts versions describe "${PKG_VER}" \
             --package="perfetto" \
@@ -381,7 +381,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          PKG_VER="${VERSION#v}"
+          PKG_VER="0.${VERSION#v}"
           python -m pip install --upgrade twine
           python -m twine upload \
             --repository-url "https://us-python.pkg.dev/oss-exit-gate-prod/perfetto--pypi/" \

@@ -26,6 +26,8 @@ import {
   TRACK_SHELL_WIDTH,
 } from '../../frontend/css_constants';
 import {ResizeHandle} from '../../widgets/resize_handle';
+import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
+import {CORE_OWNER} from '../../core/ownership';
 import {Minimap} from './minimap';
 import {TabPanel} from './tab_panel';
 import {TimelineHeader} from './timeline_header';
@@ -71,6 +73,9 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private renderTrackShellResizeHandle(): m.Children {
     return m(ResizeHandle, {
       direction: 'horizontal',
+      // The handle is drawn over the track rows. Label it so it isn't counted
+      // as part of the track below it.
+      [OWNER_ATTRIBUTE]: CORE_OWNER,
       style: {
         position: 'absolute',
         left: `${TRACK_SHELL_WIDTH}px`,
@@ -167,7 +172,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     const panZoomHandler = new KeyboardNavigationHandler({
       element: toHTMLElement(dom),
       onPanned: (pannedPx: number) => {
-        if (!this.timelineBounds) return;
+        if (!this.timelineBounds || this.timelineBounds.width <= 0) return;
         const timeline = attrs.trace.timeline;
         const timescale = new TimeScale(
           timeline.visibleWindow,
@@ -178,7 +183,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
         raf.scheduleCanvasRedraw();
       },
       onZoomed: (zoomedPositionPx: number, zoomRatio: number) => {
-        if (!this.timelineBounds) return;
+        if (!this.timelineBounds || this.timelineBounds.width <= 0) return;
         const timeline = attrs.trace.timeline;
         const zoomPx = zoomedPositionPx - this.timelineBounds.left;
         const centerPoint = zoomPx / this.timelineBounds.width;

@@ -15,9 +15,6 @@
 import dataclasses
 from dataclasses import dataclass
 import importlib
-from typing import Dict
-from typing import List
-from typing import Set
 from typing import Optional
 from typing import Union
 
@@ -96,10 +93,10 @@ class ParsedTable:
   """Representation of a table parsed from a Python definition."""
 
   table: Table
-  columns: List[ParsedColumn]
+  columns: list[ParsedColumn]
 
 
-def parse_type_with_cols(table: Table, cols: List[Column],
+def parse_type_with_cols(table: Table, cols: list[Column],
                          col_type: CppColumnType) -> ParsedType:
   """Parses a CppColumnType into its constiuent parts."""
 
@@ -164,13 +161,13 @@ def data_layer_type(table: Table, col: ParsedColumn) -> str:
   return f'column::NumericStorage<ColumnType::{col.column.name}::non_optional_stored_type>'
 
 
-def find_table_deps(table: Table) -> List[Table]:
+def find_table_deps(table: Table) -> list[Table]:
   """Finds all the other table class names this table depends on.
 
   By "depends", we mean this table in C++ would need the dependency to be
   defined (or included) before this table is defined."""
 
-  deps: Dict[str, Table] = {}
+  deps: dict[str, Table] = {}
   if table.parent:
     deps[table.parent.class_name] = table.parent
   for c in table.columns:
@@ -191,7 +188,7 @@ def public_sql_name(table: Table) -> str:
   return wrapping_view.view_name if wrapping_view else table.sql_name
 
 
-def _create_implicit_columns_for_root(table: Table) -> List[ParsedColumn]:
+def _create_implicit_columns_for_root(table: Table) -> list[ParsedColumn]:
   """Given a root table, returns the implicit id and type columns."""
   assert table.add_implicit_column
 
@@ -213,15 +210,15 @@ def _create_implicit_columns_for_root(table: Table) -> List[ParsedColumn]:
   ]
 
 
-def _topological_sort_table_and_deps(parsed: List[Table]) -> List[Table]:
+def _topological_sort_table_and_deps(parsed: list[Table]) -> list[Table]:
   """Topologically sorts a list of tables (i.e. dependenices appear earlier).
 
   See [1] for information on a topological sort. We do this to allow
   dependencies to be processed and appear ealier than their dependents.
 
   [1] https://en.wikipedia.org/wiki/Topological_sorting"""
-  visited: Set[str] = set()
-  result: List[Table] = []
+  visited: set[str] = set()
+  result: list[Table] = []
 
   # Topological sorting is really just a DFS where we put the nodes in the list
   # after any dependencies.
@@ -247,14 +244,14 @@ def _to_column_doc(doc: Union[ColumnDoc, str, None]) -> Optional[ColumnDoc]:
   return ColumnDoc(doc=doc)
 
 
-def parse_tables_from_modules(modules: List[str]) -> List[ParsedTable]:
+def parse_tables_from_modules(modules: list[str]) -> list[ParsedTable]:
   """Creates a list of tables with the associated paths."""
 
   # Create a mapping from the table to a "parsed" version of the table.
-  tables: Dict[str, Table] = {}
+  tables: dict[str, Table] = {}
   for module in modules:
     imported = importlib.import_module(module)
-    run_tables: List[Table] = imported.__dict__['ALL_TABLES']
+    run_tables: list[Table] = imported.__dict__['ALL_TABLES']
     for table in run_tables:
       existing_table = tables.get(table.class_name)
       assert not existing_table or existing_table == table
@@ -265,9 +262,9 @@ def parse_tables_from_modules(modules: List[str]) -> List[ParsedTable]:
   # not covered by |input_paths|.
   sorted_tables = _topological_sort_table_and_deps(list(tables.values()))
 
-  parsed_tables: Dict[str, ParsedTable] = {}
+  parsed_tables: dict[str, ParsedTable] = {}
   for table in sorted_tables:
-    parsed_columns: List[ParsedColumn] = []
+    parsed_columns: list[ParsedColumn] = []
     if table.parent:
       parsed_parent = parsed_tables[table.parent.class_name]
       parsed_columns += [

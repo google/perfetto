@@ -26,6 +26,9 @@ This guide has two parts:
   descriptors to Trace Processor, and querying extension fields in SQL.
   Read this first; it applies to every producer.
 - **Emitting events** — pick the path that fits your setup:
+  - [With the C, Java, or Rust SDK](/docs/instrumentation/custom-data-sources-and-protos.md#typed-proto-fields) —
+    `PERFETTO_TE_PROTO_FIELDS` in C, `beginProto()` in Java, or
+    `set_proto_fields` in Rust.
   - [With the C++ SDK](#emitting-events-with-the-c-sdk) — typed or inline
     field access from `TRACE_EVENT`.
   - [Without the SDK](#emitting-events-without-the-sdk) — any tool that

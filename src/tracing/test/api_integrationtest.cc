@@ -2501,72 +2501,68 @@ TEST_P(PerfettoApiTest, TrackEventCustomNamedTrack) {
 
   auto trace = StopSessionAndReturnParsedTrace(tracing_session);
 
-  // Check that the track uuids match on the begin and end events.
-  const auto track = perfetto::NamedTrack("MyCustomTrack", async_id);
-  uint32_t main_thread_sequence = GetMainThreadPacketSequenceId(trace);
-  std::vector<std::string> collected_events;
-
+  // Each thread writes its own sequence, and packets keep their order only
+  // within a sequence. So collect each thread's packets separately.
+  auto descriptor = [](const std::string& name, uint64_t uuid,
+                       uint64_t parent_uuid) {
+    return "TrackDescriptor name=" + name + " uuid=" + std::to_string(uuid) +
+           " parent_uuid=" + std::to_string(parent_uuid);
+  };
+  auto event = [](const std::string& type, uint64_t track_uuid) {
+    return type + " track_uuid=" + std::to_string(track_uuid);
+  };
+  const uint32_t main_thread_sequence = GetMainThreadPacketSequenceId(trace);
+  std::vector<std::string> main_thread_events;
+  std::vector<std::string> other_thread_events;
   for (const auto& packet : trace.packet()) {
-    if (packet.has_track_descriptor() &&
-        !packet.track_descriptor().has_process() &&
-        !packet.track_descriptor().has_thread()) {
-      auto td = packet.track_descriptor();
-      collected_events.push_back(
-          "TrackDescriptor name=" + td.static_name() +
-          " uuid=" + std::to_string(td.uuid()) +
-          " parent_uuid=" + std::to_string(td.parent_uuid()));
+    auto& events = packet.trusted_packet_sequence_id() == main_thread_sequence
+                       ? main_thread_events
+                       : other_thread_events;
+    if (packet.has_track_descriptor()) {
+      const auto& td = packet.track_descriptor();
+      // Skip the process and thread tracks.
+      if (!td.has_process() && !td.has_thread()) {
+        events.push_back(
+            descriptor(td.static_name(), td.uuid(), td.parent_uuid()));
+      }
       continue;
     }
-
     if (!packet.has_track_event())
       continue;
-    auto track_event = packet.track_event();
+    const auto& track_event = packet.track_event();
     if (track_event.type() ==
         perfetto::protos::gen::TrackEvent::TYPE_SLICE_BEGIN) {
-      collected_events.push_back(
-          "SliceBegin track_uuid=" + std::to_string(track_event.track_uuid()) +
-          " main_thread=" +
-          std::to_string(packet.trusted_packet_sequence_id() ==
-                         main_thread_sequence));
+      events.push_back(event("SliceBegin", track_event.track_uuid()));
     } else if (track_event.type() ==
                perfetto::protos::gen::TrackEvent::TYPE_SLICE_END) {
-      collected_events.push_back(
-          "SliceEnd track_uuid=" + std::to_string(track_event.track_uuid()) +
-          " main_thread=" +
-          std::to_string(packet.trusted_packet_sequence_id() ==
-                         main_thread_sequence));
+      events.push_back(event("SliceEnd", track_event.track_uuid()));
     } else if (track_event.type() ==
                perfetto::protos::gen::TrackEvent::TYPE_INSTANT) {
-      collected_events.push_back("Instant track_uuid=" +
-                                 std::to_string(track_event.track_uuid()));
+      events.push_back(event("Instant", track_event.track_uuid()));
     }
   }
 
-  std::string process_uuid_str =
-      std::to_string(perfetto::ProcessTrack::Current().uuid);
-
-  EXPECT_THAT(
-      collected_events,
-      ::testing::ContainerEq(std::vector<std::string>{
-          "TrackDescriptor name=MyCustomTrack uuid=" +
-              std::to_string(track.uuid) + " parent_uuid=" + process_uuid_str,
-          "SliceBegin track_uuid=" + std::to_string(track.uuid) +
-              " main_thread=1",
-          "SliceBegin track_uuid=" + std::to_string(track.uuid) +
-              " main_thread=1",
-          "TrackDescriptor name=GlobalTrack uuid=" +
-              std::to_string(global_track.uuid) + " parent_uuid=0",
-          "Instant track_uuid=" + std::to_string(global_track.uuid),
-          "TrackDescriptor name=MyCustomTrack uuid=" +
-              std::to_string(named_track_with_id.uuid) +
-              " parent_uuid=" + process_uuid_str,
-          "Instant track_uuid=" + std::to_string(named_track_with_id.uuid),
-          "TrackDescriptor name=MyCustomTrack uuid=" +
-              std::to_string(track.uuid) + " parent_uuid=" + process_uuid_str,
-          "SliceEnd track_uuid=" + std::to_string(track.uuid) +
-              " main_thread=0",
-          "SliceEnd track_uuid=" + std::to_string(track.uuid) +
-              " main_thread=0"}));
+  // On each sequence, a track's descriptor comes before its first event.
+  // Both threads use the same track for the slices, so the begin and end
+  // events share its uuid.
+  const auto track = perfetto::NamedTrack("MyCustomTrack", async_id);
+  const uint64_t process_uuid = perfetto::ProcessTrack::Current().uuid;
+  const std::vector<std::string> main_thread_expected = {
+      descriptor("MyCustomTrack", track.uuid, process_uuid),
+      event("SliceBegin", track.uuid),
+      event("SliceBegin", track.uuid),
+      descriptor("GlobalTrack", global_track.uuid, /*parent_uuid=*/0),
+      event("Instant", global_track.uuid),
+      descriptor("MyCustomTrack", named_track_with_id.uuid, process_uuid),
+      event("Instant", named_track_with_id.uuid),
+  };
+  const std::vector<std::string> other_thread_expected = {
+      descriptor("MyCustomTrack", track.uuid, process_uuid),
+      event("SliceEnd", track.uuid),
+      event("SliceEnd", track.uuid),
+  };
+  EXPECT_THAT(main_thread_events, ContainerEq(main_thread_expected));
+  EXPECT_THAT(other_thread_events, ContainerEq(other_thread_expected));
 }
 
 TEST_P(PerfettoApiTest, TrackEventPtrNamedTrack) {

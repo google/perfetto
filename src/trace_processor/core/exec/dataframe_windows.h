@@ -18,7 +18,7 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_DATAFRAME_WINDOWS_H_
 
 #include <algorithm>
-#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -31,16 +31,39 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
+#include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// The views of the windows a DataframeWindows lends, kept inline by a reader so
+// that filling a window reads nothing else. Points into the DataframeWindows.
+struct LentWindows {
+  // Points `out` at rows [from, from + count), all kept.
+  PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
+                                   uint32_t count,
+                                   RowBatch& out) {
+    // Only the windows move: the views stay as they were lent.
+    for (ColumnView* view = views; view != views + columns; ++view) {
+      view->set_start(from);
+    }
+    out.SetColumns({views, views + columns}, {buffers, buffers + columns});
+    out.SetRowCount(count);
+  }
+
+  ColumnView* views = nullptr;
+  const ColumnBuffer* buffers = nullptr;
+  uint32_t columns = 0;
+};
 
 // Points batches at windows of a dataframe's rows, for the sources which read
 // a dataframe.
 //
-// A column storing one value per row is lent where it lies, so moving the
-// window costs nothing. A column which does not is expanded a window at a
-// time into a buffer from the run's Context. A window may start at any row.
+// Every column is lent where it lies, so moving the window costs nothing. A
+// column storing values only for its non-null rows is lent as a sparse view
+// (see ColumnView::Kind::kSparse), which an Expand lays out later. A window
+// may start at any row.
 class DataframeWindows {
  public:
   DataframeWindows();
@@ -48,36 +71,37 @@ class DataframeWindows {
   DataframeWindows(const DataframeWindows&) = delete;
   DataframeWindows& operator=(const DataframeWindows&) = delete;
 
-  // Prepares windows onto `columns`, expanding into buffers from `context`.
-  // Called once, before any window is filled.
-  void Init(const std::vector<std::shared_ptr<const dataframe::Column>>&,
-            Context& context);
+  // Prepares windows onto `columns`. Called once, before any window is
+  // filled.
+  void Init(base::Span<const dataframe::Column* const>);
 
-  // Points `out` at rows [from, from + count), all kept.
-  void Fill(uint32_t from, uint32_t count, RowBatch& out);
+  // The windows to fill, valid as long as this is.
+  LentWindows lent() {
+    return {lent_.data(), buffers_.data(), static_cast<uint32_t>(lent_.size())};
+  }
 
-  // Points `out` at the rows `offsets` from `from`, which increase from 0.
-  // Only those rows are expanded.
-  void FillKept(uint32_t from,
-                base::Span<const uint32_t> offsets,
-                RowBatch& out);
-
-  // Fills one window of a column which does not store one value per row.
-  // Defined in the .cc: an implementation detail with no callers outside it.
-  class Expander;
+  // Fills `out` with copies of the values at `rows`, in buffers taken from
+  // `context`. A non-null id column is lent `rows` itself if
+  // `rows_outlive_run`; otherwise it, and a nullable one, become stored
+  // Uint32s. A sparse column becomes a flat one.
+  void Gather(base::Span<const uint32_t> rows,
+              bool rows_outlive_run,
+              Context& context,
+              RowBatch& out);
 
  private:
-  struct Expanded {
-    uint32_t column;
-    std::unique_ptr<Expander> expander;
-  };
+  // The prefix popcount of a sparse `column`'s null bits: its own if it keeps
+  // one, else one built here and kept as long as the windows.
+  const uint32_t* PopcountOf(const dataframe::Column& column);
 
-  // By column, the view of the window last filled, and the buffer it is onto
-  // for an expanded column.
-  std::vector<ColumnView> lent_;
+  // By column, the view of the window last filled. The buffers are all empty,
+  // as every view is onto the dataframe's storage.
+  FlexVector<ColumnView> lent_;
   std::vector<ColumnBuffer> buffers_;
-  std::vector<Expanded> expanded_;
-  Context* context_ = nullptr;
+  // By column, the view and buffer of the values last gathered.
+  FlexVector<ColumnView> gathered_;
+  std::vector<ColumnBuffer> gathered_buffers_;
+  std::vector<Slab<uint32_t>> popcounts_;
 };
 
 // Which way a range of a dataframe's rows is read.
@@ -91,9 +115,9 @@ enum class ReadDirection : uint8_t {
 // which find the rows they read as a range.
 class RangeReader {
  public:
-  void Init(
-      const std::vector<std::shared_ptr<const dataframe::Column>>& columns,
-      Context& context);
+  // Makes the windows' storage in `context`, which outlives this.
+  void Init(base::Span<const dataframe::Column* const> columns,
+            Context& context);
 
   // Reads `range` in `direction`.
   void Start(Range range, ReadDirection direction) {
@@ -113,6 +137,7 @@ class RangeReader {
     uint32_t count = std::min(kMaxBatchRows, range_.e - next_);
     windows_.Fill(next_, count, out);
     next_ += count;
+    out.SetLast(next_ == range_.e);
     return true;
   }
 
@@ -120,12 +145,10 @@ class RangeReader {
   // The window is filled as forwards, and a selection reverses its rows.
   bool ReadBackwards(RowBatch& out);
 
-  DataframeWindows windows_;
+  LentWindows windows_;
   Range range_{0, 0};
   uint32_t next_ = 0;
   ReadDirection direction_ = ReadDirection::kForwards;
-  // From kMaxBatchRows - 1 down to 0: the last `count` reverse a batch.
-  std::array<uint32_t, kMaxBatchRows> descending_;
 };
 
 // Reads a list of a dataframe's rows, in list order, a batch at a time. Each
@@ -133,47 +156,43 @@ class RangeReader {
 // selection keeping them, so nothing is copied.
 class RowListReader {
  public:
-  void Init(
-      const std::vector<std::shared_ptr<const dataframe::Column>>& columns,
-      Context& context) {
-    windows_.Init(columns, context);
+  // `context` provides the buffers the rows are copied into, and the
+  // windows' storage. It outlives this.
+  void Init(base::Span<const dataframe::Column* const> columns,
+            Context& context) {
+    windows_ = &context.NewForState<DataframeWindows>();
+    windows_->Init(columns);
+    context_ = &context;
   }
 
-  // `rows` must outlive the read.
-  void Start(base::Span<const uint32_t> rows) {
+  // `rows` must outlive the read. Batches may point into them only if
+  // `rows_outlive_run`, i.e. they are not in a step's state.
+  void Start(base::Span<const uint32_t> rows, bool rows_outlive_run) {
     next_ = rows.b;
     end_ = rows.e;
+    rows_outlive_run_ = rows_outlive_run;
   }
 
-  // False once all rows are read.
+  // Copies the next batch of rows into `out`. False once all rows are read.
   bool Read(RowBatch& out) {
     if (next_ == end_) {
       return false;
     }
-    uint32_t first = *next_++;
-    offsets_[0] = 0;
-    uint32_t count = 1;
-    for (; next_ != end_; ++next_) {
-      uint32_t offset = *next_ - first;
-      if (*next_ < first || offset >= kMaxBatchRows ||
-          offset <= offsets_[count - 1]) {
-        break;
-      }
-      offsets_[count++] = offset;
-    }
-    windows_.FillKept(
-        first,
-        base::Span<const uint32_t>(offsets_.data(), offsets_.data() + count),
-        out);
+    auto count =
+        static_cast<uint32_t>(std::min<ptrdiff_t>(kMaxBatchRows, end_ - next_));
+    windows_->Gather(base::Span<const uint32_t>(next_, next_ + count),
+                     rows_outlive_run_, *context_, out);
+    next_ += count;
+    out.SetLast(next_ == end_);
     return true;
   }
 
  private:
-  DataframeWindows windows_;
+  DataframeWindows* windows_ = nullptr;
+  Context* context_ = nullptr;
   const uint32_t* next_ = nullptr;
   const uint32_t* end_ = nullptr;
-  // The current batch's rows, as offsets from its first.
-  std::array<uint32_t, kMaxBatchRows> offsets_;
+  bool rows_outlive_run_ = false;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -27,9 +27,9 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
-import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {deltaText, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
 import {ProgressBar} from '../../../components/progress_bar';
 import {findProcessTrack, showAreaInTimelineLink} from '../process_links';
@@ -38,13 +38,48 @@ import {SMAPS_CATEGORY_CASE_SQL} from '../smaps_categories';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
 import {Checkbox} from '../../../../../widgets/checkbox';
+import {Tooltip} from '../../../../../widgets/tooltip';
+import {PopupPosition} from '../../../../../widgets/popup';
+import {
+  categorizeFrame,
+  extractProcessToken,
+  type FrameCategory,
+} from './frame_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Native Memory';
 const MAX_STACK_ROWS = 5;
+const COLLAPSED_MIDDLE_FRAMES = 3;
+const COLLAPSED_ROOT_FRAMES = 2;
+const COLLAPSED_FRAME_THRESHOLD =
+  1 + COLLAPSED_MIDDLE_FRAMES + COLLAPSED_ROOT_FRAMES;
+
+const COLLAPSE_CATEGORIES: ReadonlyArray<{
+  readonly id: Exclude<FrameCategory, 'app'>;
+  readonly label: string;
+  readonly tooltip: string;
+  readonly defaultCollapsed: boolean;
+}> = [
+  {
+    id: 'system',
+    label: 'System',
+    tooltip: 'Android framework and native OS/vendor libraries',
+    defaultCollapsed: false,
+  },
+  {
+    id: 'runtime',
+    label: 'Runtime',
+    tooltip:
+      'Allocators, libc/ART/JNI glue, event-loop/IPC/coroutine scaffolding, ' +
+      'and unwinder markers',
+    defaultCollapsed: true,
+  },
+];
 
 interface NativeFrame {
   readonly name: string;
   readonly mapping?: string;
+  readonly category: FrameCategory;
 }
 
 // One top-unreleased heapprofd callsite with its frame chain (leaf → root).
@@ -57,7 +92,7 @@ interface NativeStack {
 
 interface NativeData {
   readonly hasProfile: boolean;
-  // Top app-attributed callsites by unreleased bytes in the selected window.
+  // App-attributed callsites by unreleased bytes in the selected window.
   readonly stacks: NativeStack[];
   // Total positive-net unreleased bytes in the window (share-bar denominator).
   readonly profileTotal: number;
@@ -194,9 +229,16 @@ async function loadNativeStacks(
   rangeStart?: time;
   rangeEnd?: time;
 }> {
+  let lo = fromTs;
+  let hi = toTs;
+  if (lo !== undefined && hi !== null && lo > hi) {
+    const tmp = lo;
+    lo = Time.fromRaw(hi);
+    hi = tmp;
+  }
   const window =
-    (fromTs !== undefined ? ` AND a.ts > ${fromTs}` : '') +
-    (toTs !== null ? ` AND a.ts <= ${toTs}` : '');
+    (lo !== undefined ? ` AND a.ts > ${lo}` : '') +
+    (hi !== null ? ` AND a.ts <= ${hi}` : '');
   const unrelCte = `
     unrel AS (
       SELECT
@@ -209,7 +251,13 @@ async function loadNativeStacks(
       HAVING SUM(a.size) > 0
     )`;
 
-  const stacks: NativeStack[] = [];
+  const procRes = await trace.engine.query(
+    `SELECT name FROM process WHERE upid = ${upid}`,
+  );
+  const procToken = extractProcessToken(
+    procRes.maybeFirstRow({name: STR_NULL})?.name ?? undefined,
+  );
+
   const stackRes = await trace.engine.query(`
     INCLUDE PERFETTO MODULE callstacks.stack_profile;
 
@@ -238,6 +286,7 @@ async function loadNativeStacks(
     LEFT JOIN stack_profile_mapping mp ON f.mapping_id = mp.id
     ORDER BY c.top_id, c.depth ASC
   `);
+  const stacks: NativeStack[] = [];
   let cur: NativeStack | undefined;
   for (
     const it = stackRes.iter({
@@ -260,11 +309,15 @@ async function loadNativeStacks(
       };
       stacks.push(cur);
     }
+    const name = it.frame_name.trim() || 'unknown';
+    const mapping = it.mapping_name ?? undefined;
     cur.frames.push({
-      name: it.frame_name,
-      mapping: it.mapping_name ?? undefined,
+      name,
+      mapping,
+      category: categorizeFrame(name, mapping, procToken),
     });
   }
+
   stacks.sort((a, b) => b.unreleased - a.unreleased);
 
   const totRes = await trace.engine.query(`
@@ -295,21 +348,21 @@ async function loadNativeStacks(
   };
 }
 
-// True when a frame's mapping belongs to the app under test rather than a
-// system/runtime library. App code is installed under /data/app or /data/data.
-function isAppMapping(mapping?: string): boolean {
-  if (mapping === undefined) return false;
-  return /^\/data\/(app|data)\//.test(mapping);
-}
-
-// Renders a frame chain (leaf → root), collapsing the middle when > 7 frames
-// unless expanded, with an inline toggle link.
+// Renders a frame chain (leaf → root), collapsing the middle when
+// > COLLAPSED_FRAME_THRESHOLD frames unless expanded, with an inline toggle
+// link.
 function renderStackFrames(
-  frames: string[],
+  frames: NativeFrame[],
   expanded: boolean,
   onToggle: () => void,
 ): m.Children {
-  const frameEl = (f: string) => m('.pf-memscope-stack__frame', {title: f}, f);
+  const frameEl = (f: NativeFrame) => {
+    const title =
+      f.mapping !== undefined
+        ? `[${f.category}] ${f.name}\n${f.mapping}`
+        : `[${f.category}] ${f.name}`;
+    return m('.pf-memscope-stack__frame', {title}, f.name);
+  };
   const toggleLink = (label: string) =>
     m(
       '.pf-memscope-stack__frame',
@@ -326,15 +379,17 @@ function renderStackFrames(
       ),
     );
 
-  if (frames.length <= 7) {
+  if (frames.length <= COLLAPSED_FRAME_THRESHOLD) {
     return frames.map(frameEl);
   }
   if (expanded) {
     return [...frames.map(frameEl), toggleLink('Show less')];
   }
   const leaf = frames[0]!;
-  const middle = frames.slice(1, -2).slice(0, 4);
-  const root = frames.slice(-2);
+  const middle = frames
+    .slice(1, -COLLAPSED_ROOT_FRAMES)
+    .slice(0, COLLAPSED_MIDDLE_FRAMES);
+  const root = frames.slice(-COLLAPSED_ROOT_FRAMES);
   const hiddenCount = frames.length - 1 - middle.length - root.length;
   return [
     frameEl(leaf),
@@ -354,7 +409,9 @@ export interface NativeSectionAttrs {
 
 export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
   private readonly slot = new AsyncMemo<NativeData>();
-  private appOnly = true;
+  private readonly collapsedCategories = new Set<FrameCategory>(
+    COLLAPSE_CATEGORIES.filter((c) => c.defaultCollapsed).map((c) => c.id),
+  );
   private rowLimit = MAX_STACK_ROWS;
   private readonly expandedStacks = new Set<number>();
 
@@ -395,9 +452,9 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
     const overhead = nativeRss > seen ? nativeRss - seen : 0;
 
     const stackRows = data.stacks.slice(0, this.rowLimit).map((s) => {
-      const frames = s.frames
-        .filter((f) => !this.appOnly || isAppMapping(f.mapping))
-        .map((f) => f.name);
+      const frames = s.frames.filter(
+        (f) => !this.collapsedCategories.has(f.category),
+      );
       const expanded = this.expandedStacks.has(s.topId);
       return [
         m(
@@ -412,7 +469,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               })
             : m('.pf-memscope-stack__empty', '(all frames hidden by filter)'),
         ),
-        formatBytes(s.unreleased),
+        formatBytesIec(s.unreleased),
         s.allocs.toLocaleString(),
         m(ProgressBar, {
           pct: profileTotal > 0 ? (s.unreleased / profileTotal) * 100 : 0,
@@ -442,6 +499,9 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Native allocations tracked by heapprofd, paired with native and ' +
+          'thread-stack RSS anon + swap from the nearest smaps snapshot.',
         controls: showAreaInTimelineLink(
           trace,
           findProcessTrack(trace, upid, (k) => k.startsWith('heap_profile:'))
@@ -455,7 +515,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
         m(Stack, {spacing: 'large'}, [
           m(
             Callout,
-            {intent: Intent.Warning},
+            {icon: 'info', intent: Intent.Warning},
             'The native profiler only sees allocations made ',
             m('b', 'after'),
             " tracing started - it can't explain the past. Leaks present " +
@@ -467,14 +527,20 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'RSS anon + swap',
-                  value: formatBytes(nativeRss),
+                  desc:
+                    'Total anonymous RSS + swap in native allocator mappings ' +
+                    'from the nearest smaps snapshot.',
+                  value: formatBytesIec(nativeRss),
                   sub: 'total native private footprint',
                 },
               ]),
             statCard([
               {
                 label: 'Seen by profiler',
-                value: formatBytes(seen),
+                desc:
+                  'Cumulative unreleased bytes recorded by heapprofd for ' +
+                  'allocations made after tracing started.',
+                value: formatBytesIec(seen),
                 sub:
                   comparing && baseSeen !== undefined
                     ? deltaText(
@@ -490,7 +556,11 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'Allocator overhead + unseen',
-                  value: formatBytes(overhead),
+                  desc:
+                    'Gap between smaps native RSS anon + swap and bytes seen ' +
+                    'by heapprofd — includes allocator metadata, ' +
+                    'fragmentation, and allocations made before tracing started.',
+                  value: formatBytesIec(overhead),
                   sub: 'metadata, fragmentation, pre-trace',
                 },
               ]),
@@ -498,7 +568,10 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'Thread stacks',
-                  value: formatBytes(stackBytes),
+                  desc:
+                    'Anonymous RSS + swap attributed to thread stack ' +
+                    'mappings from the nearest smaps snapshot.',
+                  value: formatBytesIec(stackBytes),
                   sub: threads !== undefined ? `${threads} threads` : undefined,
                 },
               ]),
@@ -517,22 +590,46 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               bLabel: 'Unseen (pre-trace)',
               bBytes: overhead,
             }),
-          stackRows.length > 0
+          data.stacks.length > 0
             ? topTable({
                 title: 'Top allocation call-stacks',
-                controls: m(
-                  '.pf-memscope-toptable__controls',
-                  m(Checkbox, {
-                    label: 'Show frames from this app only',
-                    checked: this.appOnly,
-                    onchange: (e) => {
-                      this.appOnly = (e.target as HTMLInputElement).checked;
-                    },
+                help:
+                  'App-attributed call sites ranked by net unreleased bytes ' +
+                  'captured by heapprofd in the selected window.',
+                controls: m('.pf-memscope-stack-legend', [
+                  m('span.pf-memscope-stack-legend__label', 'Hide frames:'),
+                  COLLAPSE_CATEGORIES.map((cat) => {
+                    const collapsed = this.collapsedCategories.has(cat.id);
+                    return m(
+                      Tooltip,
+                      {
+                        trigger: m(Checkbox, {
+                          label: cat.label,
+                          checked: collapsed,
+                          onchange: (e) => {
+                            if ((e.target as HTMLInputElement).checked) {
+                              this.collapsedCategories.add(cat.id);
+                            } else {
+                              this.collapsedCategories.delete(cat.id);
+                            }
+                          },
+                        }),
+                        position: PopupPosition.Top,
+                      },
+                      cat.tooltip,
+                    );
                   }),
-                ),
+                ]),
                 cols: [
                   {label: 'Call-stack snippet'},
-                  {label: comparing ? 'Δ unreleased' : 'Unreleased', num: true},
+                  {
+                    label: comparing ? 'Δ unreleased' : 'Unreleased',
+                    num: true,
+                    help:
+                      'Bytes allocated at this call site that were not freed ' +
+                      'within the profiled window (only allocations made ' +
+                      'after tracing started).',
+                  },
                   {label: 'Allocs', num: true},
                   {label: 'Share of profiled', num: true},
                 ],

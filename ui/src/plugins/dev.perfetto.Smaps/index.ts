@@ -23,7 +23,7 @@ import {SourceDataset} from '../../trace_processor/dataset';
 import {LONG, NUM} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
-import {computeInitialColumns, SmapsDetailsPanel} from './smaps_details_panel';
+import {SmapsDetailsPanel} from './smaps_details_panel';
 
 // One row per smaps snapshot (a group of rows from process_memory_mappings),
 // keyed by {upid, ts}.
@@ -36,11 +36,6 @@ function trackUri(upid: number): string {
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Smaps';
   static readonly dependencies = [ProcessThreadGroupsPlugin];
-
-  // Typically not all memory metrics are recorded in a trace, so we might not
-  // show all of the columns. Decide on the set once, lazily when the details
-  // panel is first opened.
-  private initialColumns?: ReturnType<typeof computeInitialColumns>;
 
   async onTraceLoad(trace: Trace): Promise<void> {
     await createPerfettoTable({
@@ -55,14 +50,6 @@ export default class implements PerfettoPlugin {
 
     const upids = await this.getUpids(trace);
     const groupsPlugin = trace.plugins.getPlugin(ProcessThreadGroupsPlugin);
-
-    // Lazily compute the initial set of columns.
-    const getInitialColumns = () => {
-      if (this.initialColumns === undefined) {
-        this.initialColumns = computeInitialColumns(trace.engine);
-      }
-      return this.initialColumns;
-    };
 
     for (const upid of upids) {
       const group = groupsPlugin.getGroupForProcess(upid);
@@ -80,12 +67,7 @@ export default class implements PerfettoPlugin {
         colorizer: () => materialColorScheme('smaps'), // single colour
         tooltip: () => 'Memory mapping snapshot',
         detailsPanel: (row) =>
-          new SmapsDetailsPanel(
-            trace,
-            upid,
-            Time.fromRaw(row.ts),
-            getInitialColumns,
-          ),
+          new SmapsDetailsPanel(trace, upid, Time.fromRaw(row.ts)),
       });
       trace.tracks.registerTrack({
         uri,

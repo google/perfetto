@@ -18,9 +18,12 @@ import type {AppImpl} from '../../core/app_impl';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {RouteArgs} from '../../public/route_schema';
 import {
-  initializeServers,
-  initializeServerFromManifest,
+  EMPTY_EXTENSION_CONTENT,
+  type ExtensionContent,
   loadManifest,
+  loadServerFromManifest,
+  loadServers,
+  mergeExtensionContent,
   showErrorsOnCompletion,
 } from './extension_server';
 import {
@@ -38,6 +41,7 @@ import {
   makeDisplayUrl,
   normalizeHttpsUrl,
   sameServerLocation,
+  withoutServersAtUrls,
 } from './url_utils';
 import {copyToClipboard} from '../../base/clipboard';
 import {Router} from '../../core/router';
@@ -47,7 +51,8 @@ import {
   utf8Decode,
   utf8Encode,
 } from '../../base/string_utils';
-import type {Result} from '../../base/result';
+import {errResult, type Result} from '../../base/result';
+import {showModal} from '../../widgets/modal';
 
 export default class ExtensionServersPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.ExtensionServers';
@@ -64,6 +69,14 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
       render: renderExtensionServersSettings,
     });
 
+    // Drop entries left behind when the embedder's server moved to a new URL.
+    const previousUrls = ctx.embedder.extensionServer?.previousUrls ?? [];
+    const servers = setting.get();
+    const kept = withoutServersAtUrls(servers, previousUrls);
+    if (kept.length !== servers.length) {
+      setting.set(kept);
+    }
+
     // Kick off embedder extension server manifest fetch eagerly.
     const embedder = loadEmbedderExtServer(ctx);
 
@@ -73,17 +86,69 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
       ctx.setIsInternalUser(embedder.manifest.then((r) => r.ok));
     }
 
-    maybeAddExtServerFromUrl(setting, args).then(async () => {
-      const nonEmbedderServers = setting
-        .get()
-        .filter((s) => !embedder || !sameServerLocation(s, embedder.location));
-      const [embedderResults, serverResults] = await Promise.all([
-        maybeAddEmbedderExtServer(ctx, setting, embedder),
-        initializeServers(ctx, nonEmbedderServers),
-      ]);
-      showErrorsOnCompletion([...embedderResults, ...serverResults]);
-    });
+    const content = loadAllExtensionContent(setting, embedder).catch(
+      (e): ExtensionContent => {
+        console.error('ExtensionServers: failed to load servers', e);
+        return {
+          ...EMPTY_EXTENSION_CONTENT,
+          results: [errResult(`Failed to load extension servers: ${e}`)],
+        };
+      },
+    );
+
+    // Register the content synchronously, so that a trace opened at page
+    // start waits for the extension servers before its trace processor
+    // starts.
+    ctx.addMacros(content.then((c) => c.macros));
+    ctx.addSqlPackages(content.then((c) => c.sqlPackages));
+    ctx.addProtoDescriptors(content.then((c) => c.protoDescriptors));
+    content.then((c) => showErrorsOnCompletion(c.results));
+
+    // The shared-server flow waits for the user to confirm a dialog, so it
+    // must not delay the content that trace loading waits for. Servers are
+    // loaded at page start, so a saved change applies after a reload.
+    maybeAddExtServerFromUrl(setting, args)
+      .then((saved) => {
+        if (saved) showReloadToApplyModal();
+      })
+      .catch((e) => {
+        console.error('ExtensionServers: failed to add shared server', e);
+      });
   }
+}
+
+// Loads the content of the embedder server and of the configured servers.
+async function loadAllExtensionContent(
+  setting: Setting<ExtensionServer[]>,
+  embedder?: {location: UserInput; manifest: Promise<Result<Manifest>>},
+): Promise<ExtensionContent> {
+  const nonEmbedderServers = setting
+    .get()
+    .filter((s) => !embedder || !sameServerLocation(s, embedder.location));
+  const contents = await Promise.all([
+    maybeAddEmbedderExtServer(setting, embedder),
+    loadServers(nonEmbedderServers),
+  ]);
+  return mergeExtensionContent(contents);
+}
+
+function showReloadToApplyModal(): void {
+  showModal({
+    title: 'Reload to apply the extension server changes',
+    content: m(
+      'p',
+      'Extension servers are loaded when the page starts. Reload the page ' +
+        'to load the changed server.',
+    ),
+    buttons: [
+      {
+        text: 'Reload',
+        primary: true,
+        action: () => window.location.reload(),
+      },
+      {text: 'Later'},
+    ],
+  });
 }
 
 // Returns a copy of the server with secret fields (e.g. PAT) removed,
@@ -272,23 +337,18 @@ function loadEmbedderExtServer(ctx: AppImpl) {
 // persist it and initialize it. If it is already there, just initialize it.
 // The manifest is pre-loaded so the fetch is shared with internal user detection.
 async function maybeAddEmbedderExtServer(
-  ctx: AppImpl,
   setting: Setting<ExtensionServer[]>,
   embedder?: {location: UserInput; manifest: Promise<Result<Manifest>>},
-): Promise<Result<unknown>[]> {
-  if (!embedder) return [];
+): Promise<ExtensionContent> {
+  if (!embedder) return EMPTY_EXTENSION_CONTENT;
   const {location} = embedder;
   const manifest = await embedder.manifest;
-  if (!manifest.ok) return [];
+  if (!manifest.ok) return EMPTY_EXTENSION_CONTENT;
 
   // If already configured by the user, initialize the existing entry.
   const existing = setting.get().find((s) => sameServerLocation(s, location));
   if (existing) {
-    return initializeServerFromManifest(
-      ctx,
-      existing,
-      Promise.resolve(manifest),
-    );
+    return loadServerFromManifest(existing, Promise.resolve(manifest));
   }
 
   // Otherwise, persist a new server entry and initialize it.
@@ -300,7 +360,7 @@ async function maybeAddEmbedderExtServer(
     origin: 'embedder_managed',
   };
   setting.set([...setting.get(), server]);
-  return initializeServerFromManifest(ctx, server, Promise.resolve(manifest));
+  return loadServerFromManifest(server, Promise.resolve(manifest));
 }
 
 // Handles the "share extension server" flow. When a user clicks a shared URL
@@ -314,40 +374,43 @@ async function maybeAddEmbedderExtServer(
 //    server's fields (including enabledModules).
 //
 // In both cases the user must confirm before any changes are persisted.
+// Returns true if the user saved a change.
 async function maybeAddExtServerFromUrl(
   setting: Setting<ExtensionServer[]>,
   args: RouteArgs,
-): Promise<void> {
+): Promise<boolean> {
   const encoded = args.addServer;
-  if (typeof encoded !== 'string' || encoded === '') return;
+  if (typeof encoded !== 'string' || encoded === '') return false;
 
   let json: string;
   try {
     json = utf8Decode(base64Decode(encoded));
   } catch {
     console.warn('ExtensionServers: failed to base64-decode addServer arg');
-    return;
+    return false;
   }
 
   const parsed = extensionServerSchema.safeParse(JSON.parse(json));
   if (!parsed.success) {
     console.warn('ExtensionServers: invalid addServer payload', parsed.error);
-    return;
+    return false;
   }
   const prefill = parsed.data;
 
   const servers = setting.get();
   const dupIdx = servers.findIndex((s) => sameServerLocation(s, prefill));
+  let saved: ExtensionServer | undefined;
   if (dupIdx !== -1) {
     // Server already configured — replace its enabled modules with those from
     // the shared link and open the edit modal so the user can review.
-    await editServer(setting, dupIdx, {
+    saved = await editServer(setting, dupIdx, {
       ...servers[dupIdx]!,
       enabledModules: prefill.enabledModules,
     });
   } else {
-    await addServer(setting, prefill);
+    saved = await addServer(setting, prefill);
   }
   // Clean the URL regardless of whether the user saved or cancelled.
   Router.navigate('#!/');
+  return saved !== undefined;
 }

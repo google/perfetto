@@ -1532,6 +1532,12 @@ h3 {
   // Wider than the docs measure, because there is no nav column.
   --max-doc-width: 960px;
 
+  // Centre figures in the column, along with the caption paragraph under them.
+  .md-content p:has(> img),
+  .md-content p:has(> img) + p:has(> em:only-child) {
+    text-align: center;
+  }
+
   grid-template-columns:
     1fr
     minmax(auto, var(--max-doc-width))

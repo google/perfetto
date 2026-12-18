@@ -18,17 +18,17 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_FILTER_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <memory>
-#include <vector>
+#include <string>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -53,6 +53,7 @@ class Filter final : public Transform {
   void DescribeColumns(StepColumns* out) const override {
     for (const Condition& condition : conditions_) {
       out->reads.push_back(condition.column);
+      out->reads_sparse.push_back(condition.column);
     }
   }
 
@@ -64,25 +65,26 @@ class Filter final : public Transform {
   };
 
   // `pool` holds the strings of the columns, and must outlive the filter.
-  Filter(std::vector<Condition> conditions, const StringPool* pool);
-  ~Filter() override;
+  Filter(FlexVector<Condition> conditions, const StringPool* pool);
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(const Context& c) : context(&c) {}
-    ~State() override;
-    // Where the run's params are.
-    const Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
     // The batch rows still kept, increasing.
-    CallScratch<std::array<uint32_t, kMaxBatchRows>> rows;
+    std::array<uint32_t, kMaxBatchRows>& rows =
+        NewForState<std::array<uint32_t, kMaxBatchRows>>();
+    // By batch row, the values of a sparse column or a sequence at the rows
+    // kept.
+    std::array<uint64_t, kMaxBatchRows>& sparse_values =
+        NewForState<std::array<uint64_t, kMaxBatchRows>>();
   };
 
-  std::vector<Condition> conditions_;
+  FlexVector<Condition> conditions_;
   const StringPool* pool_;
 };
 

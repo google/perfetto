@@ -16,15 +16,18 @@
 
 #include "src/trace_processor/core/dataframe/arrow_deserializer.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
@@ -36,6 +39,8 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/util/decompressor.h"
 #include "src/trace_processor/util/flatbuffer_reader.h"
 #include "src/trace_processor/util/trace_blob_view_reader.h"
 
@@ -53,13 +58,18 @@ bool NeedsPopcount(Nullability type) {
 
 class BodyReader {
  public:
+  // |decompressor| is null for uncompressed batches.
   BodyReader(const util::TraceBlobViewReader& data,
              size_t body_offset,
-             util::FlatBufferScalarVec<ArrowBuffer> buffers)
-      : data_(data), body_offset_(body_offset), buffers_(buffers) {}
+             util::FlatBufferScalarVec<ArrowBuffer> buffers,
+             util::Decompressor* decompressor)
+      : data_(data),
+        body_offset_(body_offset),
+        buffers_(buffers),
+        decompressor_(decompressor) {}
 
   base::StatusOr<TraceBlobView> ReadExact(uint64_t expected_size) {
-    return Read(expected_size, true);
+    return Read(expected_size);
   }
 
   base::Status ReadEmpty() {
@@ -67,13 +77,12 @@ class BodyReader {
     return buffer.ok() ? base::OkStatus() : buffer.status();
   }
 
-  base::StatusOr<TraceBlobView> ReadVariableSize() { return Read(0, false); }
-
   // Returns the buffer as the pieces it arrived in. Callers which only copy the
   // bytes out can consume those directly, where ReadExact would first have to
   // join them into one allocation.
   base::StatusOr<std::vector<TraceBlobView>> ReadExactPieces(
       uint64_t expected_size) {
+    PERFETTO_DCHECK(!decompressor_);
     ASSIGN_OR_RETURN(ArrowBuffer buffer, Next(expected_size, true));
     auto size = static_cast<size_t>(buffer.length);
     std::vector<TraceBlobView> pieces = data_.MultiSliceOff(
@@ -87,36 +96,180 @@ class BodyReader {
                : base::StatusOr<std::vector<TraceBlobView>>(InvalidFile());
   }
 
+  base::Status Skip() { return Next(0, false).status(); }
+
+  // Reads a buffer of exactly |size| bytes, copying its first |kept| bytes to
+  // |out|.
+  base::Status ReadInto(uint8_t* out, uint64_t size, size_t kept) {
+    if (!decompressor_) {
+      ASSIGN_OR_RETURN(std::vector<TraceBlobView> pieces,
+                       ReadExactPieces(size));
+      CopyPrefix(pieces, out, kept);
+      return base::OkStatus();
+    }
+    ASSIGN_OR_RETURN(ArrowBuffer buffer, Next(size, true));
+    if (!buffer.length) {
+      return size == 0 ? base::OkStatus() : InvalidFile();
+    }
+    size_t start = body_offset_ + static_cast<size_t>(buffer.offset);
+    auto compressed = static_cast<size_t>(buffer.length);
+    ASSIGN_OR_RETURN(int64_t length, ReadLength(&start, &compressed));
+    if (length == kUncompressedBuffer) {
+      if (compressed != size) {
+        return InvalidFile();
+      }
+      CopyPrefix(data_.MultiSliceOff(start, compressed), out, kept);
+      return base::OkStatus();
+    }
+    if (static_cast<uint64_t>(length) != size) {
+      return InvalidFile();
+    }
+    return DecompressFrame(start, compressed, out, static_cast<size_t>(size),
+                           kept);
+  }
+
  private:
   base::StatusOr<ArrowBuffer> Next(uint64_t expected_size, bool exact) {
     if (next_buffer_ >= buffers_.size()) {
       return InvalidFile();
     }
     ArrowBuffer buffer = buffers_[next_buffer_++];
-    uint64_t size = static_cast<uint64_t>(buffer.length);
-    if ((exact && size != expected_size) || (!exact && size < expected_size)) {
+    // Compressed buffers are checked once decompressed.
+    if (!decompressor_ && !SizeMatches(static_cast<uint64_t>(buffer.length),
+                                       expected_size, exact)) {
       return InvalidFile();
     }
     return buffer;
   }
 
-  base::StatusOr<TraceBlobView> Read(uint64_t expected_size, bool exact) {
-    ASSIGN_OR_RETURN(ArrowBuffer buffer, Next(expected_size, exact));
+  base::StatusOr<TraceBlobView> Read(uint64_t expected_size) {
+    ASSIGN_OR_RETURN(ArrowBuffer buffer, Next(expected_size, true));
     if (!buffer.length) {
-      return TraceBlobView{};
+      return expected_size == 0 ? base::StatusOr<TraceBlobView>(TraceBlobView{})
+                                : base::StatusOr<TraceBlobView>(InvalidFile());
     }
-    auto blob =
-        data_.SliceOff(body_offset_ + static_cast<size_t>(buffer.offset),
-                       static_cast<size_t>(buffer.length));
-    return blob ? base::StatusOr<TraceBlobView>(std::move(*blob))
-                : base::StatusOr<TraceBlobView>(InvalidFile());
+    size_t start = body_offset_ + static_cast<size_t>(buffer.offset);
+    auto size = static_cast<size_t>(buffer.length);
+    int64_t length = kUncompressedBuffer;
+    if (decompressor_) {
+      ASSIGN_OR_RETURN(length, ReadLength(&start, &size));
+    }
+    if (length == kUncompressedBuffer) {
+      auto blob = data_.SliceOff(start, size);
+      if (!blob || blob->size() != expected_size) {
+        return InvalidFile();
+      }
+      return std::move(*blob);
+    }
+    auto total = static_cast<size_t>(length);
+    if (total != expected_size) {
+      return InvalidFile();
+    }
+    TraceBlob blob = TraceBlob::Allocate(total);
+    RETURN_IF_ERROR(
+        DecompressFrame(start, size, blob.mutable_data(), total, total));
+    return TraceBlobView(std::move(blob));
+  }
+
+  // A compressed buffer starts with its uncompressed length.
+  base::StatusOr<int64_t> ReadLength(size_t* start, size_t* size) {
+    int64_t length;
+    auto prefix = data_.SliceOff(*start, sizeof(length));
+    if (*size < sizeof(length) || !prefix) {
+      return InvalidFile();
+    }
+    length = Load<int64_t>(prefix->data(), 0);
+    if (length < 0 && length != kUncompressedBuffer) {
+      return InvalidFile();
+    }
+    *start += sizeof(length);
+    *size -= sizeof(length);
+    return length;
+  }
+
+  // Decompresses the zstd frame at |start|, feeding the decompressor one input
+  // slice at a time. The first |kept| of its |total| bytes go to |out|.
+  base::Status DecompressFrame(size_t start,
+                               size_t size,
+                               uint8_t* out,
+                               size_t total,
+                               size_t kept) {
+    using ResultCode = util::Decompressor::ResultCode;
+    uint8_t discard[64 * 1024];
+    decompressor_->Reset();
+    size_t written = 0;
+    ResultCode ret = ResultCode::kNeedsMoreInput;
+    std::vector<TraceBlobView> pieces = data_.MultiSliceOff(start, size);
+    size_t i = 0;
+    for (; i < pieces.size() && ret != ResultCode::kEof; ++i) {
+      decompressor_->Feed(pieces[i].data(), pieces[i].size());
+      do {
+        bool keep = written < kept;
+        uint8_t* dest = keep ? out + written : discard;
+        size_t capacity =
+            keep ? kept - written : std::min(sizeof(discard), total - written);
+        auto result = decompressor_->ExtractOutput(dest, capacity);
+        if (result.ret == ResultCode::kError) {
+          return InvalidFile();
+        }
+        written += result.bytes_written;
+        ret = result.ret;
+      } while (ret == ResultCode::kOk);
+    }
+    if (ret != ResultCode::kEof) {
+      return InvalidFile();
+    }
+    // A padded buffer's padding can be a frame of its own, left undecoded.
+    if (written == kept && kept < total) {
+      return base::OkStatus();
+    }
+    return written == total && !decompressor_->AvailIn() && i == pieces.size()
+               ? base::OkStatus()
+               : InvalidFile();
+  }
+
+  static void CopyPrefix(const std::vector<TraceBlobView>& pieces,
+                         uint8_t* out,
+                         size_t kept) {
+    for (const TraceBlobView& piece : pieces) {
+      size_t copied = std::min(kept, piece.size());
+      if (copied == 0) {
+        continue;
+      }
+      memcpy(out, piece.data(), copied);
+      out += copied;
+      kept -= copied;
+    }
+  }
+
+  static bool SizeMatches(uint64_t size, uint64_t expected_size, bool exact) {
+    return exact ? size == expected_size : size >= expected_size;
   }
 
   const util::TraceBlobViewReader& data_;
   size_t body_offset_;
   util::FlatBufferScalarVec<ArrowBuffer> buffers_;
+  util::Decompressor* decompressor_;
   uint32_t next_buffer_ = 0;
 };
+
+// Reads a bitmap of |rows| bits straight into a BitVector's words.
+base::StatusOr<BitVector> ReadBitmap(BodyReader* reader, uint32_t rows) {
+  auto words = FlexVector<uint64_t>::CreateWithSize(
+      (static_cast<uint64_t>(rows) + 63) / 64);
+  if (words.size()) {
+    words.back() = 0;
+  }
+  auto bytes = static_cast<size_t>(ValidityBufferSize(rows));
+  RETURN_IF_ERROR(
+      reader->ReadInto(reinterpret_cast<uint8_t*>(words.data()), bytes, bytes));
+  if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
+    for (uint64_t& word : words) {
+      word = base::LEToHost(word);
+    }
+  }
+  return BitVector::CreateFromWords(std::move(words), rows);
+}
 
 base::StatusOr<BitVector> ReadValidityBuffer(BodyReader* reader,
                                              uint32_t rows,
@@ -128,9 +281,7 @@ base::StatusOr<BitVector> ReadValidityBuffer(BodyReader* reader,
                                : base::StatusOr<BitVector>(InvalidFile());
   }
 
-  ASSIGN_OR_RETURN(TraceBlobView bitmap,
-                   reader->ReadExact(ValidityBufferSize(rows)));
-  BitVector validity = BitVector::CreateFromBitmap(bitmap.data(), rows);
+  ASSIGN_OR_RETURN(BitVector validity, ReadBitmap(reader, rows));
   int64_t nulls = static_cast<int64_t>(rows) -
                   static_cast<int64_t>(validity.CountSetBits());
   return nulls == expected_nulls
@@ -147,10 +298,12 @@ base::StatusOr<Dictionary> ReadDictionaryValues(BodyReader* reader,
   RETURN_IF_ERROR(reader->ReadEmpty());
   ASSIGN_OR_RETURN(TraceBlobView offsets,
                    reader->ReadExact(Utf8OffsetBufferSize(count)));
-  ASSIGN_OR_RETURN(TraceBlobView strings, reader->ReadVariableSize());
-  if (Load<int32_t>(offsets.data(), 0) != 0) {
+  int32_t strings_size = Load<int32_t>(offsets.data(), count);
+  if (Load<int32_t>(offsets.data(), 0) != 0 || strings_size < 0) {
     return InvalidFile();
   }
+  ASSIGN_OR_RETURN(TraceBlobView strings,
+                   reader->ReadExact(static_cast<uint64_t>(strings_size)));
   const char* bytes =
       strings.size() ? reinterpret_cast<const char*>(strings.data()) : "";
   Dictionary values = Dictionary::CreateWithCapacity(count);
@@ -163,10 +316,6 @@ base::StatusOr<Dictionary> ReadDictionaryValues(BodyReader* reader,
     }
     values.push_back(pool->InternString(
         base::StringView(bytes + start, static_cast<size_t>(end - start))));
-  }
-  if (static_cast<uint64_t>(Load<int32_t>(offsets.data(), count)) !=
-      strings.size()) {
-    return InvalidFile();
   }
   return std::move(values);
 }
@@ -201,6 +350,30 @@ base::Status ReadDictionaryIndices(BodyReader* reader,
   return base::OkStatus();
 }
 
+// Reads the indices of a split string column, the first |valid| of |rows|,
+// straight into its storage and maps them to string ids in place.
+base::Status ReadPackedDictionaryIndices(BodyReader* reader,
+                                         uint32_t rows,
+                                         uint32_t valid,
+                                         const Dictionary& dictionary,
+                                         Storage* storage) {
+  static_assert(sizeof(StringPool::Id) == sizeof(DictionaryIndex));
+  auto& output = storage->unchecked_get<String>();
+  output.resize(valid);
+  auto* bytes = reinterpret_cast<uint8_t*>(output.data());
+  RETURN_IF_ERROR(reader->ReadInto(
+      bytes, static_cast<uint64_t>(rows) * sizeof(DictionaryIndex),
+      static_cast<size_t>(valid) * sizeof(DictionaryIndex)));
+  for (uint32_t i = 0; i < valid; ++i) {
+    auto index = Load<DictionaryIndex>(bytes, i);
+    if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
+      return InvalidFile();
+    }
+    output.data()[i] = dictionary[static_cast<uint32_t>(index)];
+  }
+  return base::OkStatus();
+}
+
 template <typename Fn>
 void VisitNumericStorage(Storage* storage, Fn fn) {
   if (storage->type().Is<core::Double>()) {
@@ -211,21 +384,6 @@ void VisitNumericStorage(Storage* storage, Fn fn) {
     fn(&storage->unchecked_get<Int32>());
   } else {
     fn(&storage->unchecked_get<Uint32>());
-  }
-}
-
-template <typename T>
-void CopyDenseValues(const std::vector<TraceBlobView>& pieces,
-                     uint32_t rows,
-                     FlexVector<T>* output) {
-  output->resize(rows);
-  if (!rows) {
-    return;
-  }
-  auto* out = reinterpret_cast<uint8_t*>(output->data());
-  for (const TraceBlobView& piece : pieces) {
-    memcpy(out, piece.data(), piece.size());
-    out += piece.size();
   }
 }
 
@@ -253,17 +411,43 @@ base::Status ReadNumericBuffer(BodyReader* reader,
                                Storage* storage) {
   uint64_t size = static_cast<uint64_t>(rows) * NumericSize(storage->type());
   if (!sparse) {
-    ASSIGN_OR_RETURN(std::vector<TraceBlobView> pieces,
-                     reader->ReadExactPieces(size));
-    VisitNumericStorage(
-        storage, [&](auto* output) { CopyDenseValues(pieces, rows, output); });
-    return base::OkStatus();
+    base::Status status;
+    VisitNumericStorage(storage, [&](auto* output) {
+      output->resize(rows);
+      status = reader->ReadInto(reinterpret_cast<uint8_t*>(output->data()),
+                                size, static_cast<size_t>(size));
+      if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
+        for (auto& value : *output) {
+          value = base::LEToHost(value);
+        }
+      }
+    });
+    return status;
   }
   ASSIGN_OR_RETURN(TraceBlobView values, reader->ReadExact(size));
   VisitNumericStorage(storage, [&](auto* output) {
     CompactSparseValues(values, rows, stored_rows, validity, output);
   });
   return base::OkStatus();
+}
+
+template <typename T>
+void FillDefault(uint32_t rows, FlexVector<T>* output) {
+  output->resize(rows);
+  std::fill_n(output->data(), rows, T{});
+}
+
+// Sparse storage keeps no values for null rows; dense needs one per row.
+void InstallAllNullStorage(uint32_t rows, bool sparse, Storage* storage) {
+  if (sparse) {
+    return;
+  }
+  if (storage->type().Is<core::String>()) {
+    FillDefault(rows, &storage->unchecked_get<String>());
+    return;
+  }
+  VisitNumericStorage(storage,
+                      [&](auto* output) { FillDefault(rows, output); });
 }
 
 void InstallValidity(Nullability nullability,
@@ -282,9 +466,10 @@ void InstallValidity(Nullability nullability,
 }
 
 struct LocatedBatches {
-  std::vector<Block> dictionaries;
+  FlexVector<Block> dictionaries;
   Block block;
   size_t message_offset;
+  FlexVector<uint8_t> field_types;
 };
 
 // Phase 1: validate the outer file framing and locate the dictionary batches
@@ -307,8 +492,7 @@ base::StatusOr<LocatedBatches> LocateBatches(
     return InvalidFile();
   }
 
-  uint32_t footer_size;
-  memcpy(&footer_size, footer_size_blob->data(), sizeof(footer_size));
+  auto footer_size = Load<uint32_t>(footer_size_blob->data(), 0);
   if (static_cast<uint64_t>(footer_size) + kMinimumFileSize > file_size) {
     return InvalidFile();
   }
@@ -330,6 +514,17 @@ base::StatusOr<LocatedBatches> LocateBatches(
       blocks.size() != kRecordBatchCount) {
     return InvalidFile();
   }
+  auto schema = footer->Table(footer_field::kSchema);
+  if (!schema ||
+      schema.Scalar<int16_t>(schema_field::kEndianness) != kEndiannessLittle) {
+    return InvalidFile();
+  }
+  auto fields = schema.VecTable(schema_field::kFields);
+  FlexVector<uint8_t> field_types;
+  field_types.reserve(fields.size());
+  for (uint32_t i = 0; i < fields.size(); ++i) {
+    field_types.push_back(fields[i].Scalar<uint8_t>(field_field::kTypeType));
+  }
 
   Block block = blocks[0];
   uint64_t footer_relative = footer_offset - base;
@@ -349,7 +544,7 @@ base::StatusOr<LocatedBatches> LocateBatches(
     return InvalidFile();
   }
 
-  std::vector<Block> dictionaries;
+  FlexVector<Block> dictionaries;
   dictionaries.reserve(dictionary_blocks.size());
   for (uint32_t i = 0; i < dictionary_blocks.size(); ++i) {
     Block dictionary = dictionary_blocks[i];
@@ -371,17 +566,17 @@ base::StatusOr<LocatedBatches> LocateBatches(
   auto marker = data.SliceOff(
       base + static_cast<size_t>(footer_relative - kEndOfStreamSize),
       kEndOfStreamSize);
-  MessagePrefix end_of_stream{};
   if (!marker) {
     return InvalidFile();
   }
-  memcpy(&end_of_stream, marker->data(), sizeof(end_of_stream));
+  auto end_of_stream = Load<MessagePrefix>(marker->data(), 0);
   if (end_of_stream.continuation != kContinuation ||
       end_of_stream.metadata_size != 0) {
     return InvalidFile();
   }
   return LocatedBatches{std::move(dictionaries), block,
-                        base + static_cast<size_t>(block_offset)};
+                        base + static_cast<size_t>(block_offset),
+                        std::move(field_types)};
 }
 
 struct RecordBatchMetadata {
@@ -390,6 +585,7 @@ struct RecordBatchMetadata {
   size_t body_offset;
   util::FlatBufferScalarVec<FieldNode> nodes;
   util::FlatBufferScalarVec<ArrowBuffer> buffers;
+  bool compressed;
 };
 
 struct Message {
@@ -407,9 +603,9 @@ base::StatusOr<Message> ReadMessage(const util::TraceBlobViewReader& data,
   uint32_t continuation = 0;
   int32_t metadata_size = 0;
   if (prefix) {
-    memcpy(&continuation, prefix->data(), sizeof(continuation));
-    memcpy(&metadata_size, prefix->data() + sizeof(continuation),
-           sizeof(metadata_size));
+    MessagePrefix p = Load<MessagePrefix>(prefix->data(), 0);
+    continuation = p.continuation;
+    metadata_size = p.metadata_size;
   }
   if (!prefix || continuation != kContinuation || metadata_size <= 0 ||
       static_cast<uint64_t>(metadata_size) + kMessagePrefixSize !=
@@ -474,14 +670,42 @@ base::StatusOr<RecordBatchMetadata> ReadRecordBatch(
       return InvalidFile();
     }
   }
-  return RecordBatchMetadata{std::move(message.blob), rows, message.body_offset,
-                             nodes, buffers};
+  auto compression = record_batch.Table(record_batch_field::kCompression);
+  if (compression) {
+    if (compression.Scalar<uint8_t>(body_compression_field::kCodec) !=
+            kCompressionZstd ||
+        compression.Scalar<uint8_t>(body_compression_field::kMethod) !=
+            kCompressionMethodBuffer) {
+      return InvalidFile();
+    }
+    if (!util::IsZstdSupported()) {
+      return base::ErrStatus(
+          "Arrow file is zstd compressed but this build of trace processor "
+          "does not support zstd");
+    }
+  }
+  return RecordBatchMetadata{
+      std::move(message.blob),       rows, message.body_offset, nodes, buffers,
+      static_cast<bool>(compression)};
+}
+
+// Returns null for uncompressed batches, creating the decompressor otherwise.
+util::Decompressor* DecompressorFor(bool compressed,
+                                    std::unique_ptr<util::Decompressor>* zstd) {
+  if (!compressed) {
+    return nullptr;
+  }
+  if (!*zstd) {
+    *zstd = util::CreateDecompressor(util::CompressionType::kZstd);
+  }
+  return zstd->get();
 }
 
 base::StatusOr<std::vector<Dictionary>> ReadDictionaries(
     const util::TraceBlobViewReader& data,
     const LocatedBatches& located,
-    StringPool* pool) {
+    StringPool* pool,
+    std::unique_ptr<util::Decompressor>* zstd) {
   size_t base = data.start_offset();
   std::vector<Dictionary> dictionaries;
   dictionaries.reserve(located.dictionaries.size());
@@ -506,7 +730,8 @@ base::StatusOr<std::vector<Dictionary>> ReadDictionaries(
         RecordBatchMetadata values,
         ReadRecordBatch(std::move(message), record_batch, block.body_length,
                         std::nullopt, 1, kUtf8BufferCount));
-    BodyReader reader(data, values.body_offset, values.buffers);
+    BodyReader reader(data, values.body_offset, values.buffers,
+                      DecompressorFor(values.compressed, zstd));
     ASSIGN_OR_RETURN(Dictionary dictionary,
                      ReadDictionaryValues(&reader, values.rows, pool));
     dictionaries.push_back(std::move(dictionary));
@@ -519,13 +744,13 @@ base::StatusOr<std::vector<Dictionary>> ReadDictionaries(
 base::StatusOr<Dataframe> DeserializeFromArrow(
     const util::TraceBlobViewReader& data,
     StringPool* pool,
-    const DataframeSpec& spec) {
-#if PERFETTO_IS_LITTLE_ENDIAN()
+    const DataframeSpec& spec,
+    ArrowSparseColumns sparse_columns) {
   if (spec.column_names.size() != spec.column_specs.size() ||
       spec.column_names.size() > std::numeric_limits<uint32_t>::max()) {
     return base::ErrStatus("Invalid dataframe spec");
   }
-  std::vector<const char*> column_names;
+  FlexVector<const char*> column_names;
   column_names.reserve(spec.column_names.size());
   for (const std::string& name : spec.column_names) {
     column_names.push_back(name.c_str());
@@ -533,25 +758,46 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   Dataframe dataframe(pool, static_cast<uint32_t>(column_names.size()),
                       column_names.data(), spec.column_specs.data());
 
-  // The dataframe spec supplies the schema. Derive the exact node, buffer and
-  // dictionary counts for the supported layout before parsing file metadata.
+  ASSIGN_OR_RETURN(LocatedBatches located, LocateBatches(data));
+  std::unique_ptr<util::Decompressor> zstd;
+
+  // The spec supplies the schema; the footer says which columns are all-null.
+  bool split = sparse_columns == ArrowSparseColumns::kSplit;
   uint32_t expected_nodes = 0;
   uint32_t expected_buffers = 0;
   uint32_t expected_dictionaries = 0;
   for (const auto& column : dataframe.columns_) {
-    if (!column->storage.type().Is<core::Id>()) {
-      ++expected_nodes;
-      expected_buffers += kFixedWidthBufferCount;
-      expected_dictionaries += column->storage.type().Is<core::String>();
+    if (column->storage.type().Is<core::Id>()) {
+      continue;
     }
+    if (expected_nodes >= located.field_types.size()) {
+      return InvalidFile();
+    }
+    uint8_t field_type = located.field_types[expected_nodes++];
+    Nullability nullability = column->null_storage.nullability();
+    if (field_type == kTypeNull) {
+      if (!IsNullable(nullability)) {
+        return InvalidFile();
+      }
+      continue;
+    }
+    if (split && IsSparse(nullability)) {
+      if (field_type != kTypeBool ||
+          expected_nodes >= located.field_types.size() ||
+          located.field_types[expected_nodes++] == kTypeNull) {
+        return InvalidFile();
+      }
+      expected_buffers += kFixedWidthBufferCount;
+    }
+    expected_buffers += kFixedWidthBufferCount;
+    expected_dictionaries += column->storage.type().Is<core::String>();
   }
-
-  ASSIGN_OR_RETURN(LocatedBatches located, LocateBatches(data));
-  if (located.dictionaries.size() != expected_dictionaries) {
+  if (expected_nodes != located.field_types.size() ||
+      located.dictionaries.size() != expected_dictionaries) {
     return InvalidFile();
   }
   ASSIGN_OR_RETURN(std::vector<Dictionary> dictionaries,
-                   ReadDictionaries(data, located, pool));
+                   ReadDictionaries(data, located, pool, &zstd));
   ASSIGN_OR_RETURN(Message message,
                    ReadMessage(data, located.block, located.message_offset,
                                kHeaderRecordBatch));
@@ -567,7 +813,8 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   // Phase 3: decode buffers in the same validity-then-values order used by the
   // serializer. Id columns are reconstructed from the record-batch row count
   // because they are implicit and therefore absent from Arrow.
-  BodyReader reader(data, batch.body_offset, batch.buffers);
+  BodyReader reader(data, batch.body_offset, batch.buffers,
+                    DecompressorFor(batch.compressed, &zstd));
   uint32_t serialized_column = 0;
   uint32_t dictionary_index = 0;
   for (uint32_t column_index = 0; column_index < dataframe.column_count();
@@ -577,10 +824,54 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
       column.storage.unchecked_get<Id>().size = batch.rows;
       continue;
     }
+    bool all_null = located.field_types[serialized_column] == kTypeNull;
     FieldNode node = batch.nodes[serialized_column++];
     Nullability nullability = column.null_storage.nullability();
     bool nullable = IsNullable(nullability);
     bool sparse = IsSparse(nullability);
+    if (all_null) {
+      if (node.null_count != batch.rows) {
+        return InvalidFile();
+      }
+      InstallAllNullStorage(batch.rows, sparse, &column.storage);
+      InstallValidity(nullability, BitVector::CreateWithSize(batch.rows),
+                      &column.null_storage);
+      continue;
+    }
+    if (split && sparse) {
+      RETURN_IF_ERROR(reader.ReadEmpty());
+      ASSIGN_OR_RETURN(BitVector validity, ReadBitmap(&reader, batch.rows));
+      auto valid = static_cast<uint32_t>(validity.CountSetBits());
+      FieldNode values_node = batch.nodes[serialized_column++];
+      if (node.null_count != 0 ||
+          values_node.null_count != batch.rows - valid) {
+        return InvalidFile();
+      }
+      // The values' validity is implied: the first |valid| rows are set.
+      RETURN_IF_ERROR(reader.Skip());
+      if (column.storage.type().Is<core::String>()) {
+        RETURN_IF_ERROR(ReadPackedDictionaryIndices(
+            &reader, batch.rows, valid, dictionaries[dictionary_index++],
+            &column.storage));
+      } else {
+        uint32_t width = NumericSize(column.storage.type());
+        base::Status status;
+        VisitNumericStorage(&column.storage, [&](auto* output) {
+          output->resize(valid);
+          status = reader.ReadInto(reinterpret_cast<uint8_t*>(output->data()),
+                                   static_cast<uint64_t>(batch.rows) * width,
+                                   static_cast<size_t>(valid) * width);
+          if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
+            for (auto& value : *output) {
+              value = base::LEToHost(value);
+            }
+          }
+        });
+        RETURN_IF_ERROR(status);
+      }
+      InstallValidity(nullability, std::move(validity), &column.null_storage);
+      continue;
+    }
     ASSIGN_OR_RETURN(
         BitVector validity,
         ReadValidityBuffer(&reader, batch.rows, node.null_count, nullable));
@@ -601,10 +892,6 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   ++dataframe.non_column_mutations_;
   dataframe.Finalize();
   return dataframe;
-#else   // PERFETTO_IS_LITTLE_ENDIAN()
-  return base::ErrStatus(
-      "Arrow deserialization is not supported on big-endian hosts");
-#endif  // PERFETTO_IS_LITTLE_ENDIAN()
 }
 
 }  // namespace perfetto::trace_processor::core::dataframe

@@ -81,6 +81,9 @@ class FuchsiaTraceParser
       std::function<StringId(uint32_t index)> get_string);
 
  private:
+  void ParseKernelObject(uint64_t header,
+                         fuchsia_trace_utils::RecordCursor& cursor,
+                         FuchsiaRecord& fr);
   void SwitchFrom(Thread* thread,
                   int64_t ts,
                   uint32_t cpu,

@@ -50,27 +50,19 @@ import {formatBytesSi} from '../base/bytes_format';
 
 export class HomePage implements m.ClassComponent {
   view() {
+    const logoAsset =
+      AppImpl.instance.embedder.branding?.homePageLogo ?? 'assets/logo-3d.png';
     return m(
       '.pf-home-page',
       m(
         '.pf-home-page__center',
         m(
           '.pf-home-page__title',
-          m(`img.logo[src=${assetSrc('assets/logo-3d.png')}]`),
+          m(`img.logo[src=${assetSrc(logoAsset)}]`),
           'Perfetto',
         ),
         m(Hints),
         m(ChannelSelect),
-      ),
-      m(
-        Anchor,
-        {
-          className: 'pf-home-page__privacy',
-          href: 'https://policies.google.com/privacy',
-          target: '_blank',
-          icon: Icons.ExternalLink,
-        },
-        'Privacy policy',
       ),
     );
   }

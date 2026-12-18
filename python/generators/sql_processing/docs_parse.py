@@ -16,10 +16,8 @@
 from dataclasses import dataclass
 import re
 import sys
-from typing import Dict, List, Optional, NamedTuple
+from typing import Optional, NamedTuple
 
-# google3 still calls this. Remove it once it uses parse_module().
-from python.generators.sql_processing.docs_parse_legacy import parse_file
 from python.generators.sql_processing.utils import ObjKind
 from python.generators.sql_processing.utils import COLUMN_TYPES, MACRO_ARG_TYPES
 from python.generators.sql_processing.utils import ALLOWED_PREFIXES
@@ -114,9 +112,9 @@ class AbstractDocParser:
 
   def _validate_columns(
       self,
-      columns: Dict[str, Arg],
+      columns: dict[str, Arg],
       kind: ObjKind,
-  ) -> Dict[str, Arg]:
+  ) -> dict[str, Arg]:
     # Internal artifacts don't need column documentation
     is_internal_artifact = is_internal(self.name)
 
@@ -148,8 +146,8 @@ class AbstractDocParser:
 
     return columns
 
-  def _validate_args(self, args: Dict[str, Arg],
-                     kind: ObjKind) -> Dict[str, Arg]:
+  def _validate_args(self, args: dict[str, Arg],
+                     kind: ObjKind) -> dict[str, Arg]:
     # Internal artifacts don't need arg documentation
     is_internal_artifact = is_internal(self.name)
 
@@ -172,7 +170,7 @@ class AbstractDocParser:
 
     return args
 
-  def _args_from_pfsql(self, entries: List[dict]) -> Dict[str, Arg]:
+  def _args_from_pfsql(self, entries: list[dict]) -> dict[str, Arg]:
     result = {}
     for i, entry in enumerate(entries):
       if entry['is_variadic'] and i != len(entries) - 1:
@@ -192,7 +190,7 @@ class TableOrView:
   name: str
   type: str
   desc: str
-  cols: Dict[str, Arg]
+  cols: dict[str, Arg]
 
   def __init__(self, name, type, desc, cols):
     self.name = name
@@ -208,7 +206,7 @@ class TableViewDocParser(AbstractDocParser):
     super().__init__(path, module, options)
 
   def parse(self, or_replace: bool, perfetto_or_virtual: Optional[str],
-            type: str, columns: Dict[str,
+            type: str, columns: dict[str,
                                      Arg], desc: str) -> Optional[TableOrView]:
     # Skip internal artifacts early if not including them
     if is_internal(self.name) and not self.options.include_internal:
@@ -238,7 +236,7 @@ class TableViewDocParser(AbstractDocParser):
 class Function:
   name: str
   desc: str
-  args: Dict[str, Arg]
+  args: dict[str, Arg]
   return_type: str
   return_desc: str
 
@@ -256,7 +254,7 @@ class FunctionDocParser(AbstractDocParser):
   def __init__(self, path: str, module: str, options: DocParseOptions):
     super().__init__(path, module, options)
 
-  def parse(self, or_replace: bool, args: Dict[str, Arg], ret_type: str,
+  def parse(self, or_replace: bool, args: dict[str, Arg], ret_type: str,
             ret_desc: Optional[str], desc: str) -> Optional[Function]:
     if or_replace:
       self._error(
@@ -290,8 +288,8 @@ class FunctionDocParser(AbstractDocParser):
 class TableFunction:
   name: str
   desc: str
-  cols: Dict[str, Arg]
-  args: Dict[str, Arg]
+  cols: dict[str, Arg]
+  args: dict[str, Arg]
 
   def __init__(self, name, desc, cols, args):
     self.name = name
@@ -306,8 +304,8 @@ class TableFunctionDocParser(AbstractDocParser):
   def __init__(self, path: str, module: str, options: DocParseOptions):
     super().__init__(path, module, options)
 
-  def parse(self, or_replace: bool, args: Dict[str, Arg],
-            columns: Dict[str, Arg], desc: str) -> Optional[TableFunction]:
+  def parse(self, or_replace: bool, args: dict[str, Arg],
+            columns: dict[str, Arg], desc: str) -> Optional[TableFunction]:
     if or_replace:
       self._error(
           f'Function "{self.name}": CREATE OR REPLACE is not allowed in stdlib '
@@ -338,10 +336,10 @@ class Macro:
   desc: str
   return_desc: str
   return_type: str
-  args: Dict[str, Arg]
+  args: dict[str, Arg]
 
   def __init__(self, name: str, desc: str, return_desc: str, return_type: str,
-               args: Dict[str, Arg]):
+               args: dict[str, Arg]):
     self.name = name
     self.desc = desc
     self.return_desc = return_desc
@@ -355,7 +353,7 @@ class MacroDocParser(AbstractDocParser):
   def __init__(self, path: str, module: str, options: DocParseOptions):
     super().__init__(path, module, options)
 
-  def parse(self, or_replace: bool, args: Dict[str, Arg], return_type: str,
+  def parse(self, or_replace: bool, args: dict[str, Arg], return_type: str,
             return_desc: str, desc: str) -> Optional[Macro]:
     if or_replace:
       self._error(
@@ -385,9 +383,9 @@ class MacroDocParser(AbstractDocParser):
 class Include:
   package: str
   module: str
-  module_as_list: List[str]
+  module_as_list: list[str]
 
-  def __init__(self, package: str, module: str, module_as_list: List[str]):
+  def __init__(self, package: str, module: str, module_as_list: list[str]):
     self.package = package
     self.module = module
     self.module_as_list = module_as_list
@@ -396,19 +394,19 @@ class Include:
 class ParsedModule:
   """Data class containing all of the documentation of single SQL file"""
   package_name: str = ""
-  module_as_list: List[str]
+  module_as_list: list[str]
   module: str
-  errors: List[str] = []
-  table_views: List[TableOrView] = []
-  functions: List[Function] = []
-  table_functions: List[TableFunction] = []
-  macros: List[Macro] = []
-  includes: List[Include]
+  errors: list[str] = []
+  table_views: list[TableOrView] = []
+  functions: list[Function] = []
+  table_functions: list[TableFunction] = []
+  macros: list[Macro] = []
+  includes: list[Include]
 
-  def __init__(self, package_name: str, module_as_list: List[str],
-               errors: List[str], table_views: List[TableOrView],
-               functions: List[Function], table_functions: List[TableFunction],
-               macros: List[Macro], includes: List[Include]):
+  def __init__(self, package_name: str, module_as_list: list[str],
+               errors: list[str], table_views: list[TableOrView],
+               functions: list[Function], table_functions: list[TableFunction],
+               macros: list[Macro], includes: list[Include]):
     self.package_name = package_name
     self.module_as_list = module_as_list
     self.module = ".".join(module_as_list)
@@ -430,18 +428,18 @@ def parse_module(
     path = path.replace('\\', '/')
 
   rel_no_ext = re.sub(r'\.(?:pf\.)?sql$', '', path.split('/stdlib/')[-1])
-  module_as_list: List[str] = rel_no_ext.split('/')
+  module_as_list: list[str] = rel_no_ext.split('/')
   package_name = module_as_list[0]
   if package_name == "deprecated":
     return None
 
   docs = module['docs']
   table_view_docs = {t['name']: t for t in docs['table_views']}
-  errors: List[str] = list(module['errors'])
-  table_views: List[TableOrView] = []
-  functions: List[Function] = []
-  table_functions: List[TableFunction] = []
-  macros: List[Macro] = []
+  errors: list[str] = list(module['errors'])
+  table_views: list[TableOrView] = []
+  functions: list[Function] = []
+  table_functions: list[TableFunction] = []
+  macros: list[Macro] = []
 
   for symbol in module['symbols']:
     if symbol['kind'] not in ('table', 'view'):

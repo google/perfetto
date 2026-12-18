@@ -14,7 +14,10 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../base/feature_name';
+import {setOwner} from '../core/ownership';
 import {SidePanelManagerImpl} from '../core/side_panel_manager';
+import type {SidePanelTabDescriptor} from '../public/side_panel';
 import {SidePanelContainer} from './side_panel';
 
 // UiMain, and the SidePanelContainer inside it, remounts whenever the trace or
@@ -77,5 +80,35 @@ describe('SidePanelContainer', () => {
 
     renderSidePanel(sidePanelMgr, 'trace-2');
     expect(sidePanelWidth()).toBe('600px');
+  });
+
+  test("labels each tab's title and content with its owner and optional feature", () => {
+    const sidePanelMgr = new SidePanelManagerImpl();
+    const tab: SidePanelTabDescriptor = {
+      uri: 'test#tab',
+      title: 'Tab title',
+      feature: featureName('assistant'),
+      render: () => m('.tab-content'),
+    };
+    setOwner(tab, 'com.example.Owner');
+    sidePanelMgr.registerTab(tab);
+    sidePanelMgr.showTab('test#tab');
+
+    renderSidePanel(sidePanelMgr, 'trace-1');
+    const ownerOf = (el: Element | null | undefined) =>
+      el?.closest('[data-owner]')?.getAttribute('data-owner');
+    const featureOf = (el: Element | null | undefined) =>
+      el?.closest('[data-feature]')?.getAttribute('data-feature');
+    const title = Array.from(container.querySelectorAll('*')).find(
+      (el) => el.childElementCount === 0 && el.textContent === 'Tab title',
+    );
+    expect(ownerOf(title)).toBe('com.example.Owner');
+    expect(featureOf(title)).toBe('assistant');
+    expect(ownerOf(container.querySelector('.tab-content'))).toBe(
+      'com.example.Owner',
+    );
+    expect(featureOf(container.querySelector('.tab-content'))).toBe(
+      'assistant',
+    );
   });
 });

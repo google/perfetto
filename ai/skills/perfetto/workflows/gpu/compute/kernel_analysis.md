@@ -1,3 +1,6 @@
+---
+requires: [query]
+---
 # GPU compute kernels — which kernel is the bottleneck, and why?
 
 This workflow decomposes a trace's GPU **compute** work (CUDA / ROCm / compute
@@ -11,11 +14,9 @@ It decomposes each compute kernel into four lenses — Speed of Light, Occupancy
 Compute Workload Analysis, and Launch Statistics — computed directly from the
 trace's GPU counters and kernel launch args.
 
-If the user has not yet loaded a trace into `trace_processor`, follow
-`$SKILL_ROOT/infra-references/querying.md` first, then come back here.
-
 > If `$SKILL_ROOT/workflows/gpu/compute/scripts/kernels_summary.sql` returns no rows, the trace has no compute
-> dispatches (no GPU slices with `render_stage_category = 2`) and this workflow
+> dispatches (no GPU render-stage slices with `standard_stage = 'STANDARD_STAGE_COMPUTE'`,
+> or `standard_stage IS NULL` and `render_stage_category = 2`) and this workflow
 > does not apply.
 
 ---
@@ -26,9 +27,7 @@ Run this before drilling any single kernel; it names the hotspot. The table is
 **vendor-neutral** — slice timing and launch shape only. The compute-vs-memory
 verdict needs vendor throughput counters and comes from Phase 2 (Speed of Light).
 
-```bash
-trace_processor query --remote SESSION --query-file $SKILL_ROOT/workflows/gpu/compute/scripts/kernels_summary.sql
-```
+Run `$SKILL_ROOT/workflows/gpu/compute/scripts/kernels_summary.sql`.
 
 Columns: `id` (launch order), `kernel`, `ugpu`, `dur_ns`, `block_size`,
 `grid_size`, `registers`.
@@ -93,7 +92,13 @@ Keep the SQL and kernel ids available so the user can audit.
 ## Reference
 
 - GPU data sources: <https://perfetto.dev/docs/data-sources/gpu>
-- Compute kernel = `gpu_slice.render_stage_category = 2` (the COMPUTE
-  render-stage category); compute counters = `gpu_counter_group.group_id = 6`
+- Compute kernel = `gpu_slice` on a `gpu_render_stage` track with
+  `standard_stage = 'STANDARD_STAGE_COMPUTE'` (falling back to legacy
+  `render_stage_category = 2`, the deprecated COMPUTE category, only when
+  `standard_stage IS NULL`); compute counters = `gpu_counter_group.group_id = 6`
   (the `GpuCounterGroup` COMPUTE value), matched per `ugpu` over the kernel
-  window. (The two "compute" magic numbers, 2 and 6, are different enums.)
+  window. (The legacy category value 2 and counter group 6 are different enums.)
+- Dispatch engine stages by cross-vendor class: `gpu_slice.standard_stage` in
+  `STANDARD_STAGE_COMPUTE`, `STANDARD_STAGE_RAY_TRACING`,
+  `STANDARD_STAGE_ACCELERATION_STRUCTURE`, `STANDARD_STAGE_NEURAL`; child
+  stages link to their parent with `gpu_slice.parent_stage_id`.

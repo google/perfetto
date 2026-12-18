@@ -25,7 +25,7 @@
           TREE ACCUMULATE UP DOWN INTERVAL INTERSECTION PER EXTEND FLATTEN
           AGGREGATE FILL GAPS GRAPH BFS DFS DOMINATOR NODES EDGES MERGE
           OVERLAPPING CONSECUTIVE INTERVALS EVENTS STOP KEEPING OPEN CLOSING
-          AT PATHS SIBLINGS PARENT INDIRECT INVERT EXPAND CHARGE LEAF ROOT FIND
+          AT PATHS PARENT INDIRECT INVERT EXPAND CHARGE LEAF ROOT FIND
           NEAREST ANCESTOR DESCENDANT SELF CONTRACT ABSORB PRUNE REPARENT.
 
 // ---------- Helper nonterminals ----------
@@ -423,9 +423,9 @@ perfetto_tree_fold_kind(A) ::= ABSORB. {
 perfetto_tree_indirect(A) ::= .         { A = 0; }
 perfetto_tree_indirect(A) ::= INDIRECT. { A = 1; }
 
-%type perfetto_tree_expand_order {uint32_t}
-perfetto_tree_expand_order(A) ::= . { A = SYNTAQLITE_NULL_NODE; }
-perfetto_tree_expand_order(A) ::= ORDER BY perfetto_tree_columns(L). {
+%type perfetto_tree_column_order {uint32_t}
+perfetto_tree_column_order(A) ::= . { A = SYNTAQLITE_NULL_NODE; }
+perfetto_tree_column_order(A) ::= ORDER BY perfetto_tree_columns(L). {
     A = L;
 }
 
@@ -572,18 +572,15 @@ perfetto_pipe_stage(A) ::= TREE REPARENT TO NEAREST ANCESTOR IN
     A = synq_parse_perfetto_tree_reparent(pCtx, S);
 }
 perfetto_pipe_stage(A) ::= TREE KEY PATHS BY perfetto_tree_columns(L)
+                           perfetto_tree_column_order(O)
                            AS LP nm(K) COMMA nm(P) RP. {
-    A = synq_parse_perfetto_tree_key_paths(pCtx, L, synq_span_dequote(pCtx, K),
-        synq_span_dequote(pCtx, P));
+    A = synq_parse_perfetto_tree_key_paths(pCtx, L, O,
+        synq_span_dequote(pCtx, K), synq_span_dequote(pCtx, P));
 }
-perfetto_pipe_stage(A) ::= TREE MERGE SIBLINGS BY perfetto_tree_columns(C)
+perfetto_pipe_stage(A) ::= TREE MERGE PATHS BY perfetto_tree_columns(C)
+                           perfetto_tree_column_order(O)
                            AGGREGATE perfetto_aggregate_list(L). {
-    A = synq_parse_perfetto_tree_merge_siblings(pCtx, SYNTAQLITE_BOOL_FALSE, C, L);
-}
-perfetto_pipe_stage(A) ::= TREE MERGE CONSECUTIVE SIBLINGS BY
-                           perfetto_tree_columns(C)
-                           AGGREGATE perfetto_aggregate_list(L). {
-    A = synq_parse_perfetto_tree_merge_siblings(pCtx, SYNTAQLITE_BOOL_TRUE, C, L);
+    A = synq_parse_perfetto_tree_merge_paths(pCtx, C, O, L);
 }
 perfetto_pipe_stage(A) ::= TREE MERGE INTO PARENT BY perfetto_tree_columns(C)
                            perfetto_tree_indirect(I)
@@ -596,14 +593,14 @@ perfetto_pipe_stage(A) ::= TREE INVERT. {
 }
 perfetto_pipe_stage(A) ::= TREE EXPAND perfetto_tree_direction(D)
                            perfetto_pipe_source(S) BY perfetto_tree_columns(K)
-                           perfetto_tree_expand_order(R). {
+                           perfetto_tree_column_order(R). {
     A = synq_parse_perfetto_tree_expand(pCtx,
         (SyntaqlitePerfettoTreeDirection)D, S, K, R, SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_PERFETTO_TREE_CHARGE_END_LEAF);
 }
 perfetto_pipe_stage(A) ::= TREE EXPAND perfetto_tree_direction(D)
                            perfetto_pipe_source(S) BY perfetto_tree_columns(K)
-                           perfetto_tree_expand_order(R)
+                           perfetto_tree_column_order(R)
                            CHARGE perfetto_tree_columns(C)
                            TO perfetto_tree_charge_end(E). {
     A = synq_parse_perfetto_tree_expand(pCtx,

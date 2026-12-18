@@ -24,10 +24,15 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/flat_set.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
 #include "src/trace_redaction/frame_cookie.h"
 #include "src/trace_redaction/process_thread_timeline.h"
 #include "src/trace_redaction/redactor_clock_converter.h"
@@ -44,16 +49,131 @@ constexpr uint64_t NormalizeUid(uint64_t uid) {
   return uid % kAndroidPerUserRange;
 }
 
+// TracePacket fields outside of the "oneof data" field (timestamps, trusted
+// ids, sequence flags, interned data, ...). Keep in sync with
+// protos/perfetto/trace/trace_packet.proto. Shared by the allow-lists and the
+// heap dump primitives so they cannot disagree.
+inline constexpr uint32_t kTracePacketNonDataFields[] = {
+    protos::pbzero::TracePacket::kFirstPacketOnSequenceFieldNumber,
+    protos::pbzero::TracePacket::kIncrementalStateClearedFieldNumber,
+    protos::pbzero::TracePacket::kInternedDataFieldNumber,
+    protos::pbzero::TracePacket::kMachineIdFieldNumber,
+    protos::pbzero::TracePacket::kPreviousPacketDroppedFieldNumber,
+    protos::pbzero::TracePacket::kSequenceFlagsFieldNumber,
+    protos::pbzero::TracePacket::kTimestampClockIdFieldNumber,
+    protos::pbzero::TracePacket::kTimestampFieldNumber,
+    protos::pbzero::TracePacket::kTracePacketDefaultsFieldNumber,
+    protos::pbzero::TracePacket::kTrustedPacketSequenceIdFieldNumber,
+    protos::pbzero::TracePacket::kTrustedPidFieldNumber,
+    protos::pbzero::TracePacket::kTrustedUidFieldNumber,
+};
+
+inline bool IsTracePacketNonDataField(uint32_t field_id) {
+  for (uint32_t id : kTracePacketNonDataFields) {
+    if (id == field_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// TracePacket fields that only describe the packet itself: who wrote it and
+// when. Unlike the rest of kTracePacketNonDataFields, none of them changes how
+// other packets are decoded or adds to the trace (no incremental state, no data
+// loss markers, no machine routing). A packet with only these fields is a
+// "shell" and can be removed from any trace (see PruneShellPackets).
+inline constexpr uint32_t kShellPacketFields[] = {
+    protos::pbzero::TracePacket::kTrustedUidFieldNumber,
+    protos::pbzero::TracePacket::kTrustedPidFieldNumber,
+    protos::pbzero::TracePacket::kTrustedPacketSequenceIdFieldNumber,
+    protos::pbzero::TracePacket::kTimestampFieldNumber,
+    protos::pbzero::TracePacket::kTimestampClockIdFieldNumber,
+};
+
+inline bool IsShellPacketField(uint32_t field_id) {
+  for (uint32_t id : kShellPacketFields) {
+    if (id == field_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns true if the packet's trusted_uid (stamped by traced) equals `uid`.
+inline bool IsWrittenBy(const protos::pbzero::TracePacket::Decoder& packet,
+                        int32_t uid) {
+  return packet.has_trusted_uid() && packet.trusted_uid() == uid;
+}
+
+// Classifies a packet by who wrote it, using the trusted_uid stamped by traced.
+enum class WriterType {
+  // trusted_uid <= Context::kMaxTrustedUid.
+  kSystem,
+
+  // trusted_uid > Context::kMaxTrustedUid.
+  kApp,
+
+  // No trusted_uid (e.g. appended to the trace after collection).
+  kMissingUid,
+};
+
+// GetWriterType() is defined after Context (it needs kMaxTrustedUid).
+
+// Identifies one Java heap dump. ART writes each dump (HeapGraph packets plus
+// its ArtProcessMetadata) from a single forked writer process, so one
+// (writer uid, trusted_packet_sequence_id) pair corresponds to one dump.
+struct HeapDumpKey {
+  // The packet's trusted_uid as stamped by traced (not normalized).
+  int32_t writer_uid = 0;
+  uint32_t sequence_id = 0;
+
+  // Returns the key of a packet with a trusted_uid, or nullopt otherwise.
+  static std::optional<HeapDumpKey> Of(
+      const protos::pbzero::TracePacket::Decoder& packet) {
+    if (PERFETTO_UNLIKELY(!packet.has_trusted_uid())) {
+      return std::nullopt;
+    }
+    HeapDumpKey key;
+    key.writer_uid = packet.trusted_uid();
+    key.sequence_id = packet.trusted_packet_sequence_id();
+    return key;
+  }
+
+  bool operator==(const HeapDumpKey& o) const {
+    return writer_uid == o.writer_uid && sequence_id == o.sequence_id;
+  }
+
+  struct Hasher {
+    size_t operator()(const HeapDumpKey& key) const {
+      return static_cast<size_t>(
+          base::MurmurHashCombine(key.writer_uid, key.sequence_id));
+    }
+  };
+};
+
+// Per-dump bookkeeping collected by CollectHeapDumps.
+struct HeapDumpSequence {
+  uint32_t heap_graph_packets = 0;
+
+  // True when at least one heap_graph packet was seen on the sequence and the
+  // last one was not continued (`HeapGraph.continued == false`).
+  bool is_complete = false;
+};
+
 class SystemInfo {
  public:
+  static constexpr uint32_t kMaxCpus = 4096;
+
   int32_t AllocateSynthThread() { return ++next_synth_thread_; }
 
   uint32_t ReserveCpu(uint32_t cpu) {
-    last_cpu_ = std::max(last_cpu_, cpu);
-    return last_cpu_;
+    last_cpu_ = last_cpu_.has_value() ? std::max(*last_cpu_, cpu) : cpu;
+    return *last_cpu_;
   }
 
-  uint32_t cpu_count() const { return last_cpu_ + 1; }
+  uint32_t cpu_count() const {
+    return last_cpu_.has_value() ? *last_cpu_ + 1 : 0;
+  }
 
  private:
   // This is the last allocated tid. Using a tid equal to or less than this tid
@@ -83,9 +203,9 @@ class SystemInfo {
   // SOURCE: https://man7.org/linux/man-pages/man5/proc.5.html
   int32_t next_synth_thread_ = 1 << 22;
 
-  // The last CPU index seen. If this value is 7, it means there are at least
-  // 8 CPUs.
-  uint32_t last_cpu_ = 0;
+  // The last CPU index seen in ftrace events, or nullopt if no ftrace events
+  // were seen. If this value is 7, it means there are at least 8 CPUs.
+  std::optional<uint32_t> last_cpu_;
 };
 
 class SyntheticProcess {
@@ -138,6 +258,10 @@ class Context {
   // event. In production we only expect to see system uids. 9999 is the
   // last allowed uid (allow all uids less than or equal to 9999).
   static constexpr int32_t kMaxTrustedUid = 9999;
+
+  // The uid of traced_probes (AID_NOBODY), the producer that writes the
+  // package list, process trees and process stats.
+  static constexpr int32_t kTracedProbesUid = 9999;
 
   // The package that should not be redacted. This must be populated before
   // running any primitives.
@@ -209,6 +333,29 @@ class Context {
   // timeline for strict multi-user isolation.
   bool normalize_uid = false;
 
+  // Returns true if `uid` (e.g. a packet's trusted_uid) belongs to the target
+  // package: a normalized comparison when `normalize_uid` is true, an exact one
+  // otherwise. This is the same rule the timeline applies (it stores
+  // normalized uids when `normalize_uid` is true). Not for PackagesList uids,
+  // which never carry a user id (PrunePackageList always normalizes).
+  bool IsTargetUid(int32_t uid) const {
+    PERFETTO_DCHECK(package_uid.has_value());
+    if (PERFETTO_UNLIKELY(uid < 0)) {
+      return false;
+    }
+    auto u = static_cast<uint64_t>(uid);
+    return normalize_uid ? NormalizeUid(u) == NormalizeUid(*package_uid)
+                         : u == *package_uid;
+  }
+
+  // Returns true if the packet was written by an app uid other than the
+  // target.
+  bool IsOtherAppPacket(
+      const protos::pbzero::TracePacket::Decoder& packet) const {
+    return packet.has_trusted_uid() && packet.trusted_uid() > kMaxTrustedUid &&
+           !IsTargetUid(packet.trusted_uid());
+  }
+
   // The timestamp when tracing started, collected from TracingServiceEvent.
   // This is used to avoid merging events across the start of tracing, which
   // can result in events being dropped during parsing.
@@ -241,6 +388,11 @@ class Context {
   // TracePacket has kForTestingFieldNumber which is set to 900.
   using TracePacketMask = std::bitset<1024>;
   TracePacketMask packet_mask;
+
+  // Subset of `packet_mask` allowed on packets written by app UIDs
+  // (`WriterType::kApp`), preventing a target app from injecting spoofed system
+  // payloads (e.g. ftrace_events or process_tree).
+  TracePacketMask app_packet_mask;
 
   // Ftrace packets contain a "one of" entry called "event". Within the scope of
   // a ftrace event, the event can be considered the payload and other other
@@ -353,6 +505,7 @@ class Context {
     int32_t pid = 0;
     int32_t ppid = 0;
     int32_t uid = 0;
+    std::optional<uint64_t> process_start_from_boot;
   };
 
   struct ProcessTreeThread {
@@ -372,6 +525,55 @@ class Context {
   // Deduplicated representation of all processes and threads in the trace.
   // Used to produce the final process tree packets.
   std::optional<MergedProcessTree> merged_process_tree;
+
+  // Number of ProcessTree packets seen in Pass 1 (used by dynamic Pass 2 to
+  // skip merging when <= 1 snapshot exists).
+  uint32_t process_tree_packets = 0;
+
+  // Scratch state owned by CollectTimelineEvents when back-dating is enabled
+  // (see CollectTimelineEvents::set_backdate_first_open). Cleared in End().
+  struct TimelineBackdating {
+    // Per pid: (timestamp of its earliest process snapshot, process start
+    // from that snapshot), so a start is only paired with the open event it
+    // came from.
+    std::unordered_map<int32_t, std::pair<uint64_t, uint64_t>>
+        first_snapshot_start;
+  };
+  TimelineBackdating timeline_backdating;
+
+  // Heap dump redaction state (see CollectHeapDumps). Independent of the target
+  // package so it does not depend on the order of packets in the trace.
+  base::FlatHashMap<HeapDumpKey, HeapDumpSequence, HeapDumpKey::Hasher>
+      heap_dump_sequences;
+
+  // Returns true if `key` is recorded in `heap_dump_sequences` as a complete
+  // heap dump.
+  bool IsHeapDumpComplete(const HeapDumpKey& key) const {
+    const HeapDumpSequence* seq = heap_dump_sequences.Find(key);
+    return seq != nullptr && seq->is_complete;
+  }
+
+  // Transform-phase counters updated directly by FilterUntrustedAppPackets,
+  // PruneMissingUidPackets, AllowTargetDeobfuscationMapping and PruneHeapDumps
+  // (`mutable` on Context because TransformPrimitive::Transform takes
+  // `const Context&`).
+  struct Stats {
+    uint32_t untrusted_app_packets_dropped = 0;
+    uint32_t missing_uid_packets_dropped = 0;
+    uint32_t deobfuscation_mappings_kept = 0;
+  };
+  mutable Stats stats;
+};
+
+// Common base class for all redaction primitives. Primitives may override
+// ShouldExecute() to opt out of running for a pass based on `Context`.
+class RedactionPrimitive {
+ public:
+  virtual ~RedactionPrimitive();
+
+  // Returns false to skip this primitive for the current pass based on
+  // `context`. Evaluated before the primitive's phase executes.
+  virtual bool ShouldExecute(const Context& context) const;
 };
 
 // Extracts low-level data from the trace and writes it into the context. The
@@ -384,9 +586,9 @@ class Context {
 //  }
 //
 //  primitive.End(&context);
-class CollectPrimitive {
+class CollectPrimitive : public RedactionPrimitive {
  public:
-  virtual ~CollectPrimitive();
+  ~CollectPrimitive() override;
 
   // Called once before the first call to Collect(...).
   virtual base::Status Begin(Context*) const;
@@ -401,9 +603,9 @@ class CollectPrimitive {
 
 // Responsible for converting low-level data from the context and storing it in
 // the context (high-level data).
-class BuildPrimitive {
+class BuildPrimitive : public RedactionPrimitive {
  public:
-  virtual ~BuildPrimitive();
+  ~BuildPrimitive() override;
 
   // Reads low-level data from the context and writes high-level data to the
   // context.
@@ -411,9 +613,9 @@ class BuildPrimitive {
 };
 
 // Responsible for modifying trace packets using data from the context.
-class TransformPrimitive {
+class TransformPrimitive : public RedactionPrimitive {
  public:
-  virtual ~TransformPrimitive();
+  ~TransformPrimitive() override;
 
   // Modifies a packet using data from the context.
   virtual base::Status Transform(const Context& context,
@@ -423,9 +625,9 @@ class TransformPrimitive {
 // Responsible for producing new trace packets using data from the context.
 // Augment primitives are executed after the Transform phase, and all generated
 // packets are appended to the end of the trace.
-class AugmentPrimitive {
+class AugmentPrimitive : public RedactionPrimitive {
  public:
-  virtual ~AugmentPrimitive();
+  ~AugmentPrimitive() override;
 
   // Generates a trace packet using data from the context and writes it into
   // `packet`. Returns base::OkStatus() on success.
@@ -435,13 +637,22 @@ class AugmentPrimitive {
 
 // Responsible for validating data from the context, returning an error if
 // validation fails.
-class ValidatorPrimitive {
+class ValidatorPrimitive : public RedactionPrimitive {
  public:
-  virtual ~ValidatorPrimitive();
+  ~ValidatorPrimitive() override;
 
   // Checks the context and returns an error status if validation fails.
   virtual base::Status Validate(const Context& context) const = 0;
 };
+
+inline WriterType GetWriterType(
+    const protos::pbzero::TracePacket::Decoder& packet) {
+  if (PERFETTO_UNLIKELY(!packet.has_trusted_uid())) {
+    return WriterType::kMissingUid;
+  }
+  return packet.trusted_uid() > Context::kMaxTrustedUid ? WriterType::kApp
+                                                        : WriterType::kSystem;
+}
 
 }  // namespace perfetto::trace_redaction
 

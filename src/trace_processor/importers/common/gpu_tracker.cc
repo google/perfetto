@@ -20,13 +20,31 @@
 #include <string_view>
 #include <vector>
 
+#include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/flow_tracker.h"
 #include "src/trace_processor/importers/common/machine_tracker.h"
+#include "src/trace_processor/importers/common/track_compressor.h"
+#include "src/trace_processor/importers/common/tracks.h"
+#include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/tables/track_tables_py.h"
+#include "src/trace_processor/types/variadic.h"
 
 namespace perfetto::trace_processor {
+namespace {
 
-GpuTracker::GpuTracker(TraceProcessorContext* context) : context_(context) {}
+constexpr auto kGpuHwQueueBlueprint = TrackCompressor::SliceBlueprint(
+    "gpu_render_stage",
+    tracks::DimensionBlueprints(tracks::kUgpuDimensionBlueprint,
+                                tracks::kGpuIdDimensionBlueprint,
+                                tracks::kGpuHwQueueDimensionBlueprint),
+    tracks::DynamicNameBlueprint());
+
+}  // namespace
+
+GpuTracker::GpuTracker(TraceProcessorContext* context)
+    : context_(context),
+      description_id_(context->storage->InternString("description")) {}
 
 tables::GpuTable::Id GpuTracker::GetOrCreateGpu(uint32_t gpu) {
   auto it = gpu_ids_.Find(gpu);
@@ -72,6 +90,57 @@ tables::GpuTable::Id GpuTracker::SetGpuInfo(uint32_t gpu,
     gpu_row.set_pci_bdf(context_->storage->InternString(pci_bdf));
   }
   return id;
+}
+
+TrackId GpuTracker::InternGpuHwQueueTrack(uint32_t gpu_id,
+                                          uint64_t hw_queue_id,
+                                          int64_t ts,
+                                          int64_t duration,
+                                          StringId name,
+                                          StringId description) {
+  auto ugpu = GetOrCreateGpu(gpu_id);
+  HwQueueKey key{ugpu, hw_queue_id};
+  HwQueueInfo* info = nullptr;
+  if (auto* existing = hw_queues_by_key_.Find(key)) {
+    info = *existing;
+  } else {
+    hw_queues_.emplace_back();
+    info = &hw_queues_.back();
+    hw_queues_by_key_.Insert(key, info);
+  }
+
+  if (info->name.is_null() && !name.is_null()) {
+    info->name = name;
+    for (TrackId track_id : info->tracks) {
+      (*context_->storage->mutable_track_table())[track_id].set_name(name);
+    }
+  }
+  if (info->description.is_null() && !description.is_null()) {
+    info->description = description;
+    for (TrackId track_id : info->tracks) {
+      context_->args_tracker->AddArgsTo(track_id).AddArg(
+          description_id_, Variadic::String(description));
+    }
+  }
+
+  if (!info->factory) {
+    info->factory = context_->track_compressor->CreateTrackFactory(
+        kGpuHwQueueBlueprint,
+        tracks::Dimensions(ugpu.value, gpu_id,
+                           static_cast<int64_t>(hw_queue_id)),
+        tracks::DynamicName(kNullStringId), {}, [this, info](TrackId track_id) {
+          info->tracks.push_back(track_id);
+          if (!info->name.is_null()) {
+            (*context_->storage->mutable_track_table())[track_id].set_name(
+                info->name);
+          }
+          if (!info->description.is_null()) {
+            context_->args_tracker->AddArgsTo(track_id).AddArg(
+                description_id_, Variadic::String(info->description));
+          }
+        });
+  }
+  return context_->track_compressor->Scoped(*info->factory, ts, duration);
 }
 
 void GpuTracker::AddGpuRenderStageSlice(uint64_t event_id, SliceId slice_id) {

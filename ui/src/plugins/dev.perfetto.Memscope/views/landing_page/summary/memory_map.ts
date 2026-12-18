@@ -28,10 +28,10 @@ import {
 import type {Trace} from '../../../../../public/trace';
 import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
 import {Panel} from '../../../components/panel';
-import {deltaText, formatBytes, formatDelta} from '../mem_format';
+import {deltaText, formatDelta} from '../mem_format';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {nearestByTs} from '../selection';
 import {emptyPanel, loadingPanel} from '../section_widgets';
@@ -42,6 +42,7 @@ import {
   SMAPS_FILE_BUCKET_CASE_SQL,
   smapsCategoryColor,
 } from '../smaps_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 // File-backed subcategories for the memory map's second level, in display
 // order. Keys match the buckets produced by SMAPS_FILE_BUCKET_CASE_SQL. All
@@ -189,13 +190,7 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
 
     // Resolve the selection to snapshots. No selection → latest.
     const snap = nearestByTs(snaps, selTs)!;
-    const selIdx = snaps.indexOf(snap);
-    const baseSnap =
-      baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
-    const base =
-      baseSnap !== undefined && baseSnap.ts !== snap.ts ? baseSnap : undefined;
-    const baseIdx = base !== undefined ? snaps.indexOf(base) : undefined;
-    const comparing = base !== undefined;
+    const base = baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
 
     // The flame-tree for the resolved snapshot, built (with its baseline diff)
     // in a slot keyed by the selection so it's only constructed when the
@@ -209,14 +204,19 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       },
       compute: async () => {
         // In compare mode, annotate each block with its Δ vs the baseline tree.
+        const selExtras = await loadExtras(trace, upid, snap.ts);
         const baseByLabel =
           base !== undefined
             ? flattenMemTree(
-                buildMemTree(base, await loadExtras(trace, upid, base.ts)),
+                buildMemTree(
+                  base,
+                  base.ts === snap.ts
+                    ? selExtras
+                    : await loadExtras(trace, upid, base.ts),
+                ),
                 new Map(),
               )
             : undefined;
-        const selExtras = await loadExtras(trace, upid, snap.ts);
         return {tree: buildMemTree(snap, selExtras, baseByLabel)};
       },
     }).data?.tree;
@@ -272,36 +272,21 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Proportional breakdown of RSS + swap from the selected ' +
+          '/proc/<pid>/smaps snapshot (profiler_smaps). Native and Java ' +
+          'sub-blocks cross-reference heapprofd and Java heap graph data ' +
+          'when available.',
         controls: showInTimelineLink(trace, smapsTrackNode?.uri, snap.eventId),
       }),
       m(
         Panel.Body,
         m('.pf-memscope-memmap', [
-          m(Callout, {intent: Intent.Primary}, insight),
-          m('.pf-memscope-memmap__section-header', [
-            m(
-              'span.pf-memscope-memmap__section-title',
-              {
-                className:
-                  comparing && baseIdx !== undefined
-                    ? 'pf-memscope-memmap__section-title--diff'
-                    : 'pf-memscope-memmap__section-title--straight',
-              },
-              comparing && baseIdx !== undefined
-                ? `Diffing snapshot #${baseIdx + 1} → #${selIdx + 1}`
-                : `Snapshot #${selIdx + 1} - t=${snap.x.toFixed(0)}s`,
-            ),
-            m(
-              'span.pf-memscope-memmap__section-hint',
-              comparing
-                ? 'block widths from the later snapshot - hover for Δ vs baseline'
-                : 'absolute resident memory - hover a block for details',
-            ),
-          ]),
+          m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           tree !== undefined
             ? m(FlamegraphChart, {
                 data: tree,
-                formatValue: formatBytes,
+                formatValue: formatBytesIec,
                 hideRoot: true,
               })
             : m('.pf-memscope-placeholder', 'Building memory map…'),
@@ -505,7 +490,10 @@ function buildMemTree(
     const share = total > 0 ? ((bytes / total) * 100).toFixed(1) : '0';
     const tip: m.Children = [
       m('.pf-flamechart-tooltip__name', label),
-      m('.pf-flamechart-tooltip__value', `${formatBytes(bytes)} - ${share}%`),
+      m(
+        '.pf-flamechart-tooltip__value',
+        `${formatBytesIec(bytes)} - ${share}%`,
+      ),
     ];
     const baseBytes = baseByLabel?.get(label);
     if (baseBytes !== undefined) {

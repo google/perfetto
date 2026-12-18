@@ -186,14 +186,12 @@ WHERE
   -- frame end within cuj
   OR ((frame.ts + frame.dur) >= cuj.ts AND (frame.ts + frame.dur) <= cuj.ts_end));
 
--- Track all distinct frames that overlap with the CUJ slice. In this table two frames are considered
--- distinct if they have different frame_id/vsync.
-CREATE PERFETTO TABLE _android_distinct_frames_in_cuj AS
--- Captures all frames in the CUJ boundary. In cases where there are multiple actual frames, there
--- can be multiple rows with the same frame_id.
+-- Distinct frames (by frame_id/vsync) that overlap with the CUJ slice and have
+-- a RenderThread DrawFrame slice. In cases where there are multiple actual
+-- frames, there can be multiple rows with the same frame_id in
+-- `_all_frames_in_cuj`; they are collapsed here.
+CREATE PERFETTO TABLE _android_drawn_frames_in_cuj AS
 SELECT
-  row_number() OVER (PARTITION BY cuj_id ORDER BY min(frame_ts)) AS frame_idx,
-  count(*) OVER (PARTITION BY cuj_id) AS frame_cnt,
   -- With a 'GROUP BY' clause for this table, there is no aggregations function used for the
   -- selected columns. This is because these columns values are expected to remain identical. For eg.
   -- a cuj_name, upid will be the same for a given cuj_id. do_frame_id or expected_frame_timeline_id
@@ -219,6 +217,122 @@ FROM _all_frames_in_cuj
 GROUP BY
   frame_id,
   cuj_id;
+
+-- Distinct frames (by frame_id/vsync) that overlap with the CUJ slice and have
+-- an actual frame timeline slice but no RenderThread DrawFrame slice. These
+-- are Choreographer#doFrame callbacks that only applied SurfaceControl
+-- transactions tagged with the frame's vsync id (e.g. WM Shell leash
+-- animations), so SurfaceFlinger tracked them but HWUI drew nothing.
+-- Uses the same CUJ, vsync and time filters as `_all_frames_in_cuj`.
+CREATE PERFETTO TABLE _android_undrawn_frames_in_cuj AS
+WITH
+  candidate_layers AS (
+    SELECT
+      cuj.cuj_id,
+      _extract_cuj_name_from_slice(cuj.cuj_slice_name) AS cuj_name,
+      cuj.upid,
+      cuj.process_name,
+      cie.layer_id AS cuj_layer_id,
+      do_frame.frame_id,
+      do_frame.id AS do_frame_id,
+      do_frame.ui_thread_utid,
+      act.layer_id,
+      act.layer_name,
+      act.ts,
+      act.ts + act.dur AS ts_end
+    FROM android_frames_choreographer_do_frame AS do_frame
+    JOIN _cuj_instant_events AS cie ON do_frame.ui_thread_utid = cie.ui_thread
+    JOIN _jank_cujs_slices AS cuj ON cie.cuj_id = cuj.cuj_id
+    JOIN _distinct_layer_actual_timeline_slice_per_process AS act
+      ON act.frame_id = do_frame.frame_id
+      AND act.upid = do_frame.upid
+      AND act.layer_id IS NOT NULL
+    WHERE
+      do_frame.frame_id >= cie.begin_vsync
+      AND do_frame.frame_id <= cie.end_vsync
+      AND (
+      -- frame start within cuj
+      (act.ts >= cuj.ts AND act.ts <= cuj.ts_end)
+      -- frame end within cuj
+      OR (act.ts + act.dur >= cuj.ts AND act.ts + act.dur <= cuj.ts_end))
+      AND NOT EXISTS (
+        SELECT 1
+        FROM android_frames_draw_frame AS draw_frame
+        WHERE
+          draw_frame.frame_id = do_frame.frame_id
+          AND draw_frame.upid = do_frame.upid
+      )
+  ),
+  frames AS (
+    SELECT
+      cuj_id,
+      frame_id,
+      min(cuj_name) AS cuj_name,
+      min(upid) AS upid,
+      min(process_name) AS process_name,
+      min(cuj_layer_id) AS cuj_layer_id,
+      min(do_frame_id) AS do_frame_id,
+      min(ui_thread_utid) AS ui_thread_utid,
+      -- Label the frame with the CUJ's own layer when it presented on this
+      -- vsync, otherwise with the lowest layer id that did.
+      coalesce(max(iif(layer_id = cuj_layer_id, layer_id, NULL)), min(layer_id)) AS layer_id,
+      min(ts) AS frame_ts,
+      max(ts_end) AS ts_end
+    FROM candidate_layers
+    GROUP BY
+      cuj_id,
+      frame_id
+  )
+SELECT
+  frames.cuj_name,
+  frames.upid,
+  frames.cuj_layer_id,
+  frames.layer_id,
+  (
+    SELECT max(layer_name)
+    FROM candidate_layers AS c
+    WHERE
+      c.cuj_id = frames.cuj_id
+      AND c.frame_id = frames.frame_id
+      AND c.layer_id = frames.layer_id
+  ) AS layer_name,
+  frames.process_name,
+  frames.frame_id,
+  frames.do_frame_id,
+  (
+    SELECT min(exp.id)
+    FROM _distinct_from_expected_timeline_slice_per_process AS exp
+    WHERE
+      exp.frame_id = frames.frame_id
+      AND exp.upid = frames.upid
+  ) AS expected_frame_timeline_id,
+  frames.cuj_id,
+  frames.ui_thread_utid,
+  -- The frame did not draw, so it has no RenderThread.
+  NULL AS render_thread_utid,
+  frames.frame_ts,
+  frames.ts_end,
+  frames.ts_end - frames.frame_ts AS dur
+FROM frames;
+
+-- Track all distinct frames that overlap with the CUJ slice. In this table two frames are considered
+-- distinct if they have different frame_id/vsync. A frame is a Choreographer#doFrame on the CUJ's UI
+-- thread that has an actual frame timeline slice (on any layer of the process), whether or not
+-- RenderThread drew it: `render_thread_utid` is NULL for frames without a DrawFrame slice.
+-- Choreographer#doFrame callbacks without an actual frame timeline slice (e.g. 'Frame skipped:
+-- NothingToDraw') are not frames here.
+CREATE PERFETTO TABLE _android_distinct_frames_in_cuj AS
+WITH
+  all_frames AS (
+    SELECT * FROM _android_drawn_frames_in_cuj
+    UNION ALL
+    SELECT * FROM _android_undrawn_frames_in_cuj
+  )
+SELECT
+  row_number() OVER (PARTITION BY cuj_id ORDER BY frame_ts) AS frame_idx,
+  count(*) OVER (PARTITION BY cuj_id) AS frame_cnt,
+  *
+FROM all_frames;
 
 -- Track all distinct frames with layer_id consideration that overlap with the CUJ slice.
 CREATE PERFETTO VIEW _android_distinct_frames_layers_cuj AS

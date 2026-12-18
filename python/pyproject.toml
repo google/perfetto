@@ -3,3 +3,21 @@
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
+
+[tool.pyrefly]
+preset = "default"
+project-includes = ["perfetto", "test", "example.py"]
+project-excludes = [
+  # Not shipped in the wheel (see setup.py).
+  "perfetto/bigtrace*",
+  "perfetto/experimental",
+  "perfetto/tools",
+  "test/bigtrace*",
+  # Tests internal SQL generator scripts (python/generators/), which are
+  # outside the perfetto package and not type-checked.
+  "test/stdlib_unittest.py",
+  # Generated stubs
+  "perfetto/protos/perfetto/trace/perfetto_trace_pb2.py",
+  "perfetto/protos/perfetto/trace/perfetto_trace_pb2.pyi",
+]
+ignore-missing-imports = ["polars"]  # optional, not in .venv (~190 MB)

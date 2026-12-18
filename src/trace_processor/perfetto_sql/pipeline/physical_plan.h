@@ -21,22 +21,35 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/dataframe_windows.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/pipeline.h"
+#include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
 
 namespace perfetto::trace_processor::pipeline {
+
+class PhysicalPlan;
+
+namespace internal {
+struct ParamBindingLayout;
+ParamBindingLayout DescribeParams(const PhysicalPlan&);
+}  // namespace internal
 
 // -----------------------------------------------------------------------------
 // Execution plan
@@ -66,12 +79,10 @@ class PhysicalPlan {
   // The main pipeline. Its output is the plan's output.
   const core::exec::Pipeline& pipeline() const { return *pipeline_; }
 
-  // The side pipelines, in the order they were built. A side pipeline is
-  // built before any pipeline that reads it.
-  const std::vector<std::unique_ptr<core::exec::Pipeline>>& side_pipelines()
-      const {
-    return side_pipelines_;
-  }
+  // The plan's pipelines besides the main one: each pipeline a breaker ends,
+  // and each side pipeline (see core::exec::Pipelines). Run the plan with
+  // them (see core::exec::RowCursor).
+  const core::exec::Pipelines& pipelines() const { return pipelines_; }
 
   // The plan's constant params: the values its operators compare with,
   // cast when the plan was built from its literals. Passed to
@@ -79,11 +90,14 @@ class PhysicalPlan {
   // plan with bound params is run with RunParams instead.
   const std::vector<core::exec::ParamValue>& params() const { return params_; }
 
+  // The StringPool used to intern/read string columns of this plan.
+  const StringPool* pool() const { return pool_; }
+
  private:
   friend class Lowering;
   friend class PlanLowering;
-  template <typename Fetcher>
-  friend class RunParams;
+  friend internal::ParamBindingLayout internal::DescribeParams(
+      const PhysicalPlan&);
 
   struct ParamSource {
     PlannedParam::State state;
@@ -92,12 +106,13 @@ class PhysicalPlan {
     core::Op op;
   };
 
-  // Declared first so they are destroyed last: each input must outlive the
-  // pipelines that read it.
-  std::vector<std::unique_ptr<core::exec::Source>> side_inputs_;
-  std::vector<std::unique_ptr<core::exec::Pipeline>> side_pipelines_;
-  std::unique_ptr<core::exec::Source> input_;
-  std::unique_ptr<core::exec::Pipeline> pipeline_;
+  // What the operators read which the plan keeps alive, such as dataframe
+  // columns and index rows. Declared first so it is destroyed last.
+  std::vector<std::shared_ptr<const void>> kept_;
+  // Owns the plan's sources, operators and pipelines.
+  core::ObjectArena arena_;
+  core::exec::Pipelines pipelines_;
+  const core::exec::Pipeline* pipeline_ = nullptr;
   std::vector<Column> columns_;
   std::vector<core::exec::ParamValue> params_;
   // By param.
@@ -105,54 +120,31 @@ class PhysicalPlan {
   const StringPool* pool_ = nullptr;
 };
 
-// A cursor's params for its runs of a plan. Constant params are cast once, and
-// bound param `i` on each Bind() from value `i` of `fetcher`.
-template <typename Fetcher>
-class RunParams {
- public:
-  explicit RunParams(const PhysicalPlan& plan)
-      : pool_(plan.pool_), params_(plan.param_sources_.size()) {
-    for (uint32_t i = 0; i < params_.size(); ++i) {
-      const PhysicalPlan::ParamSource& s = plan.param_sources_[i];
-      if (s.state == PlannedParam::State::kBound) {
-        bindings_.push_back(
-            {s.op.Is<core::In>()
-                 ? core::exec::GetParamListCaster<Fetcher>(s.type)
-                 : core::exec::GetParamCaster<Fetcher>(s.type, s.op),
-             s.literals[0].bound, i});
-      } else if (!s.literals.empty()) {
-        params_[i] = CastLiterals(s.op, s.literals.data(),
-                                  static_cast<uint32_t>(s.literals.size()),
-                                  s.type, *pool_);
-      }
-    }
-  }
-
-  // Casts the bound params from `fetcher`, and returns the run's params.
-  base::Span<const core::exec::ParamValue> Bind(Fetcher& fetcher) {
-    for (const Binding& b : bindings_) {
-      b.cast(fetcher, b.value, *pool_, &params_[b.param]);
-    }
-    return params_;
-  }
-
- private:
-  struct Binding {
-    core::exec::ParamCaster<Fetcher> cast;
-    uint32_t value;
-    uint32_t param;
-  };
-  const StringPool* pool_;
-  std::vector<core::exec::ParamValue> params_;
-  std::vector<Binding> bindings_;
-};
-
 // What lowering needs from whoever runs the plan. Everything here must outlive
 // every run of the plan.
 struct LoweringContext {
+  // How the caller reads the plan's output columns which a scan lends sparse
+  // (see core::exec::ColumnView::Kind::kSparse).
+  enum class SparseOutputs : uint8_t {
+    // Expanded before the output, so the caller reads only flat columns.
+    kExpand,
+    // Left as lent, as the caller reads sparse columns.
+    kLend,
+  };
+
+  // How the caller reads the rows of a plan ending in a sort.
+  enum class SortedOutputs : uint8_t {
+    // Copied into batches in sorted order.
+    kCopied,
+    // Read where the sort holds them (see core::exec::Source::InPlace).
+    kInPlace,
+  };
+
   // Holds the strings of the columns read, and takes the strings of literals
   // which expressions output.
   StringPool* pool = nullptr;
+  SparseOutputs sparse_outputs = SparseOutputs::kExpand;
+  SortedOutputs sorted_outputs = SortedOutputs::kCopied;
 };
 
 // Builds executor nodes from a bound plan. Establishes tree numbering, row
@@ -164,14 +156,14 @@ std::unique_ptr<PhysicalPlan> Lower(BoundPlan*, const LoweringContext&);
 // Lowering
 // -----------------------------------------------------------------------------
 
-// Returns the type that both `a` and `b` convert to without loss. Returns
-// nullopt if one is a string and the other a number.
-//
-// A column of unknown type is checked at runtime to hold the other side's
-// type. For integers the check uses Int64, so it accepts any integer.
-std::optional<PlanType> CommonType(const PlanType& a, const PlanType& b);
-
 class PlanLowering;
+
+// A step of a pipeline being lowered. A breaker ends the pipeline it is in,
+// as the sink of the steps before it, and the steps after it read what it
+// built (see core::exec::Served).
+using LoweredStep = std::variant<core::exec::Transform*,
+                                 core::exec::Operator*,
+                                 core::exec::Breaker*>;
 
 // Builds one pipeline. It is either the main pipeline or a side pipeline. A
 // side pipeline is an extra input that an operator reads, such as an
@@ -207,18 +199,37 @@ class Lowering {
   // Execution graph
   // ---------------------------------------------------------------------------
 
+  // Makes a source, operator or anything they read, owned by the plan.
+  template <typename T, typename... Args>
+  T* New(Args&&... args);
+
+  // Keeps `object` alive as long as the plan, for operators which read it.
+  void Keep(std::shared_ptr<const void> object);
+  // Pointers to `columns`, which the plan keeps alive.
+  core::FlexVector<const core::dataframe::Column*> KeepColumns(
+      const std::vector<std::shared_ptr<const core::dataframe::Column>>&
+          columns);
+
   // Sets the pipeline's input. It must not already be set.
-  void SetSource(std::unique_ptr<core::exec::Source> source);
+  void SetSource(core::exec::Source* source);
+  // The columns the source lends sparse (see ColumnView::Kind::kSparse),
+  // which Build() expands where they are first needed laid out.
+  void SetSparseColumns(std::vector<uint32_t> columns);
 
   // Adds an operator.
-  void AddOperator(core::exec::Pipeline::Step);
+  void AddOperator(core::exec::Transform*);
+  void AddOperator(core::exec::Operator*);
+  void AddOperator(core::exec::Breaker*);
 
   // Creates a new side pipeline.
   Lowering& AddSidePipeline();
 
-  // Finishes this side pipeline and returns the source an operator reads it
-  // from. Nothing can be added to the pipeline afterwards.
-  const core::exec::Source* FinishSide();
+  // Finishes this side pipeline and returns its id. If `sink` isn't null the
+  // pipeline ends in it; otherwise its rows are streamed. The step that reads
+  // the pipeline uses the id to find it through the run's Context (see
+  // core::exec::PipelineUse). Nothing can be added to the pipeline after
+  // this.
+  uint32_t FinishSide(const core::exec::Sink* sink = nullptr);
 
   // Moves the value condition `condition` of `node` tests with into the plan,
   // if it has one, and returns its index into the run's params (see
@@ -276,10 +287,11 @@ class Lowering {
   void Apply(const input_step::CombineBatches&);
   void Apply(const input_step::Convert&);
 
-  // Builds the pipeline from the input and operators added so far. `outputs`
-  // are the columns read after the pipeline, or null if any may be.
-  std::unique_ptr<core::exec::Pipeline> Build(
-      const std::vector<uint32_t>* outputs);
+  // Builds the pipeline from the input and operators added so far, ending
+  // the pipeline so far in each breaker as a sink of the plan, and returns the
+  // last of the pipelines it cuts. `outputs` are the columns read after the
+  // pipeline, or null if any may be.
+  const core::exec::Pipeline* Build(const std::vector<uint32_t>* outputs);
 
   // Borrowed for the duration of lowering.
   PlanLowering* plan_;
@@ -296,11 +308,12 @@ class Lowering {
   // ---------------------------------------------------------------------------
 
   // The pipeline's input, and how many columns it produces.
-  std::unique_ptr<core::exec::Source> input_;
+  core::exec::Source* input_ = nullptr;
   std::optional<uint32_t> source_columns_;
 
   // The pipeline's operators, in the order they run.
-  std::vector<core::exec::Pipeline::Step> operators_;
+  std::vector<LoweredStep> operators_;
+  std::vector<uint32_t> sparse_columns_;
 };
 
 // State shared by all pipelines while lowering a plan.
@@ -312,7 +325,7 @@ class PlanLowering {
   ~PlanLowering();
 
   // The pipeline whose output is the plan's output.
-  Lowering& main() { return *pipelines_.front(); }
+  Lowering& main() { return *lowerings_.front(); }
 
   // Returns the finished plan, or the error that stopped lowering. Call once,
   // after lowering the root into main().
@@ -332,8 +345,13 @@ class PlanLowering {
   std::unique_ptr<PhysicalPlan> out_;
 
   // The main pipeline first, then every side pipeline.
-  std::vector<std::unique_ptr<Lowering>> pipelines_;
+  std::vector<std::unique_ptr<Lowering>> lowerings_;
 };
+
+template <typename T, typename... Args>
+T* Lowering::New(Args&&... args) {
+  return plan_->out_->arena_.New<T>(std::forward<Args>(args)...);
+}
 
 }  // namespace perfetto::trace_processor::pipeline
 

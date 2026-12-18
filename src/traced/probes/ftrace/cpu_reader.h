@@ -27,7 +27,6 @@
 #include "perfetto/ext/base/paged_memory.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/utils.h"
-#include "perfetto/ext/traced/data_source_types.h"
 #include "perfetto/ext/tracing/core/trace_writer.h"
 #include "perfetto/protozero/message.h"
 #include "perfetto/protozero/message_handle.h"
@@ -251,24 +250,13 @@ class CpuReader {
   }
 
   template <typename T>
-  static void ReadInode(const uint8_t* start,
-                        uint32_t field_id,
-                        protozero::Message* out,
-                        FtraceMetadata* metadata) {
-    T t = ReadIntoVarInt<T>(start, field_id, out);
-    metadata->AddInode(static_cast<Inode>(t));
-  }
-
-  template <typename T>
   static void ReadDevId(const uint8_t* start,
                         uint32_t field_id,
-                        protozero::Message* out,
-                        FtraceMetadata* metadata) {
+                        protozero::Message* out) {
     T t;
     memcpy(&t, reinterpret_cast<const void*>(start), sizeof(T));
-    BlockDeviceID dev_id = TranslateBlockDeviceIDToUserspace<T>(t);
-    out->AppendVarInt<BlockDeviceID>(field_id, dev_id);
-    metadata->AddDevice(dev_id);
+    uint64_t dev_id = TranslateBlockDeviceIDToUserspace<T>(t);
+    out->AppendVarInt<uint64_t>(field_id, dev_id);
   }
 
   template <typename T>
@@ -306,18 +294,16 @@ class CpuReader {
   // Internally the kernel stores device ids in a different layout to that
   // exposed to userspace via stat etc. There's no userspace function to convert
   // between the formats so we have to do it ourselves.
+  // The kernel-internal layout (MINORBITS = 20 in include/linux/kdev_t.h) has
+  // been stable since Linux 2.6. The result uses the glibc makedev() layout,
+  // which is 64 bits wide regardless of the host's dev_t.
   template <typename T>
-  static BlockDeviceID TranslateBlockDeviceIDToUserspace(T kernel_dev) {
-    // Provided search index s_dev from
-    // https://github.com/torvalds/linux/blob/v4.12/include/linux/fs.h#L404
-    // Convert to user space id using
-    // https://github.com/torvalds/linux/blob/v4.12/include/linux/kdev_t.h#L10
-    // TODO(azappone): see if this is the same on all platforms
+  static uint64_t TranslateBlockDeviceIDToUserspace(T kernel_dev) {
     uint64_t maj = static_cast<uint64_t>(kernel_dev) >> 20;
     uint64_t min = static_cast<uint64_t>(kernel_dev) & ((1U << 20) - 1);
-    return static_cast<BlockDeviceID>(  // From makedev()
+    return  // From makedev()
         ((maj & 0xfffff000ULL) << 32) | ((maj & 0xfffULL) << 8) |
-        ((min & 0xffffff00ULL) << 12) | ((min & 0xffULL)));
+        ((min & 0xffffff00ULL) << 12) | ((min & 0xffULL));
   }
 
   // Returns a parsed representation of the given raw ftrace page's header.
@@ -370,14 +356,6 @@ class CpuReader {
                             const uint8_t* start,
                             const uint8_t* end,
                             protozero::Message* message);
-
-  // Parse a sys_exit event according to the pre-validated expected format
-  static bool ParseSysExit(const Event& info,
-                           const uint8_t* start,
-                           const uint8_t* end,
-                           const FtraceDataSourceConfig* ds_config,
-                           protozero::Message* message,
-                           FtraceMetadata* metadata);
 
   static bool ParseGenericEventLegacy(const Event& info,
                                       const uint8_t* start,

@@ -188,6 +188,7 @@ if (enable_perfetto_trace_processor_sqlite) {
       "trace_processor_impl.h",
     ]
     deps = [
+      ":export_json",
       ":io",
       ":metatrace",
       ":storage_minimal",
@@ -253,6 +254,7 @@ if (enable_perfetto_trace_processor_sqlite) {
       "plugins/experimental_slice_layout",
       "plugins/flamechart:intrinsics",
       "plugins/flamegraph:intrinsics",
+      "plugins/gpu_track_descriptor",
       "plugins/graph_scan",
       "plugins/graph_traversal",
       "plugins/import",
@@ -431,6 +433,15 @@ perfetto_unittest_source_set("top_level_unittests") {
     "util:trace_type",
   ]
 
+  if (enable_perfetto_trace_processor_sqlite) {
+    sources += [ "trace_processor_impl_unittest.cc" ]
+    deps += [
+      ":lib",
+      "perfetto_sql/engine",
+      "sqlite",
+    ]
+  }
+
   if (enable_perfetto_trace_processor_json && !is_win) {
     # export_json_unittest.cc uses base::TempFile, which is not supported on
     # windows.
@@ -545,6 +556,7 @@ if (enable_perfetto_integration_tests) {
         "rpc",
         "sqlite",
         "trace_summary:integrationtests",
+        "util:decompressor",
       ]
       if (enable_perfetto_zstd) {
         deps += [ "../../gn:zstd" ]

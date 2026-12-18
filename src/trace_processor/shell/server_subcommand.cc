@@ -256,6 +256,10 @@ base::Status ServerSubcommand::Run(const SubcommandContext& ctx) {
   }
 
   ASSIGN_OR_RETURN(Config config, BuildConfig(*ctx.global, ctx.platform));
+  // Only the UI, served over http, wants a running INCLUDE to finish first.
+  if (mode != "http") {
+    EnableInterruptIncludes(&config);
+  }
   ASSIGN_OR_RETURN(auto tp,
                    SetupTraceProcessor(*ctx.global, config, ctx.platform));
 

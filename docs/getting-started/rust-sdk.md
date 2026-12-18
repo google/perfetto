@@ -1,164 +1,234 @@
-# Recording Traces with the Rust SDK
+# Recording traces with the Rust SDK
 
-In this guide, you'll learn how to:
+NOTE: The Rust SDK (`contrib/rust-sdk/`, published on crates.io as [`perfetto-sdk`](https://crates.io/crates/perfetto-sdk)) wraps the Perfetto C SDK (`libperfetto_c`). [David Reveman](https://github.com/dreveman) and other Meta engineers maintain it.
 
-- Use the Perfetto Rust SDK to add trace points to a Rust application.
-- Record a trace containing your custom events.
-- Use the `#[tracefn]` attribute macro for automatic function tracing.
-- Use the `tracing` crate with Perfetto as a backend.
-- Extend `TracePacket` with GPU event protos.
+In this tutorial, you instrument a small Rust program with `perfetto-sdk` and `#[tracefn]`. You capture slices, counters, and cross-thread flows into `rust_example.pftrace`. Then you inspect the trace in the Perfetto UI and Trace Processor:
 
-NOTE: The Rust SDK is a community-maintained project. It may not have
-the same level of support, stability, or feature coverage as the
-official C++ SDK.
+![Rust SDK trace in the Perfetto UI](/docs/images/sdk/rust-sdk-tutorial-ui.png)
 
-The Perfetto Rust SDK provides safe and ergonomic bindings for the
-Perfetto tracing framework. It wraps the Perfetto C API with Rust
-abstractions for tracing sessions, data sources, and track events.
+## Prerequisites
 
-## Crates
+- Rust 1.85+ (edition 2024) and Cargo
+- A C++17 compiler (the default `vendored` feature in `perfetto-sdk-sys` uses it to build `perfetto_c`)
 
-The SDK is split into several crates:
+## Step 1: Create a Cargo project and add dependencies
 
-| Crate | Description |
-|-------|-------------|
-| `perfetto-sdk` | Core SDK with tracing sessions, data sources, and track events |
-| `perfetto-sdk-sys` | Low-level FFI bindings to the Perfetto C API |
-| `perfetto-sdk-derive` | `#[tracefn]` proc macro for automatic function instrumentation |
-| `perfetto-sdk-protos-gpu` | GPU event protobuf bindings extending `TracePacket` |
-| `perfetto-sdk-protos-trace-processor` | Trace processor protobuf bindings |
-| `tracing-perfetto-sdk` | `tracing-subscriber` Layer for Perfetto |
-
-## Setup
-
-Add the SDK to your `Cargo.toml`:
+Create a new binary crate and add `perfetto-sdk` and `perfetto-sdk-derive` to `Cargo.toml`:
 
 ```toml
+[package]
+name = "rust_game_loop"
+version = "0.1.0"
+edition = "2024"
+
 [dependencies]
 perfetto-sdk = "1"
+perfetto-sdk-derive = "1"
 ```
 
-By default, this compiles and statically links the bundled Perfetto C
-library. No external dependencies are required.
+By default, `perfetto-sdk` enables the `vendored` feature. That feature compiles and statically links the bundled C SDK without external libraries. To link against an external `libperfetto_c`, disable default features and set `PERFETTO_SYS_LIB_DIR` and `PERFETTO_SYS_INCLUDE_DIR`.
 
-## Track events
+## Step 2: Write the instrumented program
 
-Initialize Perfetto and define your tracing categories:
+Replace `src/main.rs` with the self-contained example below. It registers two categories (`rendering` and `physics`) and instruments `draw_player` with `#[tracefn("rendering")]`. It also links a physics worker thread to `DrawGame` with a flow, reports `Framerate`, and writes `rust_example.pftrace`.
 
 ```rust
-use perfetto_sdk::producer::*;
-use perfetto_sdk::track_event::*;
-use perfetto_sdk::{scoped_track_event, track_event_begin, track_event_end, track_event_instant};
+use perfetto_sdk::{
+    heap_buffer::HeapBuffer,
+    pb_msg::{PbMsg, PbMsgWriter},
+    producer::*,
+    protos::config::{
+        data_source_config::DataSourceConfig,
+        trace_config::{TraceConfig, TraceConfigBufferConfig, TraceConfigDataSource},
+        track_event::track_event_config::TrackEventConfig,
+    },
+    scoped_track_event,
+    tracing_session::TracingSession,
+    track_event::*,
+    track_event_begin, track_event_categories, track_event_counter, track_event_end,
+    track_event_instant,
+};
+use perfetto_sdk_derive::tracefn;
+use std::{
+    error::Error,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
-// Define tracing categories. Each category can be independently
-// enabled or disabled in the trace configuration.
-perfetto_sdk::track_event_categories! {
-    pub mod my_categories {
-        ("rendering", "Events from the graphics subsystem", []),
-        ("network", "Network upload and download statistics", []),
+track_event_categories! {
+    pub mod game_categories {
+        ("rendering", "Frame rendering events", []),
+        ("physics", "Physics simulation events", ["sim"]),
     }
 }
-use my_categories as perfetto_te_ns;
+use game_categories as perfetto_te_ns;
 
-fn main() {
+// Automatically emits a "draw_player" slice and captures all parameters as debug args.
+#[tracefn("rendering")]
+fn draw_player(player_number: u64, x: f64) {
+    let _ = (player_number, x);
+    thread::sleep(Duration::from_millis(3));
+}
+
+fn build_trace_config() -> Vec<u8> {
+    let writer = PbMsgWriter::new();
+    let hb = HeapBuffer::new(writer.stream_writer());
+    let mut msg = PbMsg::new(&writer).unwrap();
+    {
+        let mut cfg = TraceConfig { msg: &mut msg };
+        cfg.set_buffers(|buf: &mut TraceConfigBufferConfig| {
+            buf.set_size_kb(1024);
+        });
+        cfg.set_data_sources(|ds: &mut TraceConfigDataSource| {
+            ds.set_config(|ds_cfg: &mut DataSourceConfig| {
+                ds_cfg.set_name("track_event");
+                ds_cfg.set_track_event_config(|te_cfg: &mut TrackEventConfig| {
+                    te_cfg.set_enabled_categories("rendering");
+                    te_cfg.set_enabled_categories("physics");
+                });
+            });
+        });
+    }
+    msg.finalize();
+    let size = writer.stream_writer().get_written_size();
+    let mut buf = vec![0u8; size];
+    hb.copy_into(&mut buf);
+    buf
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let out_path = std::env::args()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("rust_example.pftrace"));
+
+    // 1. Initialize the in-process backend, TrackEvent machinery, and categories.
     Producer::init(
         ProducerInitArgsBuilder::new()
             .backends(Backends::IN_PROCESS)
             .build(),
     );
     TrackEvent::init();
-    my_categories::register().unwrap();
+    game_categories::register()?;
 
-    // Scoped event — ends when the scope exits.
-    scoped_track_event!("rendering", "DrawPlayer",
-        |ctx: &mut EventContext| {
-            ctx.add_debug_arg("player_number",
-                TrackEventDebugArg::Uint64(1));
-        },
-        |_| {}
-    );
+    // 2. Register a process-scoped counter track.
+    let fps_track = TrackEventTrack::register_counter_track(
+        "Framerate",
+        TrackEventTrack::process_track_uuid(),
+    )?;
 
-    // Manual begin/end events.
-    track_event_begin!("rendering", "DrawGame");
-    track_event_end!("rendering");
+    // 3. Start an in-process tracing session.
+    let cfg = build_trace_config();
+    let mut session = TracingSession::in_process()?;
+    session.setup(&cfg);
+    session.start_blocking();
 
-    // Instant event.
-    track_event_instant!("rendering", "VSync");
-}
-```
+    // 4. Simulate 3 frames with a worker thread linked via a flow.
+    let fps_values = [58.5_f64, 60.0, 59.2];
+    for frame in 1..=3_u64 {
+        let flow_id = 1000 + frame;
+        let worker = thread::spawn(move || {
+            let flow = TrackEventFlow::process_scoped_flow(flow_id);
+            track_event_begin!("physics", "UpdatePhysics", |ctx: &mut EventContext| {
+                ctx.add_debug_arg("frame_id", TrackEventDebugArg::Uint64(frame));
+                ctx.set_flow(&flow);
+            });
+            thread::sleep(Duration::from_millis(4));
+            track_event_end!("physics");
+        });
+        worker.join().unwrap();
 
-## Collecting traces
-
-### In-process tracing
-
-For self-contained trace collection without a tracing service, create
-a `TracingSession` with the in-process backend. See
-`contrib/rust-sdk/perfetto/examples/tracing_session.rs` for a
-complete working example.
-
-### System tracing
-
-To connect to a running Perfetto tracing service (`traced`), use the
-system backend instead:
-
-```rust
-use perfetto_sdk::producer::*;
-
-Producer::init(
-    ProducerInitArgsBuilder::new()
-        .backends(Backends::SYSTEM)
-        .build(),
-);
-```
-
-Your application acts as a producer, and the system tracing service
-controls when tracing starts and stops. Record a trace using the
-[system tracing](/docs/getting-started/system-tracing.md) tools.
-
-## Automatic function tracing with `#[tracefn]`
-
-The `perfetto-sdk-derive` crate provides a proc macro that
-automatically instruments a function with a track event. It captures
-all input parameters as debug annotations.
-
-```toml
-[dependencies]
-perfetto-sdk = "1"
-perfetto-sdk-derive = "1"
-```
-
-Then annotate functions with `#[tracefn]`:
-
-```rust
-// Assuming categories are defined as in the example above.
-use perfetto_sdk::producer::*;
-use perfetto_sdk::track_event::*;
-perfetto_sdk::track_event_categories! {
-    pub mod my_categories {
-        ("rendering", "Events from the graphics subsystem", []),
+        {
+            let flow = TrackEventFlow::process_scoped_flow(flow_id);
+            scoped_track_event!("rendering", "DrawGame", |ctx: &mut EventContext| {
+                ctx.add_debug_arg("frame_id", TrackEventDebugArg::Uint64(frame));
+                ctx.set_terminating_flow(&flow);
+            });
+            draw_player(1, 12.5 * frame as f64);
+            draw_player(2, 24.0 * frame as f64);
+            track_event_counter!("rendering", |ctx: &mut EventContext| {
+                ctx.set_track(&fps_track);
+                ctx.set_counter(TrackEventCounter::Double(
+                    fps_values[(frame - 1) as usize],
+                ));
+            });
+        }
+        track_event_instant!("rendering", "VSync");
+        thread::sleep(Duration::from_millis(3));
     }
-}
-use my_categories as perfetto_te_ns;
-use perfetto_sdk_derive::tracefn;
 
-#[tracefn("rendering")]
-fn draw_player(player_number: u32, x: f64, y: f64) {
-    // A "draw_player" track event is emitted automatically.
-    // player_number, x, and y are captured as debug annotations.
+    // 5. Flush, stop, and save the trace bytes.
+    session.flush_blocking(Duration::from_secs(5));
+    session.stop_blocking();
+
+    let trace_data = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let trace_data_clone = Arc::clone(&trace_data);
+    session.read_trace_blocking(move |chunk, _has_more| {
+        trace_data_clone.lock().unwrap().extend_from_slice(chunk);
+    });
+    let bytes = trace_data.lock().unwrap();
+    std::fs::write(&out_path, &*bytes)?;
+    println!("Wrote {} bytes to {}", bytes.len(), out_path.display());
+    Ok(())
 }
 ```
 
-The macro emits a slice begin event before the function body and a
-slice end event after it, so the event spans the full function
-execution. The category name is passed
-as the macro argument.
+NOTE: `TrackEventFlow` does not implement `Copy`, so pass the `u64` flow ID across threads and construct `TrackEventFlow::process_scoped_flow(flow_id)` on each side.
 
-## Using the `tracing` crate
+## Step 3: Build and run
 
-If your application uses the Rust
-[`tracing`](https://crates.io/crates/tracing) crate, you can use
-`tracing-perfetto-sdk` to send events to Perfetto without changing
-your existing instrumentation:
+```bash
+cargo run -- rust_example.pftrace
+```
+
+Expected output:
+
+```text
+Wrote 3635 bytes to rust_example.pftrace
+```
+
+## Step 4: Inspect in the Perfetto UI and Trace Processor
+
+Open [https://ui.perfetto.dev](https://ui.perfetto.dev) in your browser and drag `rust_example.pftrace` onto the page. Click any `draw_player` slice to see `debug.player_number` and `debug.x` captured by `#[tracefn("rendering")]`. Click `DrawGame` to see the incoming flow arrow from `UpdatePhysics`, and hover the `VSync` instants after each frame.
+
+Check the same trace from the command line with `trace_processor_shell`:
+
+```bash
+trace_processor_shell -Q "
+SELECT
+  s.name,
+  s.category,
+  ROUND(s.dur / 1e6, 2) AS dur_ms,
+  EXTRACT_ARG(s.arg_set_id, 'debug.player_number') AS player_number,
+  EXTRACT_ARG(s.arg_set_id, 'debug.x') AS x
+FROM slice s
+ORDER BY s.ts;
+" rust_example.pftrace
+```
+
+Example output (first two of three frames shown):
+
+```text
+name           category   dur_ms  player_number  x
+UpdatePhysics  physics    4.32    [NULL]         [NULL]
+DrawGame       rendering  6.39    [NULL]         [NULL]
+draw_player    rendering  3.13    1              12.5
+draw_player    rendering  3.13    2              24.0
+VSync          rendering  0.00    [NULL]         [NULL]
+UpdatePhysics  physics    4.18    [NULL]         [NULL]
+DrawGame       rendering  6.32    [NULL]         [NULL]
+draw_player    rendering  3.12    1              25.0
+draw_player    rendering  3.14    2              48.0
+VSync          rendering  0.00    [NULL]         [NULL]
+...
+```
+
+## Step 5: Optional integrations (`tracing` crate and system mode)
+
+### Bridge existing `tracing` crate spans
+
+If your application already uses the [`tracing`](https://crates.io/crates/tracing) crate, add `tracing-perfetto-sdk` to forward spans and events into Perfetto:
 
 ```toml
 [dependencies]
@@ -167,38 +237,26 @@ tracing-subscriber = "0.3"
 tracing-perfetto-sdk = "1"
 ```
 
-Initialize and install the layer:
+Initialize the backend and install `PerfettoLayer` on the subscriber registry:
 
 ```rust
 use tracing_subscriber::prelude::*;
 
-tracing_perfetto_sdk::init();
+tracing_perfetto_sdk::init_in_process(); // or init_system() for traced
 tracing_subscriber::registry()
     .with(tracing_perfetto_sdk::PerfettoLayer::new())
     .init();
 
-// Standard tracing macros emit Perfetto events.
-let _span = tracing::info_span!("DrawGame").entered();
+let _span = tracing::info_span!("DrawGame", frame = 1).entered();
 tracing::info!(player = 1, "drawing player");
 ```
 
-Spans become duration slices and events become instant events, with
-fields captured as debug annotations and source locations attached
-automatically.
+Spans emit duration slices and events emit instants. Fields become debug annotations, and source locations attach automatically under `"tracing"`.
 
-## GPU event protos
+### GPU event protos and TrackEvent extensions
 
-The `perfetto-sdk-protos-gpu` crate extends `TracePacket` with
-GPU-specific fields for emitting GPU counter events, render stage
-events, Vulkan events, and more.
-
-```toml
-[dependencies]
-perfetto-sdk = "1"
-perfetto-sdk-protos-gpu = "1"
-```
-
-Import the `TracePacketExt` trait to access the GPU fields:
+Add `perfetto-sdk-protos-gpu = "1"` to emit GPU counter, render-stage, or
+Vulkan packets inside a custom data source via `TracePacketExt`:
 
 ```rust
 use perfetto_sdk_protos_gpu::protos::trace::trace_packet::prelude::*;
@@ -214,30 +272,10 @@ fn emit_gpu_counter(packet: &mut perfetto_sdk::protos::trace::trace_packet::Trac
 }
 ```
 
-This is typically used inside a custom data source's trace callback.
-See `contrib/rust-sdk/perfetto-protos-gpu/examples/gpu_counters.rs`
-for a complete example.
-
-## Track event extensions
-
-Track events can be extended with custom protobuf fields using the
-extension mechanism. The `perfetto-sdk-protos-gpu` crate defines GPU
-extensions such as `gpu_api` that tag track events with the GPU API
-type.
-
-Use `set_proto_fields` on `EventContext` to add extension fields:
+The same crate also defines GPU TrackEvent extensions (such as `gpu_api`) that
+you can attach through `set_proto_fields`:
 
 ```rust
-// Assuming categories are defined as in the example above.
-use perfetto_sdk::producer::*;
-use perfetto_sdk::track_event::*;
-use perfetto_sdk::track_event_instant;
-perfetto_sdk::track_event_categories! {
-    pub mod my_categories {
-        ("rendering", "Events from the graphics subsystem", []),
-    }
-}
-use my_categories as perfetto_te_ns;
 use perfetto_sdk_protos_gpu::protos::trace::gpu::gpu_track_event::{
     GpuApi, TrackEventExtFieldNumber,
 };
@@ -252,15 +290,12 @@ track_event_instant!("rendering", "cuLaunchKernel", |ctx: &mut EventContext| {
 });
 ```
 
-The extension field appears in the trace as `gpu_api: GPU_API_CUDA`
-on the track event, which the trace processor decodes into the
-`gpu_api` column of the `slice` table args.
+### Switch to system tracing
+
+To record your Rust app alongside OS scheduling and counters via `traced` and `perfetto`, change two things. Replace `Backends::IN_PROCESS` with `Backends::SYSTEM` (or `Backends::IN_PROCESS | Backends::SYSTEM`) and remove the `TracingSession` code. See [Recording app and system traces with the C SDK](/docs/getting-started/c-sdk-system-tracing.md).
 
 ## Next steps
 
-- **[Track Events](/docs/instrumentation/track-events.md)**: Learn more
-  about the different types of track events.
-- **[Rust SDK examples](https://github.com/google/perfetto/tree/main/contrib/rust-sdk/perfetto/examples)**:
-  Working examples of data sources, track events, and tracing sessions.
-- **[GPU counter example](https://github.com/google/perfetto/tree/main/contrib/rust-sdk/perfetto-protos-gpu/examples)**:
-  Example of a GPU counter data source.
+- Look up all six Rust crates, macros, GPU proto extensions, and `DataSource` APIs in the [Rust SDK API reference](/docs/reference/rust-sdk-api.md).
+- Explore cross-language recipes for [slices and annotations](/docs/instrumentation/slices-and-annotations.md), [counters](/docs/instrumentation/counters-and-states.md), [custom tracks and flows](/docs/instrumentation/tracks-flows-and-correlation.md), and [custom data sources](/docs/instrumentation/custom-data-sources-and-protos.md).
+- Browse runnable examples in [/contrib/rust-sdk/perfetto/examples](/contrib/rust-sdk/perfetto/examples).

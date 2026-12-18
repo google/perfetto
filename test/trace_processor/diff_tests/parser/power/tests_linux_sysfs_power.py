@@ -162,3 +162,80 @@ class LinuxSysfsPower(TestSuite):
         8449.000000
         6120.000000
         """))
+
+  # Test importing the energy counter, for unnamed and named batteries.
+  def test_energy_counter(self):
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet {
+          timestamp: 3000000
+          battery {
+            energy_counter_uwh: 56680000
+            voltage_uv: 17356000
+          }
+        }
+        packet {
+          timestamp: 4000000
+          battery {
+            energy_counter_uwh: 56600000
+            voltage_uv: 17356000
+          }
+        }
+        packet {
+          timestamp: 3000000
+          battery {
+            name: "BAT0"
+            energy_counter_uwh: 41000000
+          }
+        }
+        packet {
+          timestamp: 4000000
+          battery {
+            name: "BAT0"
+            energy_counter_uwh: 40990000
+          }
+        }
+        """),
+        query="""
+        SELECT t.name, c.ts, c.value
+        FROM counter AS c
+        JOIN counter_track AS t ON c.track_id = t.id
+        WHERE t.name GLOB '*energy_counter_uwh'
+        ORDER BY t.name, c.ts
+        """,
+        out=Csv("""
+        "name","ts","value"
+        "batt.BAT0.energy_counter_uwh",3000000,41000000.000000
+        "batt.BAT0.energy_counter_uwh",4000000,40990000.000000
+        "batt.energy_counter_uwh",3000000,56680000.000000
+        "batt.energy_counter_uwh",4000000,56600000.000000
+        """))
+
+  # Test the android_batt power estimate from the energy counter, which is in
+  # microwatt-hours: a drop of 5 Wh over one hour is 5000 mW.
+  def test_android_batt_power_from_energy_counter(self):
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet {
+          timestamp: 0
+          battery {
+            energy_counter_uwh: 56680000
+            voltage_uv: 17356000
+          }
+        }
+        packet {
+          timestamp: 3600000000000
+          battery {
+            energy_counter_uwh: 51680000
+            voltage_uv: 17356000
+          }
+        }
+        """),
+        query="""
+        SELECT RUN_METRIC('android/android_batt.sql');
+        SELECT estimate FROM charge_diff_mw;
+        """,
+        out=Csv("""
+        "estimate"
+        5000.000000
+        """))

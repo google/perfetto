@@ -22,6 +22,7 @@
 #include <cstring>
 
 #include "perfetto/base/compiler.h"
+#include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/null_types.h"
@@ -39,9 +40,11 @@ constexpr int16_t kMetadataV5 = 4;
 constexpr uint8_t kHeaderSchema = 1;
 constexpr uint8_t kHeaderDictionaryBatch = 2;
 constexpr uint8_t kHeaderRecordBatch = 3;
+constexpr uint8_t kTypeNull = 1;
 constexpr uint8_t kTypeInt = 2;
 constexpr uint8_t kTypeFloatingPoint = 3;
 constexpr uint8_t kTypeUtf8 = 5;
+constexpr uint8_t kTypeBool = 6;
 constexpr int16_t kPrecisionDouble = 2;
 constexpr int16_t kEndiannessLittle = 0;
 
@@ -103,7 +106,18 @@ namespace record_batch_field {
 constexpr uint32_t kLength = 0;
 constexpr uint32_t kNodes = 1;
 constexpr uint32_t kBuffers = 2;
+constexpr uint32_t kCompression = 3;
 }  // namespace record_batch_field
+
+namespace body_compression_field {
+constexpr uint32_t kCodec = 0;
+constexpr uint32_t kMethod = 1;
+}  // namespace body_compression_field
+
+constexpr uint8_t kCompressionZstd = 1;
+constexpr uint8_t kCompressionMethodBuffer = 0;
+// Length prefix of a compressed-format buffer whose bytes are stored as is.
+constexpr int64_t kUncompressedBuffer = -1;
 namespace footer_field {
 constexpr uint32_t kVersion = 0;
 constexpr uint32_t kSchema = 1;
@@ -136,6 +150,20 @@ struct Block {
   int64_t body_length;
 };
 static_assert(sizeof(Block) == 2 * sizeof(int64_t) + 2 * sizeof(int32_t));
+
+inline MessagePrefix HostToLE(MessagePrefix v) {
+  return {base::HostToLE(v.continuation), base::HostToLE(v.metadata_size)};
+}
+inline FieldNode HostToLE(FieldNode v) {
+  return {base::HostToLE(v.length), base::HostToLE(v.null_count)};
+}
+inline ArrowBuffer HostToLE(ArrowBuffer v) {
+  return {base::HostToLE(v.offset), base::HostToLE(v.length)};
+}
+inline Block HostToLE(Block v) {
+  return {base::HostToLE(v.offset), base::HostToLE(v.metadata_length),
+          base::HostToLE(v.padding), base::HostToLE(v.body_length)};
+}
 
 inline base::Status InvalidFile() {
   return base::ErrStatus("Invalid dataframe Arrow file");
@@ -193,11 +221,10 @@ inline bool IsSparse(Nullability type) {
   return IsNullable(type) && !type.Is<core::DenseNull>();
 }
 
+// Reads the |index|-th little-endian T from |data|.
 template <typename T>
 T Load(const uint8_t* data, uint32_t index) {
-  T value;
-  memcpy(&value, data + static_cast<size_t>(index) * sizeof(T), sizeof(T));
-  return value;
+  return base::LoadLE<T>(data + static_cast<size_t>(index) * sizeof(T));
 }
 
 }  // namespace perfetto::trace_processor::core::dataframe::arrow_internal

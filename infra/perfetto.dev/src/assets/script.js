@@ -142,7 +142,7 @@ function scrollIntoViewIfNeeded(element, container, margin = 100) {
 }
 
 const TAG_PREFIX = 'tag-';
-const TAG_LABELS = {'cpp-rust': 'C++/Rust'};
+const TAG_LABELS = {'sdk': 'SDK'};
 const NAV_DEFAULT_TAG = 'android';
 
 function tagLabel(tag) {

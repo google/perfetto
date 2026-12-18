@@ -2,84 +2,6 @@
 -- Use of this source code is governed by a BSD-style license that can be
 -- found in the LICENSE file.
 
--- Finds the start timestamp for a given slice's descendant with a given name.
--- If there are multiple descendants with a given name, the function will return
--- the first one, so it's most useful when working with a timeline broken down
--- into phases, where each subphase can happen only once.
-CREATE PERFETTO FUNCTION _descendant_slice_begin(
-    -- Id of the parent slice.
-    parent_id LONG,
-    -- Name of the child with the desired start TS.
-    child_name STRING
-)
--- Start timestamp of the child or NULL if it doesn't exist.
-RETURNS LONG AS
-SELECT
-  s.ts
-FROM descendant_slice($parent_id) AS s
-WHERE
-  s.name GLOB $child_name
-LIMIT 1;
-
--- Finds the end timestamp for a given slice's descendant with a given name.
--- If there are multiple descendants with a given name, the function will return
--- the first one, so it's most useful when working with a timeline broken down
--- into phases, where each subphase can happen only once.
-CREATE PERFETTO FUNCTION _descendant_slice_end(
-    -- Id of the parent slice.
-    parent_id LONG,
-    -- Name of the child with the desired end TS.
-    child_name STRING
-)
--- End timestamp of the child or NULL if it doesn't exist.
-RETURNS LONG AS
-SELECT
-  CASE WHEN NOT s.dur IS -1 THEN s.ts + s.dur ELSE NULL END
-FROM descendant_slice($parent_id) AS s
-WHERE
-  s.name GLOB $child_name
-LIMIT 1;
-
--- Checks if slice has a descendant with provided name.
-CREATE PERFETTO FUNCTION _has_descendant_slice_with_name(
-    -- Id of the slice to check descendants of.
-    id LONG,
-    -- Name of potential descendant slice.
-    descendant_name STRING
-)
--- Whether `descendant_name` is a name of an descendant slice.
-RETURNS BOOL AS
-SELECT
-  EXISTS(
-    SELECT
-      1
-    FROM descendant_slice($id)
-    WHERE
-      name GLOB $descendant_name
-    LIMIT 1
-  );
-
--- Returns the presentation timestamp for a given EventLatency slice.
--- This is either the end of
--- SwapEndToPresentationCompositorFrame (if it exists),
--- the end of LatchToPresentation (if it exists),
--- the end of SwapStartToPresentation (if it exists),
--- or the end of LatchToSwapEnd (workaround in older Chrome versions).
-CREATE PERFETTO FUNCTION _get_presentation_timestamp(
-    -- The slice id which we need the presentation timestamp for.
-    id LONG
-)
-RETURNS LONG AS
-SELECT
-  coalesce(
-    _descendant_slice_end(id, 'SwapEndToPresentationCompositorFrame'),
-    _descendant_slice_end(id, '*ToPresentation'),
-    _descendant_slice_end(id, 'LatchToSwapEnd')
-  )
-FROM slice
-WHERE
-  $id = id;
-
 -- All EventLatency slices.
 CREATE PERFETTO TABLE chrome_event_latencies (
   -- Slice Id for the EventLatency scroll event.
@@ -118,11 +40,26 @@ CREATE PERFETTO TABLE chrome_event_latencies (
   event_type STRING,
   -- Perfetto track this slice is found on.
   track_id LONG,
+  -- Unique process ID of the process that emitted this EventLatency slice
+  -- (typically a renderer process, or the browser process for UI compositor
+  -- events). NULL if process track metadata is missing from the trace (e.g.
+  -- due to ring-buffer eviction of the `TrackDescriptor`).
+  upid JOINID(process.id),
   -- Vsync interval (in milliseconds).
   vsync_interval_ms DOUBLE,
   -- Whether the corresponding frame is janky based on the
-  -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric.
+  -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric. NULL if the v1
+  -- metric did not assign jankiness to this EventLatency (e.g. non-scroll
+  -- events, unpresented/coalesced/non-damaging scroll updates, scroll starts
+  -- presented in the same frame, or older Chrome versions).
   is_janky_scrolled_frame BOOL,
+  -- Timestamp when the event arrived in the renderer compositor, inferred from
+  -- the end of `BrowserMainToRendererCompositor` /
+  -- `GenerationToRendererCompositor` or the start of
+  -- `RendererCompositorQueueingDelay` /
+  -- `ArrivedInRendererCompositorToTermination`. NULL if none of those
+  -- substages are present.
+  arrived_in_renderer_compositor_ts TIMESTAMP,
   -- Timestamp of the BufferAvailableToBufferReady substage.
   buffer_available_timestamp LONG,
   -- Timestamp of the BufferReadyToLatch substage.
@@ -138,6 +75,80 @@ CREATE PERFETTO TABLE chrome_event_latencies (
   -- SwapEndToPresentationCompositorFrame is missing due to b/247542163.
   presentation_timestamp LONG
 ) AS
+WITH
+  -- Scan `descendant_slice` once per `EventLatency` slice and keep the first
+  -- matching descendant for each substage.
+  first_descendants_per_stage AS (
+    SELECT
+      el.id AS event_latency_id,
+      CASE
+        WHEN d.name GLOB 'Submit*ToPresentationCompositorFrame'
+        THEN 'Submit*ToPresentationCompositorFrame'
+        WHEN d.name != 'LatchToPresentation' AND d.name GLOB '*ToPresentation'
+        THEN 'OtherToPresentation'
+        ELSE d.name
+      END AS stage,
+      min(d.id) AS first_descendant_id,
+      -- Note: SQLite documentation guarantees to choose `ts` and `end_ts` from
+      -- a row that has `MIN(d.id)`. See
+      -- https://sqlite.org/lang_select.html#bare_columns_in_an_aggregate_query.
+      d.ts,
+      iif(d.dur != -1, d.ts + d.dur, NULL) AS end_ts
+    FROM slice AS el
+    JOIN descendant_slice(el.id) AS d
+    WHERE
+      el.name = 'EventLatency'
+      AND (
+        d.name IN (
+          'BrowserMainToRendererCompositor',
+          'GenerationToRendererCompositor',
+          'RendererCompositorQueueingDelay',
+          'ArrivedInRendererCompositorToTermination',
+          'BufferAvailableToBufferReady',
+          'BufferReadyToLatch',
+          'LatchToSwapEnd',
+          'LatchToPresentation',
+          'SwapEndToPresentationCompositorFrame'
+        )
+        OR d.name GLOB 'Submit*ToPresentationCompositorFrame'
+        OR d.name GLOB '*ToPresentation'
+      )
+    GROUP BY
+      el.id,
+      stage
+  ),
+  pivoted_stages AS (
+    SELECT
+      event_latency_id AS id,
+      max(stage = 'Submit*ToPresentationCompositorFrame') AS is_presented,
+      coalesce(
+        max(iif(stage = 'BrowserMainToRendererCompositor', end_ts, NULL)),
+        max(iif(stage = 'GenerationToRendererCompositor', end_ts, NULL)),
+        max(iif(stage = 'RendererCompositorQueueingDelay', ts, NULL)),
+        max(iif(stage = 'ArrivedInRendererCompositorToTermination', ts, NULL))
+      ) AS arrived_in_renderer_compositor_ts,
+      max(iif(stage = 'BufferAvailableToBufferReady', ts, NULL)) AS buffer_available_timestamp,
+      max(iif(stage = 'BufferReadyToLatch', ts, NULL)) AS buffer_ready_timestamp,
+      coalesce(
+        max(iif(stage = 'LatchToSwapEnd', ts, NULL)),
+        max(iif(stage = 'LatchToPresentation', ts, NULL))
+      ) AS latch_timestamp,
+      max(iif(stage = 'SwapEndToPresentationCompositorFrame', ts, NULL)) AS swap_end_timestamp,
+      -- Presentation timestamp is the end of
+      -- SwapEndToPresentationCompositorFrame (if it exists), the end of
+      -- LatchToPresentation or another *ToPresentation substage such as
+      -- SwapStartToPresentation (if either exists), or the end of
+      -- LatchToSwapEnd (workaround in older Chrome versions).
+      coalesce(
+        max(iif(stage = 'SwapEndToPresentationCompositorFrame', end_ts, NULL)),
+        max(iif(stage = 'LatchToPresentation', end_ts, NULL)),
+        max(iif(stage = 'OtherToPresentation', end_ts, NULL)),
+        max(iif(stage = 'LatchToSwapEnd', end_ts, NULL))
+      ) AS presentation_timestamp
+    FROM first_descendants_per_stage
+    GROUP BY
+      event_latency_id
+  )
 SELECT
   slice.id,
   slice.name,
@@ -146,22 +157,25 @@ SELECT
   extract_arg(arg_set_id, 'event_latency.event_latency_id') AS scroll_update_id,
   extract_arg(arg_set_id, 'event_latency.surface_frame_trace_id') AS surface_frame_trace_id,
   extract_arg(arg_set_id, 'event_latency.display_trace_id') AS display_trace_id,
-  _has_descendant_slice_with_name(slice.id, 'Submit*ToPresentationCompositorFrame') AS is_presented,
+  coalesce(pivoted_stages.is_presented, 0) AS is_presented,
   extract_arg(arg_set_id, 'event_latency.event_type') AS event_type,
   slice.track_id,
+  process_track.upid,
   extract_arg(arg_set_id, 'event_latency.vsync_interval_ms') AS vsync_interval_ms,
-  coalesce(extract_arg(arg_set_id, 'event_latency.is_janky_scrolled_frame'), 0) AS is_janky_scrolled_frame,
-  _descendant_slice_begin(slice.id, 'BufferAvailableToBufferReady') AS buffer_available_timestamp,
-  _descendant_slice_begin(slice.id, 'BufferReadyToLatch') AS buffer_ready_timestamp,
-  coalesce(
-    _descendant_slice_begin(slice.id, 'LatchToSwapEnd'),
-    _descendant_slice_begin(slice.id, 'LatchToPresentation')
-  ) AS latch_timestamp,
-  _descendant_slice_begin(slice.id, 'SwapEndToPresentationCompositorFrame') AS swap_end_timestamp,
-  _get_presentation_timestamp(slice.id) AS presentation_timestamp
+  extract_arg(arg_set_id, 'event_latency.is_janky_scrolled_frame') AS is_janky_scrolled_frame,
+  pivoted_stages.arrived_in_renderer_compositor_ts,
+  pivoted_stages.buffer_available_timestamp,
+  pivoted_stages.buffer_ready_timestamp,
+  pivoted_stages.latch_timestamp,
+  pivoted_stages.swap_end_timestamp,
+  pivoted_stages.presentation_timestamp
 FROM slice
+LEFT JOIN process_track
+  ON slice.track_id = process_track.id
+LEFT JOIN pivoted_stages
+  USING (id)
 WHERE
-  name = 'EventLatency';
+  slice.name = 'EventLatency';
 
 -- All scroll-related events (frames) including gesture scroll updates, begins
 -- and ends with respective scroll ids and start/end timestamps, regardless of
@@ -184,11 +198,21 @@ CREATE PERFETTO TABLE chrome_gesture_scroll_updates (
   event_type STRING,
   -- Perfetto track this slice is found on.
   track_id LONG,
+  -- Unique process ID of the renderer process that emitted this EventLatency
+  -- slice. NULL if process track metadata is missing from the trace (e.g.
+  -- due to ring-buffer eviction of the `TrackDescriptor`).
+  upid JOINID(process.id),
   -- Vsync interval (in milliseconds).
   vsync_interval_ms DOUBLE,
   -- Whether the corresponding frame is janky based on the
-  -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric.
+  -- Event.ScrollJank.DelayedFramesPercentage.FixedWindow metric. NULL if the v1
+  -- metric did not assign jankiness to this EventLatency (e.g.
+  -- unpresented/coalesced/non-damaging scroll updates, scroll starts presented
+  -- in the same frame, or older Chrome versions).
   is_janky BOOL,
+  -- Timestamp when the event arrived in the renderer compositor, or NULL if
+  -- unavailable.
+  arrived_in_renderer_compositor_ts TIMESTAMP,
   -- Timestamp of the BufferAvailableToBufferReady substage.
   buffer_available_timestamp LONG,
   -- Timestamp of the BufferReadyToLatch substage.
@@ -206,9 +230,14 @@ CREATE PERFETTO TABLE chrome_gesture_scroll_updates (
   -- The id of the scroll.
   scroll_id LONG
 ) AS
--- To compute scroll id, we first mark all of the FIRST_GESTURE_SCROLL_UPDATE events
--- (or the first scroll update in the trace) as the points where scroll id should be
--- incremented and then use the cumulative sum as the scroll id.
+-- To compute scroll id, we partition scroll updates by renderer process
+-- (`upid`), order them by their renderer compositor arrival timestamp (falling
+-- back to generation timestamp `ts` if unavailable), mark all
+-- FIRST_GESTURE_SCROLL_UPDATE events (or the first scroll update in each
+-- process) as scroll starts, and compute a per-process scroll index. We then
+-- number those per-process scrolls chronologically across all processes. As a
+-- result, scrolls across all processes receive globally unique,
+-- chronologically ordered IDs.
 WITH
   updates_without_scroll_ids AS (
     SELECT
@@ -220,15 +249,22 @@ WITH
       is_presented,
       event_type,
       track_id,
+      upid,
       vsync_interval_ms,
       is_janky_scrolled_frame AS is_janky,
+      arrived_in_renderer_compositor_ts,
       buffer_available_timestamp,
       buffer_ready_timestamp,
       latch_timestamp,
       swap_end_timestamp,
       presentation_timestamp,
+      coalesce(upid, -1) AS upid_partition,
       (
-        event_type = 'FIRST_GESTURE_SCROLL_UPDATE' OR row_number() OVER (ORDER BY ts) = 1
+        event_type = 'FIRST_GESTURE_SCROLL_UPDATE'
+        OR row_number() OVER (
+          PARTITION BY coalesce(upid, -1)
+          ORDER BY coalesce(arrived_in_renderer_compositor_ts, ts), ts, id
+        ) = 1
       ) AS is_first_update_in_scroll
     FROM chrome_event_latencies
     WHERE
@@ -238,25 +274,53 @@ WITH
         event_type GLOB '*GESTURE_PINCH_UPDATE'
         AND is_presented
       )
+  ),
+  updates_with_process_scroll_ids AS MATERIALIZED (
+    SELECT
+      *,
+      coalesce(
+        sum(cast_int!(is_first_update_in_scroll)) OVER (
+          PARTITION BY upid_partition
+          ORDER BY coalesce(arrived_in_renderer_compositor_ts, ts), ts, id
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ),
+        0
+      ) AS process_scroll_id
+    FROM updates_without_scroll_ids
+  ),
+  -- Each (upid_partition, process_scroll_id) group has exactly one row with
+  -- `is_first_update_in_scroll` (its first update), so numbering those rows in
+  -- the same order assigns globally unique, chronologically ordered scroll IDs.
+  global_scroll_ids AS (
+    SELECT
+      upid_partition,
+      process_scroll_id,
+      row_number() OVER (
+        ORDER BY coalesce(arrived_in_renderer_compositor_ts, ts), ts, id
+      ) AS scroll_id
+    FROM updates_with_process_scroll_ids
+    WHERE
+      is_first_update_in_scroll
   )
 SELECT
-  id,
-  name,
-  ts,
-  dur,
-  scroll_update_id,
-  is_presented,
-  event_type,
-  track_id,
-  vsync_interval_ms,
-  is_janky,
-  buffer_available_timestamp,
-  buffer_ready_timestamp,
-  latch_timestamp,
-  swap_end_timestamp,
-  presentation_timestamp,
-  coalesce(
-    sum(cast_int!(is_first_update_in_scroll)) OVER (ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
-    0
-  ) AS scroll_id
-FROM updates_without_scroll_ids;
+  u.id,
+  u.name,
+  u.ts,
+  u.dur,
+  u.scroll_update_id,
+  u.is_presented,
+  u.event_type,
+  u.track_id,
+  u.upid,
+  u.vsync_interval_ms,
+  u.is_janky,
+  u.arrived_in_renderer_compositor_ts,
+  u.buffer_available_timestamp,
+  u.buffer_ready_timestamp,
+  u.latch_timestamp,
+  u.swap_end_timestamp,
+  u.presentation_timestamp,
+  g.scroll_id
+FROM updates_with_process_scroll_ids AS u
+JOIN global_scroll_ids AS g
+  USING (upid_partition, process_scroll_id);

@@ -27,6 +27,7 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/util/bit_vector.h"
@@ -49,9 +50,8 @@ class ColumnsSource final : public Source {
   explicit ColumnsSource(std::vector<Column> columns, uint32_t chunk_rows = 3)
       : columns_(std::move(columns)), chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -74,7 +74,7 @@ class ColumnsSource final : public Source {
         values[row] = value.value_or(0);
         present.change(row, value.has_value());
       }
-      test::AddCopy(*s.context, values, &present, &out);
+      test::AddCopy(s.context(), values, &present, &out);
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -83,16 +83,13 @@ class ColumnsSource final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
   };
 
   std::vector<Column> columns_;
   uint32_t chunk_rows_;
 };
-
-ColumnsSource::State::~State() = default;
 
 // A row out: the node's id and payload, its parent's id, and the row numbers.
 struct Row {
@@ -125,26 +122,41 @@ class GraphTreeTest : public ::testing::Test {
                 Column sources,
                 Column targets,
                 Column seeds) {
-    nodes_ = std::make_unique<ColumnsSource>(
+    nodes_ = arena_.New<ColumnsSource>(
         std::vector<Column>{std::move(ids), std::move(payloads)});
-    edges_ = std::make_unique<ColumnsSource>(
+    edges_ = arena_.New<ColumnsSource>(
         std::vector<Column>{std::move(sources), std::move(targets)});
-    seeds_ =
-        std::make_unique<ColumnsSource>(std::vector<Column>{std::move(seeds)});
+    seeds_ = arena_.New<ColumnsSource>(std::vector<Column>{std::move(seeds)});
   }
 
-  std::unique_ptr<GraphTree> Make(Kind kind) const {
+  // A tree streaming its inputs in, as lowering plans them, and the Context
+  // it runs in.
+  struct Planned {
+    std::unique_ptr<Pipelines> pipelines;
+    std::unique_ptr<Context> context;
+    const GraphTree* tree = nullptr;
+
+    const GraphTree* operator->() const { return tree; }
+    const GraphTree& operator*() const { return *tree; }
+  };
+
+  Planned Make(Kind kind) const {
+    Planned planned;
+    planned.pipelines = std::make_unique<Pipelines>();
     GraphTreeSpec spec;
     spec.kind = kind;
-    spec.nodes = nodes_.get();
+    spec.nodes = test::AddStream(arena_, *planned.pipelines, *nodes_);
     spec.node_column = 0;
     spec.retained_columns = {0, 1};
-    spec.edges = edges_.get();
+    spec.edges = test::AddStream(arena_, *planned.pipelines, *edges_);
     spec.source_column = 0;
     spec.target_column = 1;
-    spec.seeds = seeds_.get();
+    spec.seeds = test::AddStream(arena_, *planned.pipelines, *seeds_);
     spec.seed_column = 0;
-    return std::make_unique<GraphTree>(std::move(spec));
+    planned.context = std::make_unique<Context>();
+    planned.context->SetPipelines(planned.pipelines.get());
+    planned.tree = arena_.New<GraphTree>(std::move(spec));
+    return planned;
   }
 
   static std::vector<Row> Drain(const GraphTree& tree,
@@ -167,16 +179,17 @@ class GraphTreeTest : public ::testing::Test {
       }
     }
     if (status) {
-      *status = tree.status(state);
+      *status = state.context().error();
     } else {
-      EXPECT_TRUE(tree.status(state).ok()) << tree.status(state).message();
+      EXPECT_TRUE(state.context().error().ok())
+          << state.context().error().message();
     }
     return rows;
   }
 
   std::vector<Row> Run(Kind kind, base::Status* status = nullptr) const {
     auto tree = Make(kind);
-    auto state = tree->MakeState(test::TestContext());
+    auto state = tree->MakeState(*tree.context);
     return Drain(*tree, *state, status);
   }
 
@@ -187,9 +200,11 @@ class GraphTreeTest : public ::testing::Test {
              {7, 5, 1, 1, 7, 3}, std::move(seeds));
   }
 
-  std::unique_ptr<ColumnsSource> nodes_;
-  std::unique_ptr<ColumnsSource> edges_;
-  std::unique_ptr<ColumnsSource> seeds_;
+  // Owns the sources, pipelines and trees, so is declared first.
+  mutable ObjectArena arena_;
+  const ColumnsSource* nodes_ = nullptr;
+  const ColumnsSource* edges_ = nullptr;
+  const ColumnsSource* seeds_ = nullptr;
 };
 
 // 1 -> 5 arrives before 1 -> 3, so 5 is searched first and is 7's parent.
@@ -242,7 +257,7 @@ TEST_F(GraphTreeTest, ManyBatchesAndRewind) {
   SetGraph(std::move(ids), std::move(payloads), std::move(sources),
            std::move(targets), {0});
   auto tree = Make(Kind::kDfs);
-  auto state = tree->MakeState(test::TestContext());
+  auto state = tree->MakeState(*tree.context);
   for (int run = 0; run < 2; ++run) {
     std::vector<Row> rows = Drain(*tree, *state);
     ASSERT_EQ(rows.size(), static_cast<size_t>(kNodes));

@@ -218,7 +218,7 @@ struct DefaultDataSourceTraits {
   static internal::DataSourceThreadLocalState* GetDataSourceTLS(
       internal::DataSourceStaticState* static_state,
       internal::TracingTLS* root_tls) {
-    auto* ds_tls = &root_tls->data_sources_tls[static_state->index];
+    auto* ds_tls = root_tls->GetOrCreateDataSourceTLS(static_state->index);
     // ds_tls->static_state can be:
     // * nullptr
     // * equal to static_state

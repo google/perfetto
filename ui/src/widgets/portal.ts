@@ -14,6 +14,19 @@
 
 import m from 'mithril';
 
+/** Attribute stamped on the detached container element created by a Portal. */
+export const PORTAL_ATTRIBUTE = 'data-portal';
+
+const portalOrigins = new WeakMap<Element, Element>();
+
+/**
+ * Returns the placeholder element in the original DOM tree where a portal was
+ * rendered from, or undefined if `el` is not a portal container.
+ */
+export function getPortalOrigin(el: Element): Element | undefined {
+  return portalOrigins.get(el);
+}
+
 type Style = string | Partial<CSSStyleDeclaration>;
 
 export interface MountOptions {
@@ -36,6 +49,11 @@ export interface PortalAttrs {
   readonly onContentMount?: (portalElement: HTMLElement) => void;
   // Called after our portal's content is updated.
   readonly onContentUpdate?: (portalElement: HTMLElement) => void;
+  // Called before our portal is removed. Returning a promise defers unmounting
+  // until the promise resolves (e.g. to play an exit animation).
+  readonly onBeforeContentUnmount?: (
+    portalElement: HTMLElement,
+  ) => Promise<void> | void;
   // Called before our portal is removed.
   readonly onContentUnmount?: (portalElement: HTMLElement) => void;
 }
@@ -71,6 +89,8 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.containerElement = container;
 
     this.portalElement = document.createElement('div');
+    this.portalElement.setAttribute(PORTAL_ATTRIBUTE, '');
+    portalOrigins.set(this.portalElement, dom);
     container.appendChild(this.portalElement);
     this.applyPortalProps(attrs);
 
@@ -100,6 +120,13 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     }
   }
 
+  onbeforeremove({attrs}: m.CVnodeDOM<PortalAttrs>): Promise<void> | void {
+    if (this.portalElement && attrs.onBeforeContentUnmount) {
+      return attrs.onBeforeContentUnmount(this.portalElement);
+    }
+    return undefined;
+  }
+
   onremove({attrs}: m.CVnodeDOM<PortalAttrs>) {
     const {onContentUnmount = () => {}} = attrs;
     const container = this.containerElement ?? document.body;
@@ -110,6 +137,7 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
         m.mount(this.portalElement, null);
         container.removeChild(this.portalElement);
       }
+      portalOrigins.delete(this.portalElement);
     }
   }
 }

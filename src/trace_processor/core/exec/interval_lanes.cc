@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
@@ -32,8 +31,8 @@
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/run_arenas.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -53,14 +52,15 @@ base::StackString<128> Prefix(const IntervalInputName& name) {
 
 }  // namespace
 
-base::Status LaneBatch::Error(Result result,
-                              const IntervalInputName& name) const {
+base::Status LaneBatch::ErrorOf(Result result,
+                                bool forever,
+                                const IntervalInputName& name) {
   if (result == Result::kOverflow) {
     return base::ErrStatus("%.*s: integer overflow",
                            static_cast<int>(name.op.size()), name.op.data());
   }
   PERFETTO_DCHECK(result == Result::kNegative);
-  if (forever_) {
+  if (forever) {
     return base::ErrStatus(
         "%s has a row whose ts is below zero, or whose dur is below zero and "
         "not -1",
@@ -82,8 +82,11 @@ base::Status LaneReader::Start(const RowBatch& in, GroupTable* shared) {
   // looked up in the shared table.
   first_rows_.clear();
   uint32_t last = last_group_;
-  for (uint32_t row = 0; row < in.size(); ++row) {
-    uint32_t group = in.Value<uint32_t>(spec_->group_column, row);
+  uint32_t n = in.size();
+  // Without lanes set, a LaneBatch reads the group numbers.
+  LaneBatch groups(in, *spec_);
+  for (uint32_t row = 0; row < n; ++row) {
+    uint32_t group = groups.lane(row);
     if (group != last) {
       first_rows_.push_back(row);
       last = group;
@@ -101,28 +104,30 @@ base::Status LaneReader::Start(const RowBatch& in, GroupTable* shared) {
           Prefix(name_).c_str(), *bad + 1);
     }
   }
-  lanes_.resize(in.size());
+  lanes_.resize(n);
+  uint32_t lane = last_lane_;
   size_t next = 0;
-  for (uint32_t row = 0; row < in.size(); ++row) {
+  for (uint32_t row = 0; row < n; ++row) {
     if (next < first_rows_.size() && first_rows_[next] == row) {
-      last_lane_ = first_lanes_[next++];
+      lane = first_lanes_[next++];
     }
-    lanes_[row] = last_lane_;
+    lanes_[row] = lane;
   }
+  last_lane_ = lane;
   last_group_ = last;
   return base::OkStatus();
 }
 
-base::Status CollectedLanes::Collect(OperatorState& state,
+base::Status CollectedLanes::Collect(PipelineUse& input,
                                      Context& context,
                                      GroupTable* shared,
                                      uint32_t limit) {
-  const Source& source = *input_->source;
-  while (source.GetData(batch_, state)) {
-    RETURN_IF_ERROR(reader_.Start(batch_, shared));
+  while (RowBatch* batch = input.Next()) {
+    RETURN_IF_ERROR(reader_.Start(*batch, shared));
     LaneBatch lanes = reader_.batch();
     uint32_t first_row = rows_.size();
-    for (uint32_t row = 0; row < batch_.size(); ++row) {
+    uint32_t n = batch->size();
+    for (uint32_t row = 0; row < n; ++row) {
       int64_t start;
       int64_t end;
       LaneBatch::Result result = lanes.Read(row, &start, &end);
@@ -139,22 +144,25 @@ base::Status CollectedLanes::Collect(OperatorState& state,
       Add(number, Interval{static_cast<Ts>(start), static_cast<Ts>(end),
                            first_row + row});
     }
-    retained_.Project(batch_, input_->retained_columns);
+    retained_.Project(*batch, input_->retained_columns);
     RETURN_IF_ERROR(rows_.Append(retained_, context));
   }
-  RETURN_IF_ERROR(source.status(state));
+  RETURN_IF_ERROR(context.error());
   by_number_.clear();
   by_number_.reserve(ranges_.size());
   for (uint32_t i = 0; i < ranges_.size(); ++i) {
-    by_number_.emplace_back(ranges_[i].number, i);
+    by_number_.push_back({ranges_[i].number, i});
   }
-  if (!std::is_sorted(by_number_.begin(), by_number_.end())) {
-    std::sort(by_number_.begin(), by_number_.end());
+  auto less = [](const NumberedRange& a, const NumberedRange& b) {
+    return a.number != b.number ? a.number < b.number : a.index < b.index;
+  };
+  if (!std::is_sorted(by_number_.begin(), by_number_.end(), less)) {
+    std::sort(by_number_.begin(), by_number_.end(), less);
   }
   // Find() returns one range per number, so each lane must arrive whole.
   PERFETTO_DCHECK(std::adjacent_find(by_number_.begin(), by_number_.end(),
                                      [](const auto& a, const auto& b) {
-                                       return a.first == b.first;
+                                       return a.number == b.number;
                                      }) == by_number_.end());
   return base::OkStatus();
 }
@@ -175,12 +183,12 @@ PERFETTO_ALWAYS_INLINE void CollectedLanes::Add(uint32_t number,
   range.end++;
 }
 
-void CollectedLanes::EndRun() {
+void CollectedLanes::EndRun(uint64_t kept) {
   reader_.Reset();
-  EndRunOf(&intervals_);
-  EndRunOf(&ranges_);
-  EndRunOf(&by_number_);
-  rows_.EndRun();
+  Empty(&intervals_, kept);
+  Empty(&ranges_, kept);
+  Empty(&by_number_, kept);
+  Empty(&rows_, kept);
 }
 
 void CollectedLanes::Clear() {
@@ -199,7 +207,7 @@ base::Status LaneKeys::Hold(const RowBatch& in, Context& context) {
     RETURN_IF_ERROR(rows_.Append(carried_, context));
   }
   first_ = rows_.size();
-  retained_.Project(in, *key_columns_);
+  retained_.Project(in, key_columns_);
   return rows_.Append(retained_, context);
 }
 
@@ -213,9 +221,9 @@ void LaneKeys::Gather(RowBatch* out,
   rows_.Gather(out, handles, c);
 }
 
-void LaneKeys::EndRun() {
+void LaneKeys::EndRun(uint64_t kept) {
   Clear();
-  rows_.EndRun();
+  Empty(&rows_, kept);
 }
 
 void LaneKeys::Clear() {
@@ -249,7 +257,7 @@ void BoundsColumns::AddDurTo(RowBatch* out) const {
   out->AddColumn(ColumnView::Reference(StorageType{Int64{}}, dur), dur_buffer_);
 }
 
-void BoundsColumns::EndRun() {
+void BoundsColumns::EndRun(uint64_t) {
   Clear();
 }
 

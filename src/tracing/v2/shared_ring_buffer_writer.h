@@ -31,6 +31,8 @@
 
 namespace perfetto::tracing_v2 {
 
+class ProducerRingBufferArbiter;
+
 // Writes the packet fragments produced by one TraceWriter into a
 // SharedRingBuffer.
 //
@@ -39,8 +41,9 @@ namespace perfetto::tracing_v2 {
 //   byte ranges and sizes without interpreting their contents.
 // - Use each instance from one thread at a time. Several instances can write
 //   to the same ring buffer concurrently.
-// - Keep the ring buffer's memory and SharedRingBuffer view alive until
-//   every writer is destroyed. The destructor still publishes its chunk.
+// - Keep the ProducerRingBufferArbiter, which owns the ring buffer's memory
+//   and SharedRingBuffer view, alive until every writer is destroyed. The
+//   destructor still publishes its chunk.
 // - The writer gets a chunk in two steps:
 //   1. Reserve a write position. This moves write_pos.
 //   2. Claim the chunk at that position: change its state from Free to
@@ -48,9 +51,9 @@ namespace perfetto::tracing_v2 {
 //   Step 2 can fail, for example if an older writer still holds the chunk.
 //   The reserved position then stays unused, and only the reader can move
 //   past it.
-// - The writer only accesses the ring buffer. It does not contact the reader,
-//   and it does not apply a BufferExhaustedPolicy. TraceWriterV2Impl does
-//   both.
+// - The writer only accesses the ring buffer and its
+//   ProducerRingBufferArbiter. TraceWriterV2Impl applies the
+//   BufferExhaustedPolicy.
 // - A call that needs a new chunk makes at most num_chunks attempts to
 //   reserve and claim one. If none succeeds, the call returns at once with
 //   kFull or kClaimFailed. Only WaitForReadPosChange() blocks.
@@ -130,7 +133,7 @@ class SharedRingBufferWriter {
     uint8_t* end = nullptr;
   };
 
-  SharedRingBufferWriter(SharedRingBuffer* ring,
+  SharedRingBufferWriter(ProducerRingBufferArbiter* ring_buffer_arbiter,
                          WriterID writer_id,
                          BufferID target_buffer);
   ~SharedRingBufferWriter();
@@ -208,8 +211,8 @@ class SharedRingBufferWriter {
   // Records loss for the next chunk publication.
   // - A cached chunk can still be reused, even when the ring buffer is full.
   // - The publication sets kFlagDataLoss. The reader discards all published
-  //   fragments in that chunk. Even complete packets before or after the gap
-  //   are discarded. The flag cannot identify which packets are safe.
+  //   fragments in that chunk and reports the gap, and the writer stops
+  //   reusing it so later fragments land in a clean chunk.
   // - Data already delivered by the reader cannot be retracted.
   void RecordDataLoss() { data_loss_pending_ = true; }
 
@@ -289,6 +292,8 @@ class SharedRingBufferWriter {
   // buffer.
   void ResetCurrentChunk();
 
+  // The writer calls its MaybeRequestDrain() before it reserves a new chunk.
+  ProducerRingBufferArbiter* const ring_buffer_arbiter_;
   SharedRingBuffer* const ring_;
   const WriterID writer_id_;
   const BufferID target_buffer_;
@@ -408,15 +413,18 @@ inline void SharedRingBufferWriter::OnChunkPublished(uint32_t complete_word,
   PERFETTO_DCHECK(payload_end_ <= chunk_size_);
   PERFETTO_DCHECK(size_directory_bytes_ <= chunk_size_ - payload_end_);
 
-  // Discard the cached handle if any of these limits prevents reuse:
+  // Discard the cached handle if any of these conditions prevents reuse:
   // - continues_on_next: kFlagContinuesOnNextChunk describes the last
   //   fragment. If another fragment follows, the flag describes the wrong
   //   fragment and the reader cannot identify the split packet.
+  // - kFlagDataLoss makes the reader discard every published fragment in this
+  //   chunk, so we discard the handle and put later fragments in a fresh chunk.
   // - num_fragments_ reached kMaxFragmentsPerChunk.
   // - At most one byte remains between the payload and the size directory.
   //   BeginFragment() requires a non-empty range plus one size byte, even
   //   if the caller later ends the fragment with a size of zero.
-  if (continues_on_next || num_fragments_ >= kMaxFragmentsPerChunk ||
+  if (continues_on_next || (complete_word & kFlagDataLoss) ||
+      num_fragments_ >= kMaxFragmentsPerChunk ||
       chunk_size_ - payload_end_ - size_directory_bytes_ <= 1) {
     ResetCurrentChunk();
   }
@@ -436,6 +444,8 @@ SharedRingBufferWriter::BeginFragment(uint32_t min_size,
   // Try the cached Complete chunk before a new reservation.
   if (PERFETTO_LIKELY(cur_chunk_ && min_size <= max_fragment_size_)) {
     PERFETTO_DCHECK(cur_chunk_state() == ChunkState::kComplete);
+    PERFETTO_DCHECK((expected_state_word_ &
+                     (kFlagContinuesOnNextChunk | kFlagDataLoss)) == 0);
     const uint32_t available = MaxFragmentSizeInCurrentChunk();
     // Pending loss does not prevent reuse, which requires no new reservation.
     // The next publication sets kFlagDataLoss. The reader then discards all

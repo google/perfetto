@@ -136,6 +136,27 @@ message ProfilePacket {
     optional Histogram unwinding_time_us = 4;
     optional uint64 total_unwinding_time_us = 5;
     optional uint64 client_spinlock_blocked_us = 6;
+    // Number of samples whose first unwind attempt found the cached maps to be
+    // stale (invalid map, or DEX PC not in any map). This triggers a maps
+    // reparse and retry, unless rate limited.
+    optional uint64 stale_map_samples = 7;
+    // Number of samples that still found stale maps after the maps were
+    // reparsed and the unwind was retried.
+    optional uint64 stale_map_after_reparse_samples = 8;
+    // Number of samples whose callstack contains at least one frame without a
+    // known mapping (shown as "unknown" in profiles). Synthetic error frames
+    // are not counted.
+    optional uint64 unknown_mapping_samples = 9;
+    // Total number of frames without a known mapping, summed over all samples.
+    // Synthetic error frames are not counted.
+    optional uint64 unknown_mapping_frames = 10;
+    // Number of samples whose callstack contains at least one frame without a
+    // function name after on-device symbolization, with or without a known
+    // mapping. Synthetic error frames are not counted.
+    optional uint64 unknown_frame_samples = 11;
+    // Total number of frames without a function name, summed over all samples.
+    // Includes the frames counted in unknown_mapping_frames.
+    optional uint64 unknown_frames = 12;
   }
 
   repeated ProcessHeapSamples process_dumps = 5;

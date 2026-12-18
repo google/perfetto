@@ -1,0 +1,147 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_SINK_H_
+#define SRC_TRACE_PROCESSOR_CORE_EXEC_SINK_H_
+
+#include <cstdint>
+#include <memory>
+
+#include "perfetto/base/status.h"
+#include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/pipeline.h"
+#include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
+
+namespace perfetto::trace_processor::core::exec {
+
+class Breaker;
+
+// Consumes every batch of the pipeline it ends, building what the step
+// reading it gets once it is finalized, such as the rows a sort holds or a
+// join's hash table of its build side.
+class Sink {
+ public:
+  Sink(const Sink&) = delete;
+  Sink& operator=(const Sink&) = delete;
+
+  virtual OperatorState* MakeSinkState(Context& context) const = 0;
+  virtual base::Status ConsumeBatch(const RowBatch& in,
+                                    OperatorState& state) const = 0;
+
+  // Called once, after the last batch.
+  virtual base::Status FinalizeSink(OperatorState& state) const;
+
+  // Identifies the concrete class. Each class has a `static constexpr char
+  // kType` and returns its address.
+  virtual const void* type() const = 0;
+
+  // Whether this is a T. If so, it can be static_cast to T.
+  template <typename T>
+  bool Is() const {
+    return type() == &T::kType;
+  }
+
+ protected:
+  Sink() = default;
+  ~Sink() = default;
+};
+
+// A plan's pipelines besides the one whose output is the plan's. Each ends in
+// a sink, built in full before the step reading it reads it, or is streamed
+// into the step reading it. A step reads one only through the run's Context
+// (see PipelineUse).
+class Pipelines {
+ public:
+  // `sink` is null for a pipeline streamed. Both are owned by whoever owns
+  // the plan.
+  struct Entry {
+    const Pipeline* pipeline;
+    const Sink* sink;
+  };
+
+  Pipelines();
+  ~Pipelines();
+  Pipelines(const Pipelines&) = delete;
+  Pipelines& operator=(const Pipelines&) = delete;
+
+  // Adds `pipeline`, ending in `sink` or streamed if null, and returns its id.
+  uint32_t Add(const Pipeline* pipeline, const Sink* sink);
+
+  const Entry& operator[](uint32_t id) const { return entries_[id]; }
+  uint32_t size() const { return static_cast<uint32_t>(entries_.size()); }
+
+ private:
+  FlexVector<Entry> entries_;
+};
+
+// A step's use of one of the plan's Pipelines, through the run's Context:
+// what its sink built, or its batches as they stream in. The run of what it
+// uses ends with the run of the step's own pipeline.
+class PipelineUse final {
+ public:
+  PipelineUse(OperatorState& owner, uint32_t id);
+  PipelineUse(const PipelineUse&) = delete;
+  PipelineUse& operator=(const PipelineUse&) = delete;
+
+  // What the pipeline's sink built, built first if it is not yet.
+  base::StatusOr<OperatorState*> Built();
+
+  // What the pipeline's sink built, or null if it is not built.
+  OperatorState* IfBuilt() const;
+
+  // The pipeline's next batch, or null at its end or on failure (see
+  // Context::failed()).
+  RowBatch* Next();
+
+  // Ends the run of the pipeline used now, rather than with the step's.
+  void End();
+
+ private:
+  Context* context_;
+  uint32_t id_;
+};
+
+// The source of the pipeline after a breaker, which serves what the breaker
+// built as the sink of the pipeline before.
+class Served final : public Source {
+ public:
+  static constexpr char kType = 0;
+  const void* type() const override { return &kType; }
+
+  // `breaker` ends pipeline `id`, and must outlive this.
+  Served(uint32_t id, const Breaker& breaker);
+
+  OperatorState* MakeState(Context& context) const override;
+  bool GetData(RowBatch& out, OperatorState& state) const override;
+  void Rewind(OperatorState& state) const override;
+  const RowsInPlace* InPlace(const OperatorState& state) const override;
+  bool HasInPlace() const override { return true; }
+
+  uint32_t id() const { return id_; }
+  const Breaker& breaker() const { return breaker_; }
+
+ private:
+  struct State;
+
+  uint32_t id_;
+  const Breaker& breaker_;
+};
+
+}  // namespace perfetto::trace_processor::core::exec
+
+#endif  // SRC_TRACE_PROCESSOR_CORE_EXEC_SINK_H_

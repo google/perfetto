@@ -81,16 +81,19 @@ configuration, so pass `--debuginfod` when starting the server.
 
 Setting URLs alone does not enable downloads; a configured `DEBUGINFOD_URLS`
 without `--debuginfod` produces a warning when symbolization leaves frames
-unresolved. Local symbol paths and Breakpad
-files are searched first and only build IDs that are still unresolved are
-fetched, from the cache and then from each server in order. Downloaded files
-are checked against the requested build ID and published to the cache
-atomically. There is no automatic eviction. `DEBUGINFOD_URLS` and
-`LLVM_SYMBOLIZER_OPTS` are removed from the `llvm-symbolizer` environment so
-it cannot download on its own. The summary counts downloads, cache hits,
-build IDs no server had, and failed lookups, and names servers that could not
-be reached; `--verbose` lists every server tried for each mapping with the
-reason it did not help.
+unresolved. Perfetto accepts `ima:enforcing` and `ima:ignore` tokens in the
+URL list but does not perform IMA signature verification. A regular warning
+is emitted when debuginfod is used with a server under `ima:enforcing`.
+
+Local symbol paths and Breakpad files are searched first and only build IDs
+that are still unresolved are fetched, from the cache and then from each
+server in order. Downloaded files are checked against the requested build ID
+and published to the cache atomically. There is no automatic eviction.
+`DEBUGINFOD_URLS` and `LLVM_SYMBOLIZER_OPTS` are removed from the
+`llvm-symbolizer` environment so it cannot download on its own. The summary
+counts downloads, cache hits, build IDs no server had, and failed lookups, and
+names servers that could not be reached; `--verbose` lists every server tried
+for each mapping with the reason it did not help.
 
 ## {#subcommands} Commands
 
@@ -326,6 +329,9 @@ trace_processor export perfetto -o archive.tar trace.pftrace
 # Static tables as standard Arrow files in a tar.
 trace_processor export arrow_tar -o tables.tar trace.pftrace
 
+# The same, with zstd-compressed Arrow buffers.
+trace_processor export arrow_zstd_tar -o tables_zstd.tar trace.pftrace
+
 # Static tables and views as a SQLite database.
 trace_processor export sqlite -o trace.db trace.pftrace
 ```
@@ -341,6 +347,11 @@ Formats:
   implicit ID columns. Stable and forwards-compatible across versions, for
   external consumers (e.g. pandas, Polars, pyarrow). Cannot be loaded back
   into trace processor.
+- **`arrow_zstd_tar`**: the same as `arrow_tar`, with every Arrow buffer
+  compressed with zstd using Arrow's standard buffer compression, typically
+  4-6x smaller. pyarrow, pandas, Polars and DuckDB read it directly; Apache
+  Arrow JS needs a zstd codec registered first. Requires a build of trace
+  processor with zstd support, which the prebuilt binaries have.
 - **`sqlite`**: the statically registered tables plus the trace's views, as
   a SQLite database readable by any SQLite tool.
 
@@ -348,7 +359,7 @@ Flags:
 
 - `-o, --output FILE`: output file path (required).
 
-All three formats export the statically registered tables; only `sqlite` also
+All formats export the statically registered tables; only `sqlite` also
 includes views. Runtime tables created during the session (e.g.
 `CREATE PERFETTO TABLE`) are not exported. Exports stream to disk, so memory
 use stays bounded for large traces. For task-oriented recipes, see

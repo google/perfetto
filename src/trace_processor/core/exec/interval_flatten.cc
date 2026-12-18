@@ -20,7 +20,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -28,7 +27,6 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/no_destructor.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -64,27 +62,13 @@ void PopEnd(FlexVector<Live>& heap) {
 // AggregateDeltas), then a slot for each live interval.
 constexpr uint32_t kFirstSlot = 2 * kMaxBatchRows;
 
-// The same for every run, so it is shared instead of stored in each run's
-// state. It is built on first use instead of being constexpr, which keeps its
-// ~24 KB out of the binary.
-struct Tree {
-  Tree() {
-    for (uint32_t k = 0; k < kFirstSlot; ++k) {
-      groups.push_back(k);
-      if (k >= 2) {
-        pushes.push_back(GroupMerge{k, k / 2});
-      }
-    }
+// Group i for each of the first `count` groups.
+const uint32_t* GroupsUpTo(FlexVector<uint32_t>& groups, uint32_t count) {
+  groups.resize(count);
+  for (uint32_t k = 0; k < count; ++k) {
+    groups[k] = k;
   }
-  // Group k is groups[k]: the leaves of a tree of n are groups + n.
-  std::vector<uint32_t> groups;
-  // Each node below the root merged from its parent, parents first.
-  std::vector<GroupMerge> pushes;
-};
-
-const Tree& GetTree() {
-  static const base::NoDestructor<Tree> tree;
-  return tree.ref();
+  return groups.data();
 }
 
 }  // namespace
@@ -93,22 +77,19 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
     : spec_(std::move(spec)), keyed_(!spec_.lanes.key_columns.empty()) {
   subtract_ = true;
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(MakeAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call.function));
     subtract_ &= functions_.back()->can_subtract();
     offsets_.push_back(stride_);
     stride_ += functions_.back()->state_words();
   }
 }
 
-IntervalFlatten::~IntervalFlatten() = default;
-IntervalFlatten::State::~State() = default;
-
-std::unique_ptr<OperatorState> IntervalFlatten::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>(spec_.lanes);
-  state->context = &context;
-  state->seen_bytes.resize(functions_.size());
-  state->outputs.resize(functions_.size());
+OperatorState* IntervalFlatten::MakeState(Context& context) const {
+  auto state = context.NewState<State>(spec_.lanes);
+  for (size_t i = 0; i < functions_.size(); ++i) {
+    state->seen_bytes.push_back(&state->NewForRun<SeenBytes>());
+    state->outputs.push_back(&state->NewForRun<ColumnBuffer>());
+  }
   state->stride = stride_;
   state->states.first = uint64_t{kFirstSlot} * stride_;
   state->states.resize(state->states.first);
@@ -121,7 +102,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
   auto& s = static_cast<State&>(state);
   out.Reset();
   s.segments = 0;
-  if (!s.status.ok()) {
+  if (s.failed()) {
     return OpResult::kError;
   }
   LaneBatch lanes(in, spec_.lanes);
@@ -129,17 +110,18 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
   // keys in place until all rows have been consumed.
   if (!s.input_pending) {
     if (keyed_) {
-      s.status = s.keys.Hold(in, *s.context);
+      s.Fail(s.keys.Hold(in, s.context()));
       s.key_row = LaneKeys::kCarried;
     }
     s.input_pending = true;
   }
-  if (!s.status.ok()) {
+  if (s.failed()) {
     return OpResult::kError;
   }
   uint32_t rows = in.size();
-  for (; s.input_row < rows; ++s.input_row) {
-    uint32_t row = s.input_row;
+  // Stored back only on yielding, so it is not reloaded every row.
+  uint32_t row = s.input_row;
+  for (; row < rows; ++row) {
     int64_t start;
     int64_t end;
     LaneBatch::Result result = lanes.Read(row, &start, &end);
@@ -147,7 +129,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
       if (result == LaneBatch::Result::kSkip) {
         continue;
       }
-      s.status = lanes.Error(result, {"INTERVAL FLATTEN", "the input"});
+      s.Fail(lanes.Error(result, {"INTERVAL FLATTEN", "the input"}));
       return OpResult::kError;
     }
     uint32_t group = lanes.lane(row);
@@ -156,6 +138,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
         // Finish the old group before accepting any rows from the new one.
         // Several small groups can still share one output batch.
         if (!Advance(s, std::numeric_limits<int64_t>::max())) {
+          s.input_row = row;
           return Yield(out, s, OpResult::kHaveMoreOutput, &in);
         }
         ++s.output_group;
@@ -169,6 +152,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
       // The planner sorts each group by ts.
       PERFETTO_DCHECK(start > s.input_ts);
       if (!Advance(s, start)) {
+        s.input_row = row;
         return Yield(out, s, OpResult::kHaveMoreOutput, &in);
       }
       s.input_ts = start;
@@ -287,8 +271,8 @@ PERFETTO_NO_INLINE void IntervalFlatten::GrowSegments(State& s) const {
 }
 
 PERFETTO_NO_INLINE void IntervalFlatten::TakeSegmentBuffers(State& s) const {
-  s.bounds.Take(*s.context);
-  s.group_buffer = s.context->TakeBuffer(sizeof(uint32_t));
+  s.bounds.Take(s.context());
+  s.group_buffer = s.context().TakeBuffer(sizeof(uint32_t));
   s.segment_groups = s.group_buffer.chunk().Values<uint32_t>();
 }
 
@@ -347,7 +331,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
   s.rows.clear();
   s.row_slots.clear();
   if (overflow) {
-    s.status = base::ErrStatus("INTERVAL FLATTEN: integer overflow");
+    s.Fail(base::ErrStatus("INTERVAL FLATTEN: integer overflow"));
     return false;
   }
   return true;
@@ -358,7 +342,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
 GroupStates IntervalFlatten::States(State& s, uint32_t i, bool nulls) const {
   GroupStates states{s.states.data() + offsets_[i], stride_};
   if (functions_[i]->tracks_seen()) {
-    states.seen = s.seen_bytes[i].For(kFirstSlot + s.slots, nulls);
+    states.seen = s.seen_bytes[i]->For(kFirstSlot + s.slots, nulls);
   }
   return states;
 }
@@ -393,10 +377,10 @@ bool IntervalFlatten::AggregateDeltas(State& s) const {
   if (overflow) {
     return false;
   }
-  const uint32_t* groups = GetTree().groups.data();
+  const uint32_t* groups = GroupsUpTo(s.groups, count);
   for (uint32_t i = 0; i < functions_.size(); ++i) {
-    s.outputs[i] = FinalizeToBuffer(*s.context, *functions_[i],
-                                    States(s, i, false), groups, count);
+    *s.outputs[i] = FinalizeToBuffer(s.context(), *functions_[i],
+                                     States(s, i, false), groups, count);
   }
   return true;
 }
@@ -429,7 +413,12 @@ void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
     }
   }
   s.merges.resize(static_cast<uint64_t>(out - s.merges.data()));
-  const Tree& tree = GetTree();
+  // Each node below the root is pushed from its parent, parents first.
+  s.pushes.resize(2 * leaves - 2);
+  for (uint32_t k = 2; k < 2 * leaves; ++k) {
+    s.pushes[k - 2] = GroupMerge{k, k / 2};
+  }
+  const uint32_t* leaf_groups = GroupsUpTo(s.groups, 2 * leaves) + leaves;
   for (uint32_t i = 0; i < functions_.size(); ++i) {
     const AggregateFunction& function = *functions_[i];
     GroupStates states = States(s, i, false);
@@ -438,9 +427,9 @@ void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
     }
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, overflow);
-    function.Combine(tree.pushes.data(), 2 * leaves - 2, states, overflow);
-    s.outputs[i] = FinalizeToBuffer(*s.context, function, states,
-                                    tree.groups.data() + leaves, count);
+    function.Combine(s.pushes.data(), 2 * leaves - 2, states, overflow);
+    *s.outputs[i] =
+        FinalizeToBuffer(s.context(), function, states, leaf_groups, count);
   }
 }
 
@@ -448,7 +437,7 @@ OpResult IntervalFlatten::Finish(RowBatch& out, OperatorState& state) const {
   auto& s = static_cast<State&>(state);
   out.Reset();
   s.segments = 0;
-  if (s.status.ok() && s.in_group &&
+  if (!s.failed() && s.in_group &&
       Advance(s, std::numeric_limits<int64_t>::max())) {
     s.in_group = false;
   }
@@ -461,7 +450,7 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
                                 State& s,
                                 OpResult result,
                                 const RowBatch* in) const {
-  if (!s.status.ok() || !Apply(s, in)) {
+  if (s.failed() || !Apply(s, in)) {
     return OpResult::kError;
   }
   uint32_t count = s.segments;
@@ -473,12 +462,13 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
   s.bounds.AddTo(&out);
   if (keyed_) {
     const uint32_t* rows = s.segment_key_rows.data();
-    s.keys.Gather(&s.served_keys, {rows, rows + count}, *s.context);
+    s.keys.Gather(&s.served_keys, {rows, rows + count}, s.context());
     for (uint32_t k = 0; k < s.served_keys.column_count(); ++k) {
       out.AddColumn(s.served_keys.column(k), s.served_keys.buffer(k));
     }
   }
-  for (ColumnBuffer& buffer : s.outputs) {
+  for (ColumnBuffer* output : s.outputs) {
+    ColumnBuffer& buffer = *output;
     // Take the view before moving the buffer, since argument evaluation order
     // is unspecified.
     ColumnView view = ResultView(buffer);
@@ -488,10 +478,6 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
                 std::move(s.group_buffer));
   out.SetRowCount(count);
   return result;
-}
-
-base::Status IntervalFlatten::status(const OperatorState& state) const {
-  return static_cast<const State&>(state).status;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

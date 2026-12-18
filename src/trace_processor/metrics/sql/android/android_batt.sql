@@ -86,8 +86,9 @@ CREATE PERFETTO TABLE charge_diff_mw AS
 with energy_counters as (
 select
   ts,
+  -- Energy in watt-hours. energy_counter_uwh is in microwatt-hours.
   CASE
-    WHEN energy_counter_uwh IS NOT NULL THEN energy_counter_uwh
+    WHEN energy_counter_uwh IS NOT NULL THEN energy_counter_uwh / 1e6
     ELSE charge_uah *  voltage_uv / 1e12 END as energy
  from android_battery_charge
 ), start_energy as (

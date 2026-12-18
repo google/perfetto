@@ -17,11 +17,13 @@
 #include "src/traced/probes/sys_stats/sys_stats_data_source.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <bitset>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 #include "perfetto/base/task_runner.h"
@@ -124,7 +126,7 @@ SysStatsDataSource::SysStatsDataSource(
   for (size_t i = 0; i < base::ArraySize(kMeminfoKeys); i++) {
     const auto& k = kMeminfoKeys[i];
     if (meminfo_counters_enabled[static_cast<size_t>(k.id)])
-      meminfo_counters_.emplace(k.str, k.id);
+      meminfo_counters_.Insert(k.str, k.id);
   }
 
   constexpr size_t kMaxVmstatEnum = protos::pbzero::VmstatCounters_MAX;
@@ -142,7 +144,7 @@ SysStatsDataSource::SysStatsDataSource(
   for (size_t i = 0; i < base::ArraySize(kVmstatKeys); i++) {
     const auto& k = kVmstatKeys[i];
     if (vmstat_counters_enabled[static_cast<size_t>(k.id)])
-      vmstat_counters_.emplace(k.str, k.id);
+      vmstat_counters_.Insert(k.str, k.id);
   }
 
   if (!cfg.has_stat_counters())
@@ -671,16 +673,15 @@ void SysStatsDataSource::ReadMeminfo(protos::pbzero::SysStats* sys_stats) {
     if (!words.Next())
       continue;
     // Extract the meminfo key, dropping trailing ':' (e.g., "MemTotal: NN KB").
-    words.cur_token()[words.cur_token_size() - 1] = '\0';
-    auto it = meminfo_counters_.find(words.cur_token());
-    if (it == meminfo_counters_.end())
+    std::string_view key(words.cur_token(), words.cur_token_size() - 1);
+    int* counter_id = meminfo_counters_.Find(key);
+    if (!counter_id)
       continue;
-    int counter_id = it->second;
     if (!words.Next())
       continue;
     auto value = static_cast<uint64_t>(strtoll(words.cur_token(), nullptr, 10));
     auto* meminfo = sys_stats->add_meminfo();
-    meminfo->set_key(static_cast<protos::pbzero::MeminfoCounters>(counter_id));
+    meminfo->set_key(static_cast<protos::pbzero::MeminfoCounters>(*counter_id));
     meminfo->set_value(value);
   }
 }
@@ -694,15 +695,15 @@ void SysStatsDataSource::ReadVmstat(protos::pbzero::SysStats* sys_stats) {
     base::StringSplitter words(&lines, ' ');
     if (!words.Next())
       continue;
-    auto it = vmstat_counters_.find(words.cur_token());
-    if (it == vmstat_counters_.end())
+    std::string_view key(words.cur_token(), words.cur_token_size());
+    int* counter_id = vmstat_counters_.Find(key);
+    if (!counter_id)
       continue;
-    int counter_id = it->second;
     if (!words.Next())
       continue;
     auto value = static_cast<uint64_t>(strtoll(words.cur_token(), nullptr, 10));
     auto* vmstat = sys_stats->add_vmstat();
-    vmstat->set_key(static_cast<protos::pbzero::VmstatCounters>(counter_id));
+    vmstat->set_key(static_cast<protos::pbzero::VmstatCounters>(*counter_id));
     vmstat->set_value(value);
   }
 }

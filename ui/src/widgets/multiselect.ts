@@ -251,6 +251,7 @@ export class PopupMultiSelect implements m.ClassComponent<PopupMultiSelectAttrs>
     return m(
       Popup,
       {
+        className: 'pf-multiselect-popup',
         trigger: m(Button, {
           label: this.labelText(attrs),
           icon,

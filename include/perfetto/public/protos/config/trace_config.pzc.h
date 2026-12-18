@@ -630,6 +630,11 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_ProducerConfig,
                   uint32_t,
                   page_size_kb,
                   3);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_ProducerConfig,
+                  VARINT,
+                  uint32_t,
+                  experimental_shared_ring_buffer_size_kb,
+                  4);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BuiltinDataSource);
 PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BuiltinDataSource,
@@ -761,6 +766,11 @@ PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig,
                   3);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3);
+PERFETTO_PB_FIELD(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V3,
+                  VARINT,
+                  uint32_t,
+                  max_retention_ms,
+                  1);
 
 PERFETTO_PB_MSG(perfetto_protos_TraceConfig_BufferConfig_BufferTypeConfig_V2);
 

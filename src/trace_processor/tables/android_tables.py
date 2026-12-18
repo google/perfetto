@@ -43,7 +43,9 @@ ANDROID_CPU_PER_UID_TRACK_TABLE = Table(
           cpp_access=CppAccess.READ),
         C("uid", CppInt64(), cpp_access=CppAccess.READ),
         C("cluster", CppInt64(), cpp_access=CppAccess.READ),
-        C("total_cpu_millis", CppInt64(), cpp_access=CppAccess.READ),
+        C("total_cpu_millis",
+          CppInt64(),
+          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
     ],
 )
 

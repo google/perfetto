@@ -20,7 +20,8 @@
 #include <cstdint>
 #include <string>
 
-#include "perfetto/ext/base/status_or.h"
+#include <optional>
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/param_value.h"
@@ -31,14 +32,45 @@ class StringPool;
 
 namespace perfetto::trace_processor::pipeline {
 
-class Compiler;
 class PlanCodec;
 
-// A value written in a query: a number, a string, or a bound param, which
-// stands for one of the values a run binds.
+// A value written in a query: a number or a string; an external literal, a
+// value fixed for a whole execution of the statement which its caller gives; or
+// a bound param, which stands for one of the values a run binds.
 struct Literal {
-  enum class Type : uint8_t { kInt64, kDouble, kString, kBound };
+  enum class Type : uint8_t { kInt64, kDouble, kString, kExternal, kBound };
 
+  static Literal Int64(int64_t value) {
+    Literal literal;
+    literal.type = Type::kInt64;
+    literal.int_value = value;
+    return literal;
+  }
+
+  static Literal Double(double value) {
+    Literal literal;
+    literal.type = Type::kDouble;
+    literal.double_value = value;
+    return literal;
+  }
+
+  static Literal String(std::string_view value) {
+    Literal literal;
+    literal.type = Type::kString;
+    literal.text = value;
+    return literal;
+  }
+
+  // Value `index` of those the caller gives when it sets the statement's
+  // external literals (see ParamBindings::SetExternalLiterals).
+  static Literal External(uint32_t index) {
+    Literal literal;
+    literal.type = Type::kExternal;
+    literal.bound = index;
+    return literal;
+  }
+
+  // Value `index` of those bound per execution run (see ParamBindings::Bind).
   static Literal Bound(uint32_t index) {
     Literal literal;
     literal.type = Type::kBound;
@@ -48,17 +80,25 @@ struct Literal {
 
   bool is_double() const { return type == Type::kDouble; }
   bool is_string() const { return type == Type::kString; }
+  bool is_external() const { return type == Type::kExternal; }
   bool is_bound() const { return type == Type::kBound; }
+  // Whether the value is given by whoever runs the plan.
+  bool is_given() const { return is_external() || is_bound(); }
 
   Type type = Type::kInt64;
+  // For kExternal and kBound, which of the given values it is.
   uint32_t bound = 0;
   int64_t int_value = 0;
   double double_value = 0;
   std::string text;
 };
 
-// Reads the number, optionally negated, or string at `expr`.
-base::StatusOr<Literal> CompileLiteral(Compiler*, uint32_t expr);
+// Checks that `literals` match the kind of a column of storage `type` when
+// compared via `op`. Returns a short expected-value description on mismatch,
+// or nullopt if valid (or if `op` does not compare values, or a given param).
+std::optional<std::string> CheckLiteralTypes(core::Op op,
+                                             base::Span<const Literal> literals,
+                                             core::StorageType type);
 
 // Casts the `count` literals `op` compares with for a column of storage `type`,
 // as the dataframe's filters cast them.
