@@ -69,6 +69,14 @@ Unreleased:
      PerfettoTe{Named,Counter,State}TrackParams structs (breaking change).
      Callers can now set TrackDescriptor and CounterDescriptor fields such as
      CounterDescriptor.categories.
+   * Rust SDK: emitting track events no longer takes a lock, so threads
+     tracing the same categories no longer serialize. With 8 threads a
+     scoped slice costs about 5x less, on par with the C SDK.
+   * Rust SDK: replaced the macro-generated unregister() function in
+     track_event_categories! with stop() (keeping unregister() as a
+     deprecated alias). It stops tracing on the categories without removing
+     them from the C registry; they stay known to the tracing service (and
+     their descriptors remain readable) until the process exits.
 
 v60.0 - 2026-12-09:
   Tracing service and probes:
