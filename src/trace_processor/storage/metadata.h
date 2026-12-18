@@ -84,6 +84,7 @@ namespace metadata {
   F(device_tree_compatible,            KeyType::kMulti,   Variadic::kString, Scope::kMachine),         \
   F(system_machine,                    KeyType::kSingle,  Variadic::kString, Scope::kMachine),         \
   F(system_name,                       KeyType::kSingle,  Variadic::kString, Scope::kMachine),         \
+  F(system_page_size_bytes,            KeyType::kSingle,  Variadic::kInt,    Scope::kMachine),         \
   F(system_ram_bytes,                  KeyType::kSingle,  Variadic::kInt,    Scope::kMachine),         \
   F(system_ram_gb,                     KeyType::kSingle,  Variadic::kInt,    Scope::kMachine),         \
   F(system_release,                    KeyType::kSingle,  Variadic::kString, Scope::kMachine),         \
