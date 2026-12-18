@@ -18,6 +18,7 @@ import {
   extractViewSubpage,
   formatSnapshotSelection,
   isJavaRoute,
+  isNativeRoute,
   matchMemoryOverviewSubpage,
   MEMORY_ROUTES,
   memoryOverviewHref,
@@ -59,6 +60,9 @@ describe('memory_overview_route', () => {
     ).toBeUndefined();
     expect(
       matchMemoryOverviewSubpage('/upid/12/snapshot/1/java/unknown'),
+    ).toBeUndefined();
+    expect(
+      matchMemoryOverviewSubpage('/upid/12/snapshot/1/native/unknown'),
     ).toBeUndefined();
     expect(
       matchMemoryOverviewSubpage('/upid/12/snapshot/1/java/object/notanid'),
@@ -129,6 +133,25 @@ describe('memory_overview_route', () => {
       params: {upid: '7', snap: '1'},
       query: {},
     });
+    expect(matchMemoryOverviewSubpage('/upid/7/snapshot/1/native')).toEqual({
+      upid: 7,
+      snap: {id: 1},
+      pattern: MEMORY_ROUTES.nativeDefault,
+      cacheKey: 'memory/upid/7/snapshot/1/native',
+      params: {upid: '7', snap: '1'},
+      query: {},
+    });
+    expect(
+      matchMemoryOverviewSubpage('/upid/7/snapshot/1..3/native/flamegraph')
+        ?.pattern,
+    ).toBe(MEMORY_ROUTES.nativeFlamegraph);
+    expect(
+      matchMemoryOverviewSubpage('/upid/7/snapshot/1/native/tree')?.pattern,
+    ).toBe(MEMORY_ROUTES.nativeTree);
+    expect(
+      matchMemoryOverviewSubpage('/upid/7/snapshot/1/native/allocators')
+        ?.pattern,
+    ).toBe(MEMORY_ROUTES.nativeAllocators);
   });
 
   it('matches all static Java views and parses ; matrix params', () => {
@@ -245,7 +268,7 @@ describe('memory_overview_route', () => {
     });
   });
 
-  it('distinguishes Java routes from summary and smaps routes', () => {
+  it('distinguishes Java and Native routes from summary and smaps routes', () => {
     expect(isJavaRoute(MEMORY_ROUTES.upidOnly)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.summary)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.smaps)).toBe(false);
@@ -253,6 +276,14 @@ describe('memory_overview_route', () => {
     expect(isJavaRoute(MEMORY_ROUTES.javaOverview)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.javaObject)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.javaFlamegraphObjects)).toBe(true);
+    expect(isJavaRoute(MEMORY_ROUTES.nativeFlamegraph)).toBe(false);
+
+    expect(isNativeRoute(MEMORY_ROUTES.summary)).toBe(false);
+    expect(isNativeRoute(MEMORY_ROUTES.javaFlamegraph)).toBe(false);
+    expect(isNativeRoute(MEMORY_ROUTES.nativeDefault)).toBe(true);
+    expect(isNativeRoute(MEMORY_ROUTES.nativeFlamegraph)).toBe(true);
+    expect(isNativeRoute(MEMORY_ROUTES.nativeTree)).toBe(true);
+    expect(isNativeRoute(MEMORY_ROUTES.nativeAllocators)).toBe(true);
   });
 
   it('parses leading upids, snapshot selections, and view subpages strictly', () => {
@@ -348,12 +379,32 @@ describe('memory_overview_route', () => {
     ).toBe('upid/5/snapshot/2/java/flamegraph');
 
     expect(
+      retargetSubpageForSnapshot({
+        match: matchMemoryOverviewSubpage('/upid/5/snapshot/3/native/tree'),
+        upid: 5,
+        nextSnap: {baseId: 1, id: 3},
+        preserveDynamicTab: false,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/5/snapshot/1..3/native/tree');
+    expect(
+      retargetSubpageForSnapshot({
+        match: matchMemoryOverviewSubpage('/upid/5/snapshot/3/native'),
+        upid: 5,
+        nextSnap: {id: 2},
+        preserveDynamicTab: false,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/5/snapshot/2/native/flamegraph');
+
+    expect(
       retargetSubpageForProcess({
         match: matchMemoryOverviewSubpage('/upid/5/snapshot/1..3'),
         newUpid: 8,
         targetSnap: {id: 2},
         targetHasSmaps: true,
         targetHasJava: true,
+        targetHasNative: true,
         defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/2');
@@ -364,6 +415,7 @@ describe('memory_overview_route', () => {
         targetSnap: {id: 2},
         targetHasSmaps: true,
         targetHasJava: false,
+        targetHasNative: false,
         defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/2/smaps');
@@ -374,6 +426,7 @@ describe('memory_overview_route', () => {
         targetSnap: {id: 2},
         targetHasSmaps: false,
         targetHasJava: true,
+        targetHasNative: false,
         defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/2');
@@ -386,6 +439,7 @@ describe('memory_overview_route', () => {
         targetSnap: {id: 4},
         targetHasSmaps: false,
         targetHasJava: true,
+        targetHasNative: false,
         defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4/java/objects');
@@ -398,6 +452,7 @@ describe('memory_overview_route', () => {
         targetSnap: {id: 4},
         targetHasSmaps: true,
         targetHasJava: false,
+        targetHasNative: false,
         defaultHeapView: 'overview',
       }),
     ).toBe('upid/8/snapshot/4');
@@ -410,9 +465,36 @@ describe('memory_overview_route', () => {
         targetSnap: {id: 4},
         targetHasSmaps: true,
         targetHasJava: true,
+        targetHasNative: false,
         defaultHeapView: 'flamegraph',
       }),
     ).toBe('upid/8/snapshot/4/java/flamegraph');
+    expect(
+      retargetSubpageForProcess({
+        match: matchMemoryOverviewSubpage(
+          '/upid/5/snapshot/2/native/allocators',
+        ),
+        newUpid: 8,
+        targetSnap: {id: 4},
+        targetHasSmaps: false,
+        targetHasJava: false,
+        targetHasNative: true,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/8/snapshot/4/native/allocators');
+    expect(
+      retargetSubpageForProcess({
+        match: matchMemoryOverviewSubpage(
+          '/upid/5/snapshot/2/native/allocators',
+        ),
+        newUpid: 8,
+        targetSnap: {id: 4},
+        targetHasSmaps: true,
+        targetHasJava: false,
+        targetHasNative: false,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/8/snapshot/4');
   });
 
   it('builds hrefs with #!/memory root, cluster selections, and encoded params', () => {
@@ -468,5 +550,11 @@ describe('memory_overview_route', () => {
         },
       ),
     ).toBe('#!/memory/upid/5/snapshot/1..2/java/strings;q=a%2Fb%3Bc%3Dd');
+    expect(memoryOverviewHref.nativeView(5, {id: 2}, 'flamegraph')).toBe(
+      '#!/memory/upid/5/snapshot/2/native/flamegraph',
+    );
+    expect(
+      memoryOverviewHref.nativeView(5, {baseId: 1, id: 2}, 'allocators'),
+    ).toBe('#!/memory/upid/5/snapshot/1..2/native/allocators');
   });
 });

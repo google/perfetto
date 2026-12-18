@@ -68,6 +68,9 @@ bool AddJsonValueToArgs(Iterator& it,
                         std::string_view key,
                         StringPool* pool,
                         ArgSink* sink) {
+  if (start == end) {
+    return false;
+  }
   it.Reset(start, end);
   if (!it.ParseStart()) {
     JsonValue value;

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include "perfetto/base/endian.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
 
@@ -672,6 +673,84 @@ void ToNativeEndian(uint8_t* data, size_t element_count, size_t element_size) {
 
 }  // namespace
 
+Object* HeapGraphBuilder::FindArtInlineStringOwner(uint64_t array_id,
+                                                   FieldType element_type,
+                                                   uint32_t element_count) {
+  if (!header_.IsAndroidFormat() || objects_.size() == 0) {
+    return nullptr;
+  }
+  if (element_type != FieldType::kByte && element_type != FieldType::kChar) {
+    return nullptr;
+  }
+  // Android M+ ART stores String characters inline inside mirror::String and
+  // emits a synthetic byte[]/char[] dump immediately after each String
+  // INSTANCE_DUMP with an interior ID:
+  //   non-empty: string_id + instance_size (16 B full, 12 B compact headers)
+  //   empty:     string_id + kObjectAlignment (8 B)
+  Object& last = objects_.back();
+  if (!last.IsExactInstanceOf(string_class_id_) || last.IsInlineString()) {
+    return nullptr;
+  }
+  if (last.GetHeapType() != current_heap_) {
+    return nullptr;
+  }
+  uint64_t str_id = last.GetId();
+  if (str_id == 0) {
+    return nullptr;
+  }
+  uint32_t inst_size = 0;
+  if (const auto* str_cls = classes_.Find(string_class_id_)) {
+    inst_size = str_cls->GetInstanceSize();
+  }
+  if (inst_size != 0 && inst_size != kArtStringBaseSizeFull &&
+      inst_size != kArtStringBaseSizeCompact) {
+    return nullptr;
+  }
+  bool matches;
+  if (element_count == 0) {
+    matches = array_id == str_id + kArtObjectAlignment;
+  } else if (inst_size != 0) {
+    matches = array_id == str_id + inst_size;
+  } else {
+    matches = array_id == str_id + kArtStringBaseSizeFull ||
+              array_id == str_id + kArtStringBaseSizeCompact;
+  }
+  return matches ? &last : nullptr;
+}
+
+bool HeapGraphBuilder::FoldArtInlineString(Object& string_obj,
+                                           FieldType element_type,
+                                           uint32_t element_count,
+                                           size_t data_length) {
+  if (data_length == 0) {
+    string_obj.SetInlineString(context_->storage->InternString(""), 0);
+    return true;
+  }
+
+  TraceBlobView view;
+  if (!iterator_->ReadView(view, data_length)) {
+    return false;
+  }
+
+  StringId interned;
+  if (element_type == FieldType::kByte) {
+    interned = context_->storage->InternString(base::StringView(
+        reinterpret_cast<const char*>(view.data()), data_length));
+  } else {
+    PERFETTO_DCHECK(element_type == FieldType::kChar);
+    std::string utf8;
+    utf8.reserve(element_count);
+    const uint8_t* p = view.data();
+    for (uint32_t i = 0; i < element_count; ++i) {
+      AppendUtf8FromUtf16(
+          base::LoadBE<uint16_t>(p + static_cast<size_t>(i) * 2), &utf8);
+    }
+    interned = context_->storage->InternString(utf8);
+  }
+  string_obj.SetInlineString(interned, static_cast<uint32_t>(data_length));
+  return true;
+}
+
 bool HeapGraphBuilder::ParsePrimitiveArrayObject() {
   uint64_t array_id;
   if (!iterator_->ReadId(array_id, header_.GetIdSize())) {
@@ -695,6 +774,13 @@ bool HeapGraphBuilder::ParsePrimitiveArrayObject() {
   FieldType element_type = static_cast<FieldType>(element_type_value);
 
   size_t type_size = GetFieldTypeSize(element_type, header_.GetIdSize());
+  size_t data_length = static_cast<size_t>(element_count) * type_size;
+
+  if (Object* owner =
+          FindArtInlineStringOwner(array_id, element_type, element_count)) {
+    return FoldArtInlineString(*owner, element_type, element_count,
+                               data_length);
+  }
 
   uint64_t class_id = 0;
   size_t element_type_index = static_cast<size_t>(element_type);
@@ -709,8 +795,6 @@ bool HeapGraphBuilder::ParsePrimitiveArrayObject() {
         stats::hprof_primitive_array_parsing_errors);
     return false;
   }
-
-  size_t data_length = static_cast<size_t>(element_count) * type_size;
 
   Object obj{array_id, class_id, current_heap_, ObjectType::kPrimitiveArray};
   obj.SetArrayElementType(element_type);

@@ -96,6 +96,8 @@ class GpuEventParser {
 
   void ParseGpuMemTotalEvent(int64_t, ConstBytes);
 
+  void OnEventsFullyExtracted();
+
  private:
   StringId GetFullStageName(
       PacketSequenceStateGeneration* sequence_state,
@@ -170,6 +172,16 @@ class GpuEventParser {
   const StringId workgroup_z_id_;
   const StringId description_id_;
   const StringId correlation_id_;
+  const StringId standard_stage_id_;
+  const StringId parent_stage_id_id_;
+  const StringId render_pass_instance_id_id_;
+  const StringId command_instance_ids_id_;
+  struct PendingParentStage {
+    SliceId slice_id;
+    uint64_t parent_event_id;
+    ArgsTracker::CompactArgSet args;
+  };
+  std::vector<PendingParentStage> pending_parent_stages_;
   std::vector<std::optional<HwQueueInfo>> gpu_hw_queue_ids_;
   base::FlatHashMap<uint64_t, bool> gpu_hw_queue_ids_name_to_set_;
 

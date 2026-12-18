@@ -145,15 +145,20 @@ export async function loadTrace(
   updateStatus(app, 'Opening trace');
   const loadStartMs = performance.now();
   const traceLoadId = createTraceLoadId();
-  const engineId = `${++lastEngineId}`;
-  const engine = await createEngine(app, engineId);
-  return await loadTraceIntoEngine(
-    app,
-    traceSource,
-    engine,
-    traceLoadId,
-    loadStartMs,
-  );
+  app.analytics.traceLoadStarted(traceLoadId, traceSource);
+  try {
+    const engineId = `${++lastEngineId}`;
+    const engine = await createEngine(app, engineId);
+    return await loadTraceIntoEngine(
+      app,
+      traceSource,
+      engine,
+      traceLoadId,
+      loadStartMs,
+    );
+  } finally {
+    app.analytics.traceLoadEnded(traceLoadId);
+  }
 }
 
 async function createEngine(
@@ -203,6 +208,7 @@ async function loadTraceIntoEngine(
   traceLoadId: TraceLoadId,
   loadStartMs: number,
 ): Promise<TraceImpl> {
+  app.analytics.traceLoadStageChanged(traceLoadId, 'loading_trace');
   let traceStream: TraceStream | undefined;
   const serializedAppState = traceSource.serializedAppState;
   if (traceSource.type === 'FILE') {
@@ -309,6 +315,11 @@ async function loadTraceIntoEngine(
     deserializeAppStatePhase1(serializedAppState, trace);
   }
 
+  app.analytics.traceLoadStageChanged(
+    traceLoadId,
+    'loading_plugins',
+    traceDetails.fileSizeBytes,
+  );
   await app.plugins.onTraceLoad(trace, (id) => {
     updateStatus(app, `Running plugin: ${id}`);
   });

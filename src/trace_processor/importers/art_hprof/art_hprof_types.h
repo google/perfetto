@@ -67,6 +67,11 @@ enum class FieldType : uint8_t {
   kLong = 11
 };
 
+// ART mirror::String layout constants (art/runtime/mirror/string.h).
+constexpr uint32_t kArtObjectAlignment = 8;
+constexpr uint32_t kArtStringBaseSizeFull = 16;
+constexpr uint32_t kArtStringBaseSizeCompact = 12;
+
 enum class ObjectType : uint8_t {
   kClass = 0,
   kInstance = 1,
@@ -85,6 +90,12 @@ class HprofHeader {
   const std::string& GetFormat() const { return format_; }
   uint32_t GetIdSize() const { return id_size_; }
   uint64_t GetTimestamp() const { return timestamp_; }
+
+  // Android Dalvik/ART uses the custom "JAVA PROFILE 1.0.3" format with 4-byte
+  // object IDs (standard JVM dumps use 1.0.1 / 1.0.2).
+  bool IsAndroidFormat() const {
+    return format_ == "JAVA PROFILE 1.0.3" && id_size_ == 4;
+  }
 
  private:
   std::string format_;

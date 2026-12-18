@@ -46,23 +46,6 @@ struct MethodMapping {
 
 class ObfuscatedClass {
  public:
-  struct MergedClass;
-
-  // Represents R8 merged classes mapping information for an obfuscated class.
-  struct MergedClasses {
-    std::string class_id_field_name;
-    std::vector<MergedClass> merged_classes;
-    bool unknown_merged_classes = false;
-  };
-
-  // Represents an individual class merged by R8 into an obfuscated target
-  // class.
-  struct MergedClass {
-    std::string name;
-    std::optional<int32_t> class_id;
-    MergedClasses nested_merged_classes;
-  };
-
   explicit ObfuscatedClass(std::string d) : deobfuscated_name_(std::move(d)) {}
 
   const std::string& deobfuscated_name() const { return deobfuscated_name_; }
@@ -90,15 +73,17 @@ class ObfuscatedClass {
     return method_mappings_;
   }
 
-  const MergedClasses& merged_classes() const { return merged_classes_; }
+  bool has_unknown_merged_classes() const { return unknown_merged_classes_; }
 
-  MergedClasses* mutable_merged_classes() { return &merged_classes_; }
+  void set_unknown_merged_classes(bool unknown_merged_classes) {
+    unknown_merged_classes_ = unknown_merged_classes;
+  }
 
  private:
   std::string deobfuscated_name_;
   std::map<std::string, std::string> deobfuscated_fields_;
   std::vector<MethodMapping> method_mappings_;
-  MergedClasses merged_classes_;
+  bool unknown_merged_classes_ = false;
 };
 
 class ProguardParser {
@@ -116,7 +101,7 @@ class ProguardParser {
   // True while parsing a class that R8 removed (mapped to a
   // R8$$REMOVED$$CLASS$$<n> / L8$$REMOVED$$CLASS$$<n> placeholder).
   bool skipping_removed_class_ = false;
-  // Set to true if the mapping file declares R8 mapping format version >= 2.3
+  // Set to true if the mapping file declares R8 mapping format version >= 2.4
   // or contains any `com.android.tools.r8.mergedClasses` comment.
   bool supports_merged_classes_ = false;
 };

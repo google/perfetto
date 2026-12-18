@@ -190,6 +190,10 @@ class Object {
   uint64_t GetClassId() const { return class_id_; }
   StringId GetHeapType() const { return heap_type_; }
   ObjectType GetObjectType() const { return type_; }
+  bool IsExactInstanceOf(uint64_t class_id) const {
+    return type_ == ObjectType::kInstance && class_id != 0 &&
+           class_id_ == class_id;
+  }
 
   void SetRootType(HprofHeapRootTag root_type) {
     root_type_ = root_type;
@@ -264,10 +268,15 @@ class Object {
                                      : std::make_optional(decoded_string_);
   }
 
-  void SetSelfSizeOverride(size_t size) { self_size_override_ = size; }
-  std::optional<size_t> GetSelfSizeOverride() const {
-    return self_size_override_;
+  void SetInlineString(StringId str, uint32_t data_bytes) {
+    decoded_string_ = str;
+    array_data_bytes_ = data_bytes;
+    is_inline_string_ = true;
   }
+  bool IsInlineString() const { return is_inline_string_; }
+
+  void SetSelfSizeOverride(uint64_t size) { self_size_override_ = size; }
+  uint64_t GetSelfSizeOverride() const { return self_size_override_; }
 
   // Primitive array payload, decoded to native endianness at parse time. This
   // is the only copy of the data: it is handed to the storage as-is.
@@ -288,6 +297,7 @@ class Object {
   ObjectType type_ = ObjectType::kInstance;
   bool is_root_ = false;
   bool is_reachable_ = false;
+  bool is_inline_string_ = false;
   int32_t root_distance_ = -1;
   std::optional<HprofHeapRootTag> root_type_;
   StringId heap_type_;
@@ -301,7 +311,7 @@ class Object {
   FieldType array_element_type_ = FieldType::kObject;
 
   int64_t native_size_ = 0;
-  std::optional<size_t> self_size_override_;
+  uint64_t self_size_override_ = 0;
   StringId decoded_string_ = StringId::Null();
 
   // Field values
@@ -360,6 +370,7 @@ class ObjectStore {
 
   Object& at(ObjectIndex index) { return objects_[index]; }
   const Object& at(ObjectIndex index) const { return objects_[index]; }
+  Object& back() { return objects_.back(); }
 
   size_t size() const { return objects_.size(); }
 

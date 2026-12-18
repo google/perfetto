@@ -124,7 +124,11 @@ export default class MemscopePlugin implements PerfettoPlugin {
 
   async onTraceLoad(trace: Trace): Promise<void> {
     const availability = await this.getMemoryOverviewAvailability(trace);
-    if (!availability.hasSmapsSnapshots && !availability.hasHeapDumps) {
+    if (
+      !availability.hasSmapsSnapshots &&
+      !availability.hasHeapDumps &&
+      !availability.hasNativeProfiles
+    ) {
       return;
     }
 
@@ -218,6 +222,8 @@ export default class MemscopePlugin implements PerfettoPlugin {
         if (resolved === undefined) return;
         if (match.pattern === MEMORY_ROUTES.javaDefault) {
           persistedSubpage = `${snapshotSubpage(match.upid, resolved.selection)}/java/${hdeSession.defaultView}`;
+        } else if (match.pattern === MEMORY_ROUTES.nativeDefault) {
+          persistedSubpage = `${snapshotSubpage(match.upid, resolved.selection)}/native/flamegraph`;
         }
         if (clusters.syncFromRoute(match.upid, resolved.selection)) {
           sessionChanged = true;
@@ -287,6 +293,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
             targetSnap: clusters.defaultSelectionForUpid(newUpid),
             targetHasSmaps: (targetProc?.smapsSnapshots ?? 0) > 0,
             targetHasJava: (targetProc?.heapDumps ?? 0) > 0,
+            targetHasNative: (targetProc?.nativeDumps ?? 0) > 0,
             defaultHeapView: hdeSession.defaultView,
           });
           trace.navigate(memoryOverviewHref.subpage(targetSubpage));
@@ -320,6 +327,20 @@ export default class MemscopePlugin implements PerfettoPlugin {
                   return undefined;
                 }
                 return `${snapshotSubpage(targetUpid, snap)}/java/${hdeSession.defaultView}`;
+              },
+            },
+            'upid/:upid/snapshot/:snap/native': {
+              redirect: ({params}) => {
+                const targetUpid = parseUpid(params.upid);
+                const snap = parseSnapshotSelection(params.snap);
+                if (
+                  targetUpid === undefined ||
+                  snap === undefined ||
+                  clusters.resolve(targetUpid, snap) === undefined
+                ) {
+                  return undefined;
+                }
+                return `${snapshotSubpage(targetUpid, snap)}/native/flamegraph`;
               },
             },
           },
@@ -392,19 +413,23 @@ export default class MemscopePlugin implements PerfettoPlugin {
   private async getMemoryOverviewAvailability(trace: Trace): Promise<{
     readonly hasSmapsSnapshots: boolean;
     readonly hasHeapDumps: boolean;
+    readonly hasNativeProfiles: boolean;
   }> {
     const result = await trace.engine.query(`
       SELECT
         EXISTS(SELECT 1 FROM profiler_smaps) AS hasSmapsSnapshots,
-        EXISTS(SELECT 1 FROM heap_graph) AS hasHeapDumps
+        EXISTS(SELECT 1 FROM heap_graph) AS hasHeapDumps,
+        EXISTS(SELECT 1 FROM heap_profile_allocation) AS hasNativeProfiles
     `);
     const row = result.firstRow({
       hasSmapsSnapshots: NUM,
       hasHeapDumps: NUM,
+      hasNativeProfiles: NUM,
     });
     return {
       hasSmapsSnapshots: row.hasSmapsSnapshots !== 0,
       hasHeapDumps: row.hasHeapDumps !== 0,
+      hasNativeProfiles: row.hasNativeProfiles !== 0,
     };
   }
 }

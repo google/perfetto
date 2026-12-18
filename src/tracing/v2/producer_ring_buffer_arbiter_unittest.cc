@@ -170,7 +170,7 @@ TEST_F(ProducerRingBufferArbiterTest, TracingV2SelectionIsStableWithinSession) {
 // MockProducerEndpoint does not override InitializeV2RingBuffer() or
 // CreateTraceWriterV2(), so these calls use the ProducerEndpoint defaults.
 TEST_F(ProducerRingBufferArbiterTest, EndpointWithoutV2DiscardsV2Packets) {
-  EXPECT_CALL(endpoint_, AttachV2RingBuffer(_, _, _)).Times(0);
+  EXPECT_CALL(endpoint_, AttachV2RingBuffer(_, _, _, _)).Times(0);
   EXPECT_CALL(endpoint_, CreateTraceWriter(_, _)).Times(0);
   endpoint_.InitializeV2RingBuffer({});
   auto writer = endpoint_.CreateTraceWriterV2(kTargetBuffer,
@@ -192,7 +192,7 @@ TEST_F(ProducerRingBufferArbiterTest, CreateFailsIfAllocationFails) {
 }
 
 TEST_F(ProducerRingBufferArbiterTest, CreateDoesNotAttachRingBuffer) {
-  EXPECT_CALL(endpoint_, AttachV2RingBuffer(_, _, _)).Times(0);
+  EXPECT_CALL(endpoint_, AttachV2RingBuffer(_, _, _, _)).Times(0);
   CreateRingBufferArbiter(/*num_chunks=*/4);
   EXPECT_EQ(arbiter_->memory()->size(),
             sizeof(RingBufferHeader) + BudgetFor(4));

@@ -156,6 +156,14 @@ template("wasm_lib") {
                     "-s",
                     "MAXIMUM_MEMORY=16GB",
                     "-mwasm64",
+
+                    # Emscripten's feature_matrix marks MEMORY64 unsupported on
+                    # Safari, setting MIN_SAFARI_VERSION=TARGET_NOT_SUPPORTED.
+                    # Perfetto UI already gates memory64 via memory64Supported()
+                    # in wasm_modules.ts, so keep the 32-bit Safari baseline
+                    # instead of rejecting Safari users unconditionally.
+                    "-s",
+                    "MIN_SAFARI_VERSION=150000",
                   ]
       } else {
         ldflags = _target_ldflags + [

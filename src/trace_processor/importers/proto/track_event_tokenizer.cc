@@ -91,15 +91,6 @@ static_assert(decltype(kLegacyTrackEventFields)::kMaxFieldId < 64,
               "mask must fit one presence word");
 using protos::pbzero::CounterDescriptor;
 
-// Dimensions which trace processor recognizes and synthesizes itself, and
-// whose canonical value means the same thing across data sources. Producers
-// cannot declare a custom dimension with one of these names. Keep in sync with
-// the list of reserved names documented in track_dimension.proto.
-bool IsWellKnownDimensionName(base::StringView name) {
-  return name == "machine" || name == "gpu" || name == "gpu_domain" ||
-         name == "cpu" || name == "process" || name == "thread";
-}
-
 // Parses `TrackDescriptor.dimensions` into |reservation|. Dimensions without a
 // name or value, or with a reserved (well known) name, are dropped and their
 // errors appended to |errors|. Returns false if a name or value iid is not in
@@ -109,6 +100,7 @@ bool IsWellKnownDimensionName(base::StringView name) {
 // data a conflicting reservation.
 bool ParseTrackDimensions(
     TraceProcessorContext* context,
+    const TrackEventExtensionParserContext* extension_parser_context,
     PacketSequenceStateGeneration* state,
     const protos::pbzero::TrackDescriptor::Decoder& track,
     TrackEventTracker::DescriptorTrackReservation* reservation,
@@ -117,30 +109,33 @@ bool ParseTrackDimensions(
   for (auto it = track.dimensions(); it; ++it) {
     protos::pbzero::TrackDimension::Decoder dim(*it);
 
-    StringId name_id = kNullStringId;
+    std::optional<StringId> name_id;
     base::StringView name = dim.name();
     if (dim.has_name_iid()) {
-      std::optional<StringId> interned = state->InternedStringId(
+      name_id = state->InternedStringId(
           protos::pbzero::InternedData::kTrackDimensionStringsFieldNumber,
           dim.name_iid());
-      if (!interned) {
+      if (!name_id) {
         return false;
       }
-      name_id = *interned;
-      name = context->storage->GetString(name_id);
+      name = context->storage->GetString(*name_id);
     }
     if (name.empty()) {
       errors->push_back(stats::track_descriptor_invalid_dimension);
       continue;
     }
-    if (IsWellKnownDimensionName(name)) {
+    bool is_reserved =
+        extension_parser_context
+            ? extension_parser_context->IsReservedDimensionName(
+                  context->storage.get(), name, &name_id)
+            : TrackEventExtensionParserContext::IsCoreDimensionName(name);
+    if (is_reserved) {
       errors->push_back(stats::track_descriptor_reserved_dimension_name);
       continue;
     }
 
     Reservation::Dimension out;
-    out.name =
-        name_id.is_null() ? context->storage->InternString(name) : name_id;
+    out.name = name_id ? *name_id : context->storage->InternString(name);
     if (dim.has_int_value()) {
       out.int_value = dim.int_value();
     } else if (dim.has_string_value()) {
@@ -407,7 +402,8 @@ ModuleResult TrackEventTokenizer::TokenizeTrackDescriptorPacket(
         stats::track_descriptor_shared_thread_custom_dimensions);
   } else {
     if (track.has_dimensions() &&
-        !ParseTrackDimensions(context_, args.state.get(), track, &reservation,
+        !ParseTrackDimensions(context_, extension_parser_context_,
+                              args.state.get(), track, &reservation,
                               &dimension_errors)) {
       RecordTokenizationErrorWithTrackUuid(
           stats::track_descriptor_invalid_dimension, track.uuid(), args.packet);
@@ -415,8 +411,8 @@ ModuleResult TrackEventTokenizer::TokenizeTrackDescriptorPacket(
     }
     for (const TrackDescriptorDimension& dim : extensions.dimensions) {
       Reservation::Dimension out;
-      out.name = dim.name;
-      out.arg_key = dim.name;
+      out.name = dim.dimension.string_id();
+      out.arg_key = dim.dimension.string_id();
       out.int_value = dim.value;
       reservation.dimensions.push_back(out);
     }
