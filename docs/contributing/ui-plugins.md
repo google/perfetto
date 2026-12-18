@@ -179,6 +179,52 @@ async onTraceLoad(trace: Trace) {
 }
 ```
 
+### Plugin performance contract
+
+Every plugin runs on every trace loaded by users who have it enabled. Follow
+these four rules to keep trace load fast and usage attribution accurate:
+
+1. **Avoid empty-run SQL tax:** Before running `INCLUDE PERFETTO MODULE` or
+   querying derived views in `onTraceLoad()`, check whether the trace contains
+   relevant rows using `hasRows()` from `ui/src/trace_processor/sql_utils.ts`
+   against a base table (`track`, `counter_track`, `slice`) and return early
+   when absent.
+
+   ```ts
+   import {hasRows} from '../../trace_processor/sql_utils';
+
+   async onTraceLoad(ctx: Trace): Promise<void> {
+     if (
+       !(await hasRows(
+         ctx.engine,
+         `SELECT 1 FROM counter_track WHERE type = 'power_rails'`,
+       ))
+     ) {
+       return;
+     }
+     await ctx.engine.query('INCLUDE PERFETTO MODULE android.power_rails;');
+     // ...
+   }
+   ```
+
+2. **Avoid eager heavy materialization:** Defer expensive stdlib module
+   includes, table materializations, and multi-stage queries out of
+   `onTraceLoad()` until the user interacts with the feature (selects a slice,
+   opens a tab, or runs a command). Keep `onTraceLoad()` focused on lightweight
+   registration and fast-exit checks.
+
+3. **Avoid default-enabled dead weight:** Only request inclusion in
+   [default plugins](#default-plugins) for plugins that benefit a broad set of
+   traces and add near-zero `onTraceLoad()` cost when their data is absent.
+   Niche or domain-specific plugins belong opt-in unless their empty-trace
+   overhead is negligible.
+
+4. **Avoid unattributed UI overlays:** Render overlays, modals, popups, and
+   tabs through the standard plugin and widget APIs (`registerOverlay`,
+   `registerTab`, `showModal`, `Popup`, `FeatureArea`) rather than mounting raw
+   DOM nodes directly onto `document.body`. This keeps UI ownership and
+   [feature attribution](#feature-attribution) accurate.
+
 ## Plugin API
 
 For more detailed information and documentation please consult the API source in

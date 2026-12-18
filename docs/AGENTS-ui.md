@@ -114,6 +114,8 @@ export default class MyPlugin implements PerfettoPlugin {
 - `trace.timeline` - Access timeline state
 - `trace.workspaces`, `trace.currentWorkspace` - Manage the track tree structure
 
+**Plugin Performance Contract:** Follow the [Plugin performance contract](contributing/ui-plugins.md#plugin-performance-contract) for `onTraceLoad()` fast-exit gating, lazy materialization, default-plugin eligibility, and UI attribution.
+
 ## Mithril Patterns and Best Practices
 
 The UI uses Mithril.js. Follow these patterns:
