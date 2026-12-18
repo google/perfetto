@@ -25,6 +25,24 @@ pb_enum!(InternedGpuRenderStageSpecificationRenderStageCategory {
     COMPUTE: 2,
 });
 
+pb_enum!(InternedGpuRenderStageSpecificationStandardStage {
+    STANDARD_STAGE_UNSPECIFIED: 0,
+    STANDARD_STAGE_BINNING: 1,
+    STANDARD_STAGE_RENDER: 2,
+    STANDARD_STAGE_COMPUTE: 3,
+    STANDARD_STAGE_RAY_TRACING: 4,
+    STANDARD_STAGE_ACCELERATION_STRUCTURE: 5,
+    STANDARD_STAGE_NEURAL: 6,
+    STANDARD_STAGE_TRANSFER: 7,
+    STANDARD_STAGE_CLEAR: 8,
+    STANDARD_STAGE_RESOLVE: 9,
+    STANDARD_STAGE_BLIT: 10,
+    STANDARD_STAGE_PRESENT: 11,
+    STANDARD_STAGE_DRIVER_INTERNAL: 12,
+    STANDARD_STAGE_OTHER: 13,
+    STANDARD_STAGE_CUSTOM: 14,
+});
+
 pb_enum!(InternedGraphicsContextApi {
     UNDEFINED: 0,
     OPEN_GL: 1,
@@ -32,6 +50,26 @@ pb_enum!(InternedGraphicsContextApi {
     OPEN_CL: 3,
     CUDA: 4,
     HIP: 5,
+});
+
+pb_msg!(InternedGpuGraphNode {
+    iid: u64, primitive, 1,
+    graph_iid: u64, primitive, 2,
+    name: String, primitive, 3,
+    dependency_edges: InternedGpuGraphNodeDependencyEdge, msg, 4,
+    subgraph_iid: u64, primitive, 5,
+    args: GpuRenderStageEventExtraComputeArg, msg, 6,
+});
+
+pb_msg!(InternedGpuGraphNodeDependencyEdge {
+    node_iid: u64, primitive, 1,
+    args: GpuRenderStageEventExtraComputeArg, msg, 2,
+});
+
+pb_msg!(InternedGpuGraph {
+    iid: u64, primitive, 1,
+    name: String, primitive, 2,
+    args: GpuRenderStageEventExtraComputeArg, msg, 3,
 });
 
 pb_msg!(InternedComputeArgName {
@@ -52,6 +90,8 @@ pb_msg!(InternedGpuRenderStageSpecification {
     name: String, primitive, 2,
     description: String, primitive, 3,
     category: InternedGpuRenderStageSpecificationRenderStageCategory, enum, 4,
+    hw_queue_id: u64, primitive, 5,
+    standard_stage: InternedGpuRenderStageSpecificationStandardStage, enum, 6,
 });
 
 pb_msg!(InternedGraphicsContext {
@@ -80,6 +120,9 @@ pb_msg!(GpuRenderStageEvent {
     kernel_iid: u64, primitive, 19,
     launch: GpuRenderStageEventComputeKernelLaunch, msg, 21,
     logical_queue_id: u64, primitive, 22,
+    parent_event_id: u64, primitive, 23,
+    command_instance_ids: u64, primitive, 24,
+    graph_node_iid: u64, primitive, 25,
     specifications: GpuRenderStageEventSpecifications, msg, 7,
     hw_queue_id: i32, primitive, 3,
     stage_id: i32, primitive, 4,

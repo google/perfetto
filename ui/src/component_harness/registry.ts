@@ -14,7 +14,7 @@
 
 import type m from 'mithril';
 
-// String args parsed from the harness page's query string.
+// String args parsed from the harness page's URL hash.
 export type FixtureArgs = Readonly<Record<string, string>>;
 
 // A fixture returns the mithril component to mount, given the args.
@@ -33,6 +33,9 @@ export interface HarnessWindow {
   __events: unknown[];
   // Set to true once the fixture has been mounted and first rendered.
   __harnessReady: boolean;
+  // The location.hash for which __harnessReady is true (lets Playwright
+  // distinguish a stale ready flag from a newly navigated hash).
+  __harnessHash?: string;
   // Set when the requested fixture could not be found.
   __harnessError?: string;
 }

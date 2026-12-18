@@ -36,19 +36,27 @@ export async function mountFixture(
   args: Readonly<Record<string, string>> = {},
   opts: MountOptions = {},
 ): Promise<Locator> {
-  const params = new URLSearchParams({fixture, ...args});
+  const params = new URLSearchParams({chromeless: '1', ...args});
   if (opts.theme) params.set('theme', opts.theme);
-  const res = await page.goto(`/component_harness.html?${params}`);
-  if (res === null || !res.ok()) {
-    const status = res?.status() ?? 'no response';
+  const hash = `#/${fixture}?${params}`;
+  const currentUrl = new URL(page.url());
+  const sameUrl =
+    currentUrl.pathname.endsWith('/component_harness.html') &&
+    currentUrl.hash === hash;
+  const res = sameUrl
+    ? await page.reload()
+    : await page.goto(`/component_harness.html${hash}`);
+  if (res !== null && !res.ok()) {
+    const status = res.status();
     throw new Error(
       `Failed to load /component_harness.html (${status}). ` +
         `Rebuild or serve the UI with --enable-component-harness.`,
     );
   }
-  await page.waitForFunction(
-    () => (window as unknown as HarnessWindow).__harnessReady === true,
-  );
+  await page.waitForFunction((expectedHash) => {
+    const w = window as unknown as HarnessWindow;
+    return w.__harnessReady === true && w.__harnessHash === expectedHash;
+  }, hash);
   const harnessError = await page.evaluate(
     () => (window as unknown as HarnessWindow).__harnessError,
   );

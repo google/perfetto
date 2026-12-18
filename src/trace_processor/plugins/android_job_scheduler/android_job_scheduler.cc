@@ -21,6 +21,8 @@
 
 #include "perfetto/base/compiler.h"
 #include "src/trace_processor/core/plugin/plugin.h"
+#include "src/trace_processor/importers/proto/proto_importer_module.h"
+#include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/plugins/android_job_scheduler/android_job_scheduler_tracker.h"
 
 namespace perfetto::trace_processor::android_job_scheduler {
@@ -30,11 +32,13 @@ class AndroidJobSchedulerPlugin : public Plugin<AndroidJobSchedulerPlugin> {
  public:
   ~AndroidJobSchedulerPlugin() override;
 
-  void RegisterTrackEventExtensions(
-      TrackEventExtensionParserContext* ctx,
+  void RegisterProtoImporterModules(
+      ProtoImporterModuleContext* module_context,
       TraceProcessorContext* trace_context) override {
-    ctx->parsers.emplace_back(
-        std::make_unique<AndroidJobSchedulerTracker>(ctx, trace_context));
+    if (auto* ext_ctx = module_context->track_event_extension_parser_context) {
+      ext_ctx->parsers.emplace_back(
+          std::make_unique<AndroidJobSchedulerTracker>(ext_ctx, trace_context));
+    }
   }
 };
 

@@ -78,7 +78,6 @@
 #include "src/trace_processor/importers/proto/additional_modules.h"
 #include "src/trace_processor/importers/proto/deobfuscation_tracker.h"
 #include "src/trace_processor/importers/proto/heap_graph_tracker.h"
-#include "src/trace_processor/importers/proto/track_event_module.h"
 #include "src/trace_processor/importers/simpleperf_proto/simpleperf_proto_tokenizer.h"
 #include "src/trace_processor/importers/systrace/systrace_trace_parser.h"
 #include "src/trace_processor/metrics/all_chrome_metrics.descriptor.h"
@@ -116,6 +115,7 @@
 #include "src/trace_processor/plugins/experimental_slice_layout/experimental_slice_layout.h"
 #include "src/trace_processor/plugins/flamechart/flamechart_function.h"
 #include "src/trace_processor/plugins/flamegraph/flamegraph_function.h"
+#include "src/trace_processor/plugins/gpu_track_descriptor/gpu_track_descriptor.h"
 #include "src/trace_processor/plugins/graph_scan/graph_scan.h"
 #include "src/trace_processor/plugins/graph_traversal/graph_traversal.h"
 #include "src/trace_processor/plugins/import/import.h"
@@ -368,6 +368,7 @@ TraceProcessorImpl::TraceProcessorImpl(
   experimental_slice_layout::RegisterPlugin();
   flamechart::RegisterPlugin();
   flamegraph::RegisterPlugin();
+  gpu_track_descriptor::RegisterPlugin();
   graph_scan::RegisterPlugin();
   graph_traversal::RegisterPlugin();
   import::RegisterPlugin();
@@ -439,14 +440,6 @@ TraceProcessorImpl::TraceProcessorImpl(
         RegisterAdditionalModules(mctx, tctx);
         for (auto& p : plugins_) {
           p->RegisterProtoImporterModules(mctx, tctx);
-        }
-        // track_module is published by RegisterAdditionalModules above.
-        if (mctx->track_module) {
-          auto* ext_ctx =
-              mctx->track_module->mutable_extension_parser_context();
-          for (auto& p : plugins_) {
-            p->RegisterTrackEventExtensions(ext_ctx, tctx);
-          }
         }
       };
 
@@ -1073,15 +1066,7 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
       storage->mutable_string_pool(), config.enable_extra_checks);
   connection->sqlite_connection()->SetAttachReadEnabled(
       config.enable_sql_file_access);
-  // TODO(b/586919700): drop the dev flag once BigTrace sets
-  // Config::interrupt_includes instead.
-  bool legacy_dev_flag = false;
-  if (config.enable_dev_features) {
-    auto it = config.dev_flags.find("interrupt-includes");
-    legacy_dev_flag = it != config.dev_flags.end() && it->second == "true";
-  }
-  connection->SetInterruptIncludes(config.interrupt_includes ||
-                                   legacy_dev_flag);
+  connection->SetInterruptIncludes(config.interrupt_includes);
 
   PerfettoSqlConnection::Initializer init;
   init.static_tables.reserve(plugin_dataframes.size());

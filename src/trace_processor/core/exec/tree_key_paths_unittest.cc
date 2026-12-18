@@ -32,6 +32,7 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -52,9 +53,8 @@ class KeyedRows final : public Source {
         keys_(std::move(keys)),
         chunk_rows_(chunk_rows) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -82,9 +82,9 @@ class KeyedRows final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.keys, nullptr, &out);
+    test::AddCopy(s.context(), s.ids, nullptr, &out);
+    test::AddCopy(s.context(), s.parents, &s.validity, &out);
+    test::AddCopy(s.context(), s.keys, nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -92,21 +92,18 @@ class KeyedRows final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<int64_t> ids;
-    std::vector<int64_t> parents;
-    std::vector<int64_t> keys;
-    BitVector validity;
+    std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& keys = NewForState<std::vector<int64_t>>();
+    BitVector& validity = NewForState<BitVector>();
   };
 
   std::vector<int64_t> parents_;
   std::vector<int64_t> keys_;
   uint32_t chunk_rows_;
 };
-
-KeyedRows::State::~State() = default;
 
 struct Paths {
   std::vector<int64_t> keys;
@@ -116,15 +113,16 @@ struct Paths {
 Paths KeyPaths(const std::vector<int64_t>& parents,
                const std::vector<int64_t>& keys,
                uint32_t chunk_rows) {
+  ObjectArena arena;
   KeyedRows source(parents, keys, chunk_rows);
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<TreeNumberNodes>(0, 1));
-  ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
-  ops.push_back(std::make_unique<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  ops.push_back(arena.New<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));
   Pipeline pipeline(source, std::move(ops));
 
   Context context;
-  std::unique_ptr<OperatorState> state = pipeline.MakeState(context);
+  OperatorState* state = pipeline.MakeState(context);
   RowBatch batch;
   Paths result;
   result.keys.assign(parents.size(), -1);
@@ -144,8 +142,8 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
       }
     }
   }
-  EXPECT_TRUE(pipeline.status(*state).ok())
-      << pipeline.status(*state).message();
+  EXPECT_TRUE(state->context().error().ok())
+      << state->context().error().message();
   return result;
 }
 

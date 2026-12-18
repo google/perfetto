@@ -1292,7 +1292,7 @@ class FuchsiaKernelObjectTest : public ::testing::Test {
       size_t offset = i * 8;
       size_t count = std::min<size_t>(8, str.size() - offset);
       memcpy(&word, str.data() + offset, count);
-      PushWord(word);
+      trace_bytes_.push_back(word);
     }
   }
 

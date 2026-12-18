@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {escapePath, splitPath} from './datagrid_schema';
+import {
+  type ColumnSchema,
+  escapePath,
+  getColumnInfo,
+  splitPath,
+} from './datagrid_schema';
 
 describe('splitPath', () => {
   test('empty string returns single empty part', () => {
@@ -88,5 +93,53 @@ describe('escapePath', () => {
   test('round-trips through splitPath as a single part', () => {
     const name = 'weird.name.with.dots';
     expect(splitPath(escapePath(name))).toStrictEqual([name]);
+  });
+});
+
+describe('getColumnInfo', () => {
+  test('extracts description and titleParts for leaf and nested columns', () => {
+    const schema: ColumnSchema = {
+      shallow: {
+        title: 'Shallow',
+        description: 'Memory used by this object alone.',
+      },
+      plain: {
+        title: 'Plain',
+      },
+      parent: {
+        title: 'Parent',
+        schema: {
+          retained: {
+            title: 'Retained',
+            description: 'Total retained memory.',
+          },
+        },
+      },
+      args: {
+        parameterized: true,
+        title: 'Args',
+      },
+    };
+
+    const shallow = getColumnInfo(schema, 'shallow');
+    expect(shallow?.titleParts).toStrictEqual(['Shallow']);
+    expect(shallow?.titleString).toBe('Shallow');
+    expect(shallow?.description).toBe('Memory used by this object alone.');
+
+    const plain = getColumnInfo(schema, 'plain');
+    expect(plain?.titleParts).toStrictEqual(['Plain']);
+    expect(plain?.titleString).toBe('Plain');
+    expect(plain?.description).toBeUndefined();
+
+    const nested = getColumnInfo(schema, 'parent.retained');
+    expect(nested?.titleParts).toStrictEqual(['Parent', 'Retained']);
+    expect(nested?.titleString).toBe('Parent > Retained');
+    expect(nested?.description).toBe('Total retained memory.');
+
+    const param = getColumnInfo(schema, 'args.foo');
+    expect(param?.paramKey).toBe('foo');
+    expect(param?.titleParts).toHaveLength(1);
+    expect(param?.titleString).toBe('Args[foo]');
+    expect(param?.description).toBeUndefined();
   });
 });

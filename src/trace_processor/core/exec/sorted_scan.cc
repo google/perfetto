@@ -21,7 +21,6 @@
 #include <optional>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -36,6 +35,7 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -55,7 +55,7 @@ PERFETTO_NO_INLINE Range SearchSortedString(const filter::SortedColumn& column,
 
 }  // namespace
 
-SortedSearches::SortedSearches(std::vector<Search> searches,
+SortedSearches::SortedSearches(FlexVector<Search> searches,
                                const StringPool* pool)
     : searches_(std::move(searches)), pool_(pool) {
   for (const Search& s : searches_) {
@@ -79,24 +79,19 @@ Range SortedSearches::Find(const Context& context, Range rows) const {
   return only_id_eq_ ? FindIdEq(context, rows) : FindAll(context, rows);
 }
 
-SortedScan::SortedScan(
-    std::vector<std::shared_ptr<const dataframe::Column>> columns,
-    uint32_t row_count,
-    std::vector<Search> searches,
-    const StringPool* pool,
-    ReadDirection direction)
+SortedScan::SortedScan(FlexVector<const dataframe::Column*> columns,
+                       uint32_t row_count,
+                       FlexVector<Search> searches,
+                       const StringPool* pool,
+                       ReadDirection direction)
     : columns_(std::move(columns)),
       row_count_(row_count),
       searches_(std::move(searches), pool),
       direction_(direction) {}
 
-SortedScan::~SortedScan() = default;
-SortedScan::State::~State() = default;
-
-std::unique_ptr<OperatorState> SortedScan::MakeState(Context& context) const {
-  auto state = std::make_unique<State>();
-  state->reader.Init(columns_);
-  state->context = &context;
+OperatorState* SortedScan::MakeState(Context& context) const {
+  auto state = context.NewState<State>();
+  state->reader.Init(columns_, context);
   return state;
 }
 
@@ -168,7 +163,7 @@ Range SortedSearches::FindIdEq(const Context& context, Range rows) const {
 bool SortedScan::GetData(RowBatch& out, OperatorState& state) const {
   State& s = state.Cast<State>();
   if (PERFETTO_UNLIKELY(!s.searched)) {
-    s.reader.Start(searches_.Find(*s.context, {0, row_count_}), direction_);
+    s.reader.Start(searches_.Find(s.context(), {0, row_count_}), direction_);
     s.searched = true;
   }
   return s.reader.Read(out);

@@ -568,9 +568,11 @@ void BM_Shlib_Java(benchmark::State& state) {
       StartJavaSession(/*raw_proto=*/kPath != Path::kExtras);
   // A registered counter track, like the Java SDK's CounterTrack.
   PerfettoTeRegisteredTrack registered_counter_track;
+  PerfettoTeCounterTrackParams counter_params =
+      PerfettoTeCounterTrackParamsDefault();
+  counter_params.track.is_name_static = true;
   PerfettoTeCounterTrackRegister(&registered_counter_track, "raw_bench_counter",
-                                 PerfettoTeProcessTrackUuid(),
-                                 /*is_name_static=*/true);
+                                 PerfettoTeProcessTrackUuid(), counter_params);
   PerfettoTeHlExtraRegisteredTrack counter_track{
       {PERFETTO_TE_HL_EXTRA_TYPE_REGISTERED_TRACK},
       &registered_counter_track.impl};

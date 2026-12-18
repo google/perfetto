@@ -14,7 +14,7 @@
 
 import m from 'mithril';
 import {assetSrc} from '../../base/assets';
-import {defer} from '../../base/deferred';
+import {fetchWithTimeout} from '../../base/http_utils';
 import type {App} from '../../public/app';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
@@ -26,7 +26,16 @@ import {
   loadSqlModulesFromTp,
 } from './sql_modules_from_tp';
 
-const metadata = defer<StdlibMetadata>();
+const METADATA_FETCH_TIMEOUT_MS = 5_000;
+
+let metadataPromise: Promise<StdlibMetadata | undefined> | undefined;
+
+function getMetadata(): Promise<StdlibMetadata | undefined> {
+  if (metadataPromise === undefined) {
+    metadataPromise = loadMetadata();
+  }
+  return metadataPromise;
+}
 
 export default class SqlModulesPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.SqlModules';
@@ -36,11 +45,11 @@ export default class SqlModulesPlugin implements PerfettoPlugin {
   static onActivate(_: App): void {
     // Eagerly start loading the metadata when the plugin starts up,
     // rather than waiting until trace load.
-    loadMetadata().then(metadata.resolve.bind(metadata));
+    void getMetadata();
   }
 
   async onTraceLoad(trace: Trace): Promise<void> {
-    this.sqlModules = await loadSqlModulesFromTp(trace, await metadata);
+    this.sqlModules = await loadSqlModulesFromTp(trace, getMetadata());
     m.redraw();
 
     trace.commands.registerCommand({
@@ -109,8 +118,23 @@ export default class SqlModulesPlugin implements PerfettoPlugin {
   }
 }
 
-async function loadMetadata() {
-  const x = await fetch(assetSrc('stdlib_docs.json'));
-  const json = await x.json();
-  return STDLIB_METADATA_SCHEMA.parse(json);
+async function loadMetadata(): Promise<StdlibMetadata | undefined> {
+  try {
+    const resp = await fetchWithTimeout(
+      assetSrc('stdlib_docs.json'),
+      {},
+      METADATA_FETCH_TIMEOUT_MS,
+    );
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const json: unknown = await resp.json();
+    return STDLIB_METADATA_SCHEMA.parse(json);
+  } catch (e) {
+    console.warn(
+      'Failed to load stdlib_docs.json metadata; proceeding without it:',
+      e,
+    );
+    return undefined;
+  }
 }

@@ -29,6 +29,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -59,7 +60,7 @@ Output Drain(const Source& source, std::unique_ptr<GroupedSort> grouped_sort) {
 
 // A GroupedSort that groups by `column` and sorts each group by `keys`.
 std::unique_ptr<GroupedSort> GroupOn(uint32_t column,
-                                     std::vector<SortKey> keys = {}) {
+                                     FlexVector<SortKey> keys = {}) {
   return std::make_unique<GroupedSort>(
       GroupedSortSpec{{column}, std::move(keys)});
 }

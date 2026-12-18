@@ -163,7 +163,10 @@ export class CommandManagerImpl implements CommandManager {
   private readonly macros = new Registry<string>((macroId) => macroId);
   private isExecutingStartupCommands = false;
 
-  constructor(private omnibox: OmniboxManagerImpl) {}
+  constructor(
+    private omnibox: OmniboxManagerImpl,
+    private readonly onUserCommand?: (command: Command) => void,
+  ) {}
 
   getCommand(commandId: string): Command | undefined {
     const cmd = this.registry.tryGet(commandId);
@@ -185,6 +188,13 @@ export class CommandManagerImpl implements CommandManager {
     // directly comes from core, so it defaults to core's owner.
     setOwner(cmd, CORE_OWNER);
     return this.registry.register(cmd);
+  }
+
+  // Attempts to run a command and reports it via onUserCommand.
+  runCommandFromUser(id: string): Promise<unknown> {
+    const cmd = this.registry.tryGet(id);
+    if (cmd !== undefined) this.onUserCommand?.(cmd);
+    return this.runCommand(id);
   }
 
   async runCommand(id: string, ...args: unknown[]): Promise<unknown> {

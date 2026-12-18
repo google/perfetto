@@ -42,6 +42,7 @@ export interface TraceMultipleFilesSource {
 export interface TraceUrlSource {
   readonly type: 'URL';
   readonly url: string;
+  readonly title?: string;
 }
 
 export interface TraceStreamSource {

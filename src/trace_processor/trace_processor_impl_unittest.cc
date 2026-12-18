@@ -195,8 +195,7 @@ TEST(TraceProcessorImplTest, InterruptStopsQueryAfterRestoreInitialTables) {
 }
 
 // Whether an interrupt also stops a running INCLUDE (which the SQL connection's
-// tests cover) comes from Config::interrupt_includes, or from the
-// interrupt-includes dev flag until BigTrace moves over. It holds for the
+// tests cover) comes from Config::interrupt_includes. It holds for the
 // connection that RestoreInitialTables() builds too.
 TEST(TraceProcessorImplTest, InterruptIncludesFollowsConfig) {
   auto interrupts_includes = [](const Config& config) {
@@ -216,11 +215,6 @@ TEST(TraceProcessorImplTest, InterruptIncludesFollowsConfig) {
   Config option;
   option.interrupt_includes = true;
   EXPECT_TRUE(interrupts_includes(option));
-
-  Config dev_flag;
-  dev_flag.enable_dev_features = true;
-  dev_flag.dev_flags["interrupt-includes"] = "true";
-  EXPECT_TRUE(interrupts_includes(dev_flag));
 }
 
 }  // namespace

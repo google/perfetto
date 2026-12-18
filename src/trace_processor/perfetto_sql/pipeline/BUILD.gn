@@ -17,14 +17,28 @@ import("../../../../gn/test.gni")
 
 assert(enable_perfetto_trace_processor_sqlite)
 
-# Registration connects the common plan code with the concrete operations.
+# Registration connects the common plan code with the concrete operations,
+# and Builder constructs concrete operations into a PreparedStatement.
 source_set("pipeline") {
-  sources = [ "operation_registry.cc" ]
+  sources = [
+    "builder.cc",
+    "builder.h",
+    "operation_registry.cc",
+  ]
   deps = [
     ":plan",
     "../../../../gn:default_deps",
     "../../../base",
+    "../../core/common",
+    "../../core/dataframe",
+    "../../core/exec",
+    "../../core/util",
     "operations",
+  ]
+  assert_no_deps = [
+    "../../../perfetto_sql/analysis",
+    "../../../perfetto_sql/syntaqlite",
+    "../../sqlite",
   ]
 }
 
@@ -36,10 +50,10 @@ source_set("plan") {
     "catalog.h",
     "column_pruning.cc",
     "column_pruning.h",
-    "compiler.cc",
-    "compiler.h",
     "expression.cc",
     "expression.h",
+    "iterator.cc",
+    "iterator.h",
     "literal.cc",
     "literal.h",
     "logical_plan.cc",
@@ -56,16 +70,21 @@ source_set("plan") {
     "plan_serialization.cc",
     "plan_serialization.h",
     "plan_types.h",
+    "prepared_statement.cc",
+    "prepared_statement.h",
   ]
   deps = [
     "../../../../gn:default_deps",
     "../../../base",
-    "../../../perfetto_sql/analysis",
-    "../../../perfetto_sql/syntaqlite",
     "../../containers",
     "../../core/common",
     "../../core/dataframe",
     "../../core/exec",
+    "../../core/util",
+  ]
+  assert_no_deps = [
+    "../../../perfetto_sql/analysis",
+    "../../../perfetto_sql/syntaqlite",
     "../../sqlite",
   ]
 }
@@ -83,6 +102,7 @@ source_set("test_catalog") {
     "../../core/dataframe",
     "../../sqlite",
     "../engine",
+    "../pipesql",
     "../schema",
     "operations",
   ]
@@ -113,6 +133,7 @@ perfetto_unittest_source_set("unittests") {
   sources = [
     "logical_plan_unittest.cc",
     "physical_plan_unittest.cc",
+    "pipeline_api_unittest.cc",
     "plan_key_unittest.cc",
     "plan_serialization_unittest.cc",
   ]

@@ -17,25 +17,40 @@
 #ifndef SRC_PROFILING_MEMORY_UNWOUND_MESSAGES_H_
 #define SRC_PROFILING_MEMORY_UNWOUND_MESSAGES_H_
 
-#include <unwindstack/Maps.h>
-#include <unwindstack/Unwinder.h>
-
-#include "src/profiling/common/unwind_support.h"
 #include "src/profiling/memory/wire_protocol.h"
+#include "src/profiling/unwind/unwind_types.h"
 
 namespace perfetto {
 namespace profiling {
 
 // Single allocation with an unwound callstack.
 struct AllocRecord {
+  enum class StaleMapsStatus : uint8_t {
+    // Unwind did not report stale maps.
+    kNone = 0,
+    // First unwind attempt reported stale maps.
+    kInitial,
+    // Second unwind attempt after reparse also reported stale maps.
+    kAfterReparse,
+  };
+
+  struct UnwindStats {
+    bool error = false;
+    bool reparsed_map = false;
+    StaleMapsStatus stale_maps = StaleMapsStatus::kNone;
+    // Frames without a known mapping (excluding synthetic error frames).
+    uint32_t unknown_mapping_frames = 0;
+    // Frames without a function name (excluding synthetic error frames).
+    uint32_t unknown_frames = 0;
+    uint64_t unwinding_time_us = 0;
+  };
+
   pid_t pid;
-  bool error = false;
-  bool reparsed_map = false;
-  uint64_t unwinding_time_us = 0;
+  UnwindStats unwind_stats;
   uint64_t data_source_instance_id;
   uint64_t timestamp;
   AllocMetadata alloc_metadata;
-  std::vector<unwindstack::FrameData> frames;
+  std::vector<FrameData> frames;
   std::vector<std::string> build_ids;
 };
 

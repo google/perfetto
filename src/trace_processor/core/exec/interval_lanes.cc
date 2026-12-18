@@ -31,8 +31,8 @@
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/run_arenas.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -122,7 +122,7 @@ base::Status CollectedLanes::Collect(PipelineUse& input,
                                      Context& context,
                                      GroupTable* shared,
                                      uint32_t limit) {
-  while (RowBatch* batch = input.Next(context)) {
+  while (RowBatch* batch = input.Next()) {
     RETURN_IF_ERROR(reader_.Start(*batch, shared));
     LaneBatch lanes = reader_.batch();
     uint32_t first_row = rows_.size();
@@ -147,19 +147,22 @@ base::Status CollectedLanes::Collect(PipelineUse& input,
     retained_.Project(*batch, input_->retained_columns);
     RETURN_IF_ERROR(rows_.Append(retained_, context));
   }
-  RETURN_IF_ERROR(input.status());
+  RETURN_IF_ERROR(context.error());
   by_number_.clear();
   by_number_.reserve(ranges_.size());
   for (uint32_t i = 0; i < ranges_.size(); ++i) {
-    by_number_.emplace_back(ranges_[i].number, i);
+    by_number_.push_back({ranges_[i].number, i});
   }
-  if (!std::is_sorted(by_number_.begin(), by_number_.end())) {
-    std::sort(by_number_.begin(), by_number_.end());
+  auto less = [](const NumberedRange& a, const NumberedRange& b) {
+    return a.number != b.number ? a.number < b.number : a.index < b.index;
+  };
+  if (!std::is_sorted(by_number_.begin(), by_number_.end(), less)) {
+    std::sort(by_number_.begin(), by_number_.end(), less);
   }
   // Find() returns one range per number, so each lane must arrive whole.
   PERFETTO_DCHECK(std::adjacent_find(by_number_.begin(), by_number_.end(),
                                      [](const auto& a, const auto& b) {
-                                       return a.first == b.first;
+                                       return a.number == b.number;
                                      }) == by_number_.end());
   return base::OkStatus();
 }
@@ -180,12 +183,12 @@ PERFETTO_ALWAYS_INLINE void CollectedLanes::Add(uint32_t number,
   range.end++;
 }
 
-void CollectedLanes::EndRun() {
+void CollectedLanes::EndRun(uint64_t kept) {
   reader_.Reset();
-  EndRunOf(&intervals_);
-  EndRunOf(&ranges_);
-  EndRunOf(&by_number_);
-  rows_.EndRun();
+  Empty(&intervals_, kept);
+  Empty(&ranges_, kept);
+  Empty(&by_number_, kept);
+  Empty(&rows_, kept);
 }
 
 void CollectedLanes::Clear() {
@@ -218,9 +221,9 @@ void LaneKeys::Gather(RowBatch* out,
   rows_.Gather(out, handles, c);
 }
 
-void LaneKeys::EndRun() {
+void LaneKeys::EndRun(uint64_t kept) {
   Clear();
-  rows_.EndRun();
+  Empty(&rows_, kept);
 }
 
 void LaneKeys::Clear() {
@@ -254,7 +257,7 @@ void BoundsColumns::AddDurTo(RowBatch* out) const {
   out->AddColumn(ColumnView::Reference(StorageType{Int64{}}, dur), dur_buffer_);
 }
 
-void BoundsColumns::EndRun() {
+void BoundsColumns::EndRun(uint64_t) {
   Clear();
 }
 

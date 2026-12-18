@@ -21,13 +21,13 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 // What a pipeline costs by itself: one-row batches through steps which do
 // nothing, so the time is the executor's, not any operator's.
@@ -43,8 +43,8 @@ class OneRowBatches final : public Source {
 
   explicit OneRowBatches(uint32_t batches) : batches_(batches) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -62,6 +62,7 @@ class OneRowBatches final : public Source {
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t next = 0;
   };
   uint32_t batches_;
@@ -92,12 +93,13 @@ class PassThroughTransform final : public Transform {
 
 template <typename Step>
 void Run(benchmark::State& state) {
+  ObjectArena arena;
   auto steps_count = static_cast<uint32_t>(state.range(0));
   auto batches = static_cast<uint32_t>(state.range(1));
   OneRowBatches source(batches);
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   for (uint32_t i = 0; i < steps_count; ++i) {
-    steps.push_back(std::make_unique<Step>());
+    steps.push_back(arena.New<Step>());
   }
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);

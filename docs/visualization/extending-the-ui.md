@@ -112,3 +112,9 @@ offer — such as custom branding, analytics integration, or deep infrastructure
 changes — you can fork Perfetto and maintain your own instance. Within a fork,
 you can use the **embedder API** for central infrastructure concerns (analytics,
 branding) and **plugins** for UI-affecting changes.
+
+The embedder API is the `Embedder` interface in
+[ui/src/core/embedder/embedder.ts](https://github.com/google/perfetto/blob/main/ui/src/core/embedder/embedder.ts).
+Its `branding` field lets a fork replace the sidebar logo, home page logo and
+favicon with images bundled with the UI, and add a small badge drawn on top of
+the sidebar logo.

@@ -252,9 +252,9 @@ bool IsTty(int fd);
 // Convenience overload for C stdio streams (e.g. stdin/stdout/stderr).
 bool IsTty(FILE* stream);
 
-// Calls mallopt(M_PURGE, 0) on Android. Does nothing on other platforms.
-// This forces the allocator to release freed memory. This is used to work
-// around various Scudo inefficiencies. See b/170217718.
+// Calls mallopt(M_PURGE, 0) on Android and malloc_trim(0) on glibc Linux to
+// release freed memory back to the OS. Does nothing on other platforms.
+// See b/170217718.
 void MaybeReleaseAllocatorMemToOS();
 
 // geteuid() on POSIX OSes, returns 0 on Windows (See comment in utils.cc).

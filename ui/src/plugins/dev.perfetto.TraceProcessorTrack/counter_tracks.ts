@@ -420,4 +420,14 @@ export const COUNTER_TRACK_SCHEMAS: ReadonlyArray<CounterTrackTypeSchema> = [
     topLevelGroup: 'HARDWARE',
     group: 'Pixel Firmware',
   },
+  {
+    type: 'vulkan_mem_app_usage',
+    topLevelGroup: 'PROCESS',
+    group: 'Vulkan App Memory',
+  },
+  {
+    type: 'vulkan_mem_driver_usage',
+    topLevelGroup: 'PROCESS',
+    group: 'Vulkan Driver Memory',
+  },
 ];

@@ -2599,7 +2599,7 @@ typedef enum SyntaqliteNodeTag {
     SYNTAQLITE_NODE_PERFETTO_TREE_PRUNE = 113,
     SYNTAQLITE_NODE_PERFETTO_TREE_REPARENT = 114,
     SYNTAQLITE_NODE_PERFETTO_TREE_KEY_PATHS = 115,
-    SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS = 116,
+    SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_PATHS = 116,
     SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_INTO_PARENT = 117,
     SYNTAQLITE_NODE_PERFETTO_TREE_INVERT = 118,
     SYNTAQLITE_NODE_PERFETTO_TREE_EXPAND = 119,
@@ -3515,16 +3515,17 @@ typedef struct SyntaqlitePerfettoTreeReparent {
 typedef struct SyntaqlitePerfettoTreeKeyPaths {
     SyntaqliteNodeTag tag;
     uint32_t columns;
+    uint32_t order;
     SyntaqliteTextSpan key_name;
     SyntaqliteTextSpan parent_key_name;
 } SyntaqlitePerfettoTreeKeyPaths;
 
-typedef struct SyntaqlitePerfettoTreeMergeSiblings {
+typedef struct SyntaqlitePerfettoTreeMergePaths {
     SyntaqliteNodeTag tag;
-    SyntaqliteBool consecutive;
     uint32_t columns;
+    uint32_t order;
     uint32_t aggregates;
-} SyntaqlitePerfettoTreeMergeSiblings;
+} SyntaqlitePerfettoTreeMergePaths;
 
 typedef struct SyntaqlitePerfettoTreeMergeIntoParent {
     SyntaqliteNodeTag tag;
@@ -3864,7 +3865,7 @@ typedef union SyntaqliteNode {
     SyntaqlitePerfettoTreePrune perfetto_tree_prune;
     SyntaqlitePerfettoTreeReparent perfetto_tree_reparent;
     SyntaqlitePerfettoTreeKeyPaths perfetto_tree_key_paths;
-    SyntaqlitePerfettoTreeMergeSiblings perfetto_tree_merge_siblings;
+    SyntaqlitePerfettoTreeMergePaths perfetto_tree_merge_paths;
     SyntaqlitePerfettoTreeMergeIntoParent perfetto_tree_merge_into_parent;
     SyntaqlitePerfettoTreeInvert perfetto_tree_invert;
     SyntaqlitePerfettoTreeExpand perfetto_tree_expand;
@@ -4425,7 +4426,7 @@ typedef union SyntaqlitePerfettoPipeStage {
     SyntaqlitePerfettoTreePrune perfetto_tree_prune;
     SyntaqlitePerfettoTreeReparent perfetto_tree_reparent;
     SyntaqlitePerfettoTreeKeyPaths perfetto_tree_key_paths;
-    SyntaqlitePerfettoTreeMergeSiblings perfetto_tree_merge_siblings;
+    SyntaqlitePerfettoTreeMergePaths perfetto_tree_merge_paths;
     SyntaqlitePerfettoTreeMergeIntoParent perfetto_tree_merge_into_parent;
     SyntaqlitePerfettoTreeInvert perfetto_tree_invert;
     SyntaqlitePerfettoTreeExpand perfetto_tree_expand;
@@ -4455,7 +4456,7 @@ static inline int syntaqlite_is_perfetto_pipe_stage(SyntaqliteNodeTag tag) {
         case SYNTAQLITE_NODE_PERFETTO_TREE_PRUNE: return 1;
         case SYNTAQLITE_NODE_PERFETTO_TREE_REPARENT: return 1;
         case SYNTAQLITE_NODE_PERFETTO_TREE_KEY_PATHS: return 1;
-        case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS: return 1;
+        case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_PATHS: return 1;
         case SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_INTO_PARENT: return 1;
         case SYNTAQLITE_NODE_PERFETTO_TREE_INVERT: return 1;
         case SYNTAQLITE_NODE_PERFETTO_TREE_EXPAND: return 1;
@@ -4512,8 +4513,8 @@ static inline const SyntaqlitePerfettoTreeKeyPaths* syntaqlite_perfetto_pipe_sta
     return node->tag == SYNTAQLITE_NODE_PERFETTO_TREE_KEY_PATHS ? &node->perfetto_tree_key_paths : NULL;
 }
 
-static inline const SyntaqlitePerfettoTreeMergeSiblings* syntaqlite_perfetto_pipe_stage_as_perfetto_tree_merge_siblings(const SyntaqlitePerfettoPipeStage* node) {
-    return node->tag == SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS ? &node->perfetto_tree_merge_siblings : NULL;
+static inline const SyntaqlitePerfettoTreeMergePaths* syntaqlite_perfetto_pipe_stage_as_perfetto_tree_merge_paths(const SyntaqlitePerfettoPipeStage* node) {
+    return node->tag == SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_PATHS ? &node->perfetto_tree_merge_paths : NULL;
 }
 
 static inline const SyntaqlitePerfettoTreeMergeIntoParent* syntaqlite_perfetto_pipe_stage_as_perfetto_tree_merge_into_parent(const SyntaqlitePerfettoPipeStage* node) {
@@ -5050,9 +5051,9 @@ template <> struct NodeTag<SyntaqlitePerfettoTreeKeyPaths> {
   static constexpr bool kHasTag = true;
   static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_TREE_KEY_PATHS;
 };
-template <> struct NodeTag<SyntaqlitePerfettoTreeMergeSiblings> {
+template <> struct NodeTag<SyntaqlitePerfettoTreeMergePaths> {
   static constexpr bool kHasTag = true;
-  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS;
+  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_PATHS;
 };
 template <> struct NodeTag<SyntaqlitePerfettoTreeMergeIntoParent> {
   static constexpr bool kHasTag = true;
@@ -5431,24 +5432,23 @@ template <> struct NodeTag<SyntaqlitePerfettoPipeline> {
 #define SYNTAQLITE_TK_CLOSING                        221
 #define SYNTAQLITE_TK_AT                             222
 #define SYNTAQLITE_TK_PATHS                          223
-#define SYNTAQLITE_TK_SIBLINGS                       224
-#define SYNTAQLITE_TK_PARENT                         225
-#define SYNTAQLITE_TK_INDIRECT                       226
-#define SYNTAQLITE_TK_INVERT                         227
-#define SYNTAQLITE_TK_EXPAND                         228
-#define SYNTAQLITE_TK_CHARGE                         229
-#define SYNTAQLITE_TK_LEAF                           230
-#define SYNTAQLITE_TK_ROOT                           231
-#define SYNTAQLITE_TK_FIND                           232
-#define SYNTAQLITE_TK_NEAREST                        233
-#define SYNTAQLITE_TK_ANCESTOR                       234
-#define SYNTAQLITE_TK_DESCENDANT                     235
-#define SYNTAQLITE_TK_SELF                           236
-#define SYNTAQLITE_TK_CONTRACT                       237
-#define SYNTAQLITE_TK_ABSORB                         238
-#define SYNTAQLITE_TK_PRUNE                          239
-#define SYNTAQLITE_TK_REPARENT                       240
-#define SYNTAQLITE_TK_PIPE                           241
+#define SYNTAQLITE_TK_PARENT                         224
+#define SYNTAQLITE_TK_INDIRECT                       225
+#define SYNTAQLITE_TK_INVERT                         226
+#define SYNTAQLITE_TK_EXPAND                         227
+#define SYNTAQLITE_TK_CHARGE                         228
+#define SYNTAQLITE_TK_LEAF                           229
+#define SYNTAQLITE_TK_ROOT                           230
+#define SYNTAQLITE_TK_FIND                           231
+#define SYNTAQLITE_TK_NEAREST                        232
+#define SYNTAQLITE_TK_ANCESTOR                       233
+#define SYNTAQLITE_TK_DESCENDANT                     234
+#define SYNTAQLITE_TK_SELF                           235
+#define SYNTAQLITE_TK_CONTRACT                       236
+#define SYNTAQLITE_TK_ABSORB                         237
+#define SYNTAQLITE_TK_PRUNE                          238
+#define SYNTAQLITE_TK_REPARENT                       239
+#define SYNTAQLITE_TK_PIPE                           240
 
 /* syntaqlite extension: expected terminals for current parser state. */
 uint32_t SynqPerfettoParseExpectedTokens(void* parser, uint32_t* out_tokens, uint32_t out_cap);

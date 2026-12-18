@@ -1821,3 +1821,131 @@ class AndroidParser(TestSuite):
           4000,"notice","android_track_event_process_unknown","freezer_dump",200,"[NULL]","[NULL]"
           4000,"notice","android_track_event_process_unknown","freezer_dump",500,"[NULL]","[NULL]"
         """))
+
+  def test_android_process_state_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 500
+          process_tree {
+            processes { pid: 100 ppid: 1 cmdline: "proc100" }
+          }
+        }
+        packet {
+          timestamp: 10000
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            record {
+              pid: 100
+              uid: 10001
+              proc_state: 1002
+              oom_score: 0
+              capability_flags: 1
+              process_group: PROCESS_GROUP_TOP_APP
+            }
+          }
+        }
+        packet {
+          timestamp: 10000
+          [com.android.internal.FrameworksBaseTracePacket.android_freezer_state] {
+            record {
+              pid: 100
+              unfrozen_dur_ms: 500
+              unfreeze_reason: UFR_ACTIVITY
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          remote_clock_sync {
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+            }
+            synced_clocks {
+              client_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+              host_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 500
+          process_tree {
+            processes { pid: 100 ppid: 1 cmdline: "remote_proc100" }
+          }
+          trusted_packet_sequence_id: 1
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 2000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            name: "proc_state_change"
+            [com.android.internal.FrameworksBaseTrackEvent.process_state_changed_event] {
+              pid: 100
+              uid: 10001
+              prev_proc_state: PROCESS_STATE_SERVICE
+              cur_proc_state: PROCESS_STATE_CACHED_EMPTY
+              reason: 3
+              seq_id: 1
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 10000
+          [com.android.internal.FrameworksBaseTracePacket.android_process_state] {
+            record {
+              pid: 100
+              uid: 10001
+              proc_state: 1018
+              oom_score: 900
+              process_group: PROCESS_GROUP_BACKGROUND
+            }
+          }
+        }
+        packet {
+          machine_id: 1001
+          timestamp: 10000
+          [com.android.internal.FrameworksBaseTracePacket.android_freezer_state] {
+            record {
+              pid: 100
+              unfrozen_dur_ms: 300
+              unfreeze_reason: UFR_BIND_SERVICE
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          'process_state' AS tbl,
+          m.raw_id,
+          p.pid,
+          t.is_initial,
+          t.proc_state AS val,
+          t.oom_score
+        FROM __intrinsic_android_process_state t
+        JOIN process p USING (upid)
+        LEFT JOIN machine m ON p.machine_id = m.id
+        UNION ALL
+        SELECT
+          'freezer_state' AS tbl,
+          m.raw_id,
+          p.pid,
+          t.is_initial,
+          t.unfreeze_reason AS val,
+          NULL AS oom_score
+        FROM __intrinsic_android_freezer_state t
+        JOIN process p USING (upid)
+        LEFT JOIN machine m ON p.machine_id = m.id
+        ORDER BY tbl, m.raw_id, p.pid, t.is_initial DESC, val;
+        """,
+        out=Csv("""
+        "tbl","raw_id","pid","is_initial","val","oom_score"
+        "freezer_state",0,100,1,"UFR_ACTIVITY","[NULL]"
+        "freezer_state",1001,100,1,"UFR_BIND_SERVICE","[NULL]"
+        "process_state",0,100,1,"PROCESS_STATE_TOP",0
+        "process_state",1001,100,1,"PROCESS_STATE_SERVICE",900
+        "process_state",1001,100,0,"PROCESS_STATE_CACHED_EMPTY","[NULL]"
+        """))

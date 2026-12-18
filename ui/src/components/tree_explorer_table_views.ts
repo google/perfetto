@@ -73,9 +73,10 @@ export class TreeExplorerTreeView implements m.ClassComponent<TreeExplorerTreeVi
     if (this.source === undefined || this.sourceData !== attrs.data) {
       this.sourceData = attrs.data;
       this.source = new TreeExplorerTreeDataSource(attrs.data);
-      this.tree = undefined;
+      this.tree = initialTree(this.source);
       this.nodesById = new Map(attrs.data.nodes.map((n) => [n.id, n]));
     }
+    const source = this.source;
     const fmtValue = (value: SqlValue) =>
       typeof value === 'number' ? displaySize(value, attrs.unit) : '';
     return m(DataGrid, {
@@ -125,18 +126,91 @@ export class TreeExplorerTreeView implements m.ClassComponent<TreeExplorerTreeVi
       ],
       tree: this.tree ?? DEFAULT_TREE,
       onTreeChanged: (tree) => {
-        this.tree = tree;
+        this.tree = withSingleChildChainsExpanded(source, this.tree, tree);
       },
     });
   }
+}
+
+// With a single root, start with it and its chain of only-children open.
+function initialTree(source: TreeExplorerTreeDataSource): IdBasedTree {
+  const root = source.roots.length === 1 ? source.roots[0] : undefined;
+  if (root === undefined) {
+    return DEFAULT_TREE;
+  }
+  const rootId = root.id;
+  return {
+    ...DEFAULT_TREE,
+    expandedIds: expandSingleChildChains(
+      source.children,
+      new Set([BigInt(rootId)]),
+      [rootId],
+    ),
+  };
+}
+
+// When the user expands nodes, also expand the chains of only-children below.
+function withSingleChildChainsExpanded(
+  source: TreeExplorerTreeDataSource,
+  prev: IdBasedTree | undefined,
+  next: IdBasedTree | undefined,
+): IdBasedTree | undefined {
+  if (next?.expandedIds === undefined || next.collapsedIds !== undefined) {
+    return next;
+  }
+  const prevIds = prev?.expandedIds ?? new Set<bigint>();
+  const newlyExpanded: number[] = [];
+  for (const id of next.expandedIds) {
+    if (!prevIds.has(id)) {
+      newlyExpanded.push(Number(id));
+    }
+  }
+  if (newlyExpanded.length === 0) {
+    return next;
+  }
+  return {
+    ...next,
+    expandedIds: expandSingleChildChains(
+      source.children,
+      next.expandedIds,
+      newlyExpanded,
+    ),
+  };
+}
+
+// Returns |expanded| plus, below each of |from|, every node that is an only
+// child and itself has exactly one child, so one click opens a whole chain
+// down to the next node with several children.
+export function expandSingleChildChains(
+  children: ReadonlyMap<number, ReadonlyArray<{readonly id: number}>>,
+  expanded: ReadonlySet<bigint>,
+  from: Iterable<number>,
+): Set<bigint> {
+  const result = new Set(expanded);
+  for (const id of from) {
+    let child = onlyChild(children, id);
+    while (child !== undefined && onlyChild(children, child) !== undefined) {
+      result.add(BigInt(child));
+      child = onlyChild(children, child);
+    }
+  }
+  return result;
+}
+
+function onlyChild(
+  children: ReadonlyMap<number, ReadonlyArray<{readonly id: number}>>,
+  id: number,
+): number | undefined {
+  const kids = children.get(id);
+  return kids?.length === 1 ? kids[0]?.id : undefined;
 }
 
 // Tree-mode DataGrid source over resident tree explorer nodes. Children are
 // indexed once; useRows() walks only the expanded rows, sorting siblings by
 // the requested column (total descending by default).
 class TreeExplorerTreeDataSource extends InMemoryDataSource {
-  private readonly children = new Map<number, TreeExplorerNode[]>();
-  private readonly roots: TreeExplorerNode[] = [];
+  readonly children = new Map<number, TreeExplorerNode[]>();
+  readonly roots: TreeExplorerNode[] = [];
   private readonly total: number;
 
   constructor(data: TreeExplorerData) {

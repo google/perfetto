@@ -18,10 +18,12 @@ import {
   type LineChartData,
   type LineChartSeries,
 } from '../../../../components/widgets/charts_svg/line_chart_svg';
-import {Button, ButtonVariant} from '../../../../widgets/button';
+import type {Setting} from '../../../../public/settings';
+import {Button, ButtonGroup, ButtonVariant} from '../../../../widgets/button';
 import {Intent} from '../../../../widgets/common';
 import {MenuDivider, MenuItem, PopupMenu} from '../../../../widgets/menu';
 import {PopupPosition} from '../../../../widgets/popup';
+import {Tooltip} from '../../../../widgets/tooltip';
 import {
   Grid,
   GridCell,
@@ -43,7 +45,7 @@ import {
   type CategoryId,
 } from '../../process_categories';
 import {Billboard, BillboardStrip} from '../../components/billboard';
-import {HelpTooltip} from '../../components/help_tooltip';
+import {HelpTooltip} from '../../../../widgets/help_tooltip';
 import {ColorChip, chipColor} from '../../components/color_chip';
 import {
   billboardBytes,
@@ -419,6 +421,7 @@ const CATEGORY_COLOR_MAP = new Map<string, string>(
 
 export interface ProcessesTabAttrs {
   readonly session: LiveSession;
+  readonly profileDisplayVideo: Setting<boolean>;
 }
 
 export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
@@ -543,20 +546,18 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
                 },
               }),
             m('h2', title),
-            m(HelpTooltip, {
-              content: m.fragment({}, [
-                m('div', [
-                  'Stacked memory per process (or per category / OOM bucket). ' +
-                    'Totals may exceed actual usage because RSS counts shared ' +
-                    'pages (COW, mmap) in every process that maps them.',
-                ]),
-                m('div', [
-                  'Source: linux.process_stats data source (traced_probes) polling ' +
-                    '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
-                    'and /proc/<pid>/stat.',
-                ]),
+            m(HelpTooltip, [
+              m('div', [
+                'Stacked memory per process (or per category / OOM bucket). ' +
+                  'Totals may exceed actual usage because RSS counts shared ' +
+                  'pages (COW, mmap) in every process that maps them.',
               ]),
-            }),
+              m('div', [
+                'Source: linux.process_stats data source (traced_probes) polling ' +
+                  '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
+                  'and /proc/<pid>/stat.',
+              ]),
+            ]),
             m(
               '.pf-memscope-panel__controls',
               m(
@@ -625,6 +626,7 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
           processes: filteredProcesses,
           isUserDebug: data.isUserDebug,
           session: attrs.session,
+          profileDisplayVideo: attrs.profileDisplayVideo,
           searchQuery: this.processSearch,
           onSearchChange: (q) => {
             this.processSearch = q;
@@ -650,6 +652,7 @@ interface ProcessTableAttrs {
   readonly processes: ProcessMemoryRow[];
   readonly isUserDebug: boolean;
   readonly session: LiveSession;
+  readonly profileDisplayVideo: Setting<boolean>;
   readonly searchQuery: string;
   readonly onSearchChange: (q: string) => void;
 }
@@ -684,8 +687,14 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
   }
 
   view({attrs}: m.CVnode<ProcessTableAttrs>): m.Children {
-    const {processes, isUserDebug, session, searchQuery, onSearchChange} =
-      attrs;
+    const {
+      processes,
+      isUserDebug,
+      session,
+      profileDisplayVideo,
+      searchQuery,
+      onSearchChange,
+    } = attrs;
 
     const visible = processes.filter((p) => {
       if (this.showDebuggableOnly && !p.debuggable && !isUserDebug) {
@@ -763,6 +772,9 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
       {key: 'shmem_kb', header: this.headerCell('shmem_kb', 'Shmem')},
     ];
 
+    const supportsVideo = session.supportsDisplayVideo;
+    const recordVideo = supportsVideo && profileDisplayVideo.get();
+
     const rowData = sorted.map((p) => {
       const cat = categorizeProcess(p.processName);
       const color = CATEGORY_COLOR_MAP.get(cat.name);
@@ -785,19 +797,67 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
         return `${s}s`;
       })();
       const canProfile = p.debuggable || isUserDebug;
-      const profileButton = m(Button, {
+      const profileTooltip = !canProfile
+        ? 'Process is not marked debuggable. Profiling may fail if the device is not a userdebug or eng build.'
+        : recordVideo
+          ? 'Profile with display video'
+          : undefined;
+      const mainProfileButton = m(Button, {
         label: 'Profile',
         icon: canProfile ? undefined : 'warning',
-        rightIcon: 'arrow_forward',
+        rightIcon: recordVideo ? 'videocam' : 'arrow_forward',
         rounded: true,
         variant: ButtonVariant.Filled,
         intent: Intent.Primary,
-        tooltip: canProfile
-          ? undefined
-          : 'Process is not marked debuggable. Profiling may fail if the device is not a userdebug or eng build.',
+        tooltip: profileTooltip,
         onclick: () =>
-          session.startProfile(p.pid, p.processName).then(() => m.redraw()),
+          session
+            .startProfile(p.pid, p.processName, {recordVideo})
+            .then(() => m.redraw()),
       });
+      const videoMenuItem = m(MenuItem, {
+        label: recordVideo
+          ? 'Profile without display video'
+          : 'Profile with display video',
+        icon: recordVideo ? 'videocam_off' : 'videocam',
+        onclick: () => {
+          const next = !recordVideo;
+          profileDisplayVideo.set(next);
+          session
+            .startProfile(p.pid, p.processName, {recordVideo: next})
+            .then(() => m.redraw());
+        },
+      });
+      const profileButton = supportsVideo
+        ? m(
+            ButtonGroup,
+            {className: 'pf-memscope-profile-split-button'},
+            mainProfileButton,
+            m(
+              PopupMenu,
+              {
+                trigger: m(Button, {
+                  icon: 'arrow_drop_down',
+                  rounded: true,
+                  variant: ButtonVariant.Filled,
+                  intent: Intent.Primary,
+                  title: 'More options',
+                }),
+                position: PopupPosition.BottomEnd,
+              },
+              recordVideo
+                ? videoMenuItem
+                : m(
+                    Tooltip,
+                    {
+                      trigger: videoMenuItem,
+                      position: PopupPosition.Right,
+                    },
+                    'Captures what each display showed during the profile.',
+                  ),
+            ),
+          )
+        : mainProfileButton;
       const mutedStyle = canProfile
         ? undefined
         : {color: 'var(--pf-color-text-muted)', opacity: '0.7'};

@@ -44,8 +44,8 @@ export function SidePanelContainer(): m.Component<SidePanelContainerAttrs> {
         const owner = getOwner(panel);
         tabs.push({
           key: panel.uri,
-          title: withOwner(owner, panel.title),
-          content: withOwner(owner, panel.render()),
+          title: withOwner(owner, panel.title, panel.feature),
+          content: withOwner(owner, panel.render(), panel.feature),
           closeButton: false,
           leftIcon: panel.icon,
         });

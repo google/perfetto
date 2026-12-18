@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {FeatureName} from '../base/feature_name';
 import type {Intent} from '../widgets/common';
 
 export interface StatusbarItem {
@@ -23,6 +24,8 @@ export interface StatusbarItem {
     readonly onclick?: (event: MouseEvent) => void;
   };
   readonly popupContent?: () => m.Children;
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
 }
 
 export interface StatusbarManager {

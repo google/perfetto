@@ -370,7 +370,8 @@ TEST(RowStoreTest, DoesNotHoldColumnsNeverReadBack) {
     kept[i] = i;
   }
   RowStore store;
-  store.SetUnread({false, true});
+  BitVector unread_columns = test::Bits({false, true});
+  store.SetUnread(&unread_columns);
   const ColumnChunk* unread;
   {
     ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));

@@ -22,7 +22,6 @@
 #include <limits>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -32,8 +31,8 @@
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -63,7 +62,7 @@ base::Status RowStore::Append(const RowBatch& in, Context& context) {
     Keep(in, context);
     return base::OkStatus();
   }
-  trimmed_.Project(in, held_columns_);
+  trimmed_.Project(in, held_columns_.span());
   Keep(trimmed_, context);
   // Not to keep the batch's buffers until the next one.
   trimmed_.Reset();
@@ -77,7 +76,7 @@ void RowStore::SetShape(const RowBatch& in, Context& context) {
   stored_column_.assign(in.column_count(), kNotHeld);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = in.column(c);
-    if (c < unread_.size() && unread_[c] &&
+    if (unread_ && c < unread_->size() && unread_->is_set(c) &&
         column.kind() != ColumnView::Kind::kVariant) {
       // Read back as nulls.
       shape_.SetNullColumn(c, column.type(), context);
@@ -204,22 +203,22 @@ void RowStore::Clear() {
   size_ = 0;
 }
 
-void RowStore::EndRun() {
+void RowStore::EndRun(uint64_t kept) {
   Clear();
-  EndRunOf(&ends_);
-  EndRunOf(&places_);
-  EndRunOf(&nullable_);
-  EndRunOf(&sequence_);
+  Empty(&ends_, kept);
+  Empty(&places_, kept);
+  Empty(&nullable_, kept);
+  Empty(&sequence_, kept);
   for (FlexVector<GatherSource>& sources : sources_) {
-    EndRunOf(&sources);
+    Empty(&sources, kept);
   }
   // The batches kept for reuse take a few KB each.
-  size_t keep = kRunKeptBytes / sizeof(RowBatch);
+  uint64_t keep = kept / sizeof(RowBatch);
   if (batches_.size() > keep) {
-    batches_.resize(keep);
+    batches_.resize(static_cast<size_t>(keep));
   }
   if (views_.size() > keep) {
-    views_.resize(keep);
+    views_.resize(static_cast<size_t>(keep));
   }
 }
 

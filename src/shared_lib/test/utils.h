@@ -87,6 +87,10 @@ class TracingSession {
       enabled_tags_.push_back(std::move(tag));
       return *this;
     }
+    Builder& add_disabled_tag(std::string tag) {
+      disabled_tags_.push_back(std::move(tag));
+      return *this;
+    }
     Builder& set_disable_incremental_timestamps(bool disabled) {
       disable_incremental_timestamps_ = disabled;
       return *this;
@@ -116,6 +120,7 @@ class TracingSession {
     std::vector<std::string> enabled_categories_;
     std::vector<std::string> disabled_categories_;
     std::vector<std::string> enabled_tags_;
+    std::vector<std::string> disabled_tags_;
     uint32_t clear_period_ms_ = 0;
     bool enable_protovm_config_ = false;
     bool disable_incremental_timestamps_ = false;

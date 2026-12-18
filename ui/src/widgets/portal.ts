@@ -13,7 +13,19 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+
+/** Attribute stamped on the detached container element created by a Portal. */
+export const PORTAL_ATTRIBUTE = 'data-portal';
+
+const portalOrigins = new WeakMap<Element, Element>();
+
+/**
+ * Returns the placeholder element in the original DOM tree where a portal was
+ * rendered from, or undefined if `el` is not a portal container.
+ */
+export function getPortalOrigin(el: Element): Element | undefined {
+  return portalOrigins.get(el);
+}
 
 type Style = string | Partial<CSSStyleDeclaration>;
 
@@ -77,9 +89,10 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.containerElement = container;
 
     this.portalElement = document.createElement('div');
+    this.portalElement.setAttribute(PORTAL_ATTRIBUTE, '');
+    portalOrigins.set(this.portalElement, dom);
     container.appendChild(this.portalElement);
     this.applyPortalProps(attrs);
-    copyOwner(dom, this.portalElement);
 
     m.mount(this.portalElement, this.contentComponent);
 
@@ -92,11 +105,10 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.contentComponent.view = () => children;
   }
 
-  onupdate({attrs, dom}: m.CVnodeDOM<PortalAttrs>) {
+  onupdate({attrs}: m.CVnodeDOM<PortalAttrs>) {
     const {onContentUpdate = () => {}} = attrs;
     if (this.portalElement) {
       this.applyPortalProps(attrs);
-      copyOwner(dom, this.portalElement);
       onContentUpdate(this.portalElement);
     }
   }
@@ -125,27 +137,7 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
         m.mount(this.portalElement, null);
         container.removeChild(this.portalElement);
       }
+      portalOrigins.delete(this.portalElement);
     }
-  }
-}
-
-// Copies the owner of the area around the portal's placeholder onto the
-// portal element, so the moved content keeps the owner it was opened from:
-//
-//   <div data-owner="A">
-//     <div></div>               <- the portal's placeholder
-//   </div>
-//   ...
-//   <div data-owner="A">        <- the portal element, at the end of the page,
-//     popup content                 gets a copy of the placeholder's owner
-//   </div>
-function copyOwner(placeholder: Element, portal: HTMLElement) {
-  const owner = placeholder
-    .closest(`[${OWNER_ATTRIBUTE}]`)
-    ?.getAttribute(OWNER_ATTRIBUTE);
-  if (owner) {
-    portal.setAttribute(OWNER_ATTRIBUTE, owner);
-  } else {
-    portal.removeAttribute(OWNER_ATTRIBUTE);
   }
 }

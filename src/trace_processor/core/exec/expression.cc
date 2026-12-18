@@ -38,9 +38,9 @@
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -345,7 +345,7 @@ struct GlobPattern {
       : matcher(util::GlobMatcher::FromPattern(base::StringView(pattern))) {}
 
   util::GlobMatcher matcher;
-  base::FlatHashMap<uint32_t, bool> results;
+  base::FlatHashMapV2<uint32_t, bool> results;
   bool remember = true;
 };
 
@@ -382,14 +382,14 @@ class Evaluator {
     }
   }
 
-  // Computes every step for `batch`. False if the program failed, with
-  // `status` saying why.
-  bool Run(const RowBatch& batch, base::Status* status) {
+  // Computes every step for `batch`. False if the program failed, after
+  // failing `state`'s run.
+  bool Run(const RowBatch& batch, OperatorState* state) {
     rows_ = batch.row_count();
     for (uint32_t i = 0; i < program_->steps.size(); ++i) {
       regs_[i] = Register();
       if (!RunStep(program_->steps[i], batch, regs_[i])) {
-        *status = base::ErrStatus("integer overflow");
+        state->Fail(base::ErrStatus("integer overflow"));
         return false;
       }
     }
@@ -398,8 +398,9 @@ class Evaluator {
 
   const Register& result() const { return regs_.back(); }
 
-  // Ends a run (see Held): the registers let go of their buffers.
-  void EndRun() {
+  // Ends a run (see NewForRun()): the registers let go of their
+  // buffers.
+  void EndRun(uint64_t) {
     for (Register& reg : regs_) {
       reg = Register();
     }
@@ -783,11 +784,9 @@ class Evaluator {
 };
 
 struct ComputeState : OperatorState {
-  ~ComputeState() override;
-  Held<RunEach<Evaluator>> evaluators{this};
-  Held<base::Status> status{this};
+  explicit ComputeState(Context& context) : OperatorState(context) {}
+  FlexVector<Evaluator*>& evaluators = NewForState<FlexVector<Evaluator*>>();
 };
-ComputeState::~ComputeState() = default;
 
 }  // namespace
 
@@ -804,37 +803,33 @@ void Compute::DescribeColumns(StepColumns* out) const {
 
 Compute::Compute(std::vector<ExprProgram> programs, const StringPool* pool)
     : programs_(std::move(programs)), pool_(pool) {}
-Compute::~Compute() = default;
 
-std::unique_ptr<OperatorState> Compute::MakeState(Context& context) const {
-  auto state = std::make_unique<ComputeState>();
-  state->evaluators.reserve(programs_.size());
+OperatorState* Compute::MakeState(Context& context) const {
+  auto state = context.NewState<ComputeState>();
+
   for (const ExprProgram& program : programs_) {
-    state->evaluators.emplace_back(program, context, pool_);
+    state->evaluators.push_back(
+        &state->NewForRun<Evaluator>(program, context, pool_));
   }
   return state;
 }
 
 bool Compute::Process(RowBatch& batch, OperatorState& state) const {
   auto& s = state.Cast<ComputeState>();
-  for (auto& evaluator : s.evaluators) {
-    if (!evaluator.Run(batch, &s.status)) {
+  for (Evaluator* evaluator : s.evaluators) {
+    if (!evaluator->Run(batch, &s)) {
       return false;
     }
   }
   // Added only once all have run: each reads the batch as it came.
-  for (auto& evaluator : s.evaluators) {
-    const Register& result = evaluator.result();
+  for (Evaluator* evaluator : s.evaluators) {
+    const Register& result = evaluator->result();
     batch.AddColumn(
-        ColumnView::Reference(StorageFor(evaluator.result_type()), result.data,
+        ColumnView::Reference(StorageFor(evaluator->result_type()), result.data,
                               result.validity, result.start),
         result.buffer);
   }
   return true;
-}
-
-base::Status Compute::status(const OperatorState& state) const {
-  return state.Cast<ComputeState>().status;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

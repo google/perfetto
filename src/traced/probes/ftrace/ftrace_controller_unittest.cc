@@ -46,9 +46,7 @@ using testing::Invoke;
 using testing::IsEmpty;
 using testing::Mock;
 using testing::NiceMock;
-using testing::Pair;
 using testing::Return;
-using testing::UnorderedElementsAre;
 
 using Table = perfetto::ProtoTranslationTable;
 
@@ -583,40 +581,9 @@ TEST(FtraceControllerTest, PeriodicDrainConfig) {
 
 TEST(FtraceMetadataTest, Clear) {
   FtraceMetadata metadata;
-  metadata.inode_and_device.insert(std::make_pair(1, 1));
   metadata.pids.insert(2);
-  metadata.last_seen_device_id = 100;
   metadata.Clear();
-  EXPECT_THAT(metadata.inode_and_device, IsEmpty());
   EXPECT_THAT(metadata.pids, IsEmpty());
-  EXPECT_EQ(BlockDeviceID(0), metadata.last_seen_device_id);
-}
-
-TEST(FtraceMetadataTest, AddDevice) {
-  FtraceMetadata metadata;
-  metadata.AddDevice(1);
-  EXPECT_EQ(BlockDeviceID(1), metadata.last_seen_device_id);
-  metadata.AddDevice(3);
-  EXPECT_EQ(BlockDeviceID(3), metadata.last_seen_device_id);
-}
-
-TEST(FtraceMetadataTest, AddInode) {
-  FtraceMetadata metadata;
-  metadata.AddCommonPid(getpid() + 1);
-  metadata.AddDevice(3);
-  metadata.AddInode(2);
-  metadata.AddInode(1);
-  metadata.AddCommonPid(getpid() + 1);
-  metadata.AddDevice(4);
-  metadata.AddInode(3);
-
-  // Check activity from ourselves is excluded.
-  metadata.AddCommonPid(getpid());
-  metadata.AddDevice(5);
-  metadata.AddInode(5);
-
-  EXPECT_THAT(metadata.inode_and_device,
-              UnorderedElementsAre(Pair(2, 3), Pair(1, 3), Pair(3, 4)));
 }
 
 TEST(FtraceMetadataTest, AddPid) {

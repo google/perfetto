@@ -30,9 +30,21 @@ extern "C" {
 // Opaque pointer to the internal representation of a tracing session.
 struct PerfettoTracingSessionImpl;
 
+// Error codes passed to PerfettoTracingSessionErrorCb. Non-zero values match
+// perfetto::TracingError::ErrorCode.
+enum PerfettoTracingErrorCode {
+  PERFETTO_TRACING_ERROR_UNSPECIFIED = 0,
+  PERFETTO_TRACING_ERROR_DISCONNECTED = 1,
+  PERFETTO_TRACING_ERROR_TRACING_FAILED = 2,
+};
+
+// Creates a tracing session using the system backend.
+// Returns NULL if tracing has not been initialized yet.
 PERFETTO_SDK_EXPORT struct PerfettoTracingSessionImpl*
 PerfettoTracingSessionSystemCreate(void);
 
+// Creates a tracing session using the in-process backend.
+// Returns NULL if tracing has not been initialized yet.
 PERFETTO_SDK_EXPORT struct PerfettoTracingSessionImpl*
 PerfettoTracingSessionInProcessCreate(void);
 
@@ -41,10 +53,27 @@ PERFETTO_SDK_EXPORT void PerfettoTracingSessionSetup(
     void* cfg_begin,
     size_t cfg_len);
 
+// Called on an internal perfetto thread when a session error occurs.
+// `code` is an enum PerfettoTracingErrorCode value. `message` is a
+// NUL-terminated string valid only during the callback.
+typedef void (*PerfettoTracingSessionErrorCb)(
+    struct PerfettoTracingSessionImpl*,
+    uint32_t code,
+    const char* message,
+    void* user_arg);
+
+// Calls `cb` with `user_arg` when a session error occurs (such as disconnect
+// or a rejected TraceConfig). Pass NULL to clear the callback.
+PERFETTO_SDK_EXPORT void PerfettoTracingSessionSetErrorCb(
+    struct PerfettoTracingSessionImpl*,
+    PerfettoTracingSessionErrorCb cb,
+    void* user_arg);
+
 typedef void (*PerfettoTracingSessionStopCb)(struct PerfettoTracingSessionImpl*,
                                              void* user_arg);
 
-// Calls `*cb` with `user_arg` when the tracing session is stopped.
+// Calls `cb` with `user_arg` when the tracing session is stopped. Pass NULL to
+// clear the callback.
 PERFETTO_SDK_EXPORT void PerfettoTracingSessionSetStopCb(
     struct PerfettoTracingSessionImpl*,
     PerfettoTracingSessionStopCb cb,

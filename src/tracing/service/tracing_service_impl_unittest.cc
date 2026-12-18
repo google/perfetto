@@ -10468,6 +10468,47 @@ TEST_F(TracingServiceImplTest, DuplicateBufferNames) {
   task_runner.RunUntilCheckpoint("tracing_disabled");
 }
 
+// Test that the service rejects max_retention_ms with fill_policy DISCARD.
+TEST_F(TracingServiceImplTest, MaxRetentionRequiresRingBuffer) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(128);
+  buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
+  buffer->mutable_buffer_type()->mutable_v3()->set_max_retention_ms(30000);
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+
+  consumer->EnableTracing(trace_config);
+
+  auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
+  EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("max_retention_ms")))
+      .WillOnce(checkpoint);
+  task_runner.RunUntilCheckpoint("tracing_disabled");
+}
+
+// Test that the service rejects a ProtoVM on a buffer with max_retention_ms.
+TEST_F(TracingServiceImplTest, MaxRetentionRejectsProtoVm) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(128);
+  buffer->mutable_buffer_type()->mutable_v3()->set_max_retention_ms(30000);
+  auto* ds_config = trace_config.add_data_sources()->mutable_config();
+  ds_config->set_name("data_source");
+  ds_config->mutable_protovm_config()->set_memory_limit_kb(1024);
+
+  consumer->EnableTracing(trace_config);
+
+  auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
+  EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("max_retention_ms")))
+      .WillOnce(checkpoint);
+  task_runner.RunUntilCheckpoint("tracing_disabled");
+}
+
 // Test that named and unnamed buffers can coexist in the same config.
 TEST_F(TracingServiceImplTest, NamedBufferMixedWithUnnamed) {
   std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();

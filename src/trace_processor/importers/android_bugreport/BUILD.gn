@@ -76,7 +76,10 @@ source_set("android_bugreport") {
 }
 
 perfetto_unittest_source_set("unittests") {
-  sources = [ "android_log_unittest.cc" ]
+  sources = [
+    "android_dumpstate_reader_unittest.cc",
+    "android_log_unittest.cc",
+  ]
   testonly = true
   deps = [
     ":android_bugreport",
@@ -90,6 +93,7 @@ perfetto_unittest_source_set("unittests") {
     "../../../base",
     "../../sorter",
     "../../storage",
+    "../../tables:tables_python",
     "../../types",
     "../common",
   ]

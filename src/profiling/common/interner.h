@@ -38,7 +38,6 @@ class Interner {
     Entry(Interner<T>* in, InternID i, U... args)
         : data(std::forward<U...>(args...)), id(i), interner(in) {}
 
-    bool operator<(const Entry& other) const { return data < other.data; }
     bool operator==(const Entry& other) const { return data == other.data; }
 
     struct Hash {
@@ -98,6 +97,7 @@ class Interner {
 
   template <typename... U>
   Interned Intern(U... args) {
+    // TODO(safayat): Avoid allocating a temporary std::string on lookup hits.
     Entry item(this, next_id, std::forward<U...>(args...));
     auto it = entries_.find(item);
     if (it == entries_.cend()) {

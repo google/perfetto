@@ -41,6 +41,23 @@
 #include "src/trace_processor/util/clock_synchronizer.h"
 
 namespace perfetto::trace_processor::perf_importer {
+namespace {
+
+uint8_t RevByte(uint8_t b) {
+  int rev = (b >> 4) | ((b & 0xf) << 4);
+  rev = ((rev & 0xcc) >> 2) | ((rev & 0x33) << 2);
+  rev = ((rev & 0xaa) >> 1) | ((rev & 0x55) << 1);
+  return static_cast<uint8_t>(rev);
+}
+
+void SwapBitfield(uint8_t* p, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    *p = RevByte(*p);
+    p++;
+  }
+}
+
+}  // namespace
 
 perf_event_attr ByteSwap(perf_event_attr v) {
   v.type = ByteSwap(v.type);
@@ -49,6 +66,10 @@ perf_event_attr ByteSwap(perf_event_attr v) {
   v.sample_period = ByteSwap(v.sample_period);
   v.sample_type = ByteSwap(v.sample_type);
   v.read_format = ByteSwap(v.read_format);
+  SwapBitfield(reinterpret_cast<uint8_t*>(&v.read_format + 1),
+               sizeof(uint64_t));
+  // Undo the bit reversal within the only multi-bit flag.
+  v.precise_ip = ((v.precise_ip & 1u) << 1) | (v.precise_ip >> 1);
   v.wakeup_events = ByteSwap(v.wakeup_events);
   v.bp_type = ByteSwap(v.bp_type);
   v.bp_addr = ByteSwap(v.bp_addr);

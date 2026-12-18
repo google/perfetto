@@ -60,10 +60,17 @@
         },
         {
           "name": "perfetto_gpu",
-          "range": [3000, 3099],
+          "range": [3000, 3049],
           "contact": "perfetto-dev@googlegroups.com",
           "description": "Reserved for Perfetto GPU integration",
           "proto": "protos/perfetto/trace/gpu/gpu_track_event.proto"
+        },
+        {
+          "name": "pytorch",
+          "range": [3050, 3099],
+          "contact": "reveman@meta.com",
+          "description": "PyTorch and Kineto profiler extensions",
+          "repo": "https://github.com/pytorch/pytorch"
         },
         {
           "name": "unallocated",

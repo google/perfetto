@@ -33,16 +33,16 @@ struct BoundPlan;
 
 // `|> TREE ACCUMULATE UP | DOWN agg AS name, ...`. Appends one column per
 // aggregate.
-class TreeAccumulate : public PlanOperation {
+class TreeAccumulate final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
  private:
+  friend class Builder;
   // Test-only formatting; keep payload details out of the public interface.
   friend class LogicalPlanFormatter;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   // Runs two independent folds over one tree in the order its rows already walk
   // it, so only one of them reorders the rows: a fold directly on a fold in the
@@ -54,8 +54,6 @@ class TreeAccumulate : public PlanOperation {
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;
-
-  static base::Status BuildPlan(Compiler*, uint32_t);
 
   // Whether this fold, directly on `below`, can run before it instead: they
   // walk the same tree in opposite directions and this reads none of

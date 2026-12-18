@@ -28,7 +28,8 @@ import {showModal} from '../../widgets/modal';
 import {Anchor} from '../../widgets/anchor';
 import {CodeSnippet} from '../../widgets/code_snippet';
 import {errResult, okResult, type Result} from '../../base/result';
-import type {AppImpl} from '../../core/app_impl';
+import type {Macro} from '../../core/command_manager';
+import type {SqlPackage} from '../../public/extra_sql_packages';
 import {base64Encode, utf8Encode} from '../../base/string_utils';
 import {joinPath} from './url_utils';
 
@@ -361,83 +362,89 @@ async function loadProtoDescriptors(
 // Initialization
 // =============================================================================
 
-// Loads a single server's enabled modules given an already in-flight manifest
-// promise. Each ctx.add* is called exactly once per server, with a Promise
-// that aggregates results from all enabled modules. SQL modules in particular
-// must be coalesced into a single package keyed by the server's namespace —
-// the trace_processor backend stores packages by name, so registering
-// separately per module would silently overwrite earlier registrations.
-// Returns the per-module result promises (for error aggregation).
-export function initializeServerFromManifest(
-  ctx: AppImpl,
-  server: ExtensionServer,
-  manifest: Promise<Result<Manifest>>,
-): Promise<Result<unknown>[]> {
-  const macrosPerMod = server.enabledModules.map((mod) =>
-    manifest.then((r) => loadMacros(r, server, mod)),
-  );
-  const sqlPerMod = server.enabledModules.map((mod) =>
-    manifest.then((r) => loadSqlPackage(r, server, mod)),
-  );
-  const descsPerMod = server.enabledModules.map((mod) =>
-    manifest.then((r) => loadProtoDescriptors(r, server, mod)),
-  );
-
-  ctx.addMacros(
-    manifest.then(async (m) => {
-      const rs = await Promise.all(macrosPerMod);
-      return rs.flatMap((r, i) => {
-        if (!r.ok) return [];
-        const source = sourceLabel(m, server.enabledModules[i]!);
-        return r.value.map((macro) => ({...macro, source}));
-      });
-    }),
-  );
-
-  ctx.addSqlPackages(
-    manifest.then(async (m) => {
-      if (!m.ok) return [];
-      const rs = await Promise.all(sqlPerMod);
-      const modules = rs.flatMap((r) =>
-        r.ok ? r.value.flatMap((p) => p.modules) : [],
-      );
-      return modules.length === 0 ? [] : [{name: m.value.namespace, modules}];
-    }),
-  );
-
-  ctx.addProtoDescriptors(
-    Promise.all(descsPerMod).then((rs) =>
-      rs.flatMap((r) => (r.ok ? r.value : [])),
-    ),
-  );
-
-  return Promise.all([...macrosPerMod, ...sqlPerMod, ...descsPerMod]);
+// Content loaded from one or more extension servers.
+export interface ExtensionContent {
+  readonly macros: ReadonlyArray<Macro & {source?: string}>;
+  readonly sqlPackages: ReadonlyArray<SqlPackage>;
+  readonly protoDescriptors: ReadonlyArray<string>;
+  // Per-module load results, used to report errors.
+  readonly results: ReadonlyArray<Result<unknown>>;
 }
 
-// Initializes extension servers by fetching manifests and loading extensions
-// (asynchronously). Returns the result promises so the caller can aggregate
-// errors (e.g. with embedder server results) before showing a single modal.
-export async function initializeServers(
-  ctx: AppImpl,
+export const EMPTY_EXTENSION_CONTENT: ExtensionContent = {
+  macros: [],
+  sqlPackages: [],
+  protoDescriptors: [],
+  results: [],
+};
+
+export function mergeExtensionContent(
+  contents: ReadonlyArray<ExtensionContent>,
+): ExtensionContent {
+  return {
+    macros: contents.flatMap((c) => c.macros),
+    sqlPackages: contents.flatMap((c) => c.sqlPackages),
+    protoDescriptors: contents.flatMap((c) => c.protoDescriptors),
+    results: contents.flatMap((c) => c.results),
+  };
+}
+
+// Loads a single server's enabled modules given an already in-flight manifest
+// promise. SQL modules are coalesced into a single package keyed by the
+// server's namespace: the trace_processor backend stores packages by name, so
+// one package per module would silently overwrite earlier registrations.
+export async function loadServerFromManifest(
+  server: ExtensionServer,
+  manifestPromise: Promise<Result<Manifest>>,
+): Promise<ExtensionContent> {
+  const manifest = await manifestPromise;
+  const mods = server.enabledModules;
+  const [macroRs, sqlRs, descRs] = await Promise.all([
+    Promise.all(mods.map((mod) => loadMacros(manifest, server, mod))),
+    Promise.all(mods.map((mod) => loadSqlPackage(manifest, server, mod))),
+    Promise.all(mods.map((mod) => loadProtoDescriptors(manifest, server, mod))),
+  ]);
+
+  const macros = macroRs.flatMap((r, i) => {
+    if (!r.ok) return [];
+    const source = sourceLabel(manifest, mods[i]!);
+    return r.value.map((macro) => ({...macro, source}));
+  });
+  const sqlModules = sqlRs.flatMap((r) =>
+    r.ok ? r.value.flatMap((p) => p.modules) : [],
+  );
+  const sqlPackages =
+    manifest.ok && sqlModules.length > 0
+      ? [{name: manifest.value.namespace, modules: sqlModules}]
+      : [];
+  const protoDescriptors = descRs.flatMap((r) => (r.ok ? r.value : []));
+
+  return {
+    macros,
+    sqlPackages,
+    protoDescriptors,
+    results: [...macroRs, ...sqlRs, ...descRs],
+  };
+}
+
+// Fetches the manifests of the enabled servers and loads their content.
+export async function loadServers(
   servers: ReadonlyArray<ExtensionServer>,
-): Promise<Result<unknown>[]> {
-  const results: Promise<Result<unknown>[]>[] = [];
-  for (const server of servers) {
-    if (!server.enabled) {
-      continue;
-    }
-    results.push(
-      initializeServerFromManifest(ctx, server, loadManifest(server)),
-    );
-  }
-  const perServerResults = await Promise.all(results);
-  return perServerResults.flat();
+): Promise<ExtensionContent> {
+  const contents = await Promise.all(
+    servers
+      .filter((server) => server.enabled)
+      .map((server) => loadServerFromManifest(server, loadManifest(server))),
+  );
+  return mergeExtensionContent(contents);
 }
 
 // When all the extension loading promises complete, show a modal if there
 // were any errors. Deduplicate errors since a manifest fetch failure
 // propagates to all downstream loaders (macros, sql_modules, etc.).
-export function showErrorsOnCompletion(results: Result<unknown>[]): void {
+export function showErrorsOnCompletion(
+  results: ReadonlyArray<Result<unknown>>,
+): void {
   const uniqueErrors = [
     ...new Set(results.filter((r) => !r.ok).map((r) => r.error)),
   ];

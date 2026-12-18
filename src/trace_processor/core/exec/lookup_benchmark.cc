@@ -46,6 +46,7 @@
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/sorted_scan.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -180,11 +181,12 @@ class ExecLookup {
     Op op;
   };
 
-  ExecLookup(std::unique_ptr<Source> scan,
-             std::vector<Pipeline::Step> steps,
+  // `scan` and the steps must outlive it.
+  ExecLookup(const Source* scan,
+             FlexVector<Pipeline::Step> steps,
              const std::vector<Condition>& conditions,
              const StringPool* pool)
-      : scan_(std::move(scan)),
+      : scan_(scan),
         pipeline_(*scan_, std::move(steps)),
         // A lone source is read directly, as lowering would.
         cursor_(pipeline_.steps().empty()
@@ -212,7 +214,7 @@ class ExecLookup {
   RowCursor& cursor() { return cursor_; }
 
  private:
-  std::unique_ptr<Source> scan_;
+  const Source* scan_;
   Pipeline pipeline_;
   RowCursor cursor_;
   std::vector<FetcherValue> values_;
@@ -222,12 +224,12 @@ class ExecLookup {
   const StringPool* pool_;
 };
 
-std::vector<std::shared_ptr<const dataframe::Column>> Columns(
+FlexVector<const dataframe::Column*> Columns(
     const dataframe::Dataframe& df,
     std::initializer_list<uint32_t> cols) {
-  std::vector<std::shared_ptr<const dataframe::Column>> out;
+  FlexVector<const dataframe::Column*> out;
   for (uint32_t c : cols) {
-    out.push_back(df.shared_column(c));
+    out.push_back(&df.column(c));
   }
   return out;
 }
@@ -255,13 +257,12 @@ void BM_ExtractArg_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_ExtractArg_Interpreter);
 
 // Runs `scan` reading the arg id and key, with the key filtered after.
-void RunExtractArg(benchmark::State& state,
-                   const Args& a,
-                   std::unique_ptr<Source> scan) {
-  std::vector<Pipeline::Step> steps;
-  steps.emplace_back(std::make_unique<Filter>(
-      std::vector<Filter::Condition>{{1, Eq{}, 1}}, &a.pool));
-  ExecLookup lookup(std::move(scan), std::move(steps),
+void RunExtractArg(benchmark::State& state, const Args& a, const Source* scan) {
+  ObjectArena arena;
+  FlexVector<Pipeline::Step> steps;
+  steps.push_back(
+      arena.New<Filter>(FlexVector<Filter::Condition>{{1, Eq{}, 1}}, &a.pool));
+  ExecLookup lookup(scan, std::move(steps),
                     {{Uint32{}, Eq{}}, {String{}, Eq{}}}, &a.pool);
   uint32_t i = 0;
   uint32_t found = 0;
@@ -277,14 +278,15 @@ void RunExtractArg(benchmark::State& state,
 }
 
 void BM_ExtractArg_SortedScan(benchmark::State& state) {
+  ObjectArena arena;
   const Args a;
-  RunExtractArg(state, a,
-                std::make_unique<SortedScan>(
-                    Columns(*a.df, {kArgId, kKey}), a.df->row_count(),
-                    std::vector<SortedScan::Search>{
-                        {a.df->shared_column(kArgSetId),
-                         SortedScan::Search::Kind::kSetIdEq, Eq{}, 0}},
-                    &a.pool, ReadDirection::kForwards));
+  RunExtractArg(
+      state, a,
+      arena.New<SortedScan>(Columns(*a.df, {kArgId, kKey}), a.df->row_count(),
+                            FlexVector<SortedScan::Search>{
+                                {&a.df->column(kArgSetId),
+                                 SortedScan::Search::Kind::kSetIdEq, Eq{}, 0}},
+                            &a.pool, ReadDirection::kForwards));
 }
 BENCHMARK(BM_ExtractArg_SortedScan);
 
@@ -328,14 +330,14 @@ struct Wide {
 
 // The scan lends the nullable columns of the first `k` sparse: lay them out,
 // as lowering would.
-std::vector<Pipeline::Step> SparseExpands(uint32_t k) {
-  std::vector<uint32_t> sparse;
+FlexVector<Pipeline::Step> SparseExpands(ObjectArena& arena, uint32_t k) {
+  FlexVector<uint32_t> sparse;
   for (uint32_t c = 1; c < k; c += 2) {
     sparse.push_back(c);
   }
-  std::vector<Pipeline::Step> steps;
+  FlexVector<Pipeline::Step> steps;
   if (!sparse.empty()) {
-    steps.push_back(std::make_unique<Expand>(std::move(sparse)));
+    steps.push_back(arena.New<Expand>(std::move(sparse)));
   }
   return steps;
 }
@@ -371,19 +373,20 @@ void BM_IdEq_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_IdEq_Interpreter)->Arg(1)->Arg(16);
 
 void BM_IdEq_SortedScan(benchmark::State& state) {
+  ObjectArena arena;
   const Wide w;
   auto k = static_cast<uint32_t>(state.range(0));
-  std::vector<std::shared_ptr<const dataframe::Column>> cols;
+  FlexVector<const dataframe::Column*> cols;
   for (uint32_t c = 0; c < k; ++c) {
-    cols.push_back(w.df->shared_column(c));
+    cols.push_back(&w.df->column(c));
   }
-  ExecLookup lookup(std::make_unique<SortedScan>(
+  ExecLookup lookup(arena.New<SortedScan>(
                         std::move(cols), w.df->row_count(),
-                        std::vector<SortedScan::Search>{
-                            {w.df->shared_column(kWideCols),
+                        FlexVector<SortedScan::Search>{
+                            {&w.df->column(kWideCols),
                              SortedScan::Search::Kind::kBinarySearch, Eq{}, 0}},
                         &w.pool, ReadDirection::kForwards),
-                    SparseExpands(k), {{Uint32{}, Eq{}}}, &w.pool);
+                    SparseExpands(arena, k), {{Uint32{}, Eq{}}}, &w.pool);
   uint32_t i = 0;
   int64_t sum = 0;
   for (auto _ : state) {
@@ -420,12 +423,13 @@ void BM_IndexEq_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_IndexEq_Interpreter);
 
 void BM_IndexEq_IndexScan(benchmark::State& state) {
+  ObjectArena arena;
   const Slices s;
   ExecLookup lookup(
-      std::make_unique<IndexScan>(
+      arena.New<IndexScan>(
           Columns(*s.df, {kSliceId}), s.df->indexes()[0],
-          std::vector<IndexScan::Equality>{{s.df->shared_column(kTrack), 0}},
-          std::vector<SortedSearches::Search>{}, &s.pool),
+          FlexVector<IndexScan::Equality>{{&s.df->column(kTrack), 0}},
+          FlexVector<SortedSearches::Search>{}, &s.pool),
       {}, {{Uint32{}, Eq{}}}, &s.pool);
   uint32_t i = 0;
   uint32_t rows = 0;
@@ -468,14 +472,15 @@ void BM_TsRange_Interpreter(benchmark::State& state) {
 BENCHMARK(BM_TsRange_Interpreter)->Arg(16)->Arg(65536);
 
 void BM_TsRange_SortedScan(benchmark::State& state) {
+  ObjectArena arena;
   const Slices s;
   auto span = static_cast<uint32_t>(state.range(0));
-  ExecLookup lookup(std::make_unique<SortedScan>(
+  ExecLookup lookup(arena.New<SortedScan>(
                         Columns(*s.df, {kDur}), s.df->row_count(),
-                        std::vector<SortedScan::Search>{
-                            {s.df->shared_column(kTs),
+                        FlexVector<SortedScan::Search>{
+                            {&s.df->column(kTs),
                              SortedScan::Search::Kind::kBinarySearch, Ge{}, 0},
-                            {s.df->shared_column(kTs),
+                            {&s.df->column(kTs),
                              SortedScan::Search::Kind::kBinarySearch, Lt{}, 1}},
                         &s.pool, ReadDirection::kForwards),
                     {}, {{Int64{}, Ge{}}, {Int64{}, Lt{}}}, &s.pool);

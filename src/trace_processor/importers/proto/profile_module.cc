@@ -29,7 +29,6 @@
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/ref_counted.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
-#include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
@@ -43,6 +42,7 @@
 #include "src/trace_processor/importers/common/profiler_sample_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/perf_sample_tracker.h"
 #include "src/trace_processor/importers/proto/profile_packet_sequence_state.h"
@@ -529,35 +529,82 @@ void ProfileModule::ParseProfilePacket(
               static_cast<int64_t>(entry.orig_sampling_interval_bytes()));
     }
 
-    protos::pbzero::ProfilePacket::ProcessStats::Decoder stats(entry.stats());
-    // total_unwinding_time_us and unwinding_time_us are cumulative over the
-    // lifetime of the profiled process: every dump supersedes the previous
-    // one.
-    context_->stats_tracker->SetIndexedStats(
-        stats::heapprofd_unwind_time_us, pid,
-        static_cast<int64_t>(stats.total_unwinding_time_us()));
-    context_->stats_tracker->IncrementIndexedStats(
-        stats::heapprofd_unwind_samples, pid,
-        static_cast<int64_t>(stats.heap_samples()));
-    context_->stats_tracker->IncrementIndexedStats(
-        stats::heapprofd_client_spinlock_blocked, pid,
-        static_cast<int64_t>(stats.client_spinlock_blocked_us()));
+    if (entry.has_stats()) {
+      protos::pbzero::ProfilePacket::ProcessStats::Decoder stats(entry.stats());
+      // ProcessStats are cumulative over the lifetime of the profiling session:
+      // every dump supersedes the previous one.
+      if (stats.has_total_unwinding_time_us()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unwind_time_us, pid,
+            static_cast<int64_t>(stats.total_unwinding_time_us()));
+      }
+      if (stats.has_heap_samples()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unwind_samples, pid,
+            static_cast<int64_t>(stats.heap_samples()));
+      }
+      if (stats.has_client_spinlock_blocked_us()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_client_spinlock_blocked, pid,
+            static_cast<int64_t>(stats.client_spinlock_blocked_us()));
+      }
+      if (stats.has_unwinding_errors()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unwinding_errors, pid,
+            static_cast<int64_t>(stats.unwinding_errors()));
+      }
+      if (stats.has_map_reparses()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_map_reparses, pid,
+            static_cast<int64_t>(stats.map_reparses()));
+      }
+      if (stats.has_stale_map_samples()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_stale_map_samples, pid,
+            static_cast<int64_t>(stats.stale_map_samples()));
+      }
+      if (stats.has_stale_map_after_reparse_samples()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_stale_map_after_reparse_samples, pid,
+            static_cast<int64_t>(stats.stale_map_after_reparse_samples()));
+      }
+      if (stats.has_unknown_mapping_samples()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unknown_mapping_samples, pid,
+            static_cast<int64_t>(stats.unknown_mapping_samples()));
+      }
+      if (stats.has_unknown_mapping_frames()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unknown_mapping_frames, pid,
+            static_cast<int64_t>(stats.unknown_mapping_frames()));
+      }
+      if (stats.has_unknown_frame_samples()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unknown_frame_samples, pid,
+            static_cast<int64_t>(stats.unknown_frame_samples()));
+      }
+      if (stats.has_unknown_frames()) {
+        context_->stats_tracker->SetIndexedStats(
+            stats::heapprofd_unknown_frames, pid,
+            static_cast<int64_t>(stats.unknown_frames()));
+      }
 
-    if (stats.has_unwinding_time_us()) {
-      protos::pbzero::ProfilePacket::Histogram::Decoder hist(
-          stats.unwinding_time_us());
+      if (stats.has_unwinding_time_us()) {
+        protos::pbzero::ProfilePacket::Histogram::Decoder hist(
+            stats.unwinding_time_us());
 
-      int64_t lower_bound = 0;
-      for (auto bucket_it = hist.buckets(); bucket_it; ++bucket_it) {
-        protos::pbzero::ProfilePacket::Histogram::Bucket::Decoder bucket(
-            *bucket_it);
-        int64_t upper_bound = bucket.max_bucket()
-                                  ? std::numeric_limits<int64_t>::max()
+        int64_t lower_bound = 0;
+        for (auto bucket_it = hist.buckets(); bucket_it; ++bucket_it) {
+          protos::pbzero::ProfilePacket::Histogram::Bucket::Decoder bucket(
+              *bucket_it);
+          int64_t upper_bound =
+              bucket.max_bucket() ? std::numeric_limits<int64_t>::max()
                                   : static_cast<int64_t>(bucket.upper_limit());
-        context_->stats_tracker->SetIndexedHistogramBucket(
-            stats::heapprofd_unwind_time_us_histogram, pid, lower_bound,
-            upper_bound, static_cast<int64_t>(bucket.count()));
-        lower_bound = upper_bound;
+          context_->stats_tracker->SetIndexedHistogramBucket(
+              stats::heapprofd_unwind_time_us_histogram, pid, lower_bound,
+              upper_bound, static_cast<int64_t>(bucket.count()));
+          lower_bound = upper_bound;
+        }
       }
     }
 
@@ -878,19 +925,6 @@ void ProfileModule::ParsePackedSmaps(int64_t ts,
       (!aggregated || i == string_table.size());
   if (parse_error || !sizes_match) {
     context_->stats_tracker->IncrementStats(stats::smaps_parser_errors);
-  }
-}
-
-void ProfileModule::OnEventsFullyExtracted() {
-  for (auto it = context_->storage->stack_profile_mapping_table().IterateRows();
-       it; ++it) {
-    NullTermStringView path = context_->storage->GetString(it.name());
-    NullTermStringView build_id = context_->storage->GetString(it.build_id());
-
-    if (base::StartsWith(path, "/data/local/tmp/") && build_id.empty()) {
-      context_->stats_tracker->IncrementStats(
-          stats::symbolization_tmp_build_id_not_found);
-    }
   }
 }
 

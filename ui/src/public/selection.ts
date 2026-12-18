@@ -14,6 +14,7 @@
 
 import type m from 'mithril';
 import {arrayEquals} from '../base/array_utils';
+import type {FeatureName} from '../base/feature_name';
 import type {duration, time, TimeSpan} from '../base/time';
 import type {Track} from './track';
 
@@ -44,6 +45,9 @@ export interface SelectionTab<T = Selection> {
 
   // Defines the sort order of this tab - higher values appear first.
   readonly priority?: number;
+
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
 
   /**
    * Called every Mithril render cycle to render the content of the tab. The

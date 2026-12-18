@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type {FeatureName} from '../base/feature_name';
 import type {Hotkey} from '../base/hotkeys';
 
 export interface Command {
@@ -32,6 +33,8 @@ export interface Command {
   // A human-readable label shown as a left-side chip in the command palette,
   // indicating where this command came from (e.g. extension module name).
   source?: string;
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
 }
 
 export interface CommandManager {

@@ -16,9 +16,12 @@
 
 #include "src/trace_processor/util/deobfuscation/deobfuscator.h"
 
+#include <cstring>
 #include <string>
 #include <utility>
 
+#include "perfetto/base/logging.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "protos/perfetto/trace/profiling/deobfuscation.pbzero.h"
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -39,6 +42,8 @@ using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Pair;
+
+char g_last_log_message[256];
 
 TEST(ProguardParserTest, ReadClass) {
   ProguardParser p;
@@ -259,246 +264,98 @@ Example$$Class -> C:
   EXPECT_THAT(cls.deobfuscated_methods(), testing::IsEmpty());
 }
 
-TEST(ProguardParserTest, MergedClassesJsonComment) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.Merged -> z:
-# {"id":"com.android.tools.r8.mergedClasses", "mergedClasses": [{ "name": "com.example.ClassA" }, { "name": "com.example.ClassB" }] }
-)";
-
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("z", _)));
-  const auto& cls = mapping.find("z")->second;
-  EXPECT_EQ(cls.deobfuscated_name(), "com.example.Merged");
-
-  const auto& mcs = cls.merged_classes();
-  EXPECT_TRUE(mcs.class_id_field_name.empty());
-  ASSERT_EQ(mcs.merged_classes.size(), 2u);
-
-  EXPECT_EQ(mcs.merged_classes[0].name, "com.example.ClassA");
-  EXPECT_FALSE(mcs.merged_classes[0].class_id.has_value());
-  EXPECT_TRUE(
-      mcs.merged_classes[0].nested_merged_classes.merged_classes.empty());
-
-  EXPECT_EQ(mcs.merged_classes[1].name, "com.example.ClassB");
-  EXPECT_FALSE(mcs.merged_classes[1].class_id.has_value());
-  EXPECT_TRUE(
-      mcs.merged_classes[1].nested_merged_classes.merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentClassIdTypes) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.Merged -> z:
-# {"id":"com.android.tools.r8.mergedClasses", "classIdField": "$cid", "mergedClasses": [{ "name": "ClassPos", "classId": 100 }, { "name": "ClassNeg", "classId": -10 }, { "name": "ClassZero", "classId": 0 }, { "name": "ClassMax", "classId": 2147483647 }, { "name": "ClassMin", "classId": -2147483648 }, { "name": "ClassNoId" }] }
-)";
-
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("z", _)));
-  const auto& cls = mapping.find("z")->second;
-  EXPECT_EQ(cls.deobfuscated_name(), "com.example.Merged");
-
-  const auto& mcs = cls.merged_classes();
-  EXPECT_EQ(mcs.class_id_field_name, "$cid");
-  ASSERT_EQ(mcs.merged_classes.size(), 6u);
-
-  EXPECT_EQ(mcs.merged_classes[0].name, "ClassPos");
-  EXPECT_EQ(mcs.merged_classes[0].class_id, 100);
-
-  EXPECT_EQ(mcs.merged_classes[1].name, "ClassNeg");
-  EXPECT_EQ(mcs.merged_classes[1].class_id, -10);
-
-  EXPECT_EQ(mcs.merged_classes[2].name, "ClassZero");
-  EXPECT_EQ(mcs.merged_classes[2].class_id, 0);
-
-  EXPECT_EQ(mcs.merged_classes[3].name, "ClassMax");
-  EXPECT_EQ(mcs.merged_classes[3].class_id, 2147483647);
-
-  EXPECT_EQ(mcs.merged_classes[4].name, "ClassMin");
-  EXPECT_EQ(mcs.merged_classes[4].class_id, -2147483648);
-
-  EXPECT_EQ(mcs.merged_classes[5].name, "ClassNoId");
-  EXPECT_FALSE(mcs.merged_classes[5].class_id.has_value());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentWithKindAndClassId) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.ClassA -> a:
-# {"id":"unrelated"}
-# {"id":"com.android.tools.r8.mergedClasses", "classIdField": "$cid", "kind": "horizontal", "mergedClasses": [{ "name": "com.example.ClassA", "classId": "0" }, { "name": "com.example.ClassB", "classId": "1" }] }
-)";
-
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("a", _)));
-  const auto& cls = mapping.find("a")->second;
-  EXPECT_EQ(cls.deobfuscated_name(), "com.example.ClassA");
-
-  const auto& mcs = cls.merged_classes();
-  EXPECT_EQ(mcs.class_id_field_name, "$cid");
-  ASSERT_EQ(mcs.merged_classes.size(), 2u);
-
-  EXPECT_EQ(mcs.merged_classes[0].name, "com.example.ClassA");
-  EXPECT_EQ(mcs.merged_classes[0].class_id, 0);
-  EXPECT_TRUE(
-      mcs.merged_classes[0].nested_merged_classes.merged_classes.empty());
-
-  EXPECT_EQ(mcs.merged_classes[1].name, "com.example.ClassB");
-  EXPECT_EQ(mcs.merged_classes[1].class_id, 1);
-  EXPECT_TRUE(
-      mcs.merged_classes[1].nested_merged_classes.merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentNested) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.Merged -> z:
-# {"id":"com.android.tools.r8.mergedClasses", "classIdField": "$cid$1", "kind": "horizontal", "mergedClasses": [{ "classId": "0", "classIdField": "$cid", "mergedClasses": [{ "name": "com.example.ClassA", "classId": "0" }, { "name": "com.example.ClassB", "classId": "1" }] }, { "name": "com.example.ClassC", "classId": "1" }] }
-)";
-
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("z", _)));
-  const auto& cls = mapping.find("z")->second;
-  EXPECT_EQ(cls.deobfuscated_name(), "com.example.Merged");
-
-  const auto& mcs = cls.merged_classes();
-  EXPECT_EQ(mcs.class_id_field_name, "$cid$1");
-  ASSERT_EQ(mcs.merged_classes.size(), 2u);
-
-  const auto& mc0 = mcs.merged_classes[0];
-  EXPECT_TRUE(mc0.name.empty());
-  EXPECT_EQ(mc0.class_id, 0);
-  EXPECT_EQ(mc0.nested_merged_classes.class_id_field_name, "$cid");
-  ASSERT_EQ(mc0.nested_merged_classes.merged_classes.size(), 2u);
-
-  EXPECT_EQ(mc0.nested_merged_classes.merged_classes[0].name,
-            "com.example.ClassA");
-  EXPECT_EQ(mc0.nested_merged_classes.merged_classes[0].class_id, 0);
-  EXPECT_TRUE(mc0.nested_merged_classes.merged_classes[0]
-                  .nested_merged_classes.merged_classes.empty());
-
-  EXPECT_EQ(mc0.nested_merged_classes.merged_classes[1].name,
-            "com.example.ClassB");
-  EXPECT_EQ(mc0.nested_merged_classes.merged_classes[1].class_id, 1);
-  EXPECT_TRUE(mc0.nested_merged_classes.merged_classes[1]
-                  .nested_merged_classes.merged_classes.empty());
-
-  const auto& mc1 = mcs.merged_classes[1];
-  EXPECT_EQ(mc1.name, "com.example.ClassC");
-  EXPECT_EQ(mc1.class_id, 1);
-  EXPECT_TRUE(mc1.nested_merged_classes.merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentUnrelatedId) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.Class -> a:
-# {"id":"com.android.tools.r8.synthesized", "mergedClasses": [{ "name": "com.example.Other", "classId": "0" }] }
-)";
-
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("a", _)));
-  const auto& cls = mapping.find("a")->second;
-  EXPECT_TRUE(cls.merged_classes().merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentSyntaxError) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.ClassA -> a:
-# {"id":"com.android.tools.r8.mergedClasses", "classIdField": }
-)";
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("a", _)));
-  EXPECT_TRUE(
-      mapping.find("a")->second.merged_classes().merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentNonNumericClassId) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.ClassB -> b:
-# {"id":"com.android.tools.r8.mergedClasses", "mergedClasses": [{ "name": "com.example.Sub", "classId": "not_a_number" }] }
-)";
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("b", _)));
-  EXPECT_TRUE(
-      mapping.find("b")->second.merged_classes().merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentClassIdOutOfRange) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.ClassC -> c:
-# {"id":"com.android.tools.r8.mergedClasses", "mergedClasses": [{ "name": "com.example.Sub", "classId": 999999999999999999 }]}
-)";
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("c", _)));
-  EXPECT_TRUE(
-      mapping.find("c")->second.merged_classes().merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentInvalidClassName) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.ClassD -> d:
-# {"id":"com.android.tools.r8.mergedClasses", "mergedClasses": [{ "name": 12345, "classId": 1 }]}
-)";
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("d", _)));
-  EXPECT_TRUE(
-      mapping.find("d")->second.merged_classes().merged_classes.empty());
-}
-
-TEST(ProguardParserTest, MergedClassesJsonCommentNonArrayMergedClasses) {
-  ProguardParser p;
-  const char input[] = R"(
-com.example.ClassE -> e:
-# {"id":"com.android.tools.r8.mergedClasses", "mergedClasses": "not_an_array"}
-)";
-  ASSERT_TRUE(p.AddLines(std::string(input)));
-  auto mapping = p.ConsumeMapping();
-  ASSERT_THAT(mapping, ElementsAre(Pair("e", _)));
-  EXPECT_TRUE(
-      mapping.find("e")->second.merged_classes().merged_classes.empty());
-}
-
 TEST(ProguardParserTest,
-     MappingVersionPre2_3MarksObfuscatedClassesUnknownMerged) {
+     MappingVersionPre2_4MarksObfuscatedClassesUnknownMerged) {
   ProguardParser p;
   const char input[] = R"(# compiler: R8
-# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# {"id":"com.android.tools.r8.mapping","version":"2.3"}
 com.example.KeptClass -> com.example.KeptClass:
 com.example.ObfuscatedClass -> a.b:
 )";
   ASSERT_TRUE(p.AddLines(std::string(input)));
   auto mapping = p.ConsumeMapping();
   ASSERT_EQ(mapping.size(), 2u);
-  EXPECT_FALSE(mapping.at("com.example.KeptClass")
-                   .merged_classes()
-                   .unknown_merged_classes);
-  EXPECT_TRUE(mapping.at("a.b").merged_classes().unknown_merged_classes);
+  EXPECT_FALSE(
+      mapping.at("com.example.KeptClass").has_unknown_merged_classes());
+  EXPECT_TRUE(mapping.at("a.b").has_unknown_merged_classes());
 }
 
-TEST(ProguardParserTest, MappingVersion2_3DoesNotMarkUnmergedClasses) {
+TEST(ProguardParserTest, MergedClassesCommentMarksUnknown) {
+  ProguardParser p;
+  const char input[] =
+      R"(# {"id":"com.android.tools.r8.mapping","version":"2.4"}
+MERGED$$CLASS$$A -> C:
+# {"id":"com.android.tools.r8.mergedClasses","additionalMappings":["$$0","$$1"],"syntheticOrigin":true}
+A -> C$$0:
+B -> C$$1:
+com.example.Base -> D:
+# {"id":"com.android.tools.r8.mergedClasses","additionalMappings":["$$A"]}
+com.example.Super -> D$$A:
+# {"id":"com.android.tools.r8.uninstantiated"}
+com.example.Unmerged -> u:
+)";
+  ASSERT_TRUE(p.AddLines(std::string(input)));
+  auto mapping = p.ConsumeMapping();
+  ASSERT_EQ(mapping.size(), 6u);
+  // Any class carrying the comment is marked, whether or not its left-hand
+  // side is a real class.
+  EXPECT_TRUE(mapping.at("C").has_unknown_merged_classes());
+  EXPECT_TRUE(mapping.at("D").has_unknown_merged_classes());
+  EXPECT_FALSE(mapping.at("C$$0").has_unknown_merged_classes());
+  EXPECT_FALSE(mapping.at("C$$1").has_unknown_merged_classes());
+  EXPECT_FALSE(mapping.at("D$$A").has_unknown_merged_classes());
+  EXPECT_FALSE(mapping.at("u").has_unknown_merged_classes());
+
+  // Only the merged classes are marked in the emitted deobfuscation packet.
+  std::string serialized;
+  MakeDeobfuscationPackets("pkg", mapping,
+                           [&](const std::string& s) { serialized = s; });
+  protos::pbzero::Trace::Decoder trace(serialized);
+  ASSERT_TRUE(trace.has_packet());
+  protos::pbzero::TracePacket::Decoder packet(*trace.packet());
+  ASSERT_TRUE(packet.has_deobfuscation_mapping());
+  protos::pbzero::DeobfuscationMapping::Decoder dm(
+      packet.deobfuscation_mapping());
+  size_t classes_seen = 0;
+  for (auto it = dm.obfuscated_classes(); it; ++it, ++classes_seen) {
+    protos::pbzero::ObfuscatedClass::Decoder cls(*it);
+    std::string name = cls.obfuscated_name().ToStdString();
+    bool expected_merged = (name == "C" || name == "D");
+    EXPECT_EQ(cls.has_merged_classes(), expected_merged) << name;
+    if (cls.has_merged_classes()) {
+      protos::pbzero::ObfuscatedClass::MergedClasses::Decoder mcs(
+          cls.merged_classes());
+      EXPECT_TRUE(mcs.unknown_merged_classes()) << name;
+    }
+  }
+  EXPECT_EQ(classes_seen, 6u);
+}
+
+TEST(ProguardParserTest, MappingVersion2_4DoesNotMarkUnmergedClasses) {
   ProguardParser p;
   const char input[] = R"(# compiler: R8
-# {"id":"com.android.tools.r8.mapping","version":"2.3"}
+# {"id":"com.android.tools.r8.mapping","version":"2.4"}
 com.example.ObfuscatedClass -> a.b:
 )";
   ASSERT_TRUE(p.AddLines(std::string(input)));
   auto mapping = p.ConsumeMapping();
   ASSERT_EQ(mapping.size(), 1u);
-  EXPECT_FALSE(mapping.at("a.b").merged_classes().unknown_merged_classes);
+  EXPECT_FALSE(mapping.at("a.b").has_unknown_merged_classes());
+}
+
+TEST(ProguardParserTest,
+     MappingVersionNonStringMarksObfuscatedClassesUnknownMerged) {
+  ProguardParser p;
+  // A version that is not a string is ignored, so the mapping is treated as
+  // not recording merged classes.
+  const char input[] = R"(# compiler: R8
+# {"id":"com.android.tools.r8.mapping","version":["2.4"]}
+com.example.ObfuscatedClass -> a.b:
+)";
+  ASSERT_TRUE(p.AddLines(std::string(input)));
+  auto mapping = p.ConsumeMapping();
+  ASSERT_EQ(mapping.size(), 1u);
+  EXPECT_TRUE(mapping.at("a.b").has_unknown_merged_classes());
 }
 
 // =============================================================================
@@ -659,6 +516,54 @@ com.example.B -> a:
                           Pair("b", "com.example.A.bar"),
                           Pair("c", "com.example.A.baz"),
                           Pair("d", "com.example.A.foo")));
+}
+
+TEST(ProguardParserTest, R8RemovedClassDuplicates) {
+  ProguardParser p;
+  const char input[] = R"(
+com.example.Kept -> a:
+    int field -> b
+
+# L8 Desugaring Mapping
+j$.util.DesugarA -> R8$$REMOVED$$CLASS$$0:
+    int x -> c
+j$.util.DesugarB -> R8$$REMOVED$$CLASS$$0:
+    int y -> c
+    void z() -> d
+j$.util.DesugarC -> L8$$REMOVED$$CLASS$$0:
+com.example.After -> e:
+    int field -> f
+)";
+
+  ASSERT_TRUE(p.AddLines(std::string(input)));
+  auto mapping = p.ConsumeMapping();
+  EXPECT_THAT(mapping, ElementsAre(Pair("a", _), Pair("e", _)));
+  EXPECT_THAT(mapping.find("a")->second.deobfuscated_fields(),
+              ElementsAre(Pair("b", "field")));
+  EXPECT_THAT(mapping.find("e")->second.deobfuscated_fields(),
+              ElementsAre(Pair("f", "field")));
+}
+
+TEST(ProguardParserTest, ErrorLineNumberCountsBlankLines) {
+  ProguardParser p;
+  // Line 1: com.example.A, line 2: blank, line 3: com.example.B,
+  // line 4: com.example.C (duplicate of a).
+  const char input[] =
+      "com.example.A -> a:\n"
+      "\n"
+      "com.example.B -> b:\n"
+      "com.example.C -> a:\n";
+
+  g_last_log_message[0] = '\0';
+  base::SetLogMessageCallback(+[](base::LogMessageCallbackArgs args) {
+    base::SprintfTrunc(g_last_log_message, sizeof(g_last_log_message), "%s",
+                       args.message);
+  });
+  bool ok = p.AddLines(std::string(input));
+  base::SetLogMessageCallback(nullptr);
+  EXPECT_FALSE(ok);
+  EXPECT_NE(strstr(g_last_log_message, "(line 4): Duplicate class."), nullptr)
+      << g_last_log_message;
 }
 
 }  // namespace

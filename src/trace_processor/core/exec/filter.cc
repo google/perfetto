@@ -20,11 +20,9 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <memory>
 #include <numeric>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -46,6 +44,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -79,42 +78,57 @@ PERFETTO_ALWAYS_INLINE inline Rows MaybeMaterialize(Rows r) {
   return r.contiguous ? Materialize(r) : r;
 }
 
-// Keeps the rows which are null if `nulls`, or which are not otherwise.
-PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
-                                  bool nulls,
-                                  Rows r) {
-  const BitVector* validity = column.validity();
-  if (column.kind() != ColumnView::Kind::kVariant && !validity) {
+// Keeps the rows of a variant `column` which are null if `nulls`, or which
+// are not otherwise.
+Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
+  r = MaybeMaterialize(r);
+  const auto* data =
+      static_cast<const Variant*>(column.data()) + column.start();
+  uint32_t* rows = r.rows;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < r.count; ++i) {
+    uint32_t row = rows[i];
+    rows[kept] = row;
+    kept += (data[row].type == Variant::Type::kNull) == nulls;
+  }
+  r.count = kept;
+  return r;
+}
+
+// Keeps the rows of a flat column with `validity` from `start` which are null
+// if `nulls`, or which are not otherwise.
+Rows KeepFlatNulls(const BitVector& validity,
+                   uint32_t start,
+                   bool nulls,
+                   Rows r) {
+  // Most nullable columns hold few nulls, so most batches hold none.
+  if (r.contiguous && validity.AllSet(start, r.count)) {
     r.count = nulls ? 0 : r.count;
     return r;
   }
   r = MaybeMaterialize(r);
-  if (column.kind() == ColumnView::Kind::kVariant) {
-    const auto* data = static_cast<const Variant*>(column.data());
-    uint32_t start = column.start();
-    uint32_t* rows = r.rows;
-    uint32_t count = r.count;
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-      uint32_t row = rows[i];
-      if ((data[start + row].type == Variant::Type::kNull) == nulls) {
-        rows[kept++] = row;
-      }
-    }
-    r.count = kept;
-    return r;
-  }
-  uint32_t start = column.start();
   uint32_t* rows = r.rows;
-  uint32_t count = r.count;
   uint32_t kept = 0;
-  for (uint32_t i = 0; i < count; ++i) {
+  for (uint32_t i = 0; i < r.count; ++i) {
     uint32_t row = rows[i];
-    if (validity->is_set(start + row) != nulls) {
-      rows[kept++] = row;
-    }
+    rows[kept] = row;
+    kept += validity.is_set(start + row) != nulls;
   }
   r.count = kept;
+  return r;
+}
+
+// Keeps the rows which are null if `nulls`, or which are not otherwise.
+PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
+                                  bool nulls,
+                                  Rows r) {
+  if (column.kind() == ColumnView::Kind::kVariant) {
+    return KeepVariantNulls(column, nulls, r);
+  }
+  if (const BitVector* validity = column.validity()) {
+    return KeepFlatNulls(*validity, column.start(), nulls, r);
+  }
+  r.count = nulls ? 0 : r.count;
   return r;
 }
 
@@ -424,7 +438,7 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
 
 }  // namespace
 
-Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
+Filter::Filter(FlexVector<Condition> conditions, const StringPool* pool)
     : conditions_(std::move(conditions)), pool_(pool) {
   for (const Condition& c : conditions_) {
     PERFETTO_CHECK(c.op.IsAnyOf<NonStringOp>() || c.op.IsAnyOf<NullOp>() ||
@@ -432,11 +446,8 @@ Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
   }
 }
 
-Filter::~Filter() = default;
-Filter::State::~State() = default;
-
-std::unique_ptr<OperatorState> Filter::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* Filter::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 bool Filter::Process(RowBatch& batch, OperatorState& state) const {
@@ -449,14 +460,14 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   if (PERFETTO_UNLIKELY(!r.contiguous)) {
     UnpackSelection(selection.indices(), r.count, r.rows);
   }
-  const ParamValue* values = s.context->params().b;
+  const ParamValue* values = s.context().params().b;
   for (const Condition& c : conditions_) {
     const ColumnView& column = batch.column(c.column);
     if (PERFETTO_UNLIKELY(c.op.IsAnyOf<NullOp>())) {
       r = KeepNulls(column, c.op.Is<IsNull>(), r);
     } else {
       PERFETTO_DCHECK(column.kind() != ColumnView::Kind::kVariant);
-      PERFETTO_DCHECK(c.param < s.context->params().size());
+      PERFETTO_DCHECK(c.param < s.context().params().size());
       const ParamValue& cast = values[c.param];
       // A dense nullable flat column's null slots hold values, so a number
       // or a string id is compared on every row, and the nulls are dropped

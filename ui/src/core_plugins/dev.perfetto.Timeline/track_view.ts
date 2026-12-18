@@ -207,6 +207,7 @@ export class TrackView {
         depth: attrs.depth,
         stickyTop: attrs.stickyTop,
         pluginId: renderer?.desc.pluginId,
+        feature: renderer?.desc.feature,
         lite: attrs.lite,
         onCollapsedChanged: (_, shiftKey) => {
           if (!node.hasChildren) return;

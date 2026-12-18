@@ -46,6 +46,8 @@ void RegisterDefaultModules(ProtoImporterModuleContext* module_context,
       new TrackEventModule(module_context, context));
   module_context->track_module =
       static_cast<TrackEventModule*>(module_context->modules.back().get());
+  module_context->track_event_extension_parser_context =
+      module_context->track_module->mutable_extension_parser_context();
 
   module_context->modules.emplace_back(
       new MemoryTrackerSnapshotModule(module_context, context));

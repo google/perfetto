@@ -166,21 +166,14 @@ CREATE PERFETTO TABLE android_frames_layers(
 )
 AS
 WITH
-  fallback AS MATERIALIZED (
-    SELECT
-      frame_id,
-      do_frame_slice.ts AS ts,
-      (draw_frame_slice.ts + draw_frame_slice.dur) - do_frame_slice.ts AS dur
-    FROM android_frames_choreographer_do_frame AS do_frame
-    JOIN android_frames_draw_frame AS draw_frame USING (frame_id, upid)
-    JOIN slice AS do_frame_slice ON (do_frame.id = do_frame_slice.id)
-    JOIN slice AS draw_frame_slice ON (draw_frame.id = draw_frame_slice.id)
-  ),
   frames_sdk_after_28 AS (
     SELECT
-      frame_id,
-      coalesce(act.ts, fallback.ts) AS ts,
-      coalesce(act.dur, fallback.dur) AS dur,
+      do_frame.frame_id,
+      coalesce(act.ts, do_frame.ts) AS ts,
+      coalesce(
+        act.dur,
+        (draw_frame_slice.ts + draw_frame_slice.dur) - do_frame.ts
+      ) AS dur,
       do_frame.id AS do_frame_id,
       draw_frame.id AS draw_frame_id,
       draw_frame.render_thread_utid,
@@ -194,7 +187,7 @@ WITH
       act.layer_name AS layer_name
     FROM android_frames_choreographer_do_frame AS do_frame
     JOIN android_frames_draw_frame AS draw_frame USING (frame_id, upid)
-    JOIN fallback USING (frame_id)
+    JOIN slice AS draw_frame_slice ON (draw_frame.id = draw_frame_slice.id)
     JOIN process USING (upid)
     LEFT JOIN _distinct_layer_actual_timeline_slice_per_process AS act USING (
       frame_id,
@@ -205,11 +198,11 @@ WITH
       upid
     )
     ORDER BY
-      frame_id
+      do_frame.frame_id
   ),
   all_frames AS (
     SELECT * FROM frames_sdk_after_28
-    UNION
+    UNION ALL
     SELECT
       *,
       NULL AS actual_frame_timeline_id,

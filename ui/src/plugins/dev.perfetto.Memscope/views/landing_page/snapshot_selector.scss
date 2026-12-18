@@ -1,0 +1,64 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+.pf-memscope-snapshot-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+
+  &__arrow {
+    font-size: var(--pf-font-size-m);
+    color: var(--pf-color-text-muted);
+    user-select: none;
+  }
+}
+
+.pf-popup.pf-memscope-snapshot-popup {
+  .pf-popup-content {
+    max-height: min(400px, calc(100vh - 80px));
+    overflow-y: auto;
+  }
+
+  .pf-menu-item.pf-memscope-snapshot-item--baseline {
+    background: color-mix(in srgb, var(--pf-color-primary) 14%, transparent);
+    box-shadow: inset 3px 0 0 var(--pf-color-primary);
+
+    &:hover {
+      background: color-mix(in srgb, var(--pf-color-primary) 22%, transparent);
+    }
+  }
+
+  .pf-menu-item.pf-memscope-snapshot-item--snapshot {
+    background: color-mix(in srgb, var(--pf-color-success) 14%, transparent);
+    box-shadow: inset 3px 0 0 var(--pf-color-success);
+
+    &:hover {
+      background: color-mix(in srgb, var(--pf-color-success) 22%, transparent);
+    }
+  }
+}
+
+.pf-memscope-snapshot-value {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text);
+  line-height: 1.1;
+
+  &--placeholder {
+    font-weight: 400;
+    color: var(--pf-color-text-muted);
+  }
+}

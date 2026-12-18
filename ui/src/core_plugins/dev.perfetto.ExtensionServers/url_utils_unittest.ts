@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {makeDisplayUrl} from './url_utils';
+import {makeDisplayUrl, withoutServersAtUrls} from './url_utils';
 
 describe('makeDisplayUrl', () => {
   test('formats GitHub server as repo @ ref', () => {
@@ -67,5 +67,35 @@ describe('makeDisplayUrl', () => {
         auth: {type: 'none'},
       }),
     ).toEqual('example.com/extensions');
+  });
+});
+
+describe('withoutServersAtUrls', () => {
+  const https = (url: string) => ({
+    type: 'https' as const,
+    url,
+    auth: {type: 'none' as const},
+  });
+
+  test('removes https servers at the given urls, ignoring trailing slashes', () => {
+    const servers = [
+      https('https://old.example.com'),
+      https('https://new.example.com/assets'),
+      {
+        type: 'github' as const,
+        repo: 'a/b',
+        ref: 'main',
+        path: '/',
+        auth: {type: 'none' as const},
+      },
+    ];
+    expect(withoutServersAtUrls(servers, ['https://old.example.com/'])).toEqual(
+      servers.slice(1),
+    );
+  });
+
+  test('keeps everything when there are no urls', () => {
+    const servers = [https('https://old.example.com')];
+    expect(withoutServersAtUrls(servers, [])).toEqual(servers);
   });
 });

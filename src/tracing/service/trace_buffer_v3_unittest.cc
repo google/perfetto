@@ -198,6 +198,14 @@ protos::gen::TestEvent::ProtoVmIncrementalState ProtoVmState(TraceBuffer* buf) {
   return proto.for_testing().protovm_incremental_state();
 }
 
+// The time that buffers from ResetBuffer() stamp on bundles.
+// It moves only when a test calls AdvanceSeconds().
+base::TimeMillis g_fake_now{};
+
+base::TimeMillis FakeNow() {
+  return g_fake_now;
+}
+
 // Returns the size of a bundle holding |compressed_packet_data|.
 size_t StoredBundleSize(protozero::ConstBytes compressed_packet_data) {
   BundleBuffer buf;
@@ -222,19 +230,26 @@ class TraceBufferV3Test : public testing::Test {
   void ResetBuffer(
       size_t size,
       size_t target_packet_data_size,
-      TraceBuffer::OverwritePolicy policy = TraceBuffer::kOverwrite) {
+      TraceBuffer::OverwritePolicy policy = TraceBuffer::kOverwrite,
+      uint32_t max_retention_ms = 0) {
     trace_buffer_ = TraceBufferV3::CreateInternal(
-        size, policy, target_packet_data_size, CreateCodec());
+        size, policy, target_packet_data_size, CreateCodec(), max_retention_ms);
     ASSERT_TRUE(trace_buffer_);
+    g_fake_now = base::TimeSeconds(1000);
+    trace_buffer_->get_time_ms_ = &FakeNow;
+  }
+
+  void AdvanceSeconds(int64_t seconds) {
+    g_fake_now += base::TimeSeconds(seconds);
   }
 
   // Creates a buffer like ResetBuffer() that shares |trace_buffer_|'s codec.
   std::unique_ptr<TraceBufferV3> CreateBufferSharingCodec(
       size_t size,
       size_t target_packet_data_size) {
-    return TraceBufferV3::CreateInternal(size, TraceBuffer::kOverwrite,
-                                         target_packet_data_size,
-                                         trace_buffer_->codec_);
+    return TraceBufferV3::CreateInternal(
+        size, TraceBuffer::kOverwrite, target_packet_data_size,
+        trace_buffer_->codec_, /*max_retention_ms=*/0);
   }
 
   FakeChunk CreateChunk(ProducerID p, WriterID w, ChunkID c) {
@@ -305,9 +320,9 @@ class TraceBufferV3Test : public testing::Test {
   // |target_packet_data_size|.
   static size_t BundleSize(size_t target_packet_data_size,
                            const std::vector<std::string>& packets) {
-    auto probe =
-        TraceBufferV3::CreateInternal(1024 * 1024, TraceBuffer::kOverwrite,
-                                      target_packet_data_size, CreateCodec());
+    auto probe = TraceBufferV3::CreateInternal(
+        1024 * 1024, TraceBuffer::kOverwrite, target_packet_data_size,
+        CreateCodec(), /*max_retention_ms=*/0);
     FakeChunk chunk(probe.get(), 1, 1, 0);
     chunk.SetUID(1001);
     for (const std::string& packet : packets)
@@ -1171,8 +1186,8 @@ TEST_F(TraceBufferV3Test, CompactsStagingAfterEachPass) {
 // resumes an unread bundle or follows compaction.
 TEST_F(TraceBufferV3Test, PacketDataAllocatorFitsFileReadBatchesFromFirstRead) {
   constexpr size_t kBatchBytes = TracingServiceImpl::kWriteIntoFileChunkSize;
-  trace_buffer_ =
-      TraceBufferV3::Create(256 * 1024, TraceBuffer::kOverwrite, CreateCodec());
+  trace_buffer_ = TraceBufferV3::Create(256 * 1024, TraceBuffer::kOverwrite,
+                                        CreateCodec(), /*max_retention_ms=*/0);
   ASSERT_TRUE(trace_buffer_);
   const size_t initial_memory = trace_buffer_->GetMemoryUsageBytes();
   constexpr size_t kTwoDecodeBlocks = 2 * TraceBufferV3::kMaxBundleTargetSize;
@@ -2110,6 +2125,123 @@ TEST_F(TraceBufferV3Test, SetReadOnly) {
 }
 
 // ---------------------------------------------------------------------------
+// max_retention_ms
+// ---------------------------------------------------------------------------
+
+// Writes keep expired bundles. A read drops them, and the sequence's next
+// packet reports the loss.
+TEST_F(TraceBufferV3Test, RetentionDropsExpiredBundlesOnRead) {
+  ResetBuffer(4096, kOneBundlePerPacket, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("old"));
+  AdvanceSeconds(20);
+  WriteBatch(Packet("new"));
+
+  // "old" is 40 s older than "last", and "new" 20 s.
+  AdvanceSeconds(20);
+  WriteBatch(Packet("last"));
+  ASSERT_EQ(v3_stats().bundles_written(), 3u);
+  EXPECT_EQ(v3_stats().bundles_expired(), 0u);
+
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("new", "last"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[1].loss, 0u);
+  EXPECT_EQ(v3_stats().bundles_expired(), 1u);
+  EXPECT_EQ(v3_stats().uncompressed_bytes_expired(),
+            EncodeBundlePacket(0, Packet("old")).size());
+  EXPECT_EQ(v3_stats().bundles_overwritten(), 0u);
+}
+
+// A bundle's age starts when it's stored, not when its packets were written.
+// "waited" was written 60 s before "new", but stored only 20 s before it, so
+// reads keep it.
+TEST_F(TraceBufferV3Test, RetentionAgesBundlesFromStoreTime) {
+  ResetBuffer(4096, kBundleOnlyOnRead, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("waited"));
+  AdvanceSeconds(40);
+  BundleNow();
+  AdvanceSeconds(20);
+  WriteBatch(Packet("new"));
+  BundleNow();
+  ASSERT_EQ(v3_stats().bundles_written(), 2u);
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre("waited", "new"));
+  EXPECT_EQ(v3_stats().bundles_expired(), 0u);
+}
+
+// Reads keep staged packets, even when older bundles expire.
+TEST_F(TraceBufferV3Test, RetentionKeepsStagedPackets) {
+  ResetBuffer(4096, kBundleOnlyOnRead, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("old"));
+  BundleNow();
+  AdvanceSeconds(60);
+  WriteBatch(Packet("new"));
+  BundleNow();
+  WriteBatch(Packet("staged"));
+  AdvanceSeconds(60);
+
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("new", "staged"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+  EXPECT_EQ(packets[1].loss, 0u);
+  EXPECT_EQ(v3_stats().bundles_expired(), 1u);
+}
+
+// The window ends at the last stored bundle rather than now, so it stays put
+// once writes stop, as on a clone or an idle buffer.
+TEST_F(TraceBufferV3Test, RetentionEndsAtLastBundle) {
+  ResetBuffer(4096, kOneBundlePerPacket, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("a"));
+  AdvanceSeconds(35);
+  WriteBatch(Packet("b"));
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+
+  // "b" is 10 min old now, but it's the last stored bundle, so reads keep it.
+  // "a" is 35 s older than "b", so reads drop it.
+  AdvanceSeconds(600);
+  for (TraceBuffer* buffer :
+       {clone.get(), static_cast<TraceBuffer*>(trace_buffer_.get())}) {
+    const std::vector<TestPacket> packets = perfetto::ReadAll(buffer);
+    ASSERT_THAT(Strs(packets), ElementsAre("b"));
+    EXPECT_EQ(packets[0].loss, kLossPresent);
+  }
+}
+
+// A session read more than once can expire a bundle after the consumer read an
+// earlier packet on the same sequence. The next packet reports that gap.
+TEST_F(TraceBufferV3Test, RetentionReportsGapBetweenReads) {
+  ResetBuffer(4096, kOneBundlePerPacket, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("a"));
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre("a"));
+
+  // "b" is 40 s older than "c", so the second read drops it.
+  AdvanceSeconds(10);
+  WriteBatch(Packet("b"));
+  AdvanceSeconds(40);
+  WriteBatch(Packet("c"));
+  const std::vector<TestPacket> packets = ReadAll();
+  ASSERT_THAT(Strs(packets), ElementsAre("c"));
+  EXPECT_EQ(packets[0].loss, kLossPresent);
+}
+
+// A clone with ClearMaxRetentionMs(), as for a bugreport, reads every bundle.
+// The source buffer still drops the expired ones.
+TEST_F(TraceBufferV3Test, RetentionSkippedByClone) {
+  ResetBuffer(4096, kOneBundlePerPacket, TraceBuffer::kOverwrite, 30000);
+  WriteBatch(Packet("old"));
+  AdvanceSeconds(40);
+  WriteBatch(Packet("new"));
+
+  std::unique_ptr<TraceBuffer> clone = trace_buffer_->CloneReadOnly();
+  ASSERT_TRUE(clone);
+  clone->ClearMaxRetentionMs();
+  EXPECT_THAT(Strs(perfetto::ReadAll(clone.get())), ElementsAre("old", "new"));
+  EXPECT_EQ(clone->stats().experimental_v3_stats().bundles_expired(), 0u);
+
+  EXPECT_THAT(Strs(ReadAll()), ElementsAre("new"));
+}
+
+// ---------------------------------------------------------------------------
 // ProtoVM
 // ---------------------------------------------------------------------------
 
@@ -2318,7 +2450,7 @@ TEST_F(TraceBufferV3Test, Stats) {
 // read.
 TEST_F(TraceBufferV3Test, MemoryUsage) {
   trace_buffer_ = TraceBufferV3::Create(1024 * 1024, TraceBuffer::kOverwrite,
-                                        CreateCodec());
+                                        CreateCodec(), /*max_retention_ms=*/0);
   ASSERT_TRUE(trace_buffer_);
   const size_t initial = trace_buffer_->GetMemoryUsageBytes();
   // The bundle buffer and staging.
@@ -2353,8 +2485,9 @@ TEST_F(TraceBufferV3Test, BothBuffersUseConfiguredCapacity) {
   };
   for (const auto& test_case : cases) {
     SCOPED_TRACE(test_case.size);
-    trace_buffer_ = TraceBufferV3::Create(
-        test_case.size, TraceBuffer::kOverwrite, CreateCodec());
+    trace_buffer_ =
+        TraceBufferV3::Create(test_case.size, TraceBuffer::kOverwrite,
+                              CreateCodec(), /*max_retention_ms=*/0);
     ASSERT_TRUE(trace_buffer_);
     const size_t capacity = base::AlignUp(test_case.size, 4096);
     EXPECT_EQ(trace_buffer_->size(), capacity);

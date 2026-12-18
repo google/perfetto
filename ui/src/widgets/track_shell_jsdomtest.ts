@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../base/feature_name';
 import {TrackShell} from './track_shell';
 
 let container: HTMLElement;
@@ -51,5 +52,56 @@ describe('TrackShell', () => {
     expect(
       container.querySelector('.child-track')?.closest('[data-owner]'),
     ).toBeNull();
+  });
+
+  test('omits data-owner on lite tracks and sets it on non-lite tracks', () => {
+    const render = (lite: boolean) =>
+      m.render(
+        container,
+        m(TrackShell, {
+          title: 'T',
+          collapsed: true,
+          heightPx: 20,
+          pluginId: 'com.example.A',
+          lite,
+        }),
+      );
+
+    render(true);
+    const header = () => container.querySelector('.pf-track__header');
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+
+    render(false);
+    expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+  });
+
+  test('labels non-lite track headers with data-feature and omits it on lite or unowned tracks', () => {
+    const feature = featureName('cpu_frequency');
+    const render = (opts: {lite: boolean; pluginId?: string}) =>
+      m.render(
+        container,
+        m(TrackShell, {
+          title: 'T',
+          collapsed: true,
+          heightPx: 20,
+          pluginId: opts.pluginId,
+          feature,
+          lite: opts.lite,
+        }),
+      );
+
+    const header = () => container.querySelector('.pf-track__header');
+
+    render({lite: false, pluginId: 'com.example.A'});
+    expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+    expect(header()?.getAttribute('data-feature')).toBe('cpu_frequency');
+
+    render({lite: true, pluginId: 'com.example.A'});
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(header()?.hasAttribute('data-feature')).toBe(false);
+
+    render({lite: false, pluginId: undefined});
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(header()?.hasAttribute('data-feature')).toBe(false);
   });
 });

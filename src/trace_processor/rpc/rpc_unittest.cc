@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -485,6 +486,165 @@ TEST(RpcStreamTest, DisconnectWakesAWaitingSenderAndDropsItsReply) {
   transport_thread.PostTaskAndWaitForTesting([] {});
 
   EXPECT_TRUE(sink.calls().empty());
+}
+
+// A request with |request_id| set, framed as a TraceProcessorRpcStream.msg.
+// A non-empty |sql| becomes its QueryArgs.
+std::vector<uint8_t> RpcRequest(int64_t seq,
+                                RpcProto::TraceProcessorMethod m,
+                                uint64_t request_id,
+                                const std::string& sql = "") {
+  protozero::HeapBuffered<protos::pbzero::TraceProcessorRpcStream> stream;
+  auto* msg = stream->add_msg();
+  msg->set_seq(seq);
+  msg->set_request(m);
+  msg->set_request_id(request_id);
+  if (!sql.empty())
+    msg->set_query_args()->set_sql_query(sql);
+  return stream.SerializeAsArray();
+}
+
+// A TPM_CANCEL_REQUEST for |target_request_id|.
+std::vector<uint8_t> CancelRequest(int64_t seq, uint64_t target_request_id) {
+  protozero::HeapBuffered<protos::pbzero::TraceProcessorRpcStream> stream;
+  auto* msg = stream->add_msg();
+  msg->set_seq(seq);
+  msg->set_request(RpcProto::TPM_CANCEL_REQUEST);
+  msg->set_cancel_request_args()->set_request_id(target_request_id);
+  return stream.SerializeAsArray();
+}
+
+// The envelope fields of one reply, decoded from what a Stream sent.
+struct Reply {
+  std::optional<uint64_t> request_id;
+  int response = 0;
+  int invalid_request = 0;
+  std::optional<int> cancel_support;  // From a StatusResult, if any.
+};
+
+std::vector<Reply> Replies(const ResponseSink& sink) {
+  std::vector<Reply> replies;
+  protos::pbzero::TraceProcessorRpcStream::Decoder stream(sink.bytes.data(),
+                                                          sink.bytes.size());
+  for (auto it = stream.msg(); it; ++it) {
+    RpcProto::Decoder rpc(*it);
+    Reply reply;
+    if (rpc.has_request_id())
+      reply.request_id = rpc.request_id();
+    reply.response = rpc.response();
+    reply.invalid_request = rpc.invalid_request();
+    if (rpc.has_status()) {
+      protos::pbzero::StatusResult::Decoder status(rpc.status());
+      if (status.has_cancel_support())
+        reply.cancel_support = status.cancel_support();
+    }
+    replies.push_back(reply);
+  }
+  return replies;
+}
+
+// A request's id comes back on its reply.
+TEST(RpcRequestIdTest, ReplyCarriesTheRequestId) {
+  Rpc rpc;
+  ResponseSink sink;
+  Rpc::Stream stream(rpc, sink.Fn());
+
+  Write(stream, RpcRequest(1, RpcProto::TPM_GET_STATUS, /*request_id=*/7));
+
+  std::vector<Reply> replies = Replies(sink);
+  ASSERT_EQ(replies.size(), 1u);
+  EXPECT_EQ(replies[0].response, RpcProto::TPM_GET_STATUS);
+  ASSERT_TRUE(replies[0].request_id.has_value());
+  EXPECT_EQ(*replies[0].request_id, 7u);
+}
+
+// A result that spans several batches: each batch is its own reply, and each
+// one carries the request's id.
+TEST(RpcRequestIdTest, EveryBatchCarriesTheRequestId) {
+  Rpc rpc;
+  ResponseSink sink;
+  Rpc::Stream stream(rpc, sink.Fn());
+
+  // 100,000 rows: more than one batch holds.
+  Write(stream, RpcRequest(1, RpcProto::TPM_QUERY_STREAMING, /*request_id=*/7,
+                           "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL "
+                           "SELECT x + 1 FROM n WHERE x < 100000) "
+                           "SELECT x FROM n"));
+
+  std::vector<Reply> replies = Replies(sink);
+  ASSERT_GE(replies.size(), 2u);
+  for (const Reply& reply : replies) {
+    EXPECT_EQ(reply.response, RpcProto::TPM_QUERY_STREAMING);
+    ASSERT_TRUE(reply.request_id.has_value());
+    EXPECT_EQ(*reply.request_id, 7u);
+  }
+}
+
+// A method the server doesn't know: the invalid_request reply carries the id
+// too.
+TEST(RpcRequestIdTest, InvalidRequestCarriesTheRequestId) {
+  Rpc rpc;
+  ResponseSink sink;
+  Rpc::Stream stream(rpc, sink.Fn());
+
+  const auto kUnknownMethod = static_cast<RpcProto::TraceProcessorMethod>(999);
+  Write(stream, RpcRequest(1, kUnknownMethod, /*request_id=*/7));
+
+  std::vector<Reply> replies = Replies(sink);
+  ASSERT_EQ(replies.size(), 1u);
+  EXPECT_EQ(replies[0].invalid_request, 999);
+  ASSERT_TRUE(replies[0].request_id.has_value());
+  EXPECT_EQ(*replies[0].request_id, 7u);
+}
+
+// Requests without an id, as from older clients, get replies without one.
+TEST(RpcRequestIdTest, RepliesHaveNoIdWhenTheRequestHasNone) {
+  Rpc rpc;
+  ResponseSink sink;
+  Rpc::Stream stream(rpc, sink.Fn());
+
+  Write(stream, RpcMessage(1, RpcProto::TPM_GET_STATUS));
+
+  std::vector<Reply> replies = Replies(sink);
+  ASSERT_EQ(replies.size(), 1u);
+  EXPECT_EQ(replies[0].response, RpcProto::TPM_GET_STATUS);
+  EXPECT_FALSE(replies[0].request_id.has_value());
+}
+
+// A cancel gets no reply of its own, but it still counts in the request
+// sequence: the request after it passes the seq check.
+TEST(RpcCancelTest, CancelGetsNoReplyAndKeepsTheSequence) {
+  Rpc rpc;
+  ResponseSink sink;
+  Rpc::Stream stream(rpc, sink.Fn());
+
+  Write(stream, RpcRequest(1, RpcProto::TPM_GET_STATUS, /*request_id=*/7));
+  Write(stream, CancelRequest(2, /*target_request_id=*/7));
+  Write(stream, RpcRequest(3, RpcProto::TPM_GET_STATUS, /*request_id=*/8));
+
+  EXPECT_FALSE(sink.disconnected);
+  EXPECT_THAT(sink.AsString(), ::testing::Not(HasSubstr("ERR:rpc_seq")));
+  std::vector<Reply> replies = Replies(sink);
+  ASSERT_EQ(replies.size(), 2u);
+  ASSERT_TRUE(replies[0].request_id.has_value());
+  EXPECT_EQ(*replies[0].request_id, 7u);
+  ASSERT_TRUE(replies[1].request_id.has_value());
+  EXPECT_EQ(*replies[1].request_id, 8u);
+}
+
+// Nothing can be cancelled yet, and the status says so.
+TEST(RpcCancelTest, StatusReportsNoCancelSupport) {
+  Rpc rpc;
+  ResponseSink sink;
+  Rpc::Stream stream(rpc, sink.Fn());
+
+  Write(stream, RpcMessage(1, RpcProto::TPM_GET_STATUS));
+
+  std::vector<Reply> replies = Replies(sink);
+  ASSERT_EQ(replies.size(), 1u);
+  ASSERT_TRUE(replies[0].cancel_support.has_value());
+  EXPECT_EQ(*replies[0].cancel_support,
+            protos::pbzero::StatusResult::CANCEL_SUPPORT_NONE);
 }
 
 }  // namespace

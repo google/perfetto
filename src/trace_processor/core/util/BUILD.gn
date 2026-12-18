@@ -21,10 +21,14 @@ source_set("util") {
     "flex_vector.h",
     "heap.h",
     "interval_gaps.h",
+    "object_arena.cc",
+    "object_arena.h",
     "ops.cc",
     "ops.h",
     "range.h",
     "row_layout_sort.cc",
+    "run_arenas.cc",
+    "run_arenas.h",
     "slab.h",
   ]
   deps = [
@@ -43,7 +47,9 @@ perfetto_unittest_source_set("unittests") {
     "flex_vector_unittest.cc",
     "heap_unittest.cc",
     "interval_gaps_unittest.cc",
+    "object_arena_unittest.cc",
     "ops_unittest.cc",
+    "run_arenas_unittest.cc",
     "slab_unittest.cc",
   ]
   deps = [

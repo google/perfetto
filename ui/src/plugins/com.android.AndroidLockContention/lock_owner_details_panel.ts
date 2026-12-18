@@ -73,8 +73,9 @@ export class LockContentionDetailsTab implements TrackEventSelectionTab {
     const isOwnerTrack = selection.trackUri.startsWith(
       'com.android.AndroidLockContention#OwnerEvents',
     );
-    const isContentionSlice = this.plugin.contentionSliceIds.has(
-      selection.eventId,
+    const isContentionSlice = this.plugin.isContentionSlice(
+      this.trace,
+      selection,
     );
 
     if (!isOwnerTrack && !isContentionSlice) {

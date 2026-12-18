@@ -42,6 +42,8 @@ class BufferPool;
 class ColumnBuffer {
  public:
   ColumnBuffer() = default;
+  // Lets go of a buffer a run took (see RunArena).
+  void EndRun(uint64_t) { *this = ColumnBuffer(); }
   ColumnBuffer(const ColumnBuffer& other) : block_(other.block_) {
     if (block_) {
       ++block_->references;

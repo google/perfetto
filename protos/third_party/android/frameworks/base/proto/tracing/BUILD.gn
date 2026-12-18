@@ -49,6 +49,7 @@ perfetto_proto_library("frameworks_base_trace_packet_@TYPE@") {
     ":frameworks_base_common_@TYPE@",
     ":frameworks_base_interned_data_@TYPE@",
     ":frameworks_base_wattson_soc_model_@TYPE@",
+    "../../../../../../perfetto/trace:field_options_@TYPE@",
     "../../../../../../perfetto/trace:non_minimal_@TYPE@",
   ]
   import_dirs = [ "${perfetto_protobuf_src_dir}" ]

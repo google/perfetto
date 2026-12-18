@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <numeric>
 #include <random>
 #include <vector>
@@ -30,6 +29,7 @@
 #include "src/trace_processor/core/exec/distinct.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 // Drops duplicate rows for each kind of key. The number of distinct rows
 // ranges from a few to nearly one per row. Rows are either shuffled or
@@ -94,9 +94,9 @@ void BM_Distinct(benchmark::State& state) {
                                       ? std::vector<uint32_t>{0, 1}
                                       : std::vector<uint32_t>{0};
 
-  Distinct op(columns);
+  Distinct op(FlexVector<uint32_t>::CopyOf(columns));
   Context context;
-  std::unique_ptr<OperatorState> op_state = op.MakeState(context);
+  OperatorState* op_state = op.MakeState(context);
   RowBatch out;
   for (auto _ : state) {
     for (const RowBatch& batch : batches) {
@@ -104,7 +104,8 @@ void BM_Distinct(benchmark::State& state) {
       op.Process(out, *op_state);
       benchmark::DoNotOptimize(out.size());
     }
-    op_state->EndRun();
+    op_state->context().EndRun();
+    op_state->context().StartRun();
   }
   state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) * rows);
 }

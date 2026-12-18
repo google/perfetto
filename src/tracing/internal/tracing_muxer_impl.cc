@@ -1838,14 +1838,7 @@ void TracingMuxerImpl::DestroyAllTraceWritersForCurrentThread() {
   // Forcefully reset all trace writers on the current thread, regardless of
   // whether their data source instances are stopped.
   auto* root_tls = GetOrCreateTracingTLS();
-  auto destroy_all_instances = [](DataSourceThreadLocalState& tls) {
-    for (auto& ds_tls : tls.per_instance) {
-      ds_tls.Reset();
-    }
-  };
-  for (auto& tls : root_tls->data_sources_tls)
-    destroy_all_instances(tls);
-  destroy_all_instances(root_tls->track_event_tls);
+  root_tls->DestroyAllTraceWriters();
   // Unlike DestroyStoppedTraceWritersForCurrentThread(), we deliberately don't
   // sync |root_tls->generation|: this only runs at shutdown, after which any
   // trace point on this thread aborts in TracingMuxerFake anyway.
@@ -1856,15 +1849,16 @@ void TracingMuxerImpl::DestroyStoppedTraceWritersForCurrentThread() {
   auto cur_generation = generation_.load(std::memory_order_acquire);
   auto* root_tls = GetOrCreateTracingTLS();
 
-  auto destroy_stopped_instances = [](DataSourceThreadLocalState& tls) {
+  auto destroy_stopped_instances = [](DataSourceThreadLocalState* tls) {
     // |tls| has a vector of per-data-source-instance thread-local state.
-    DataSourceStaticState* static_state = tls.static_state;
-    if (!static_state)
+    if (!tls || !tls->static_state)
       return;  // Slot not used.
+
+    DataSourceStaticState* static_state = tls->static_state;
 
     // Iterate across all possible instances for this data source.
     for (uint32_t inst = 0; inst < kMaxDataSourceInstances; inst++) {
-      DataSourceInstanceThreadLocalState& ds_tls = tls.per_instance[inst];
+      DataSourceInstanceThreadLocalState& ds_tls = tls->per_instance[inst];
       if (!ds_tls.trace_writer)
         continue;
 
@@ -1887,11 +1881,9 @@ void TracingMuxerImpl::DestroyStoppedTraceWritersForCurrentThread() {
   };
 
   for (size_t ds_idx = 0; ds_idx < kMaxDataSources; ds_idx++) {
-    // |tls| has a vector of per-data-source-instance thread-local state.
-    DataSourceThreadLocalState& tls = root_tls->data_sources_tls[ds_idx];
-    destroy_stopped_instances(tls);
+    destroy_stopped_instances(root_tls->data_sources_tls[ds_idx].get());
   }
-  destroy_stopped_instances(root_tls->track_event_tls);
+  destroy_stopped_instances(root_tls->track_event_tls.get());
   root_tls->generation = cur_generation;
 }
 

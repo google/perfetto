@@ -230,7 +230,7 @@ struct TrackEventDataSourceTraits : public perfetto::DefaultDataSourceTraits {
   // the same sequence and share interning dictionaries.
   static DataSourceThreadLocalState* GetDataSourceTLS(DataSourceStaticState*,
                                                       TracingTLS* root_tls) {
-    return &root_tls->track_event_tls;
+    return root_tls->GetOrCreateTrackEventTLS();
   }
 
   // Clear the incremental state without destroying and recreating it. This

@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from './feature_name';
 import {withOwner} from './owner_attribute';
 
 let container: HTMLElement;
@@ -37,8 +38,25 @@ describe('withOwner', () => {
   });
 
   test('writes no label when there is no owner', () => {
-    m.render(container, withOwner(undefined, m('.child')));
+    m.render(container, withOwner(undefined, m('.child'), featureName('tab')));
     const wrapper = container.querySelector('.child')?.parentElement;
     expect(wrapper?.hasAttribute('data-owner')).toBe(false);
+    expect(wrapper?.hasAttribute('data-feature')).toBe(false);
+  });
+
+  test('writes data-feature alongside data-owner when a feature is given', () => {
+    m.render(
+      container,
+      withOwner('com.example.A', m('.child'), featureName('estimates_tab')),
+    );
+    const wrapper = container.querySelector('.child')?.parentElement;
+    expect(wrapper?.getAttribute('data-owner')).toBe('com.example.A');
+    expect(wrapper?.getAttribute('data-feature')).toBe('estimates_tab');
+  });
+
+  test('omits data-feature when no feature is given', () => {
+    m.render(container, withOwner('com.example.A', m('.child')));
+    const wrapper = container.querySelector('.child')?.parentElement;
+    expect(wrapper?.hasAttribute('data-feature')).toBe(false);
   });
 });

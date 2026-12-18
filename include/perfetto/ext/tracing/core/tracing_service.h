@@ -319,6 +319,10 @@ class PERFETTO_EXPORT_COMPONENT ConsumerEndpoint {
     // The unique_session_name of the session that should be cloned.
     std::string unique_session_name;
 
+    // If set, reads of the cloned buffers keep packets older than
+    // BufferTypeConfig.V3.max_retention_ms. Used for bugreports.
+    bool skip_max_retention_ms = false;
+
     // If set, the trace filter will not have effect on the cloned session.
     // Used for bugreports.
     bool skip_trace_filter = false;

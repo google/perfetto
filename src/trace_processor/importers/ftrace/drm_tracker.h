@@ -222,7 +222,7 @@ class DrmTracker {
   const StringId fence_arg_seqno_id_;
 
   // Map scheduler ring names to SchedRings.
-  base::FlatHashMap<base::StringView, std::unique_ptr<SchedRing>> sched_rings_;
+  base::FlatHashMap<StringId, std::unique_ptr<SchedRing>> sched_rings_;
   // Map running jobs to SchedRings.
   base::FlatHashMap<SchedJob, SchedRing*, SchedJob::GlobalHash>
       sched_busy_rings_;

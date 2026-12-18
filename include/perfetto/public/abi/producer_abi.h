@@ -56,8 +56,9 @@ PERFETTO_SDK_EXPORT void PerfettoProducerBackendInitArgsDestroy(
 
 // Initializes the global system perfetto producer.
 //
-// It's ok to call this function multiple times, but if the producer was
-// already initialized, most of `args` would be ignored.
+// If the system backend is already initialized, this call is a no-op and
+// ignores `args`. You can still call PerfettoProducerInProcessInit() later to
+// add the in-process backend.
 //
 // Does not take ownership of `args`. `args` can be destroyed immediately
 // after this call returns.
@@ -66,8 +67,9 @@ PERFETTO_SDK_EXPORT void PerfettoProducerSystemInit(
 
 // Initializes the global in-process perfetto producer.
 //
-// It's ok to call this function multiple times, but if the producer was
-// already initialized, most of `args` would be ignored.
+// If the in-process backend is already initialized, this call is a no-op and
+// ignores `args`. You can still call PerfettoProducerSystemInit() later to
+// add the system backend.
 //
 // Does not take ownership of `args`. `args` can be destroyed immediately
 // after this call returns.

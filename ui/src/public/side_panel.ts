@@ -13,11 +13,14 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {FeatureName} from '../base/feature_name';
 
 export interface SidePanelTabDescriptor {
   readonly uri: string;
   readonly title: string;
   readonly icon?: string;
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
   render(): m.Children;
 }
 

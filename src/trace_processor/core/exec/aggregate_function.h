@@ -24,7 +24,6 @@
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -72,10 +71,10 @@ class AggregateInputLoader {
             uint32_t count,
             AggregateInput* out);
 
-  // Ends a run (see Held).
-  void EndRun() {
-    EndRunOf(&values_);
-    EndRunOf(&valid_);
+  // Ends a run (see NewForRun()).
+  void EndRun(uint64_t kept) {
+    Empty(&values_, kept);
+    Empty(&valid_, kept);
   }
 
  private:
@@ -103,8 +102,8 @@ class SeenBytes {
   // groups in all, whose input holds nulls if `nulls`.
   uint8_t* For(uint32_t groups, bool nulls);
   void Clear();
-  // Clear(), keeping only small allocations for the next run (see Held).
-  void EndRun();
+  // Clear(), keeping at most `kept` bytes for the next run.
+  void EndRun(uint64_t kept);
 
  private:
   FlexVector<uint8_t> bytes_;
@@ -125,8 +124,6 @@ struct GroupMerge {
 // a call costs once a batch rather than once a row.
 class AggregateFunction {
  public:
-  virtual ~AggregateFunction();
-
   // How many words of state each group keeps.
   virtual uint32_t state_words() const = 0;
   // Whether Update reads an input column (COUNT(*) doesn't).
@@ -168,10 +165,14 @@ class AggregateFunction {
                         uint32_t count,
                         int64_t* values,
                         BitVector* valid) const = 0;
+
+ protected:
+  AggregateFunction() = default;
+  ~AggregateFunction() = default;
 };
 
-std::unique_ptr<AggregateFunction> MakeAggregateFunction(
-    AggregateCall::Function);
+// The function `function` names. Functions hold nothing, so each is shared.
+const AggregateFunction& GetAggregateFunction(AggregateCall::Function function);
 
 // Writes `function`'s result for each of `groups` into a buffer from
 // `context` and returns it. Use ResultView to get a view of the buffer.

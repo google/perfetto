@@ -82,7 +82,7 @@ source_set("exec") {
     "row_cursor.h",
     "row_store.cc",
     "row_store.h",
-    "run_held.h",
+    "run_memory.h",
     "selection.cc",
     "selection.h",
     "sink.cc",

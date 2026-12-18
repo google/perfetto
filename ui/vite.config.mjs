@@ -186,6 +186,122 @@ export function pluginPerfettoVersion() {
   });
 }
 
+// Exposes build-time feature flags via ui/src/virtual/build_config (typed by
+// build_config.d.ts).
+export function pluginBuildConfig() {
+  const generate = () => {
+    const traceconvEnabled = process.env.NO_TRACECONV !== 'true';
+    const catapultEnabled = process.env.NO_CATAPULT !== 'true';
+    return (
+      `export const TRACECONV_ENABLED = ${JSON.stringify(traceconvEnabled)};\n` +
+      `export const CATAPULT_ENABLED = ${JSON.stringify(catapultEnabled)};\n`
+    );
+  };
+  return makeSynthModulePlugin({
+    name: 'perfetto:build-config',
+    modules: {[path.join(SRC, 'virtual', 'build_config')]: generate},
+  });
+}
+
+// Re-anchor imports from deployment-owned files or directories symlinked into
+// ui/src from outside this checkout. Rollup resolves the importer to its real
+// path before resolving that file's relative imports; map it back to the
+// symlink location so relative imports resolve against Perfetto's source tree.
+function pluginOverlayDepResolution() {
+  let symlinkMap;
+
+  function refresh() {
+    const map = new Map();
+    function walk(dir) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, {withFileTypes: true});
+      } catch (_) {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          try {
+            const real = fs.realpathSync(full);
+            if (!real.startsWith(ROOT_DIR + path.sep)) map.set(real, full);
+          } catch (_) {}
+        } else if (entry.isDirectory()) {
+          walk(full);
+        }
+      }
+    }
+    walk(SRC);
+    symlinkMap = map;
+    return map;
+  }
+
+  function lookup(map, importerFile) {
+    const direct = map.get(importerFile);
+    if (direct !== undefined) return direct;
+    let bestReal = '';
+    let bestLink;
+    for (const [real, link] of map) {
+      if (
+        importerFile.startsWith(real + path.sep) &&
+        real.length > bestReal.length
+      ) {
+        bestReal = real;
+        bestLink = link;
+      }
+    }
+    if (bestLink === undefined) return undefined;
+    return bestLink + importerFile.slice(bestReal.length);
+  }
+
+  return {
+    name: 'perfetto:overlay-dep-resolution',
+    enforce: 'pre',
+    async resolveId(source, importer) {
+      if (!importer || source.includes('\0')) return null;
+      if (importer.startsWith(ROOT_DIR + path.sep)) return null;
+      const importerFile = importer.split('?')[0];
+      let symlinkImporter = lookup(symlinkMap ?? refresh(), importerFile);
+      if (symlinkImporter === undefined) {
+        symlinkImporter = lookup(refresh(), importerFile);
+        if (symlinkImporter === undefined) return null;
+      }
+      return this.resolve(source, symlinkImporter, {skipSelf: true});
+    },
+  };
+}
+
+// Prevents Vite's asset-import-meta-url plugin from emitting duplicate copies
+// of syntaqlite's wasm/js files at the bundle root (and the unused SQLite side
+// module). Perfetto copies the runtime once into assets/ via
+// copySyntaqliteRuntime() and passes explicit assetSrc() paths to Engine.load()
+// and loadDialectFromUrl().
+// TODO(https://github.com/LalitMaganti/syntaqlite/issues/584): Remove once
+// syntaqlite exposes a bundler-friendly entrypoint without eager asset URLs.
+function pluginSyntaqliteAssetUrls() {
+  return {
+    name: 'perfetto:syntaqlite-asset-urls',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.split('?', 1)[0].replace(/\\/g, '/');
+      if (!file.includes('/node_modules/syntaqlite/dist/')) return null;
+      if (!code.includes('../wasm/syntaqlite-')) return null;
+      return {
+        code: code
+          .replace(
+            /new URL\(\s*["']\.\.\/wasm\/syntaqlite-sqlite\.wasm["']\s*,\s*import\.meta\.url\s*\)\.href/g,
+            '""',
+          )
+          .replace(
+            /new URL\(\s*["']\.\.\/wasm\/(syntaqlite-runtime\.(?:js|wasm))["']\s*,\s*import\.meta\.url\s*\)\.href/g,
+            '"assets/$1"',
+          ),
+        map: null,
+      };
+    },
+  };
+}
+
 function pluginGenRelativeImports() {
   return {
     name: 'perfetto:gen-relative-imports',
@@ -485,9 +601,12 @@ export default defineConfig(({command}) => {
     publicDir: false,
     plugins: [
       pluginPerfettoVersion(),
+      pluginBuildConfig(),
+      pluginSyntaqliteAssetUrls(),
       // Compiles *.grammar files (lezer parser definitions) on import. Replaces
       // the old "manually run lezer-generator and commit gen/*.js" workflow.
       lezer(),
+      pluginOverlayDepResolution(),
       pluginGenRelativeImports(),
       ...(isBuild ? [] : [pluginGenWasmGlueEsm()]),
       ...(!isBuild && EXPERIMENTAL_MITHRIL_HMR ? [pluginMithrilHmr()] : []),

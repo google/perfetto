@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../base/feature_name';
 import {createFakeTraceImpl} from '../core/fake_trace_impl';
 import {CORE_OWNER, setOwner} from '../core/ownership';
 import {renderStatusBar} from './statusbar';
@@ -31,22 +32,30 @@ afterEach(() => {
 });
 
 describe('renderStatusBar', () => {
-  test('labels each item with its owner', () => {
+  test('labels each item with its owner and optional feature', () => {
     const trace = createFakeTraceImpl();
-    const owned = {renderItem: () => ({label: 'Owned'})};
+    const owned = {
+      feature: featureName('memory_status'),
+      renderItem: () => ({label: 'Owned'}),
+    };
     setOwner(owned, 'com.example.Owner');
     trace.statusbar.registerItem(owned);
     trace.statusbar.registerItem({renderItem: () => ({label: 'Unowned'})});
 
     m.render(container, renderStatusBar(trace.app));
 
-    const ownerOf = (label: string) =>
-      Array.from(container.querySelectorAll('button'))
-        .find((el) => el.textContent?.includes(label))
-        // The item's wrapper is the button's parent.
-        ?.parentElement?.getAttribute('data-owner');
-    expect(ownerOf('Owned')).toBe('com.example.Owner');
-    expect(ownerOf('Unowned')).toBeNull();
+    const wrapperOf = (label: string) =>
+      Array.from(container.querySelectorAll('button')).find((el) =>
+        el.textContent?.includes(label),
+      )?.parentElement;
+    expect(wrapperOf('Owned')?.getAttribute('data-owner')).toBe(
+      'com.example.Owner',
+    );
+    expect(wrapperOf('Owned')?.getAttribute('data-feature')).toBe(
+      'memory_status',
+    );
+    expect(wrapperOf('Unowned')?.getAttribute('data-owner')).toBeNull();
+    expect(wrapperOf('Unowned')?.getAttribute('data-feature')).toBeNull();
   });
 
   test("labels the area outside of the status bar's items as core", () => {

@@ -221,7 +221,7 @@ in the UI; see
 If the mapping doesn't record merged classes, Perfetto can't tell which classes
 were merged, so it flags every renamed class instead. For example, R8 records
 merged classes in `com.android.tools.r8.mergedClasses` comments starting with
-mapping format 2.3; older R8 mapping files don't.
+mapping format 2.4; older R8 mapping files don't.
 
 ### Symbol lookup order
 

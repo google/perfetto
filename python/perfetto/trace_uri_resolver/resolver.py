@@ -96,9 +96,9 @@ class TraceUriResolver:
 
   @dc.dataclass
   class Result:
-    # TraceUri is present here because it allows recursive lookups (i.e.
-    # a resolver which returns a path to a trace).
-    trace: Union[TraceUri, TraceContent]
+    # TraceUri and TraceUriResolver are present here because they allow
+    # recursive lookups (e.g. a resolver returning a path or another resolver).
+    trace: Union['TraceUriResolver', TraceUri, TraceContent]
 
     # metadata allows additional key-value pairs to be provided which are
     # associated for trace. For example, test names and iteration numbers
@@ -106,7 +106,7 @@ class TraceUriResolver:
     metadata: dict[str, str]
 
     def __init__(self,
-                 trace: Union[TraceUri, TraceContent],
+                 trace: Union['TraceUriResolver', TraceUri, TraceContent],
                  metadata: dict[str, str] = dict()):
       self.trace = trace
       self.metadata = metadata

@@ -24,6 +24,7 @@
 #include "src/trace_processor/importers/proto/gpu_event_parser.h"
 #include "src/trace_processor/importers/proto/graphics_frame_event_parser.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
+#include "src/trace_processor/importers/proto/vulkan_memory_tracker.h"
 
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -40,6 +41,8 @@ class GraphicsEventModule : public ProtoImporterModule {
   ModuleResult TokenizePacket(const TokenizePacketArgs& args) override;
 
   void ParseField(const ParseFieldArgs& args) override;
+
+  void OnEventsFullyExtracted() override;
 
  private:
   // Parses the GpuCounterDescriptor portion of a GpuCounterEvent (if present)
@@ -64,6 +67,7 @@ class GraphicsEventModule : public ProtoImporterModule {
   GpuEventParser parser_;
   GraphicsFrameEventParser frame_parser_;
   FrameTimelineEventParser frame_timeline_parser_;
+  VulkanMemoryTracker vulkan_memory_tracker_;
 
   const StringId counter_id_key_id_;
   const StringId counter_name_key_id_;
