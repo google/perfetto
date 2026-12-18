@@ -1,6 +1,6 @@
 {
   "name": "perfetto",
-  "version": "v59.1",
+  "version": "v60.0",
   "description": "Perfetto skills for trace analysis: query traces, install trace_processor, and run guided investigation workflows.",
   "author": {
     "name": "Perfetto",
