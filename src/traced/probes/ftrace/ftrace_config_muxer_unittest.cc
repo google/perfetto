@@ -30,7 +30,6 @@
 #include "test/gtest_and_gmock.h"
 
 using testing::_;
-using testing::AnyNumber;
 using testing::Contains;
 using testing::ElementsAre;
 using testing::ElementsAreArray;
@@ -139,7 +138,7 @@ class FtraceConfigMuxerTest : public ::testing::Test {
   }
 
   // Also creates the tracefs files of the table's events.
-  std::unique_ptr<ProtoTranslationTable> CreateFakeTable(
+  ProtoTranslationTable CreateFakeTable(
       CompactSchedEventFormat compact_format =
           InvalidCompactSchedEventFormatForTesting()) {
     std::vector<Field> common_fields;
@@ -215,10 +214,10 @@ class FtraceConfigMuxerTest : public ::testing::Test {
     tracefs_.SetFile("events/raw_syscalls/sys_enter/filter", "");
     tracefs_.SetFile("events/raw_syscalls/sys_exit/filter", "");
 
-    return std::unique_ptr<ProtoTranslationTable>(new ProtoTranslationTable(
+    return ProtoTranslationTable(
         &tracefs_, events, std::move(common_fields),
         ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
-        compact_format, PrintkMap()));
+        compact_format, PrintkMap());
   }
 
   FakeTracefs tracefs_;
@@ -226,11 +225,11 @@ class FtraceConfigMuxerTest : public ::testing::Test {
 };
 
 TEST_F(FtraceConfigMuxerTest, SecondaryInstanceDoNotSupportAtrace) {
-  auto fake_table = CreateFakeTable();
-  FtraceConfigMuxer model(
-      &tracefs_, &atrace_wrapper_, fake_table.get(), GetSyscallTable(),
-      GetAccessiblePredefinedTracePoints(fake_table.get()), {},
-      /* secondary_instance= */ true);
+  ProtoTranslationTable table = CreateFakeTable();
+  FtraceConfigMuxer model(&tracefs_, &atrace_wrapper_, &table,
+                          GetSyscallTable(),
+                          GetAccessiblePredefinedTracePoints(&table), {},
+                          /* secondary_instance= */ true);
 
   FtraceConfig config = CreateFtraceConfig({"sched/sched_switch"});
   *config.add_atrace_categories() = "sched";
@@ -246,11 +245,10 @@ TEST_F(FtraceConfigMuxerTest, CompactSchedConfig) {
   auto valid_compact_format = CompactSchedEventFormat{
       /*format_valid=*/true, format_with_id, CompactSchedWakingFormat{}};
 
-  std::unique_ptr<ProtoTranslationTable> table =
-      CreateFakeTable(valid_compact_format);
-  FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, table.get(),
+  ProtoTranslationTable table = CreateFakeTable(valid_compact_format);
+  FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, &table,
                           GetSyscallTable(),
-                          GetAccessiblePredefinedTracePoints(table.get()), {});
+                          GetAccessiblePredefinedTracePoints(&table), {});
 
   {
     // Explicitly enabled.
@@ -313,8 +311,8 @@ TEST_F(FtraceConfigMuxerTest, AtraceAddedEvents) {
   std::map<std::string, std::vector<GroupAndName>> vendor_events = {
       {"gfx", {GroupAndName("sched", "sched_switch")}}};
 
-  auto fake_table = CreateFakeTable();
-  FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, fake_table.get(),
+  ProtoTranslationTable table = CreateFakeTable();
+  FtraceConfigMuxer muxer(&tracefs_, &atrace_wrapper_, &table,
                           GetSyscallTable(), predefined_events, vendor_events);
 
   // Case 1: both predefined and vendor events enabled when the category is
@@ -395,13 +393,13 @@ class FtraceConfigMuxerFakeTableTest : public FtraceConfigMuxerTest {
     tracefs_.TakeWrites();
   }
 
-  std::unique_ptr<ProtoTranslationTable> table_ = CreateFakeTable();
+  ProtoTranslationTable table_ = CreateFakeTable();
   FtraceConfigMuxer model_ =
       FtraceConfigMuxer(&tracefs_,
                         &atrace_wrapper_,
-                        table_.get(),
+                        &table_,
                         GetSyscallTable(),
-                        GetAccessiblePredefinedTracePoints(table_.get()),
+                        GetAccessiblePredefinedTracePoints(&table_),
                         {});
 };
 
@@ -966,7 +964,7 @@ TEST_F(FtraceConfigMuxerFakeTableTest, SetupClockUnknown) {
 TEST_F(FtraceConfigMuxerFakeTableTest, GetFtraceEvents) {
   FtraceConfig config = CreateFtraceConfig({"sched/sched_switch"});
   std::set<GroupAndName> events =
-      model_.GetFtraceEventsForTesting(config, table_.get());
+      model_.GetFtraceEventsForTesting(config, &table_);
 
   EXPECT_THAT(events, Contains(GroupAndName("sched", "sched_switch")));
   EXPECT_THAT(events, Not(Contains(GroupAndName("ftrace", "print"))));
@@ -976,7 +974,7 @@ TEST_F(FtraceConfigMuxerFakeTableTest, GetFtraceEventsAtrace) {
   FtraceConfig config = CreateFtraceConfig({});
   *config.add_atrace_categories() = "sched";
   std::set<GroupAndName> events =
-      model_.GetFtraceEventsForTesting(config, table_.get());
+      model_.GetFtraceEventsForTesting(config, &table_);
 
   EXPECT_THAT(events, Contains(GroupAndName("sched", "sched_switch")));
   EXPECT_THAT(events, Contains(GroupAndName("sched", "sched_cpu_hotplug")));
@@ -988,7 +986,7 @@ TEST_F(FtraceConfigMuxerFakeTableTest, GetFtraceEventsAtraceCategories) {
   *config.add_atrace_categories() = "sched";
   *config.add_atrace_categories() = "memreclaim";
   std::set<GroupAndName> events =
-      model_.GetFtraceEventsForTesting(config, table_.get());
+      model_.GetFtraceEventsForTesting(config, &table_);
 
   EXPECT_THAT(events, Contains(GroupAndName("sched", "sched_switch")));
   EXPECT_THAT(events, Contains(GroupAndName("sched", "sched_cpu_hotplug")));
@@ -1274,93 +1272,100 @@ TEST_F(FtraceConfigMuxerFakeTableTest,
   EXPECT_EQ(tracefs_.GetFile("set_event_pid"), "");
 }
 
-class MockProtoTranslationTable : public ProtoTranslationTable {
- public:
-  MockProtoTranslationTable(const Tracefs* tracefs,
-                            const std::vector<Event>& events,
-                            std::vector<Field> common_fields,
-                            FtracePageHeaderSpec ftrace_page_header_spec,
-                            CompactSchedEventFormat compact_sched_format)
-      : ProtoTranslationTable(tracefs,
-                              events,
-                              common_fields,
-                              ftrace_page_header_spec,
-                              compact_sched_format,
-                              PrintkMap()) {}
-  MOCK_METHOD(Event*,
-              CreateGenericEvent,
-              (const GroupAndName& group_and_name),
-              (override));
-  MOCK_METHOD(Event*,
-              CreateKprobeEvent,
-              (const GroupAndName& group_and_name),
-              (override));
-  MOCK_METHOD(const Event*,
-              GetEvent,
-              (const GroupAndName& group_and_name),
-              (const, override));
-};
+// Returns the contents of a minimal format file.
+std::string FormatFile(const std::string& name, uint32_t id) {
+  return "name: " + name + "\nID: " + std::to_string(id) +
+         "\nformat:\n"
+         "\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n"
+         "\tfield:int common_pid;\toffset:4;\tsize:4;\tsigned:1;\n"
+         "\nprint fmt: \"\"\n";
+}
 
-// Fixture that constructs a FtraceConfigMuxer with a mock
-// ProtoTranslationTable.
-class FtraceConfigMuxerMockTableTest : public FtraceConfigMuxerTest {
+// The writes of setting up a config enabling |events|.
+std::vector<testing::Matcher<std::string>> SetupWrites(
+    const std::vector<std::string>& events) {
+  std::vector<testing::Matcher<std::string>> writes = {
+      "write tracing_on 0", "write events/enable 0", "clear trace",
+      StartsWith("write buffer_size_kb "), "write trace_clock boot"};
+  for (const std::string& event : events)
+    writes.push_back("write events/" + event + "/enable 1");
+  return writes;
+}
+
+TEST_F(FtraceConfigMuxerTest, AddAllEvents) {
+  // One event known at compile time, one generic event.
+  static constexpr int kSchedSwitchEventId = 1;
+  static constexpr int kGenericEventId = 2;
+  Event sched_switch = {"sched_switch", "sched", {}, 0, 0, 0};
+  sched_switch.ftrace_event_id = kSchedSwitchEventId;
+  ProtoTranslationTable table(
+      &tracefs_, {sched_switch}, {},
+      ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
+      InvalidCompactSchedEventFormatForTesting(), PrintkMap());
+  FtraceConfigMuxer model(&tracefs_, &atrace_wrapper_, &table,
+                          GetSyscallTable(), {}, {});
+  tracefs_.AddEvent("sched", "sched_switch");
+  tracefs_.AddEvent("sched", "sched_new_event",
+                    FormatFile("sched_new_event", kGenericEventId));
+
+  FtraceConfig config = CreateFtraceConfig({"sched/*"});
+  FtraceConfigId id = 13;
+  ASSERT_TRUE(model.SetupConfig(id, config));
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              UnorderedElementsAreArray(SetupWrites(
+                  {"sched/sched_switch", "sched/sched_new_event"})));
+
+  ASSERT_TRUE(model.ActivateConfig(id));
+
+  const FtraceDataSourceConfig* ds_config = model.GetDataSourceConfig(id);
+  ASSERT_TRUE(ds_config);
+  ASSERT_THAT(ds_config->event_filter.GetEnabledEvents(),
+              ElementsAreArray({kSchedSwitchEventId, kGenericEventId}));
+
+  const EventFilter* central_filter = model.GetCentralEventFilterForTesting();
+  ASSERT_THAT(central_filter->GetEnabledEvents(),
+              ElementsAreArray({kSchedSwitchEventId, kGenericEventId}));
+}
+
+// Fixture that constructs a FtraceConfigMuxer with an empty
+// ProtoTranslationTable, which creates events from their format files on
+// demand.
+class FtraceConfigMuxerEmptyTableTest : public FtraceConfigMuxerTest {
  protected:
   void SetUp() override {
     // Ignore the writes from constructing the muxer.
     tracefs_.TakeWrites();
   }
 
-  // The writes of setting up a config enabling |events|.
-  std::vector<testing::Matcher<std::string>> SetupWrites(
-      const std::vector<std::string>& events) {
-    std::vector<testing::Matcher<std::string>> writes = {
-        "write tracing_on 0", "write events/enable 0", "clear trace",
-        StartsWith("write buffer_size_kb "), "write trace_clock boot"};
-    for (const std::string& event : events)
-      writes.push_back("write events/" + event + "/enable 1");
-    return writes;
-  }
-
-  std::unique_ptr<MockProtoTranslationTable> GetMockTable() {
-    std::vector<Field> common_fields;
-    std::vector<Event> events;
-    return std::unique_ptr<MockProtoTranslationTable>(
-        new MockProtoTranslationTable(
-            &tracefs_, events, std::move(common_fields),
-            ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
-            InvalidCompactSchedEventFormatForTesting()));
-  }
-
-  std::unique_ptr<MockProtoTranslationTable> mock_table_ = GetMockTable();
+  ProtoTranslationTable table_ = ProtoTranslationTable(
+      &tracefs_,
+      {},
+      {},
+      ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
+      InvalidCompactSchedEventFormatForTesting(),
+      PrintkMap());
   FtraceConfigMuxer model_ =
       FtraceConfigMuxer(&tracefs_,
                         &atrace_wrapper_,
-                        mock_table_.get(),
+                        &table_,
                         GetSyscallTable(),
-                        GetAccessiblePredefinedTracePoints(mock_table_.get()),
+                        GetAccessiblePredefinedTracePoints(&table_),
                         {});
 };
 
-TEST_F(FtraceConfigMuxerMockTableTest, AddGenericEvent) {
-  tracefs_.AddEvent("power", "cpu_frequency");
-  FtraceConfig config = CreateFtraceConfig({"power/cpu_frequency"});
-
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("power", "cpu_frequency")))
-      .Times(AnyNumber());
-
+TEST_F(FtraceConfigMuxerEmptyTableTest, AddGenericEvent) {
   static constexpr int kExpectedEventId = 77;
-  Event event_to_return;
-  event_to_return.name = "cpu_frequency";
-  event_to_return.group = "power";
-  event_to_return.ftrace_event_id = kExpectedEventId;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("power", "cpu_frequency")))
-      .WillByDefault(Return(&event_to_return));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("power", "cpu_frequency")));
+  tracefs_.AddEvent("power", "cpu_frequency",
+                    FormatFile("cpu_frequency", kExpectedEventId));
+  FtraceConfig config = CreateFtraceConfig({"power/cpu_frequency"});
 
   FtraceConfigId id = 7;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   EXPECT_THAT(tracefs_.TakeWrites(),
               UnorderedElementsAreArray(SetupWrites({"power/cpu_frequency"})));
+  const Event* event = table_.GetEvent({"power", "cpu_frequency"});
+  ASSERT_TRUE(event);
+  EXPECT_TRUE(table_.IsGenericEventProtoId(event->proto_field_id));
 
   ASSERT_TRUE(model_.ActivateConfig(id));
   EXPECT_THAT(tracefs_.TakeWrites(), ElementsAre("write tracing_on 1"));
@@ -1373,41 +1378,32 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddGenericEvent) {
   const EventFilter* central_filter = model_.GetCentralEventFilterForTesting();
   ASSERT_THAT(central_filter->GetEnabledEvents(),
               ElementsAreArray({kExpectedEventId}));
+
+  ASSERT_TRUE(model_.RemoveConfig(id));
+  EXPECT_EQ(tracefs_.GetFile("events/power/cpu_frequency/enable"), "0");
 }
 
-class FtraceConfigMuxerMockTableParamTest
-    : public FtraceConfigMuxerMockTableTest,
+class FtraceConfigMuxerKprobeTest
+    : public FtraceConfigMuxerEmptyTableTest,
       public testing::WithParamInterface<
           std::pair<perfetto::protos::gen::FtraceConfig_KprobeEvent_KprobeType,
                     std::string>> {};
 
-TEST_P(FtraceConfigMuxerMockTableParamTest, AddKprobeEvent) {
+TEST_P(FtraceConfigMuxerKprobeTest, AddKprobeEvent) {
   auto kprobe_type = std::get<0>(GetParam());
   std::string group_name(std::get<1>(GetParam()));
   std::string probe = group_name + "/fuse_file_write_iter";
+
+  static constexpr int kExpectedEventId = 77;
   // The kernel creates the event when the probe is added to kprobe_events.
-  tracefs_.AddEvent(group_name, "fuse_file_write_iter");
+  tracefs_.AddEvent(group_name, "fuse_file_write_iter",
+                    FormatFile("fuse_file_write_iter", kExpectedEventId));
 
   FtraceConfig config;
   FtraceConfig::KprobeEvent kprobe_event;
-
   kprobe_event.set_probe("fuse_file_write_iter");
   kprobe_event.set_type(kprobe_type);
   *config.add_kprobe_events() = kprobe_event;
-
-  static constexpr int kExpectedEventId = 77;
-  Event event_to_return_kprobe;
-  event_to_return_kprobe.name = "fuse_file_write_iter";
-  event_to_return_kprobe.group = group_name.c_str();
-  event_to_return_kprobe.ftrace_event_id = kExpectedEventId;
-  event_to_return_kprobe.proto_field_id =
-      protos::pbzero::FtraceEvent::kKprobeEventFieldNumber;
-  EXPECT_CALL(*mock_table_,
-              GetEvent(GroupAndName(group_name, "fuse_file_write_iter")))
-      .WillOnce(Return(nullptr));
-  EXPECT_CALL(*mock_table_, CreateKprobeEvent(GroupAndName(
-                                group_name, "fuse_file_write_iter")))
-      .WillOnce(Return(&event_to_return_kprobe));
 
   FtraceConfigId id = 7;
   ASSERT_TRUE(model_.SetupConfig(id, config));
@@ -1420,6 +1416,11 @@ TEST_P(FtraceConfigMuxerMockTableParamTest, AddKprobeEvent) {
                             " fuse_file_write_iter");
   EXPECT_THAT(tracefs_.TakeWrites(),
               UnorderedElementsAreArray(expected_writes));
+  const Event* event = table_.GetEvent({group_name, "fuse_file_write_iter"});
+  ASSERT_TRUE(event);
+  EXPECT_EQ(event->proto_field_id,
+            static_cast<uint32_t>(
+                protos::pbzero::FtraceEvent::kKprobeEventFieldNumber));
 
   ASSERT_TRUE(model_.ActivateConfig(id));
 
@@ -1431,11 +1432,18 @@ TEST_P(FtraceConfigMuxerMockTableParamTest, AddKprobeEvent) {
   const EventFilter* central_filter = model_.GetCentralEventFilterForTesting();
   ASSERT_THAT(central_filter->GetEnabledEvents(),
               ElementsAre(kExpectedEventId));
+
+  // Removing the config removes the kprobe.
+  tracefs_.TakeWrites();
+  ASSERT_TRUE(model_.RemoveConfig(id));
+  EXPECT_THAT(tracefs_.TakeWrites(),
+              Contains("append kprobe_events -:" + probe));
+  EXPECT_EQ(table_.GetEvent({group_name, "fuse_file_write_iter"}), nullptr);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     KprobeTypes,
-    FtraceConfigMuxerMockTableParamTest,
+    FtraceConfigMuxerKprobeTest,
     testing::Values(
         std::make_pair(
             protos::gen::FtraceConfig::KprobeEvent::KPROBE_TYPE_KPROBE,
@@ -1444,47 +1452,20 @@ INSTANTIATE_TEST_SUITE_P(
             protos::gen::FtraceConfig::KprobeEvent::KPROBE_TYPE_KRETPROBE,
             kKretprobeGroup)));
 
-TEST_F(FtraceConfigMuxerMockTableTest, AddKprobeBothEvent) {
-  tracefs_.AddEvent("perfetto_kprobes", "fuse_file_write_iter");
-  tracefs_.AddEvent("perfetto_kretprobes", "fuse_file_write_iter");
+TEST_F(FtraceConfigMuxerEmptyTableTest, AddKprobeBothEvent) {
+  static constexpr int kExpectedEventId = 77;
+  static constexpr int kExpectedEventId2 = 78;
+  tracefs_.AddEvent("perfetto_kprobes", "fuse_file_write_iter",
+                    FormatFile("fuse_file_write_iter", kExpectedEventId));
+  tracefs_.AddEvent("perfetto_kretprobes", "fuse_file_write_iter",
+                    FormatFile("fuse_file_write_iter", kExpectedEventId2));
 
   FtraceConfig config;
   FtraceConfig::KprobeEvent kprobe_event;
-
   kprobe_event.set_probe("fuse_file_write_iter");
   kprobe_event.set_type(
       protos::gen::FtraceConfig::KprobeEvent::KPROBE_TYPE_BOTH);
   *config.add_kprobe_events() = kprobe_event;
-
-  std::string g1(kKprobeGroup);
-  static constexpr int kExpectedEventId = 77;
-  Event event_to_return_kprobe;
-  event_to_return_kprobe.name = "fuse_file_write_iter";
-  event_to_return_kprobe.group = g1.c_str();
-  event_to_return_kprobe.ftrace_event_id = kExpectedEventId;
-  event_to_return_kprobe.proto_field_id =
-      protos::pbzero::FtraceEvent::kKprobeEventFieldNumber;
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("perfetto_kprobes",
-                                                  "fuse_file_write_iter")))
-      .WillOnce(Return(nullptr));
-  EXPECT_CALL(*mock_table_, CreateKprobeEvent(GroupAndName(
-                                "perfetto_kprobes", "fuse_file_write_iter")))
-      .WillOnce(Return(&event_to_return_kprobe));
-
-  std::string g2(kKretprobeGroup);
-  static constexpr int kExpectedEventId2 = 78;
-  Event event_to_return_kretprobe;
-  event_to_return_kretprobe.name = "fuse_file_write_iter";
-  event_to_return_kretprobe.group = g2.c_str();
-  event_to_return_kretprobe.ftrace_event_id = kExpectedEventId2;
-  event_to_return_kretprobe.proto_field_id =
-      protos::pbzero::FtraceEvent::kKprobeEventFieldNumber;
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("perfetto_kretprobes",
-                                                  "fuse_file_write_iter")))
-      .WillOnce(Return(nullptr));
-  EXPECT_CALL(*mock_table_, CreateKprobeEvent(GroupAndName(
-                                "perfetto_kretprobes", "fuse_file_write_iter")))
-      .WillOnce(Return(&event_to_return_kretprobe));
 
   FtraceConfigId id = 7;
   ASSERT_TRUE(model_.SetupConfig(id, config));
@@ -1513,71 +1494,13 @@ TEST_F(FtraceConfigMuxerMockTableTest, AddKprobeBothEvent) {
               UnorderedElementsAre(kExpectedEventId, kExpectedEventId2));
 }
 
-TEST_F(FtraceConfigMuxerMockTableTest, AddAllEvents) {
-  tracefs_.AddEvent("sched", "sched_switch");
-  tracefs_.AddEvent("sched", "sched_new_event");
-  FtraceConfig config = CreateFtraceConfig({"sched/*"});
-
-  // Non-generic event.
-  static constexpr int kSchedSwitchEventId = 1;
-  Event sched_switch = {"sched_switch", "sched", {}, 0, 0, 0};
-  sched_switch.ftrace_event_id = kSchedSwitchEventId;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("sched", "sched_switch")))
-      .WillByDefault(Return(&sched_switch));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("sched", "sched_switch")))
-      .Times(AnyNumber());
-
-  // Generic event.
-  static constexpr int kGenericEventId = 2;
-  Event event_to_return;
-  event_to_return.name = "sched_new_event";
-  event_to_return.group = "sched";
-  event_to_return.ftrace_event_id = kGenericEventId;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("sched", "sched_new_event")))
-      .WillByDefault(Return(&event_to_return));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("sched", "sched_new_event")));
-
-  FtraceConfigId id = 13;
-  ASSERT_TRUE(model_.SetupConfig(id, config));
-  EXPECT_THAT(tracefs_.TakeWrites(),
-              UnorderedElementsAreArray(SetupWrites(
-                  {"sched/sched_switch", "sched/sched_new_event"})));
-
-  ASSERT_TRUE(model_.ActivateConfig(id));
-
-  const FtraceDataSourceConfig* ds_config = model_.GetDataSourceConfig(id);
-  ASSERT_TRUE(ds_config);
-  ASSERT_THAT(ds_config->event_filter.GetEnabledEvents(),
-              ElementsAreArray({kSchedSwitchEventId, kGenericEventId}));
-
-  const EventFilter* central_filter = model_.GetCentralEventFilterForTesting();
-  ASSERT_THAT(central_filter->GetEnabledEvents(),
-              ElementsAreArray({kSchedSwitchEventId, kGenericEventId}));
-}
-
-TEST_F(FtraceConfigMuxerMockTableTest, TwoWildcardGroups) {
-  tracefs_.AddEvent("group_one", "foo");
-  tracefs_.AddEvent("group_two", "foo");
-  FtraceConfig config = CreateFtraceConfig({"group_one/*", "group_two/*"});
-
+TEST_F(FtraceConfigMuxerEmptyTableTest, TwoWildcardGroups) {
   static constexpr int kEventId1 = 1;
-  Event event1;
-  event1.name = "foo";
-  event1.group = "group_one";
-  event1.ftrace_event_id = kEventId1;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("group_one", "foo")))
-      .WillByDefault(Return(&event1));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("group_one", "foo")));
-
   static constexpr int kEventId2 = 2;
-  Event event2;
-  event2.name = "foo";
-  event2.group = "group_two";
-  event2.ftrace_event_id = kEventId2;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")))
-      .WillByDefault(Return(&event2));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")));
+  tracefs_.AddEvent("group_one", "foo", FormatFile("foo", kEventId1));
+  tracefs_.AddEvent("group_two", "foo", FormatFile("foo", kEventId2));
 
+  FtraceConfig config = CreateFtraceConfig({"group_one/*", "group_two/*"});
   FtraceConfigId id = 23;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.ActivateConfig(id));
@@ -1592,29 +1515,13 @@ TEST_F(FtraceConfigMuxerMockTableTest, TwoWildcardGroups) {
               ElementsAreArray({kEventId1, kEventId2}));
 }
 
-TEST_F(FtraceConfigMuxerMockTableTest, AddSameNameEvents) {
-  tracefs_.AddEvent("group_one", "foo");
-  tracefs_.AddEvent("group_two", "foo");
-  FtraceConfig config = CreateFtraceConfig({"group_one/foo", "group_two/foo"});
-
+TEST_F(FtraceConfigMuxerEmptyTableTest, AddSameNameEvents) {
   static constexpr int kEventId1 = 1;
-  Event event1;
-  event1.name = "foo";
-  event1.group = "group_one";
-  event1.ftrace_event_id = kEventId1;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("group_one", "foo")))
-      .WillByDefault(Return(&event1));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("group_one", "foo")));
-
   static constexpr int kEventId2 = 2;
-  Event event2;
-  event2.name = "foo";
-  event2.group = "group_two";
-  event2.ftrace_event_id = kEventId2;
-  ON_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")))
-      .WillByDefault(Return(&event2));
-  EXPECT_CALL(*mock_table_, GetEvent(GroupAndName("group_two", "foo")));
+  tracefs_.AddEvent("group_one", "foo", FormatFile("foo", kEventId1));
+  tracefs_.AddEvent("group_two", "foo", FormatFile("foo", kEventId2));
 
+  FtraceConfig config = CreateFtraceConfig({"group_one/foo", "group_two/foo"});
   FtraceConfigId id = 5;
   ASSERT_TRUE(model_.SetupConfig(id, config));
   ASSERT_TRUE(model_.ActivateConfig(id));
