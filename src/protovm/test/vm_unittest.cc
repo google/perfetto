@@ -110,27 +110,32 @@ TEST_F(VmTest, ApplyPatch_MergeOperation) {
   // patch #1
   {
     auto patch = SamplePackets::PatchWithMergeOperation1().SerializeAsString();
-    vm->ApplyPatch(AsConstBytes(patch));
+    ASSERT_TRUE(vm->ApplyPatch(AsConstBytes(patch)).IsOk());
 
     protos::TraceEntry state{};
     state.ParseFromString(SerializeIncrementalStateAsString(*vm));
     ASSERT_EQ(state.elements_size(), 1);
     ASSERT_EQ(state.elements(0).id(), 0);
     ASSERT_EQ(state.elements(0).value(), 10);
+    ASSERT_EQ(state.elements(0).nested_element().id(), 10);
+    ASSERT_EQ(state.elements(0).nested_element().value(), 20);
   }
 
   // patch #2
   {
     auto patch = SamplePackets::PatchWithMergeOperation2().SerializeAsString();
-    vm->ApplyPatch(AsConstBytes(patch));
+    ASSERT_TRUE(vm->ApplyPatch(AsConstBytes(patch)).IsOk());
 
     protos::TraceEntry state{};
     state.ParseFromString(SerializeIncrementalStateAsString(*vm));
     ASSERT_EQ(state.elements_size(), 2);
     ASSERT_EQ(state.elements(0).id(), 0);
     ASSERT_EQ(state.elements(0).value(), 100);
+    ASSERT_EQ(state.elements(0).nested_element().id(), 10);
+    ASSERT_EQ(state.elements(0).nested_element().value(), 200);
     ASSERT_EQ(state.elements(1).id(), 1);
     ASSERT_EQ(state.elements(1).value(), 101);
+    ASSERT_FALSE(state.elements(1).has_nested_element());
   }
 }
 

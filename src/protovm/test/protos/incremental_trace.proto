@@ -23,6 +23,7 @@ message Element {
   optional int32 value = 2;
   optional fixed32 value_fixed32 = 3;
   optional fixed64 value_fixed64 = 4;
+  optional Element nested_element = 5;
 }
 
 message TraceEntry {

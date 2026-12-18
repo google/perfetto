@@ -16,6 +16,7 @@
 
 #include "src/protovm/program_decoder.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -63,6 +64,7 @@ class ProgramDecoder {
   StatusOr<Instruction> DecodeSelect(
       const protos::pbzero::VmOpSelect::Decoder& proto_select,
       AbortLevel abort_level);
+  StatusOr<Instruction> ValidateDecodedSelect(const Instruction& select) const;
   StatusOr<Instruction> DecodeRegLoad(
       const protos::pbzero::VmOpRegLoad::Decoder& proto_reg_load,
       AbortLevel abort_level);
@@ -281,17 +283,14 @@ StatusOr<Instruction> ProgramDecoder::DecodeSelect(
                 protos::pbzero::VM_CURSOR_SRC);
   static_assert(static_cast<int32_t>(CursorSelection::kDst) ==
                 protos::pbzero::VM_CURSOR_DST);
+  static_assert(static_cast<int32_t>(CursorSelection::kBoth) ==
+                protos::pbzero::VM_CURSOR_BOTH);
 
   CursorSelection selected = CursorSelection::kSrc;
   if (proto_select.has_cursor()) {
     PROTOVM_CHECKED_CAST_RANGE(selected, proto_select.cursor(),
-                               CursorSelection::kSrc, CursorSelection::kDst,
+                               CursorSelection::kSrc, CursorSelection::kBoth,
                                "Invalid cursor (%d)", proto_select.cursor());
-  }
-
-  if (selected != CursorSelection::kDst && proto_select.create_if_not_exist()) {
-    PROTOVM_ABORT(
-        "incompatible params: src cursor (read only) + create_if_not_exist");
   }
 
   if (auto inlined_path_component =
@@ -304,7 +303,7 @@ StatusOr<Instruction> ProgramDecoder::DecodeSelect(
     instruction.cursor = selected;
     instruction.create_if_not_exist = proto_select.create_if_not_exist();
     instruction.inlined_field_id = inlined_path_component->field_id;
-    return instruction;
+    return ValidateDecodedSelect(instruction);
   }
 
   auto path_components = DecodePathComponents(proto_select.relative_path());
@@ -325,7 +324,37 @@ StatusOr<Instruction> ProgramDecoder::DecodeSelect(
   PROTOVM_CHECKED_CAST(
       instruction.path_components_size, path_components->size(),
       "Too many path components in select (%zu)", path_components->size());
-  return instruction;
+  return ValidateDecodedSelect(instruction);
+}
+
+StatusOr<Instruction> ProgramDecoder::ValidateDecodedSelect(
+    const Instruction& select) const {
+  if (select.cursor == CursorSelection::kSrc && select.create_if_not_exist) {
+    PROTOVM_ABORT(
+        "incompatible params: src cursor (read only) + create_if_not_exist");
+  }
+
+  if (select.cursor == CursorSelection::kBoth) {
+    if (select.type == InstructionType::kSelectInlinedRepeatedForEach) {
+      PROTOVM_ABORT("incompatible params: both cursors + repeated iteration");
+    }
+    if (select.type == InstructionType::kSelect) {
+      auto components = select.GetPathComponents(program_);
+      bool has_incompatible_component = std::any_of(
+          components.begin(), components.end(),
+          [](const PathComponent& component) {
+            return component.type == PathComponentType::kRepeatedForEach ||
+                   component.type == PathComponentType::kRepeatedByKey;
+          });
+      if (has_incompatible_component) {
+        PROTOVM_ABORT(
+            "incompatible params: both cursors + repeated iteration or map "
+            "key");
+      }
+    }
+  }
+
+  return select;
 }
 
 StatusOr<Instruction> ProgramDecoder::DecodeRegLoad(
