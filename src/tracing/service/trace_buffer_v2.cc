@@ -17,9 +17,12 @@
 #include "src/tracing/service/trace_buffer_v2.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <type_traits>
 
+#include "perfetto/base/compiler.h"
+#include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
@@ -94,6 +97,55 @@ int ChunkIdCompare(ChunkID a, ChunkID b) {
   return (static_cast<int32_t>(a - b) < 0) ? -1 : 1;
 }
 
+// Slow path of ParseFragHeader() for uncommon header encodings. Kept out of
+// line (and returning by value, so |out_value| doesn't escape) to keep the
+// register pressure of the generic varint loop away from the fast path.
+struct FragHeader {
+  uint64_t size;
+  uint8_t hdr_size;
+};
+PERFETTO_NO_INLINE FragHeader ParseFragHeaderSlow(const uint8_t* begin,
+                                                  const uint8_t* end) {
+  FragHeader res{};
+  const uint8_t* pos = ParseVarInt(begin, end, &res.size);
+  res.hdr_size = static_cast<uint8_t>(pos - begin);
+  return res;
+}
+
+// Parses the varint fragment header at |begin| and returns its size in bytes.
+// Semantically identical to ParseVarInt(begin, end, out_value), including
+// malformed inputs (too long, or truncated at |end|), for which it returns 0
+// and sets |out_value| = 0. It has fast paths for the two common encodings:
+// - 4-byte redundant varint: TraceWriterImpl reserves kPacketHeaderSize (4)
+//   bytes for each fragment header and backfills it via WriteRedundantVarInt.
+// - 1-byte varint (small fragments written by other producers, e.g. tests).
+// Anything else falls back to the generic byte loop.
+PERFETTO_ALWAYS_INLINE inline uint8_t ParseFragHeader(const uint8_t* begin,
+                                                      const uint8_t* end,
+                                                      uint64_t* out_value) {
+  static_assert(SharedMemoryABI::kPacketHeaderSize == 4, "Fix the fast path");
+  if (PERFETTO_LIKELY(end - begin >= 4)) {
+    uint32_t w;
+    memcpy(&w, begin, sizeof(w));
+    w = base::LEToHost(w);  // Byte 0 of the varint is now in the low 8 bits.
+    // 4-byte varint: bytes 0-2 have the continuation bit set, byte 3 doesn't.
+    if (PERFETTO_LIKELY((w & 0x80808080u) == 0x00808080u)) {
+      // Pack the 7-bit groups pairwise: first into two 14-bit halves, then
+      // into the final 28-bit value.
+      uint32_t x = (w & 0x007F007Fu) | ((w >> 1) & 0x3F803F80u);
+      *out_value = (x & 0x3FFFu) | ((x >> 2) & 0x0FFFC000u);
+      return 4;
+    }
+  }
+  if (PERFETTO_LIKELY(begin < end && !(*begin & 0x80))) {
+    *out_value = *begin;
+    return 1;
+  }
+  FragHeader res = ParseFragHeaderSlow(begin, end);
+  *out_value = res.size;
+  return res.hdr_size;
+}
+
 // Controls how much spare capacity compaction retains so later writes can
 // reuse pages and avoid page faults.
 constexpr size_t kSpareCapacityDivisor = 4;
@@ -106,85 +158,115 @@ namespace internal {
 // | FragIterator                                                              |
 // +---------------------------------------------------------------------------+
 
-std::optional<Frag> FragIterator::NextFragmentInChunk() {
+FragIterator::FragIterator(const uint8_t* begin,
+                           size_t size,
+                           size_t next_frag_off,
+                           uint8_t flags)
+    : chunk_begin_(begin),
+      chunk_end_(begin + size),
+      next_hdr_(begin + next_frag_off),
+      first_frag_type_((flags & kFirstPacketContFromPrevChunk) ? Frag::kFragEnd
+                                                               : 0),
+      last_frag_type_((flags & kLastPacketContOnNextChunk) ? Frag::kFragBegin
+                                                           : 0) {
+  PERFETTO_DCHECK(next_frag_off <= size);
+  // NextFragmentInChunk() relies on this. See the kPacketSizeDropPacket check.
+  PERFETTO_DCHECK(size <= TBChunk::kMaxSize);
+}
+
+FragIterator::FragIterator(TBChunk* chunk)
+    : FragIterator(chunk->fragments_begin(),
+                   chunk->payload_size,
+                   chunk->unread_payload_off(),
+                   chunk->flags) {}
+
+FragIterator::FragIterator(const uint8_t* begin, size_t size, uint8_t flags)
+    : FragIterator(begin, size, 0, flags) {}
+
+PERFETTO_ALWAYS_INLINE bool FragIterator::NextFragmentInChunk(Frag* frag) {
   // This function must always visit all the fragments without ever returning
   // early. If some early return is needed, it must be done by the caller.
-  PERFETTO_DCHECK(next_frag_off_ <= chunk_size_);
-  const uint8_t* chunk_end = chunk_begin_ + chunk_size_;
-  const uint8_t* hdr_begin = chunk_begin_ + next_frag_off_;
-  if (hdr_begin >= chunk_end)
-    return std::nullopt;
-
-  bool is_first_frag = next_frag_off_ == 0;
-  uint64_t frag_size_u64 = 0;
+  PERFETTO_DCHECK(next_hdr_ <= chunk_end_);
+  const uint8_t* hdr_begin = next_hdr_;
+  if (hdr_begin >= chunk_end_)
+    return false;
 
   // The structure of a fragment is the following:
   // [ varint header ] [ payload                       ]
   // frag_begin:  points at the beginning of the payload.
   // hdr_size     is the size in bytes of the varint header (1 or more bytes).
   // frag_size    is the size of the payload, without counting the header.
-  uint8_t* frag_begin =
-      const_cast<uint8_t*>(ParseVarInt(hdr_begin, chunk_end, &frag_size_u64));
-  uint8_t hdr_size =  // The fragment header is just a varint stating its size.
-      static_cast<uint8_t>(reinterpret_cast<uintptr_t>(frag_begin) -
-                           reinterpret_cast<uintptr_t>(hdr_begin));
+  // The fragment header is just a varint stating its size.
+  uint64_t frag_size_u64 = 0;
+  uint8_t hdr_size = ParseFragHeader(hdr_begin, chunk_end_, &frag_size_u64);
+  const uint8_t* frag_begin = hdr_begin + hdr_size;
 
-  // If the varint header is too long (e.g. ff ff .. ff), ParseVarInt will bail
-  // will out after 10 bytes.
+  // If the varint header is too long (e.g. ff ff .. ff) or truncated at the
+  // end of the chunk, ParseFragHeader() returns 0.
   if (PERFETTO_UNLIKELY(hdr_size == 0)) {
     chunk_corrupted_ = true;
-    return std::nullopt;
-  }
-
-  // In BufferExhaustedPolicy::kDrop mode, Since Android R, TraceWriter may
-  // abort a fragmented packet by writing an invalid size in the last
-  // fragment's header. We should handle this case without recording an ABI
-  // violation.
-  if (PERFETTO_UNLIKELY(frag_size_u64 ==
-                        SharedMemoryABI::kPacketSizeDropPacket)) {
-    trace_writer_data_drop_ = true;
-    return std::nullopt;
+    return false;
   }
 
   // We don't need to do anything special about padding chunks, because their
-  // payload_avail is always 0. We naturally return nullopt on the check below.
-  if (frag_size_u64 > reinterpret_cast<uintptr_t>(chunk_end) -
-                          reinterpret_cast<uintptr_t>(frag_begin)) {
-    chunk_corrupted_ = true;
-    return std::nullopt;
+  // payload_avail is always 0. We naturally return false on the check below.
+  if (PERFETTO_UNLIKELY(frag_size_u64 >
+                        static_cast<size_t>(chunk_end_ - frag_begin))) {
+    // In BufferExhaustedPolicy::kDrop mode, Since Android R, TraceWriter may
+    // abort a fragmented packet by writing an invalid size in the last
+    // fragment's header. We should handle this case without recording an ABI
+    // violation. kPacketSizeDropPacket is larger than any chunk (see the
+    // static_assert below), so checking it only here, when the size is out of
+    // bounds, keeps it off the hot path.
+    static_assert(SharedMemoryABI::kPacketSizeDropPacket > TBChunk::kMaxSize);
+    if (frag_size_u64 == SharedMemoryABI::kPacketSizeDropPacket) {
+      trace_writer_data_drop_ = true;
+    } else {
+      chunk_corrupted_ = true;
+    }
+    return false;
   }
 
   uint16_t frag_size = static_cast<uint16_t>(frag_size_u64);
-  next_frag_off_ += hdr_size + frag_size;  // Was: next_frag_off_ += frag_size;
-  bool is_last_frag = next_frag_off_ >= chunk_size_;
-  bool first_frag_continues = chunk_flags_ & kFirstPacketContFromPrevChunk;
-  bool last_frag_continues = chunk_flags_ & kLastPacketContOnNextChunk;
+  next_hdr_ = frag_begin + frag_size;
 
-  Frag::FragType frag_type = Frag::kFragWholePacket;
-  if (is_last_frag && last_frag_continues) {
-    if (is_first_frag && first_frag_continues) {
-      frag_type = Frag::kFragContinue;
-    } else {
-      frag_type = Frag::kFragBegin;
-    }
-  } else if (is_first_frag && first_frag_continues) {
-    frag_type = Frag::kFragEnd;
-  } else {
-    frag_type = Frag::kFragWholePacket;
+  // Only the first and the last fragment of the chunk can be anything other
+  // than kFragWholePacket. Keeping the common (middle fragment) case a
+  // constant allows the callers' switch on the type to be folded away.
+  uint8_t frag_type = Frag::kFragWholePacket;
+  if (PERFETTO_UNLIKELY(hdr_begin == chunk_begin_)) {
+    frag_type = first_frag_type_;
+    if (next_hdr_ >= chunk_end_)
+      frag_type |= last_frag_type_;
+  } else if (PERFETTO_UNLIKELY(next_hdr_ >= chunk_end_)) {
+    frag_type = last_frag_type_;
   }
-  return Frag(frag_begin, frag_type, hdr_size, frag_size);
+
+  frag->begin = frag_begin;
+  frag->type = static_cast<Frag::FragType>(frag_type);
+  frag->hdr_size = hdr_size;
+  frag->size = frag_size;
+  return true;
 }
 
 // +---------------------------------------------------------------------------+
 // | ChunkSeqIterator                                                          |
 // +---------------------------------------------------------------------------+
 
-ChunkSeqIterator::ChunkSeqIterator(TraceBufferV2* buf, SequenceState* seq)
+// Inlined into the ChunkSeqReader ctor, which runs once per chunk overwritten.
+PERFETTO_ALWAYS_INLINE ChunkSeqIterator::ChunkSeqIterator(
+    TraceBufferV2* buf,
+    SequenceState* seq,
+    TBChunk* validated_chunk)
     : buf_(buf), seq_(seq) {
   auto& chunk_list = seq_->chunks;
   PERFETTO_CHECK(!chunk_list.empty());
   size_t first_off = *chunk_list.begin();
-  TBChunk* first_chunk_of_seq = buf->GetTBChunkAt(first_off);
+  // In the common case of in-order chunks, the first chunk of the sequence is
+  // the one the caller has just validated.
+  TBChunk* first_chunk_of_seq = buf->OffsetOf(validated_chunk) == first_off
+                                    ? validated_chunk
+                                    : buf->GetTBChunkAt(first_off);
   PERFETTO_DCHECK(!first_chunk_of_seq->is_padding());
   chunk_ = first_chunk_of_seq;
 }
@@ -243,7 +325,6 @@ void ChunkSeqIterator::EraseCurrentChunk() {
   size_t chunk_off = buf_->OffsetOf(chunk_);
   TRACE_BUFFER_V2_DLOG("EraseChunk() id=%u off=%zu", chunk_->chunk_id,
                        chunk_off);
-  const uint32_t chunk_size = chunk_->size;
   const bool was_incomplete = chunk_->flags & kChunkIncomplete;
   seq_->last_chunk_consumed = SequenceState::ConsumedChunkInfo{
       chunk_->chunk_id, chunk_->payload_size, was_incomplete};
@@ -261,10 +342,15 @@ void ChunkSeqIterator::EraseCurrentChunk() {
   // 0th element, which is the one after the one being deleted.
   list_idx_ = static_cast<size_t>(-1);
 
-  // Zero all the fields of the chunk.
-  uint16_t old_payload_size = chunk_->payload_size;
-  TBChunk* cleared_chunk = buf_->CreateTBChunk(chunk_off, chunk_size);
-  cleared_chunk->payload_size = old_payload_size;
+  // Turn the chunk into a padding chunk by zeroing all its fields except
+  // |size|, |payload_size| and |checksum|. Since neither the offset nor the
+  // size change, the (valid) checksum stays the same. This is equivalent to
+  // a CreateTBChunk(chunk_off, chunk->size) that preserves payload_size.
+  PERFETTO_DCHECK(chunk_->IsChecksumValid(chunk_off));
+  chunk_->chunk_id = 0;
+  chunk_->pri_wri_id = 0;
+  chunk_->payload_avail = 0;
+  chunk_->flags = 0;
 
   // NOTE Stats are NOT updated here. The right place to update stat is in the
   // callers, specifically DeleteNextChunksFor (when we overwrite) and
@@ -282,7 +368,7 @@ ChunkSeqReader::ChunkSeqReader(TraceBufferV2* buf,
       mode_(mode),
       end_(end_chunk),
       seq_(buf_->GetSeqForChunk(end_chunk)),
-      seq_iter_(buf, seq_),
+      seq_iter_(buf, seq_, end_chunk),
       iter_(seq_iter_.chunk()),  // Points to the first chunk of the sequence.
       frag_iter_(iter_) {
   PERFETTO_DCHECK(!iter_->is_padding());
@@ -317,6 +403,13 @@ void ChunkSeqReader::ReportReadGapBeforeChunk() {
   }
 }
 
+void ChunkSeqReader::ReportChunkLossBefore() {
+  if (PERFETTO_UNLIKELY(iter_->flags & kChunkLossBefore)) {
+    seq_->AddDataLoss(DataLossReason::DATA_LOSS_READ_GAP);
+    iter_->flags &= static_cast<uint8_t>(~kChunkLossBefore);
+  }
+}
+
 bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
   PERFETTO_DCHECK(!iter_->is_padding());
   PERFETTO_DCHECK(frag_iter_.next_frag_off() >= iter_->unread_payload_off());
@@ -328,20 +421,31 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
   if (seq_->skip_in_generation == buf_->read_generation_ && mode_ == kReadMode)
     return false;
 
+  // Report an SMB v2 gap when we reach the chunk after it. Clear the flag so
+  // later packets in this chunk do not report the same gap again. The flag is
+  // set only when a chunk is created, so it is enough to check it on entry and
+  // when moving onto the next chunk below, not for every fragment.
+  ReportChunkLossBefore();
+
+  // Set when the fast-forward at the end of the loop has consumed a kFragBegin
+  // fragment, so that the next iteration does the readahead for it.
+  bool pending_readahead = false;
+
   // It is very important that this loop terminates only after having visited
   // all the fragments of all the chunks in the sequence up to `end_` (which is
   // the chunk passed initially to the ChunkSeqReader's ctor).
   // This is because this class is used both while doing readbacks and,
   // importantly, in DeleteNextChunksFor() when overwriting.
   for (;;) {
-    // Report an SMB v2 gap when we reach the chunk after it. Clear the
-    // flag so later packets in this chunk do not report the same gap again.
-    if (PERFETTO_UNLIKELY(iter_->flags & kChunkLossBefore)) {
-      seq_->AddDataLoss(DataLossReason::DATA_LOSS_READ_GAP);
-      iter_->flags &= static_cast<uint8_t>(~kChunkLossBefore);
-    }
-    std::optional<Frag> maybe_frag = frag_iter_.NextFragmentInChunk();
-    if (!maybe_frag.has_value()) {
+    Frag frag;
+    if (frag_iter_.NextFragmentInChunk(&frag)) {
+      // Handled by the switch below.
+    } else if (PERFETTO_UNLIKELY(pending_readahead)) {
+      // Do the readahead as if we had just tokenized the kFragBegin. Its null
+      // |begin| tells ReassembleFragmentedPacket() that it's consumed already.
+      pending_readahead = false;
+      frag.type = Frag::kFragBegin;
+    } else {
       // Once we exhaust all fragments, move to the next chunk in the sequence.
       bool end_reached = iter_ == end_;
 
@@ -373,10 +477,10 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
       iter_ = next_chunk;
       frag_iter_ = FragIterator(next_chunk);
       ReportReadGapBeforeChunk();
+      ReportChunkLossBefore();
       continue;
     }
 
-    Frag& frag = *maybe_frag;
     switch (frag.type) {
       case Frag::kFragWholePacket:
         ConsumeFragment(iter_, &frag);
@@ -387,8 +491,10 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
         if (frag.size == 0) {
           break;  // Breaks the switch(), continues the loop.
         }
-        if (out_packet)
-          out_packet->AddSlice(frag.begin, frag.size);
+        has_consumed_packets_ = true;
+        if (!out_packet)
+          break;  // Nobody wants the packet: keep going (see header).
+        out_packet->AddSlice(frag.begin, frag.size);
         TRACE_BUFFER_V2_DLOG(
             "  ReadNextPacketInSeqOrder -> true (whole packet)");
         return true;
@@ -407,17 +513,24 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
         break;  // Break the switch, continue the loop.
 
       case Frag::kFragBegin:
-        auto reassembly = ReassembleFragmentedPacket(out_packet, &frag);
+        // Pass a Frag rebuilt field-by-field rather than `frag` itself: this
+        // keeps `frag` in scalar registers in the hot path above (passing it
+        // either by pointer or as a copy makes clang spill / repack it).
+        auto reassembly = ReassembleFragmentedPacket(
+            out_packet, Frag{frag.begin, frag.type, frag.hdr_size, frag.size});
         if (reassembly.result == FragReassemblyResult::kSuccess) {
           buf_->stats_.set_readaheads_succeeded(
               buf_->stats_.readaheads_succeeded() + 1);
 
           // We found and consumed all the fragments for the packet.
-          // On the next ReadNextTracePacket() call, NextFragmentInChunk() will
-          // return nullopt (because, modulo client bugs, the kFragBegin here
-          // is the last fragment of the chunk). That code branch above will
-          // erase the chunk and continue with the next chunk (either in buffer
-          // or sequence order).
+          // On the next iteration (or ReadNextTracePacket() call),
+          // NextFragmentInChunk() will return false (because, modulo client
+          // bugs, the kFragBegin here is the last fragment of the chunk). That
+          // code branch above will erase the chunk and continue with the next
+          // chunk (either in buffer or sequence order).
+          has_consumed_packets_ = true;
+          if (!out_packet)
+            continue;  // Nobody wants the packet: keep going (see header).
           TRACE_BUFFER_V2_DLOG(
               "  ReadNextPacketInSeqOrder -> true (reassembly)");
           return true;
@@ -453,7 +566,7 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
         // If we detect a data loss, ReassembleFragmentedPacket() consumes all
         // fragments up until the discontinuity point, so they don't trigger
         // further error stats when we iterate over them again.
-        // The break below will continue with the next chunk in sequence, if
+        // The continue below will go on with the next chunk in sequence, if
         // any. Keep this case in mind here:
         // - We start the read cycle
         // - On the first chunk we find there are prior in-sequence chunks,
@@ -467,8 +580,26 @@ bool ChunkSeqReader::ReadNextPacketInSeqOrder(TracePacket* out_packet) {
           // wrap while its continuation chunks were missing or unpatched.
           seq_->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
         }
-        break;  // case kFragBegin
+        // A kFragBegin is always the last fragment of the chunk, so there is
+        // nothing to fast-forward (below) after it.
+        continue;
     }  // switch(frag.type)
+
+    // Fast-forward: when erasing without |out_packet| (overwriting without
+    // ProtoVM) nobody needs the packets. Once the first fragment of the chunk
+    // has been handled above (only that one can be an orphan continuation),
+    // consume the rest of the chunk in one go, without tokenizing it. The
+    // readahead doesn't need it either: the continuation of the last packet
+    // is at the start of the next chunks. We can't tell whether the skipped
+    // fragments hold only empty packets, so we assume they don't.
+    if (!out_packet && mode_ == kEraseMode && iter_->payload_avail > 0) {
+      PERFETTO_DCHECK(frag_iter_.next_frag_off() ==
+                      iter_->unread_payload_off());
+      frag_iter_.SkipToEnd();
+      ConsumePayload(iter_, iter_->payload_avail);
+      has_consumed_packets_ = true;
+      pending_readahead = iter_->flags & kLastPacketContOnNextChunk;
+    }
   }  // for(;;)
 }
 
@@ -480,8 +611,12 @@ void ChunkSeqReader::ConsumeFragment(TBChunk* chunk, Frag* frag) {
   uintptr_t payload_off = payload_addr - chunk_addr;
   PERFETTO_DCHECK(payload_off == chunk->unread_payload_off() + frag->hdr_size);
 
-  PERFETTO_DCHECK(chunk->payload_avail >= frag->size_with_header());
-  chunk->payload_avail -= frag->size_with_header();
+  ConsumePayload(chunk, frag->size_with_header());
+}
+
+void ChunkSeqReader::ConsumePayload(TBChunk* chunk, uint16_t size) {
+  PERFETTO_DCHECK(chunk->payload_avail >= size);
+  chunk->payload_avail -= size;
 
   if (chunk->payload_avail == 0) {
     TRACE_BUFFER_V2_DLOG("  Fully consumed chunk @ %zu", buf_->OffsetOf(chunk));
@@ -499,20 +634,40 @@ void ChunkSeqReader::ConsumeFragment(TBChunk* chunk, Frag* frag) {
 
 // Tries to reassemble the packet following the chunks in sequence order (by
 // cloning the ChunkSeqIterator). If there is a data loss, it consumes anyways
-// the fragments. If there isn't enough data, leaves the fragments untouched.
+// the fragments. If there isn't enough data, leaves the fragments untouched
+// in kReadMode and consumes them in kEraseMode.
+// If |initial_frag|.begin is nullptr, the initial fragment has been consumed
+// already by the fast-forward in ReadNextPacketInSeqOrder().
 ChunkSeqReader::FragReassemblyOutcome
 ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
-                                           Frag* initial_frag) {
-  PERFETTO_DCHECK(initial_frag->type == Frag::kFragBegin);
+                                           Frag initial_frag) {
+  PERFETTO_DCHECK(initial_frag.type == Frag::kFragBegin);
   TBChunk* initial_chunk = seq_iter_.chunk();
 
+  // In kEraseMode every outcome (kSuccess, kDataLoss, kNotEnoughData) consumes
+  // all the fragments visited. We need to remember the fragments in |frags|
+  // only to: (1) decide whether to consume them once the outcome is known
+  // (kReadMode); (2) add them to |out_packet| on success. When erasing without
+  // |out_packet| (the common overwrite case, no ProtoVM) we consume each
+  // fragment as soon as we visit it instead. This avoids filling |frags|, and
+  // spilling it to the heap for packets that span more than 8 chunks.
+  const bool consume_now = mode_ == kEraseMode && !out_packet;
   struct FragAndChunk {
     FragAndChunk(Frag f, TBChunk* c) : frag(std::move(f)), chunk(c) {}
     Frag frag;
     TBChunk* chunk;
   };
   base::SmallVector<FragAndChunk, 8> frags;
-  frags.emplace_back(*initial_frag, initial_chunk);
+  auto visit_frag = [&](Frag* frag, TBChunk* chunk) {
+    if (consume_now) {
+      ConsumeFragment(chunk, frag);
+    } else {
+      frags.emplace_back(*frag, chunk);
+    }
+  };
+  PERFETTO_DCHECK(initial_frag.begin || consume_now);
+  if (initial_frag.begin)
+    visit_frag(&initial_frag, initial_chunk);
   ChunkSeqIterator chunk_iter = seq_iter_;  // Make copy.
 
   // Iterate over chunks using the linked list, unless the chunk needs patching
@@ -543,8 +698,8 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
     // 2. If the packet spans across chunks [0, N], the chunks [1, N-1] must
     //    have only one fragment, with both kFirstPacketContFromPrevChunk
     //    and kLastPacketContOnNextChunk flags.
-    std::optional<Frag> frag = frag_iter.NextFragmentInChunk();
-    if (!frag.has_value()) {
+    Frag frag;
+    if (!frag_iter.NextFragmentInChunk(&frag)) {
       if (frag_iter.chunk_corrupted()) {
         outcome.result = FragReassemblyResult::kDataLoss;
         outcome.reason = DataLossReason::DATA_LOSS_CHUNK_CORRUPTED;
@@ -562,13 +717,13 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
       continue;
     }
 
-    const auto& frag_type = frag->type;
+    const auto& frag_type = frag.type;
     if (frag_type == Frag::kFragContinue) {
-      frags.emplace_back(*frag, next_chunk);
+      visit_frag(&frag, next_chunk);
       continue;
     }
     if (frag_type == Frag::kFragEnd) {
-      frags.emplace_back(*frag, next_chunk);
+      visit_frag(&frag, next_chunk);
 
       outcome.result = FragReassemblyResult::kSuccess;
       break;
@@ -585,6 +740,8 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
     break;
   }  // for (chunk in list)
 
+  // Nothing left to do if we consumed the fragments as we visited them.
+  PERFETTO_DCHECK(!consume_now || frags.empty());
   const auto& res = outcome.result;
   for (FragAndChunk& fc : frags) {
     Frag& f = fc.frag;
@@ -916,12 +1073,21 @@ void TraceBufferV2::CopyChunkUntrusted(
     }
   }
 
+  // A TBChunk can't hold more than kMaxSize bytes and SMB chunks are smaller
+  // than that (kMaxPageSize). FragIterator relies on this too (see the
+  // kPacketSizeDropPacket check in NextFragmentInChunk()).
+  if (PERFETTO_UNLIKELY(src_size > TBChunk::kMaxSize)) {
+    stats_.set_abi_violations(stats_.abi_violations() + 1);
+    PERFETTO_DCHECK(suppress_client_dchecks_for_testing_);
+    return;
+  }
+
   // Compute the SUM(frags.size).
   size_t all_frags_size = 0;
   internal::FragIterator frag_iter(src, src_size, chunk_flags);
   for (uint16_t frag_idx = 0; frag_idx < num_fragments; frag_idx++) {
-    std::optional<Frag> maybe_frag = frag_iter.NextFragmentInChunk();
-    if (!maybe_frag.has_value()) {
+    Frag f;
+    if (!frag_iter.NextFragmentInChunk(&f)) {
       // Either we found less fragments than what the header said, or some
       // fragment is out of bounds. The exception is a TraceWriter that
       // deliberately aborted the packet (kPacketSizeDropPacket), which is not
@@ -932,7 +1098,6 @@ void TraceBufferV2::CopyChunkUntrusted(
       }
       break;
     }
-    Frag& f = *maybe_frag;
     all_frags_size += f.size_with_header();
     TRACE_BUFFER_V2_DLOG("  Frag %u: %p - %p", frag_idx,
                          static_cast<const void*>(f.begin),
@@ -1037,6 +1202,11 @@ void TraceBufferV2::CopyChunkUntrusted(
 
   auto [insert_pos, recommit_chunk] = compute_insert_position();
 
+  // The common case: the chunk goes after all the others in the sequence.
+  // This stays true if chunks are removed below, because removals only happen
+  // at the front of the list (see EraseCurrentChunk()).
+  const bool append_to_seq = insert_pos == chunk_list.rbegin();
+
   // In the case of a re-commit we don't need to create a new chunk, we just
   // want to overwrite the existing one.
   if (PERFETTO_UNLIKELY(recommit_chunk)) {
@@ -1115,7 +1285,7 @@ void TraceBufferV2::CopyChunkUntrusted(
     TRACE_BUFFER_V2_DLOG("  Relocating consumed scraped chunk %u", chunk_id);
     stats_.set_chunks_relocated(stats_.chunks_relocated() + 1);
     previously_consumed_payload = recommit_chunk->payload_size;
-    internal::ChunkSeqIterator(this, seq).EraseCurrentChunk();
+    internal::ChunkSeqIterator(this, seq, recommit_chunk).EraseCurrentChunk();
   }  // if (recommit_chunk)
 
   if (!MakeSpaceToWrite(tbchunk_outer_size))
@@ -1123,11 +1293,12 @@ void TraceBufferV2::CopyChunkUntrusted(
 
   // |insert_pos| is invalid if any chunk was removed from this sequence since
   // it was computed: either by MakeSpaceToWrite() above, or by the
-  // relocation erase.
+  // relocation erase. This doesn't matter if |append_to_seq|.
   // Why don't we compute the insert_pos here? Because we also need to check
   // for re-commits (which are rare, but possible) and don't want to iterate
   // over the chunk list twice in most cases.
-  if (PERFETTO_UNLIKELY(chunk_list.size() != chunk_list_size_before_remove)) {
+  if (PERFETTO_UNLIKELY(!append_to_seq &&
+                        chunk_list.size() != chunk_list_size_before_remove)) {
     std::tie(insert_pos, std::ignore) = compute_insert_position();
   }
 
@@ -1148,11 +1319,15 @@ void TraceBufferV2::CopyChunkUntrusted(
   memcpy(wptr, src, all_frags_size);
 
   PERFETTO_DCHECK(wr_ == OffsetOf(tbchunk));
-  if (insert_pos != chunk_list.rbegin()) {
-    stats_.set_chunks_committed_out_of_order(
-        stats_.chunks_committed_out_of_order() + 1);
+  if (PERFETTO_LIKELY(append_to_seq)) {
+    chunk_list.emplace_back(wr_);
+  } else {
+    if (insert_pos != chunk_list.rbegin()) {
+      stats_.set_chunks_committed_out_of_order(
+          stats_.chunks_committed_out_of_order() + 1);
+    }
+    chunk_list.InsertAfter(insert_pos, wr_);
   }
-  chunk_list.InsertAfter(insert_pos, wr_);
   has_data_ = true;
 
   TRACE_BUFFER_V2_DLOG(" END OF CopyChunkUntrusted(%zu) @ wr=%zu", src_size,
@@ -1328,6 +1503,13 @@ TraceBufferV2::TBChunk* TraceBufferV2::CreateTBChunk(size_t off, size_t size) {
   return new (chunk) TBChunk(off, size);
 }
 
+void TraceBufferV2::CrashOnInvalidChunk(size_t off) {
+  TBChunk* tbchunk = GetTBChunkAtUnchecked(off);
+  PERFETTO_CHECK(tbchunk->outer_size() <= (size_ - off));
+  PERFETTO_CHECK(tbchunk->IsChecksumValid(off));
+  PERFETTO_FATAL("Unreachable: invalid chunk @ %zu", off);
+}
+
 bool TraceBufferV2::WriteWouldWrapOrOverwrite(size_t payload_size) const {
   if (TBChunk::OuterSize(payload_size) > size_to_end())
     return true;
@@ -1383,7 +1565,12 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
   PERFETTO_DCHECK(clear_end <= size_);
 
   // This loop erases all the existing chunks in the clear range.
-  for (size_t off = wr_, next_off = 0; off < clear_end; off = next_off) {
+  // Erasing a chunk turns it into a padding chunk of the same size (see
+  // EraseCurrentChunk()), so the chunk boundaries in the range don't change
+  // while we iterate. After the loop, |next_off| is the end of the last chunk
+  // visited (or 0 if none was visited).
+  size_t next_off = 0;
+  for (size_t off = wr_; off < clear_end; off = next_off) {
     if (PERFETTO_UNLIKELY(off >= used_size_)) {
       // This happens on the first round of writing, or after MaybeCompact()
       // shrinks |used_size_|, when there are no chunks in this range.
@@ -1403,11 +1590,12 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
     // If the last fragment continues in the next chunk, reads that as well
     // (but then stops and doesn't read fully the subsequent chunk).
     ChunkSeqReader csr(this, chunk, ChunkSeqReader::kEraseMode);
-    bool has_cleared_unconsumed_fragments = false;
     for (;;) {
       // If we have ProtoVMs, we need to readout each packet and pass to
       // protovm. If not, we still need to do reads, but without having to
-      // accumulated data in a packet.
+      // accumulated data in a packet. With a nullptr packet, a single
+      // ReadNextPacketInSeqOrder() call consumes all the packets up to |chunk|
+      // and returns false.
       TracePacket* maybe_packet = nullptr;
       if (!protovms_.empty() && !csr.seq()->is_smb_v2) {
         overwritten_packet_.Clear();
@@ -1416,16 +1604,14 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
       if (!csr.ReadNextPacketInSeqOrder(maybe_packet)) {
         break;
       }
-      if (maybe_packet) {
-        protovms_.MaybeProcessOverwrittenPacket(
-            *maybe_packet, csr.seq()->properties.producer_id_trusted);
-      }
-      has_cleared_unconsumed_fragments = true;
+      PERFETTO_DCHECK(maybe_packet);
+      protovms_.MaybeProcessOverwrittenPacket(
+          *maybe_packet, csr.seq()->properties.producer_id_trusted);
     }
 
     // In future this branch should become "&& !protovm_has_consumed_packet"
     // We shouldn't report a data loss if ProtoVM merged the outgoing packet.
-    if (has_cleared_unconsumed_fragments) {
+    if (csr.has_consumed_packets()) {
       csr.seq()->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
     }
 
@@ -1434,21 +1620,14 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
     PERFETTO_DCHECK(chunk->is_padding());
   }
 
-  // Having consumed the packets above, this loop wipes out the contents of the
-  // chunks in a second pass.
-  for (size_t off = wr_; off < clear_end && off < used_size_;) {
-    TBChunk* chunk = GetTBChunkAt(off);
-    PERFETTO_DCHECK(chunk->is_padding());
-    size_t chunk_end = off + chunk->outer_size();
-    if (clear_end > off && clear_end < chunk_end) {
-      PERFETTO_DCHECK(chunk_end - clear_end >= sizeof(TBChunk));
-      // Create a zero padding chunk at the end.
-      TBChunk* pad_chunk =
-          CreateTBChunk(clear_end, chunk_end - clear_end - sizeof(TBChunk));
-      stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
-                                       pad_chunk->outer_size());
-    }
-    off += chunk->outer_size();
+  // If the last chunk erased above straddles |clear_end|, create a zero
+  // padding chunk for its remainder after |clear_end|.
+  if (next_off > clear_end) {
+    PERFETTO_DCHECK(next_off - clear_end >= sizeof(TBChunk));
+    TBChunk* pad_chunk =
+        CreateTBChunk(clear_end, next_off - clear_end - sizeof(TBChunk));
+    stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
+                                     pad_chunk->outer_size());
   }
 }
 

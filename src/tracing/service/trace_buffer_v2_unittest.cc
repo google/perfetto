@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "perfetto/ext/base/paged_memory.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
 #include "perfetto/ext/tracing/core/client_identity.h"
@@ -171,6 +172,53 @@ class TraceBufferV2Test : public testing::Test {
   }
 
   size_t size_to_end() { return trace_buffer()->size_to_end(); }
+
+  struct RecordedPacket {
+    std::vector<FakePacketFragment> frags;
+    uint32_t loss = 0;
+  };
+
+  // Fills the tail with filler chunks, then writes one |outer_size| chunk at
+  // offset 0, which overwrites the head of the buffer.
+  void WrapAndOverwrite(size_t outer_size) {
+    const ProducerID kFiller(99);
+    ChunkID id = 0;
+    while (size_to_end() > 0) {
+      const size_t chunk_outer = std::min<size_t>(size_to_end(), 1024);
+      FakeChunk chunk = CreateChunk(kFiller, WriterID(1), id++);
+      if (chunk_outer > 16)
+        chunk.AddPacket(chunk_outer - 16, 'f');
+      ASSERT_EQ(chunk_outer, chunk.CopyIntoTraceBuffer());
+    }
+    ASSERT_EQ(outer_size, CreateChunk(kFiller, WriterID(1), id)
+                              .AddPacket(outer_size - 16, 'w')
+                              .CopyIntoTraceBuffer());
+  }
+
+  // Reads back the whole buffer and returns only the packets of |producer|.
+  std::vector<RecordedPacket> ReadAllPacketsFor(ProducerID producer) {
+    std::vector<RecordedPacket> packets;
+    trace_buffer()->BeginRead();
+    for (;;) {
+      TraceBuffer::PacketSequenceProperties props{};
+      uint32_t loss = 0;
+      std::vector<FakePacketFragment> frags = ReadPacket(&props, &loss);
+      if (frags.empty())
+        break;
+      if (props.producer_id_trusted == producer)
+        packets.push_back({std::move(frags), loss});
+    }
+    return packets;
+  }
+
+  // On overwrite, the packets are parsed one by one only if there is a
+  // ProtoVM. Otherwise ChunkSeqReader fast-forwards over all the fragments
+  // after the first one of each chunk. The Overwrite_* tests run both cases.
+  void ResetBufferForOverwrite(bool with_protovm) {
+    ResetBuffer(4096);
+    if (with_protovm)
+      trace_buffer()->protovms()->MaybeSetUp("test", "", 1024, ProducerID(1));
+  }
 
   TraceBufferV2* trace_buffer() {
     return static_cast<TraceBufferV2*>(trace_buffer_.get());
@@ -1874,6 +1922,120 @@ TEST_F(TraceBufferV2Test, Malicious_JumboVarint) {
 
   trace_buffer()->BeginRead();
   ASSERT_THAT(ReadPacket(), IsEmpty());
+}
+
+// Checks that the fragment header parsing in FragIterator (which has fast paths
+// for 1-byte and 4-byte varints) behaves exactly like the generic ParseVarInt
+// for valid, redundant, malformed and truncated headers.
+TEST(TraceBufferV2FragIteratorTest, HeaderParsingMatchesParseVarInt) {
+  // Encodes |value| as a varint of exactly |len| bytes (redundant if needed).
+  auto encode = [](uint64_t value, size_t len) {
+    std::vector<uint8_t> res;
+    for (size_t i = 0; i < len; i++) {
+      uint8_t byte = static_cast<uint8_t>(value & 0x7f);
+      value >>= 7;
+      res.push_back(i + 1 < len ? (byte | 0x80) : byte);
+    }
+    return res;
+  };
+
+  std::vector<std::vector<uint8_t>> headers;
+  const uint64_t kValues[] = {
+      0,          1,
+      5,          127,
+      128,        300,
+      4076,       16383,
+      16384,      (1ull << 21) - 1,
+      1ull << 21, SharedMemoryABI::kPacketSizeDropPacket,
+      1ull << 28, 1ull << 35,
+      ~0ull};
+  for (uint64_t value : kValues) {
+    for (size_t len = 1; len <= 10; len++) {
+      if (len < 10 && value >> (7 * len))
+        continue;  // Doesn't fit.
+      headers.push_back(encode(value, len));
+    }
+  }
+  // Malformed / unusual headers.
+  headers.push_back({0x05, 0x80, 0x80, 0x80});  // 1-byte, then garbage.
+  headers.push_back({0x85, 0x05, 0x80, 0x80});  // 2-byte, then garbage.
+  headers.push_back({0x85, 0x85, 0x05, 0x80});  // 3-byte, then garbage.
+  headers.push_back({0x80, 0x80, 0x80, 0x80});  // Truncated (if size == 4).
+  headers.push_back({0xff, 0xff, 0xff, 0xff});
+  headers.push_back({0x80, 0x00, 0x80, 0x00});
+  headers.push_back(std::vector<uint8_t>(10, 0xff));  // 10th byte has MSB set.
+  headers.push_back(std::vector<uint8_t>(11, 0x80));  // Too long.
+  {
+    std::vector<uint8_t> h(10, 0x80);
+    h.push_back(0x00);  // 11-byte varint: too long.
+    headers.push_back(h);
+  }
+
+  constexpr size_t kMaxPayload = 20000;
+  for (const auto& hdr : headers) {
+    // Try chunk sizes that truncate the header, and sizes around the boundary
+    // where the payload stated by the header exactly fits.
+    std::vector<size_t> sizes;
+    for (size_t n = 0; n <= hdr.size() + 2; n++)
+      sizes.push_back(n);
+    uint64_t stated = 0;
+    const uint8_t* end = protozero::proto_utils::ParseVarInt(
+        hdr.data(), hdr.data() + hdr.size(), &stated);
+    size_t hdr_len = static_cast<size_t>(end - hdr.data());
+    if (hdr_len > 0 && stated <= kMaxPayload) {
+      for (size_t delta = 0; delta <= 2; delta++) {
+        size_t n = hdr_len + static_cast<size_t>(stated) + delta;
+        if (n >= 1)
+          sizes.push_back(n - 1);
+        sizes.push_back(n);
+      }
+    }
+
+    for (size_t size : sizes) {
+      // Allocate exactly |size| bytes so ASan can catch reads past the end.
+      std::unique_ptr<uint8_t[]> buf(new uint8_t[std::max<size_t>(size, 1)]);
+      for (size_t i = 0; i < size; i++)
+        buf[i] = i < hdr.size() ? hdr[i] : 0;
+
+      // Compute the expected result using the generic ParseVarInt.
+      uint64_t exp_value = 0;
+      const uint8_t* exp_end = protozero::proto_utils::ParseVarInt(
+          buf.get(), buf.get() + size, &exp_value);
+      size_t exp_hdr_size = static_cast<size_t>(exp_end - buf.get());
+      bool exp_frag = false;
+      bool exp_corrupted = false;
+      bool exp_drop = false;
+      if (size == 0) {
+        // No fragment, but not an error either.
+      } else if (exp_hdr_size == 0) {
+        exp_corrupted = true;
+      } else if (exp_value == SharedMemoryABI::kPacketSizeDropPacket) {
+        exp_drop = true;
+      } else if (exp_value > size - exp_hdr_size) {
+        exp_corrupted = true;
+      } else {
+        exp_frag = true;
+      }
+
+      internal::FragIterator it(buf.get(), size, /*flags=*/0);
+      internal::Frag frag{};
+      bool has_frag = it.NextFragmentInChunk(&frag);
+      std::string ctx =
+          "hdr=" +
+          base::ToHex(reinterpret_cast<const char*>(hdr.data()), hdr.size()) +
+          " size=" + std::to_string(size);
+      ASSERT_EQ(has_frag, exp_frag) << ctx;
+      ASSERT_EQ(it.chunk_corrupted(), exp_corrupted) << ctx;
+      ASSERT_EQ(it.trace_writer_data_drop(), exp_drop) << ctx;
+      if (!exp_frag)
+        continue;
+      ASSERT_EQ(frag.begin, buf.get() + exp_hdr_size) << ctx;
+      ASSERT_EQ(frag.hdr_size, exp_hdr_size) << ctx;
+      ASSERT_EQ(frag.size, exp_value) << ctx;
+      ASSERT_EQ(frag.type, internal::Frag::kFragWholePacket) << ctx;
+      ASSERT_EQ(it.next_frag_off(), exp_hdr_size + exp_value) << ctx;
+    }
+  }
 }
 
 // Like the Malicious_ZeroVarintHeader, but put the chunk in the middle of a
@@ -3670,7 +3832,7 @@ TEST_F(TraceBufferV2Test,
 // kFragWholePacket branch in ReadNextPacketInSeqOrder() decrements
 // payload_avail to 0 and returns the packet to the consumer without erasing
 // the chunk; the chunk only becomes a padding chunk on the next read call,
-// when NextFragmentInChunk() returns nullopt and EraseCurrentChunk() runs.
+// when NextFragmentInChunk() returns false and EraseCurrentChunk() runs.
 // If a write forces a wrap in that gap, DeleteNextChunksFor() encounters a
 // non-padding chunk and (incorrectly) bumps the overwrite counters, even
 // though there is nothing left to lose. Mirrors NoDataLossIfReaderCatchesUp
@@ -5463,6 +5625,211 @@ TEST_F(TraceBufferV2Test, Staging_CompactionKeepsWritesStopped) {
   EXPECT_EQ(trace_buffer()->stats().bytes_written(), 4096u);
   trace_buffer()->BeginRead();
   EXPECT_THAT(ReadPacket(), IsEmpty());
+}
+
+// ----------------
+// Overwrite tests
+// ----------------
+
+// An orphan continuation is the first fragment of the chunk, so it is still
+// detected when fast-forwarding over the packets that follow it.
+TEST_F(TraceBufferV2Test, Overwrite_OrphanContinuationThenPackets) {
+  for (bool with_protovm : {false, true}) {
+    SCOPED_TRACE(with_protovm);
+    ResetBufferForOverwrite(with_protovm);
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+        .AddPacket(48, 'a', kContFromPrevChunk)
+        .AddPacket(48, 'b')
+        .AddPacket(48, 'c')
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+        .AddPacket(48, 'd')
+        .CopyIntoTraceBuffer();
+
+    WrapAndOverwrite(160);
+    EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+    EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 160u);
+
+    auto packets = ReadAllPacketsFor(ProducerID(1));
+    ASSERT_EQ(packets.size(), 1u);
+    EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'd')));
+    EXPECT_EQ(
+        packets[0].loss,
+        static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                              DataLossReason::DATA_LOSS_ORPHAN_CONTINUATION |
+                              DataLossReason::DATA_LOSS_OVERWRITE));
+  }
+}
+
+// The fast-forward skips the kFragBegin of the last packet, but the readahead
+// must still consume its continuations from the next chunks.
+TEST_F(TraceBufferV2Test, Overwrite_ReadsAheadLastFragmentedPacket) {
+  for (bool with_protovm : {false, true}) {
+    SCOPED_TRACE(with_protovm);
+    ResetBufferForOverwrite(with_protovm);
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+        .AddPacket(48, 'x')
+        .AddPacket(448, 'a', kContOnNextChunk)
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+        .AddPacket(48, 'b', kContFromPrevChunk | kContOnNextChunk)
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(2))
+        .AddPacket(48, 'c', kContFromPrevChunk)
+        .AddPacket(48, 'd')
+        .CopyIntoTraceBuffer();
+
+    WrapAndOverwrite(512);
+    EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 2u);
+    EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 512u + 64u);
+    EXPECT_EQ(trace_buffer()->stats().readaheads_succeeded(), 1u);
+    EXPECT_EQ(trace_buffer()->stats().readaheads_failed(), 0u);
+
+    auto packets = ReadAllPacketsFor(ProducerID(1));
+    ASSERT_EQ(packets.size(), 1u);
+    EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'd')));
+    EXPECT_EQ(packets[0].loss,
+              static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                                    DataLossReason::DATA_LOSS_OVERWRITE));
+  }
+}
+
+TEST_F(TraceBufferV2Test, Overwrite_ReassemblyBlockedByNeedsPatch) {
+  for (bool with_protovm : {false, true}) {
+    SCOPED_TRACE(with_protovm);
+    ResetBufferForOverwrite(with_protovm);
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+        .AddPacket(48, 'x')
+        .AddPacket(48, 'a', kContOnNextChunk)
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+        .SetFlags(kChunkNeedsPatching)
+        .AddPacket(48, 'b', kContFromPrevChunk)
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(2))
+        .AddPacket(48, 'c')
+        .CopyIntoTraceBuffer();
+
+    WrapAndOverwrite(112);
+    EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+    EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 112u);
+    EXPECT_EQ(trace_buffer()->stats().readaheads_succeeded(), 0u);
+    EXPECT_EQ(trace_buffer()->stats().readaheads_failed(), 1u);
+
+    auto packets = ReadAllPacketsFor(ProducerID(1));
+    ASSERT_EQ(packets.size(), 1u);
+    EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'c')));
+    EXPECT_EQ(
+        packets[0].loss,
+        static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                              DataLossReason::DATA_LOSS_OVERWRITE |
+                              DataLossReason::DATA_LOSS_ORPHAN_CONTINUATION));
+  }
+}
+
+TEST_F(TraceBufferV2Test, Overwrite_WriterAbortAtChunkEnd) {
+  for (bool with_protovm : {false, true}) {
+    SCOPED_TRACE(with_protovm);
+    ResetBufferForOverwrite(with_protovm);
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+        .AddPacket(48, 'a')
+        .AddPacket(48, 'b')
+        .AddPacket({0xff, 0xff, 0xff, 0x7f})
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+        .AddPacket(48, 'c')
+        .CopyIntoTraceBuffer();
+
+    WrapAndOverwrite(112);
+    EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+    EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 112u);
+
+    auto packets = ReadAllPacketsFor(ProducerID(1));
+    ASSERT_EQ(packets.size(), 1u);
+    EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'c')));
+    EXPECT_EQ(packets[0].loss,
+              static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                                    DataLossReason::DATA_LOSS_OVERWRITE |
+                                    DataLossReason::DATA_LOSS_WRITER_ABORT));
+  }
+}
+
+// One of the two differences between the two cases. The fast-forward can't
+// tell whether the fragments it skips contain only empty packets, so it
+// reports DATA_LOSS_OVERWRITE anyways. The first fragment of the chunk is
+// still parsed, so a chunk with a single empty packet doesn't report it.
+TEST_F(TraceBufferV2Test, Overwrite_EmptyPackets) {
+  for (bool with_protovm : {false, true}) {
+    SCOPED_TRACE(with_protovm);
+    ResetBufferForOverwrite(with_protovm);
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+        .AddPacket({0x00})
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(2), ChunkID(0))
+        .AddPacket({0x00})
+        .AddPacket({0x00})
+        .CopyIntoTraceBuffer();
+    ASSERT_EQ(4096u - size_to_end(), 64u);
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+        .AddPacket(48, 'a')
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(2), ChunkID(1))
+        .AddPacket(48, 'b')
+        .CopyIntoTraceBuffer();
+
+    WrapAndOverwrite(64);
+    EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 2u);
+
+    std::vector<RecordedPacket> packets = ReadAllPacketsFor(ProducerID(1));
+    ASSERT_EQ(packets.size(), 2u);
+    EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'a')));
+    EXPECT_EQ(packets[0].loss, 0u);
+    EXPECT_THAT(packets[1].frags, ElementsAre(FakePacketFragment(48, 'b')));
+    EXPECT_EQ(packets[1].loss,
+              with_protovm
+                  ? 0u
+                  : static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                                          DataLossReason::DATA_LOSS_OVERWRITE));
+  }
+}
+
+// The other difference between the two cases. A malicious producer can
+// corrupt a fragment header with a patch. Parsing the packets one by one
+// detects it, and leaves the chunk out of the overwrite stats because it
+// can't consume its payload. The fast-forward doesn't look at the fragments
+// after the first one, so it consumes the chunk as usual.
+TEST_F(TraceBufferV2Test, Overwrite_CorruptedFragmentAfterFirst) {
+  for (bool with_protovm : {false, true}) {
+    SCOPED_TRACE(with_protovm);
+    ResetBufferForOverwrite(with_protovm);
+    SuppressClientDchecksForTesting();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+        .AddPacket(48, 'a')
+        .AddPacket(48, 'b')
+        .AddPacket(48, 'c')
+        .CopyIntoTraceBuffer();
+    CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+        .AddPacket(48, 'd')
+        .CopyIntoTraceBuffer();
+    // Overwrite the header of 'b' with an unterminated varint.
+    ASSERT_TRUE(TryPatchChunkContents(ProducerID(1), WriterID(1), ChunkID(0),
+                                      {{48, {{0xff, 0xff, 0xff, 0xff}}}}));
+
+    WrapAndOverwrite(160);
+    EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(),
+              with_protovm ? 0u : 1u);
+    EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(),
+              with_protovm ? 0u : 160u);
+
+    auto packets = ReadAllPacketsFor(ProducerID(1));
+    ASSERT_EQ(packets.size(), 1u);
+    EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'd')));
+    uint32_t expected_loss =
+        DataLossReason::DATA_LOSS_PRESENT | DataLossReason::DATA_LOSS_OVERWRITE;
+    if (with_protovm)
+      expected_loss |= DataLossReason::DATA_LOSS_CHUNK_CORRUPTED;
+    EXPECT_EQ(packets[0].loss, expected_loss);
+  }
 }
 
 }  // namespace perfetto

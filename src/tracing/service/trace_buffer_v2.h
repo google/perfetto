@@ -74,8 +74,13 @@ struct TBChunk {
   static uint8_t Checksum(size_t off, size_t size) {
     // Note: the checksum must be 0 for (off=0,size=0). See the comment in
     // ReadNextTracePacket() about the edge case of the buffer completely empty.
-    return ((off >> 24) ^ (off >> 16) ^ (off >> 8) ^ off ^ (size >> 8) ^ size) &
-           0xFF;
+    // This is the XOR of the 4 low bytes of |off| and the 2 low bytes of
+    // |size|. Folding them into one word first takes fewer instructions,
+    // which matters as this runs several times per chunk written.
+    uint32_t x = static_cast<uint32_t>(off) ^ static_cast<uint16_t>(size);
+    x ^= x >> 16;
+    x ^= x >> 8;
+    return static_cast<uint8_t>(x);
   }
 
   explicit TBChunk(size_t off, size_t size_)
@@ -161,21 +166,24 @@ struct TBChunk {
 // CopyChunkUntrusted() or reading the buffer.
 // Frag instances are short lived.
 struct Frag {
+  // The values are a bitmask: kFragBegin is set when the fragment continues
+  // on the next chunk, kFragEnd when it continues from the previous chunk.
+  // FragIterator::NextFragmentInChunk() relies on this encoding.
   enum FragType : uint8_t {
     // 1 packet == 1 fragment.
-    kFragWholePacket,
+    kFragWholePacket = 0,
 
     // Fragmentation cases:
 
     // The last fragment of a chunk, when kLastPacketContinuesOnNextChunk
-    kFragBegin,
+    kFragBegin = 1,
+
+    // The first fragment of a chunk when kFirstPacketContinuesFromPrevChunk
+    kFragEnd = 2,
 
     // The only fragment of a chunk when both kLastPacketContinuesOnNextChunk &
     // kFirstPacketContinuesFromPrevChunk
-    kFragContinue,
-
-    // The first fragment of a chunk when kFirstPacketContinuesFromPrevChunk
-    kFragEnd,
+    kFragContinue = kFragBegin | kFragEnd,
   };
 
   // Diagram for the member variables below.
@@ -186,15 +194,14 @@ struct Frag {
   //  (         size_with_header        )
 
   // Pointes to the fragment payload, immediately after the header.
-  const uint8_t* const begin = nullptr;
-  FragType const type = kFragWholePacket;
-  uint8_t const hdr_size = 0;  // Size of the varint that tells the frag size.
-  uint16_t const size = 0;     // Size of the payload (the varint value).
+  const uint8_t* begin = nullptr;
+  FragType type = kFragWholePacket;
+  uint8_t hdr_size = 0;  // Size of the varint that tells the frag size.
+  uint16_t size = 0;     // Size of the payload (the varint value).
 
-  uint16_t size_with_header() { return size + hdr_size; }
-
-  Frag(const uint8_t* b, FragType t, uint8_t h, uint16_t s)
-      : begin(b), type(t), hdr_size(h), size(s) {}
+  uint16_t size_with_header() const {
+    return static_cast<uint16_t>(size + hdr_size);
+  }
 };
 
 // A simple class that tokenizes fragments in a chunk and allows forward-only
@@ -208,25 +215,37 @@ struct Frag {
 // - In ReassembleFragmentedPacket(): for the fragment reassembly logic.
 class FragIterator {
  public:
-  explicit FragIterator(TBChunk* chunk)
-      : chunk_begin_(chunk->fragments_begin()),
-        chunk_size_(chunk->payload_size),
-        next_frag_off_(chunk->unread_payload_off()),
-        chunk_flags_(chunk->flags) {}
+  explicit FragIterator(TBChunk* chunk);
+  FragIterator(const uint8_t* begin, size_t size, uint8_t flags);
 
-  FragIterator(const uint8_t* begin, size_t size, uint8_t flags)
-      : chunk_begin_(begin), chunk_size_(size), chunk_flags_(flags) {}
+  // Tokenizes the next fragment and stores it into `frag`. Returns false
+  // (leaving `frag` untouched) once the chunk is exhausted or if the fragment
+  // is malformed (see chunk_corrupted() and trace_writer_data_drop()).
+  bool NextFragmentInChunk(Frag* frag);
 
-  std::optional<Frag> NextFragmentInChunk();
-  size_t next_frag_off() const { return next_frag_off_; }
+  size_t next_frag_off() const {
+    return static_cast<size_t>(next_hdr_ - chunk_begin_);
+  }
+  // Moves to the end of the chunk, without tokenizing the fragments left.
+  void SkipToEnd() { next_hdr_ = chunk_end_; }
+
   bool chunk_corrupted() { return chunk_corrupted_; }
   bool trace_writer_data_drop() { return trace_writer_data_drop_; }
 
  private:
+  FragIterator(const uint8_t* begin,
+               size_t size,
+               size_t next_frag_off,
+               uint8_t flags);
+
   const uint8_t* chunk_begin_ = nullptr;
-  size_t chunk_size_ = 0;
-  size_t next_frag_off_ = 0;
-  uint8_t chunk_flags_ = 0;
+  const uint8_t* chunk_end_ = nullptr;
+  const uint8_t* next_hdr_ = nullptr;  // Header of the next fragment.
+
+  // Frag::FragType bits to OR into the type of the first (kFragEnd) and last
+  // (kFragBegin) fragment of the chunk. Precomputed from the chunk flags.
+  uint8_t first_frag_type_ = 0;
+  uint8_t last_frag_type_ = 0;
   bool chunk_corrupted_ = false;
   bool trace_writer_data_drop_ = false;
 };
@@ -239,8 +258,10 @@ class FragIterator {
 // and detects gaps.
 class ChunkSeqIterator {
  public:
-  // Rewinds to the first chunk of the sequence.
-  explicit ChunkSeqIterator(TraceBufferV2*, SequenceState*);
+  // Rewinds to the first chunk of the sequence. |validated_chunk| is a chunk
+  // of the sequence that the caller got from GetTBChunkAt(). If it is also the
+  // first chunk, it is used as is, without validating it again.
+  ChunkSeqIterator(TraceBufferV2*, SequenceState*, TBChunk* validated_chunk);
   ChunkSeqIterator() = default;  // Creates an invalid object, for default init.
   ChunkSeqIterator(const ChunkSeqIterator&) = default;  // Allow copy.
   ChunkSeqIterator& operator=(const ChunkSeqIterator&) = default;
@@ -288,9 +309,26 @@ class ChunkSeqReader {
     kEraseMode,  // For read-while-overwriting in DeleteNextChunksFor().
   };
 
+  // The TBChunk must have been obtained via GetTBChunkAt().
   ChunkSeqReader(TraceBufferV2*, TBChunk*, Mode);
 
-  bool ReadNextPacketInSeqOrder(TracePacket*);
+  // Reads the next non-empty packet in sequence order, up to end_, into
+  // |out_packet| and returns true. Returns false when there are no more
+  // packets that can be read (end_ reached, or the sequence is stalled).
+  // If |out_packet| is nullptr (nobody wants the packet contents, e.g.
+  // overwriting without ProtoVM) it doesn't return after each packet: it keeps
+  // consuming all the packets up to end_ in one call and then returns false.
+  // In this case it also doesn't tokenize the fragments that follow the first
+  // one in each chunk: it consumes them in one go.
+  // Use has_consumed_packets() to tell whether any packet was consumed.
+  bool ReadNextPacketInSeqOrder(TracePacket* out_packet);
+
+  // True if at least one non-empty packet (whole or successfully reassembled)
+  // has been consumed by ReadNextPacketInSeqOrder() since construction. When
+  // |out_packet| is nullptr, it is also true if fragments have been consumed
+  // without tokenizing them, even if they contained only empty packets.
+  bool has_consumed_packets() const { return has_consumed_packets_; }
+
   TBChunk* end() { return end_; }
   TBChunk* iter() { return iter_; }
   SequenceState* seq() { return seq_; }
@@ -310,9 +348,11 @@ class ChunkSeqReader {
     uint32_t reason = 0;
   };
   FragReassemblyOutcome ReassembleFragmentedPacket(TracePacket* out_packet,
-                                                   Frag* initial_frag);
+                                                   Frag initial_frag);
   void ReportReadGapBeforeChunk();
+  void ReportChunkLossBefore();
   void ConsumeFragment(TBChunk*, Frag*);
+  void ConsumePayload(TBChunk*, uint16_t size);
 
   TraceBufferV2* const buf_ = nullptr;
   Mode const mode_;
@@ -332,6 +372,8 @@ class ChunkSeqReader {
   TBChunk* iter_ = nullptr;
 
   FragIterator frag_iter_;
+
+  bool has_consumed_packets_ = false;
 };
 
 }  // namespace internal
@@ -570,15 +612,22 @@ class TraceBufferV2 : public TraceBuffer {
     return reinterpret_cast<TBChunk*>(begin() + off);
   }
 
-  TBChunk* GetTBChunkAt(size_t off) {
+  // Returns the chunk at |off|, CHECK-ing that it is within bounds and that its
+  // checksum is valid. This is on the hot path of every write (several calls
+  // per chunk), so the checks are inlined and the crash is out of line.
+  PERFETTO_ALWAYS_INLINE TBChunk* GetTBChunkAt(size_t off) {
     TBChunk* tbchunk = GetTBChunkAtUnchecked(off);
-    PERFETTO_CHECK(tbchunk->outer_size() <= (size_ - off));
-
-    // TODO(primiano): consider turning this into a DCHECK (and #ifdef-ing away
-    // the checksum code) once TBV2 proves to be reliable.
-    PERFETTO_CHECK(tbchunk->IsChecksumValid(off));
+    // TODO(primiano): consider turning the checksum check into a DCHECK (and
+    // #ifdef-ing away the checksum code) once TBV2 proves to be reliable.
+    if (PERFETTO_UNLIKELY(tbchunk->outer_size() > (size_ - off) ||
+                          !tbchunk->IsChecksumValid(off))) {
+      CrashOnInvalidChunk(off);
+    }
     return tbchunk;
   }
+
+  // Reports which of the GetTBChunkAt() checks failed and crashes.
+  PERFETTO_NORETURN PERFETTO_NO_INLINE void CrashOnInvalidChunk(size_t off);
 
   // Can return nullptr for padding chunks (or in case of programming errors).
   SequenceState* GetSeqForChunk(const TBChunk* chunk) {

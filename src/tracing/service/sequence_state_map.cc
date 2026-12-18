@@ -145,6 +145,7 @@ bool SequenceStateMap::PruneInternal() {
   // last_chunk_consumed. Revisit if field traces show missed loss for writers
   // that write rarely while many others churn.
   const size_t n_oldest = prunable_seqs.size() - kPrunableSequencesToKeep;
+  last_found_ = nullptr;
   for (size_t i = 0; i < n_oldest; ++i) {
     sequences_.erase(prunable_seqs[i]);
   }

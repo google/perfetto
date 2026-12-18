@@ -242,14 +242,24 @@ class TraceBuffer_WriterStats {
   void Insert(ProducerAndWriterID key,
               HistValue val,
               uint32_t protocol_abi_version) {
-    ChunkUsage& usage = *map_.Insert(key, {}).first;
-    usage.protocol_abi_versions |= protocol_abi_version;
-    usage.chunk_payload_histogram.Add(val);
+    // This is called for every chunk written. Look up first: Insert() takes
+    // a zero-initialized ChunkUsage by value, which is costly for the common
+    // case of a writer already in the map.
+    ChunkUsage* usage = map_.Find(key);
+    if (PERFETTO_UNLIKELY(!usage))
+      usage = InsertNewWriter(key);
+    usage->protocol_abi_versions |= protocol_abi_version;
+    usage->chunk_payload_histogram.Add(val);
   }
 
   WriterStatsMap::Iterator GetIterator() const { return map_.GetIterator(); }
 
  private:
+  // Rare (once per writer), so kept out of line from the hot Insert().
+  PERFETTO_NO_INLINE ChunkUsage* InsertNewWriter(ProducerAndWriterID key) {
+    return map_.Insert(key, {}).first;
+  }
+
   WriterStatsMap map_;
 };
 

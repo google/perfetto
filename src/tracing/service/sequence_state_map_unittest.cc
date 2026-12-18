@@ -139,6 +139,27 @@ TEST(SequenceStateMapTest, PruneDeletesLeastRecentlyUsedFirst) {
   EXPECT_EQ(states.Find(Key(1)), first_seq);
 }
 
+// Find() remembers the last sequence it found. A prune that deletes that
+// sequence must not leave Find() returning it.
+TEST(SequenceStateMapTest, FindAfterPruneOfLastFoundSequence) {
+  SequenceStateMap states;
+  SequenceState* first_seq = InsertSeq(&states, 1);
+  EXPECT_EQ(states.Find(Key(1)), first_seq);
+
+  // These inserts don't find their (new) keys, so Find() still remembers
+  // sequence 1, which is now the least recently used.
+  for (ProducerID producer = 2; producer <= 1026; producer++)
+    InsertSeq(&states, producer);
+  EXPECT_TRUE(states.MaybePrune());
+
+  // Sequences 1 and 2 are over the limit and go.
+  EXPECT_EQ(states.Find(Key(1)), nullptr);
+  EXPECT_EQ(states.Find(Key(2)), nullptr);
+  ASSERT_NE(states.Find(Key(3)), nullptr);
+  EXPECT_EQ(states.Find(Key(3))->properties.producer_id_trusted, 3u);
+  EXPECT_EQ(Size(&states), 1024u);
+}
+
 TEST(SequenceStateMapTest, LeaseKeepsSequenceThroughPrune) {
   SequenceStateMap states;
   SequenceState* seq = InsertSeq(&states, 1);

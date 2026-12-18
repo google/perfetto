@@ -190,11 +190,19 @@ class SequenceStateMap {
   // Returns the sequence if present otherwise nullptr and updates the
   // last_use_ counter.
   SequenceState* Find(ProducerAndWriterID key) {
-    const auto it = sequences_.find(key);
-    if (PERFETTO_UNLIKELY(it == sequences_.end()))
-      return nullptr;
-    it->second.last_use_ = ++use_counter_;
-    return &it->second;
+    // Writes and overwrites usually hit the same sequence over and over, so
+    // remember the last hit and skip the hash lookup when it matches.
+    SequenceState* sequence = last_found_;
+    if (PERFETTO_UNLIKELY(!sequence || last_found_key_ != key)) {
+      const auto it = sequences_.find(key);
+      if (PERFETTO_UNLIKELY(it == sequences_.end()))
+        return nullptr;
+      sequence = &it->second;
+      last_found_key_ = key;
+      last_found_ = sequence;
+    }
+    sequence->last_use_ = ++use_counter_;
+    return sequence;
   }
 
   // Same as Find(), for a sequence that must be present.
@@ -210,9 +218,13 @@ class SequenceStateMap {
       ProducerAndWriterID key,
       const TraceBuffer::PacketSequenceProperties& properties,
       ProtocolAbiVersion abi) {
+    // Most calls are for a sequence that exists already, which Find() (and its
+    // last-hit cache) resolves more cheaply than try_emplace().
+    if (SequenceState* sequence = Find(key); PERFETTO_LIKELY(sequence))
+      return sequence;
     const auto [it, inserted] = sequences_.try_emplace(key, properties, abi);
-    if (inserted)
-      ++inserts_since_prune_;
+    PERFETTO_DCHECK(inserted);
+    ++inserts_since_prune_;
     it->second.last_use_ = ++use_counter_;
     return &it->second;
   }
@@ -250,6 +262,13 @@ class SequenceStateMap {
   // created.
   // This is used to sort SequenceState by least-recently used.
   uint64_t use_counter_ = 0;
+
+  // The sequence returned by the last Find() that went through |sequences_|,
+  // and its key. Only a prune erases from |sequences_|, so this stays valid
+  // until then; PruneInternal() resets it when it deletes any sequence. The
+  // copy constructor doesn't copy it, as it points into the source map.
+  ProducerAndWriterID last_found_key_ = 0;
+  SequenceState* last_found_ = nullptr;
 };
 
 }  // namespace internal
