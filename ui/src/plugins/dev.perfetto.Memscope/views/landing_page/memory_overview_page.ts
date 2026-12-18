@@ -34,6 +34,7 @@ import {
   type Routes,
 } from '../../../../widgets/router';
 import {Tooltip} from '../../../../widgets/tooltip';
+import type {TreeExplorerDisplayMode} from '../../../../widgets/tree_explorer';
 import '../../components/page.scss';
 import './memory_overview_page.scss';
 import {fmtHex} from '../../heap_dump_explorer/format';
@@ -59,6 +60,7 @@ import {
   MEMORY_OVERVIEW_PARAMS_DELIMITER,
   MEMORY_VIEW_ROUTES,
   memoryOverviewHref,
+  type NativeViewPath,
   parseLeadingSnap,
   retargetSubpageForSnapshot,
 } from './memory_overview_route';
@@ -74,6 +76,10 @@ import type {
   SnapshotClusterStore,
   SnapshotSelection,
 } from './snapshot_clusters';
+import {
+  NativeFlamegraphView,
+  NativeHeapState,
+} from './summary/native_flamegraph';
 
 export interface MemoryOverviewPageAttrs {
   readonly trace: Trace;
@@ -151,8 +157,46 @@ const JAVA_TREE_ITEMS: ReadonlyArray<StaticJavaTreeItem> = [
   },
 ];
 
+interface StaticNativeTreeItem {
+  readonly viewPattern: string;
+  readonly viewPath: NativeViewPath;
+  readonly label: string;
+  readonly icon: string;
+  readonly displayMode: TreeExplorerDisplayMode;
+}
+
+const NATIVE_TREE_ITEMS: ReadonlyArray<StaticNativeTreeItem> = [
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.nativeFlamegraph,
+    viewPath: 'flamegraph',
+    label: 'Flamegraph',
+    icon: 'local_fire_department',
+    displayMode: 'flamegraph',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.nativeTree,
+    viewPath: 'tree',
+    label: 'Allocation Tree',
+    icon: 'account_tree',
+    displayMode: 'tree',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.nativeAllocators,
+    viewPath: 'allocators',
+    label: 'Top Allocators',
+    icon: 'leaderboard',
+    displayMode: 'flat',
+  },
+];
+
 export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAttrs> {
   private javaExpanded = true;
+  private nativeExpanded = true;
+  private readonly nativeState = new NativeHeapState();
+
+  onremove() {
+    this.nativeState.dispose();
+  }
 
   view({attrs}: m.CVnode<MemoryOverviewPageAttrs>) {
     const {
@@ -384,6 +428,21 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       }
     }
 
+    const renderNativeRoute =
+      (displayMode: TreeExplorerDisplayMode): RouteHandler =>
+      () =>
+        m(
+          'main.pf-memscope-main.pf-memscope-main--fill',
+          m(NativeFlamegraphView, {
+            trace,
+            upid,
+            selTs: activeCluster.ts,
+            baseTs: baseCluster?.ts,
+            displayMode,
+            nativeState: this.nativeState,
+          }),
+        );
+
     const routes: Routes = {
       [MEMORY_VIEW_ROUTES.summary]: renderOverviewRoute('summary'),
       [MEMORY_VIEW_ROUTES.smaps]: renderOverviewRoute('smaps'),
@@ -399,6 +458,9 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       ...openDynamicRoutes,
       [MEMORY_VIEW_ROUTES.javaFlamegraphObjects]: heapViews.flamegraphObjects,
       [MEMORY_VIEW_ROUTES.javaObject]: heapViews.object,
+      [MEMORY_VIEW_ROUTES.nativeFlamegraph]: renderNativeRoute('flamegraph'),
+      [MEMORY_VIEW_ROUTES.nativeTree]: renderNativeRoute('tree'),
+      [MEMORY_VIEW_ROUTES.nativeAllocators]: renderNativeRoute('flat'),
     };
 
     const layout = (ctx: RouterContext, outlet: m.Children): m.Children =>
@@ -413,6 +475,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           instanceTabs,
           smapsAvailable: activeCluster.smapsTs !== undefined,
           dumpsAvailable: activeDump !== undefined,
+          nativeAvailable: selectedProc.nativeDumps > 0,
         }),
         outlet,
       ]);
@@ -592,6 +655,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
     }>;
     readonly smapsAvailable: boolean;
     readonly dumpsAvailable: boolean;
+    readonly nativeAvailable: boolean;
   }): m.Children {
     const {
       upid,
@@ -603,6 +667,7 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       instanceTabs,
       smapsAvailable,
       dumpsAvailable,
+      nativeAvailable,
     } = opts;
 
     const hasDynamicTabs =
@@ -786,6 +851,44 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
                     ),
                 });
               }),
+          ]),
+      ]),
+      m('section.pf-memscope-sidebar__section', [
+        m(
+          'button.pf-memscope-sidebar__section-header',
+          {
+            type: 'button',
+            className: classNames(
+              !nativeAvailable && 'pf-memscope-sidebar__section-header--muted',
+            ),
+            onclick: () => {
+              this.nativeExpanded = !this.nativeExpanded;
+            },
+          },
+          [
+            m('span', 'Native Heap'),
+            m(Icon, {
+              icon: this.nativeExpanded ? 'expand_less' : 'expand_more',
+              className: 'pf-memscope-sidebar__section-chevron',
+            }),
+          ],
+        ),
+        this.nativeExpanded &&
+          m('ul.pf-memscope-sidebar__list', [
+            NATIVE_TREE_ITEMS.map((item) =>
+              sidebarItem({
+                key: item.viewPattern,
+                label: item.label,
+                icon: item.icon,
+                active: ctx.pattern === item.viewPattern,
+                muted: !nativeAvailable,
+                href: memoryOverviewHref.nativeView(
+                  upid,
+                  selection,
+                  item.viewPath,
+                ),
+              }),
+            ),
           ]),
       ]),
     );

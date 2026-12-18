@@ -48,7 +48,13 @@ export const MEMORY_ROUTES = {
   javaObject: 'memory/upid/:upid/snapshot/:snap/java/object/:id',
   javaFlamegraphObjects:
     'memory/upid/:upid/snapshot/:snap/java/flamegraph_objects/:dom/:hashes',
+  nativeDefault: 'memory/upid/:upid/snapshot/:snap/native',
+  nativeFlamegraph: 'memory/upid/:upid/snapshot/:snap/native/flamegraph',
+  nativeTree: 'memory/upid/:upid/snapshot/:snap/native/tree',
+  nativeAllocators: 'memory/upid/:upid/snapshot/:snap/native/allocators',
 } as const;
+
+export type NativeViewPath = 'flamegraph' | 'tree' | 'allocators';
 
 // View-level patterns (after stripping `memory/upid/:upid/snapshot/:snap`) used
 // by MemoryOverviewPage's Router so Summary and SmapsDetail stay mounted across
@@ -67,17 +73,28 @@ export const MEMORY_VIEW_ROUTES = {
   javaCallstack: 'java/callstack',
   javaObject: 'java/object/:id',
   javaFlamegraphObjects: 'java/flamegraph_objects/:dom/:hashes',
+  nativeFlamegraph: 'native/flamegraph',
+  nativeTree: 'native/tree',
+  nativeAllocators: 'native/allocators',
 } as const;
 
 export const MEMORY_OVERVIEW_PATTERNS: ReadonlyArray<string> =
   Object.values(MEMORY_ROUTES);
 
 const JAVA_ROUTE_PREFIX = 'memory/upid/:upid/snapshot/:snap/java/';
+const NATIVE_ROUTE_PREFIX = 'memory/upid/:upid/snapshot/:snap/native/';
 
 export function isJavaRoute(pattern: string): boolean {
   return (
     pattern === MEMORY_ROUTES.javaDefault ||
     pattern.startsWith(JAVA_ROUTE_PREFIX)
+  );
+}
+
+export function isNativeRoute(pattern: string): boolean {
+  return (
+    pattern === MEMORY_ROUTES.nativeDefault ||
+    pattern.startsWith(NATIVE_ROUTE_PREFIX)
   );
 }
 
@@ -206,6 +223,13 @@ export const memoryOverviewHref = {
       view: 'bitmaps',
       params,
     }),
+
+  nativeView: (
+    upid: number,
+    snap: SnapshotSelection,
+    viewPath: NativeViewPath,
+  ): string =>
+    `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}/native/${viewPath}`,
 };
 
 // Peels the leading `upid/<upid>` segment off a `/memory/<subpage>` path once
@@ -378,6 +402,12 @@ export function retargetSubpageForSnapshot(opts: RetargetSnapshotOpts): string {
   if (match.pattern.startsWith(JAVA_ROUTE_PREFIX)) {
     return `${prefix}/java/${match.pattern.slice(JAVA_ROUTE_PREFIX.length)}`;
   }
+  if (match.pattern === MEMORY_ROUTES.nativeDefault) {
+    return `${prefix}/native/flamegraph`;
+  }
+  if (match.pattern.startsWith(NATIVE_ROUTE_PREFIX)) {
+    return `${prefix}/native/${match.pattern.slice(NATIVE_ROUTE_PREFIX.length)}`;
+  }
   return prefix;
 }
 
@@ -387,6 +417,7 @@ export interface RetargetSubpageOpts {
   readonly targetSnap: SnapshotSelection | undefined;
   readonly targetHasSmaps: boolean;
   readonly targetHasJava: boolean;
+  readonly targetHasNative: boolean;
   readonly defaultHeapView: DefaultNavView;
 }
 
@@ -400,6 +431,7 @@ export function retargetSubpageForProcess(opts: RetargetSubpageOpts): string {
     targetSnap,
     targetHasSmaps,
     targetHasJava,
+    targetHasNative,
     defaultHeapView,
   } = opts;
   if (targetSnap === undefined) {
@@ -415,6 +447,15 @@ export function retargetSubpageForProcess(opts: RetargetSubpageOpts): string {
   }
   if (match.pattern === MEMORY_ROUTES.smaps) {
     return targetHasSmaps ? `${prefix}/smaps` : prefix;
+  }
+  if (isNativeRoute(match.pattern)) {
+    if (!targetHasNative) {
+      return prefix;
+    }
+    if (match.pattern === MEMORY_ROUTES.nativeDefault) {
+      return `${prefix}/native/flamegraph`;
+    }
+    return `${prefix}/native/${match.pattern.slice(NATIVE_ROUTE_PREFIX.length)}`;
   }
   if (!targetHasJava) {
     return prefix;

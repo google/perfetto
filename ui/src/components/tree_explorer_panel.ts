@@ -71,6 +71,11 @@ export interface TreeExplorerPanelAttrs {
   // with null default content and show the result when hovering the node's
   // icon.
   readonly renderNodeTooltip?: TreeExplorerNodeTooltipRenderer;
+
+  // When true, hides the built-in Flamegraph / Call Tree / Functions tab bar
+  // and renders only the view selected by `state.displayMode` (for hosts that
+  // own display-mode navigation externally, such as a sidebar tree).
+  readonly hideDisplayModeTabs?: boolean;
 }
 
 // The batteries-included tree explorer: a tab bar switching between the
@@ -172,6 +177,7 @@ export class TreeExplorerPanel implements m.ClassComponent<TreeExplorerPanelAttr
       m(Tabs, {
         variant: 'underline',
         activeTabKey: displayMode,
+        hideTabBar: attrs.hideDisplayModeTabs,
         onTabChange: (key) => {
           attrs.onStateChange({
             ...shownState,
