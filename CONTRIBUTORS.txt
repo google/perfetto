@@ -47,6 +47,7 @@ Rust SDK:
   David Reveman <reveman@meta.com> - @dreveman
 
 Standard library, data explorer and UI:
+  Anna Mayzner <amayzner@snapchat.com> - @annamayzner
   Anna Mayzner <mayzneranna@gmail.com> - @mayzner
 
 

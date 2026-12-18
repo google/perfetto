@@ -30,12 +30,70 @@
   top: 0;
 }
 
+@keyframes pf-popup-enter {
+  from {
+    opacity: 0;
+    translate: var(--pf-popup-enter-x, 0px) var(--pf-popup-enter-y, -4px);
+  }
+  to {
+    opacity: 1;
+    translate: 0px 0px;
+  }
+}
+
+@keyframes pf-popup-exit {
+  from {
+    opacity: 1;
+    translate: 0px 0px;
+  }
+  to {
+    opacity: 0;
+    translate: var(--pf-popup-enter-x, 0px) var(--pf-popup-enter-y, -4px);
+  }
+}
+
 .pf-popup {
   background: var(--pf-color-background);
   border: solid 1px var(--pf-color-border);
   border-radius: $border-radius;
   box-shadow: 2px 2px 16px var(--pf-color-box-shadow);
   max-width: 350px; // Sensible default width for most popups
+  // Uses standalone `translate` (not `transform`) so the entrance/exit glide
+  // composes cleanly with Popper.js's inline `transform: translate3d(...)`.
+  animation: pf-popup-enter 100ms cubic-bezier(0.16, 1, 0.3, 1);
+
+  &--closing {
+    pointer-events: none;
+    animation: pf-popup-exit 80ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+
+    &.pf-popup--closing {
+      animation: none;
+    }
+  }
+
+  &[data-popper-placement^="top"] {
+    --pf-popup-enter-x: 0px;
+    --pf-popup-enter-y: 4px;
+  }
+
+  &[data-popper-placement^="bottom"] {
+    --pf-popup-enter-x: 0px;
+    --pf-popup-enter-y: -4px;
+  }
+
+  &[data-popper-placement^="left"] {
+    --pf-popup-enter-x: 4px;
+    --pf-popup-enter-y: 0px;
+  }
+
+  &[data-popper-placement^="right"] {
+    --pf-popup-enter-x: -4px;
+    --pf-popup-enter-y: 0px;
+  }
 
   .pf-popup-content {
     // Ensures all content is rendered above the arrow
@@ -47,6 +105,23 @@
 
   &--fit-content {
     max-width: unset;
+  }
+
+  // Popper sets this attribute while the trigger is not visible: when it has
+  // been scrolled out of view inside a scrolling container (or the window), or
+  // when it or one of its ancestors has display:none (an empty rect at the
+  // viewport origin always counts as clipped). Hide the popup until the trigger
+  // is visible again. Popper updates on scroll and resize, so this happens
+  // without any redraws. Use visibility rather than display so popper can still
+  // measure the popup.
+  &[data-popper-reference-hidden] {
+    visibility: hidden;
+
+    // The arrow is drawn by its ::before, which sets visibility explicitly
+    // (see below), so it has to be hidden explicitly too.
+    .pf-popup-arrow::before {
+      visibility: hidden;
+    }
   }
 
   &--match-width {

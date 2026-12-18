@@ -25,6 +25,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 #include "src/tracing/v2/shared_ring_buffer.h"
 #include "src/tracing/v2/shared_ring_buffer_abi.h"
 
@@ -36,13 +37,15 @@ constexpr uint32_t kMaxFallbackSleepUs = 100000;
 
 }  // namespace
 
-SharedRingBufferWriter::SharedRingBufferWriter(SharedRingBuffer* ring,
-                                               WriterID writer_id,
-                                               BufferID target_buffer)
-    : ring_(ring),
+SharedRingBufferWriter::SharedRingBufferWriter(
+    ProducerRingBufferArbiter* ring_buffer_arbiter,
+    WriterID writer_id,
+    BufferID target_buffer)
+    : ring_buffer_arbiter_(ring_buffer_arbiter),
+      ring_(ring_buffer_arbiter_->ring_buffer()),
       writer_id_(writer_id),
       target_buffer_(target_buffer),
-      chunk_size_(ring->chunk_size()),
+      chunk_size_(ring_->chunk_size()),
       max_fragment_size_(MaxFragmentSizeForEmptyChunk(chunk_size_)) {
   // The WriterID goes into every chunk that this writer claims. The caller
   // controls its lifetime.
@@ -55,85 +58,6 @@ SharedRingBufferWriter::SharedRingBufferWriter(SharedRingBuffer* ring,
 
 SharedRingBufferWriter::~SharedRingBufferWriter() {
   FinishCurrentChunk();
-}
-
-SharedRingBufferWriter::FragmentRange SharedRingBufferWriter::BeginFragment(
-    uint32_t min_size,
-    bool continues_from_prev) {
-  PERFETTO_DCHECK(!has_open_fragment());
-  // A new chunk now would put the next packet ahead of the saved fragment.
-  PERFETTO_DCHECK(!pending_relocation_);
-  // EndFragment(..., /*continues_on_next=*/true) discards the cached handle
-  // when a packet continues into another chunk. A continuation must claim a
-  // new chunk because only AcquireNewChunk() sets kFlagContinuesFromPrevChunk.
-  PERFETTO_DCHECK(!continues_from_prev || !cur_chunk_);
-
-  if (min_size > max_fragment_size_)
-    return FragmentRange{BeginFragmentResult::kTooLarge};
-
-  // Try the cached Complete chunk before a new reservation.
-  if (cur_chunk_) {
-    PERFETTO_DCHECK(cur_chunk_state() == ChunkState::kComplete);
-    const uint32_t available = MaxFragmentSizeInCurrentChunk();
-    // Pending loss does not prevent reuse, which requires no new reservation.
-    // The next publication sets kFlagDataLoss. The reader then discards all
-    // published fragments in this chunk, including those before the loss.
-    if (available >= min_size && ring_->TryReacquireChunkForWriting(
-                                     cur_chunk_idx_, expected_state_word_)) {
-      expected_state_word_ =
-          ReplaceChunkState(expected_state_word_, ChunkState::kBeingWritten);
-      return BeginFragmentInCurrentChunk(available);
-    }
-    // The chunk has insufficient space or the reader reclaimed it first.
-    // Discard the handle before the next claim.
-    ResetCurrentChunk();
-  }
-
-  const uint32_t flags = continues_from_prev ? kFlagContinuesFromPrevChunk : 0u;
-  const BeginFragmentResult result = AcquireNewChunk(flags);
-  if (result != BeginFragmentResult::kSuccess)
-    return FragmentRange{result};
-  return BeginFragmentInCurrentChunk(max_fragment_size_);
-}
-
-SharedRingBufferWriter::FragmentRange
-SharedRingBufferWriter::BeginFragmentInCurrentChunk(uint32_t available) {
-  PERFETTO_DCHECK(cur_chunk_);
-  PERFETTO_DCHECK(cur_chunk_state() == ChunkState::kBeingWritten);
-  PERFETTO_DCHECK(available > 0);
-  cur_fragment_begin_ = payload_end_;
-  return FragmentRange{/*result=*/BeginFragmentResult::kSuccess,
-                       /*begin=*/cur_chunk_ + cur_fragment_begin_,
-                       /*end=*/cur_chunk_ + cur_fragment_begin_ + available};
-}
-
-SharedRingBufferWriter::EndFragmentResult SharedRingBufferWriter::EndFragment(
-    uint32_t size,
-    bool continues_on_next) {
-  PERFETTO_DCHECK(has_open_fragment());
-  PERFETTO_DCHECK(cur_chunk_);
-  PERFETTO_DCHECK(cur_chunk_state() == ChunkState::kBeingWritten);
-  PERFETTO_DCHECK(size_directory_bytes_ <= chunk_size_);
-  PERFETTO_DCHECK(cur_fragment_begin_ <= chunk_size_ - size_directory_bytes_);
-  // The fragment must leave space for its size entry before the directory.
-  PERFETTO_DCHECK(
-      size <= MaxFragmentSizeForAvailableBytes(
-                  chunk_size_ - size_directory_bytes_ - cur_fragment_begin_));
-
-  // The reader cannot access this fragment until publication updates the shared
-  // fragment count. Write the size entry before that publication.
-  uint8_t* const chunk_end = cur_chunk_ + chunk_size_;
-  uint8_t* const sizes_begin =
-      WriteFragmentSizeReversed(chunk_end - size_directory_bytes_, size);
-  // sizes_begin points to the new size entry, before the existing entries.
-  // Subtract it from chunk_end to count all directory bytes, including the new
-  // entry. The directory grows towards lower addresses.
-  size_directory_bytes_ = static_cast<uint32_t>(chunk_end - sizes_begin);
-  payload_end_ = cur_fragment_begin_ + size;
-  ++num_fragments_;
-  cur_fragment_begin_ = kNoFragmentOpen;
-
-  return ReleaseCurrentChunkAsComplete(size, continues_on_next);
 }
 
 SharedRingBufferWriter::EndFragmentResult
@@ -152,20 +76,28 @@ SharedRingBufferWriter::FinishCurrentChunk() {
   return result;
 }
 
-uint32_t SharedRingBufferWriter::MaxFragmentSizeInCurrentChunk() const {
-  PERFETTO_DCHECK(cur_chunk_);
-  if (num_fragments_ >= kMaxFragmentsPerChunk)
-    return 0;
-  PERFETTO_DCHECK(payload_end_ <= chunk_size_);
-  PERFETTO_DCHECK(size_directory_bytes_ <= chunk_size_ - payload_end_);
-  const uint32_t available_bytes =
-      chunk_size_ - payload_end_ - size_directory_bytes_;
-  return MaxFragmentSizeForAvailableBytes(available_bytes);
+SharedRingBufferWriter::FragmentRange
+SharedRingBufferWriter::BeginFragmentSlowPath(uint32_t min_size,
+                                              bool continues_from_prev) {
+  if (min_size > max_fragment_size_)
+    return FragmentRange{BeginFragmentResult::kTooLarge};
+
+  // The chunk has insufficient space or the reader reclaimed it first.
+  // Discard the handle before the next claim.
+  if (cur_chunk_)
+    ResetCurrentChunk();
+
+  const uint32_t flags = continues_from_prev ? kFlagContinuesFromPrevChunk : 0u;
+  const BeginFragmentResult result = AcquireNewChunk(flags);
+  if (result != BeginFragmentResult::kSuccess)
+    return FragmentRange{result};
+  return BeginFragmentInCurrentChunk(max_fragment_size_);
 }
 
 SharedRingBufferWriter::BeginFragmentResult
 SharedRingBufferWriter::AcquireNewChunk(uint32_t continuation_flags) {
   PERFETTO_DCHECK(!cur_chunk_);
+  ring_buffer_arbiter_->MaybeRequestDrain();
 
   // A new chunk must preserve loss from either source:
   // - data_loss_pending_: this writer has a loss to report.
@@ -302,37 +234,11 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
   //
   // A failed acquisition leaves the relocation pending.
   for (;;) {
-    uint32_t flags = PayloadFlagsOf(expected_state_word_);
-    // Publish pending loss and the fragment count in the same state word.
-    // The reader must observe the loss flag before it can deliver fragments.
-    if (data_loss_pending_)
-      flags |= kFlagDataLoss;
-    if (continues_on_next)
-      flags |= kFlagContinuesOnNextChunk;
-    const uint32_t complete_word =
-        MakeDataStateWord(ChunkState::kComplete, ChunkFormat::kTargetBuffer,
-                          flags, num_fragments_, writer_id_);
-
+    const uint32_t complete_word = MakeCompleteStateWord(continues_on_next);
     uint32_t expected = expected_state_word_;
     if (ring_->TryReleaseChunkAsComplete(cur_chunk_idx_, complete_word,
                                          &expected)) {
-      expected_state_word_ = complete_word;
-      data_loss_pending_ = false;
-      PERFETTO_DCHECK(payload_end_ <= chunk_size_);
-      PERFETTO_DCHECK(size_directory_bytes_ <= chunk_size_ - payload_end_);
-
-      // Discard the cached handle if any of these limits prevents reuse:
-      // - continues_on_next: kFlagContinuesOnNextChunk describes the last
-      //   fragment. If another fragment follows, the flag describes the wrong
-      //   fragment and the reader cannot identify the split packet.
-      // - num_fragments_ reached kMaxFragmentsPerChunk.
-      // - At most one byte remains between the payload and the size directory.
-      //   BeginFragment() requires a non-empty range plus one size byte, even
-      //   if the caller later ends the fragment with a size of zero.
-      if (continues_on_next || num_fragments_ >= kMaxFragmentsPerChunk ||
-          chunk_size_ - payload_end_ - size_directory_bytes_ <= 1) {
-        ResetCurrentChunk();
-      }
+      OnChunkPublished(complete_word, continues_on_next);
       return EndFragmentResult::kSuccess;
     }
 
@@ -401,8 +307,8 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
     //   longer applies. The unpublished fragment starts a new packet because
     //   EndFragment(..., /*continues_on_next=*/true) prevents further fragments
     //   in the old chunk.
-    // - The reader handles the old loss. The delegate tracks that gap for the
-    //   next complete packet. Repeating the flag would discard the replacement.
+    // - A reused chunk never carries kFlagDataLoss, because OnChunkPublished()
+    //   discards the handle of a chunk published with the flag.
     //
     // kFlagContinuesOnNextChunk comes from this call's continues_on_next value.
     const uint32_t inherited_flags =
@@ -422,8 +328,8 @@ SharedRingBufferWriter::ReleaseCurrentChunkAsComplete(
       return EndFragmentResult::kSuccess;
     }
 
-    // AcquireNewChunk() also includes data_loss_pending_. A loss recorded after
-    // the old publication must survive even if the reader handled the old flag.
+    // AcquireNewChunk() also includes data_loss_pending_, so a loss recorded
+    // after the previous publication moves to the replacement chunk.
     const BeginFragmentResult claim = AcquireNewChunk(relocated_flags);
     if (claim != BeginFragmentResult::kSuccess) {
       // Keep the saved fragment. The caller retries or drops it.

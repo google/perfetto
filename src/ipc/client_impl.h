@@ -92,7 +92,6 @@ class ClientImpl : public Client, public base::UnixSocket::EventListener {
   void OnInvokeMethodReply(QueuedRequest,
                            const protos::gen::IPCFrame_InvokeMethodReply&);
 
-  bool invoking_method_reply_ = false;
   const char* socket_name_ = nullptr;
   bool socket_retry_ = false;
   bool delayed_reconnect_pending_ = false;

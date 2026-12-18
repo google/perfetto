@@ -16,7 +16,7 @@
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 from python.generators.diff_tests.testing import (BinaryProto, Csv, DataPath,
                                                   DiffTestBlueprint,
@@ -35,7 +35,7 @@ class TestLoader:
     self.root_dir = root_dir
 
   def discover_and_load_tests(self, name_filter: str,
-                              enabled_modules: Set[str]) -> DiscoveredTests:
+                              enabled_modules: set[str]) -> DiscoveredTests:
     # Import the index file to discover all the tests.
     include_path = os.path.join(self.root_dir, 'test', 'trace_processor',
                                 'diff_tests')
@@ -45,9 +45,9 @@ class TestLoader:
 
     all_tests_data = fetch_all_diff_tests(include_path)
 
-    runnable: List[TestCase] = []
-    skipped_name_filter: List[str] = []
-    skipped_module_missing: List[Tuple[str, str]] = []
+    runnable: list[TestCase] = []
+    skipped_name_filter: list[str] = []
+    skipped_module_missing: list[tuple[str, str]] = []
 
     query_metric_pattern = re.compile(name_filter)
     for name, blueprint in all_tests_data:
@@ -80,7 +80,7 @@ class TestLoader:
   # Returns a bool that is true if and only if the test should run, and a string
   # describing the reason the test did not run
   def _validate_test(self, blueprint: DiffTestBlueprint,
-                     enabled_modules: Set[str]) -> Tuple[bool, Optional[str]]:
+                     enabled_modules: set[str]) -> tuple[bool, Optional[str]]:
     if blueprint.module_dependencies:
       for module in blueprint.module_dependencies:
         if module not in enabled_modules:

@@ -223,7 +223,18 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
   virtual base::Status RegisterFileContent(const std::string& path,
                                            TraceBlob content) = 0;
 
-  // Interrupts the current query. Typically used by Ctrl-C handler.
+  // Interrupts all the queries running now: their statements stop with an
+  // "interrupted" error, and so does every statement which starts afterwards,
+  // until the next query starts (ExecuteQuery(), or the first statement of
+  // ExecuteNextStatement()). Work run in between, such as computing metrics,
+  // can be stopped too. Typically used by a Ctrl-C handler.
+  //
+  // A running statement usually stops within about a millisecond, but a single
+  // long operation, such as a big sort, runs to its end first. A running
+  // INCLUDE finishes first too, since stopping it halfway would leave its
+  // module failing until the trace is reloaded. This needs SQLite progress
+  // handlers: if SQLite is built without them (SQLITE_OMIT_PROGRESS_CALLBACK),
+  // InterruptQuery() does nothing.
   virtual void InterruptQuery() = 0;
 
   // Restores Trace Processor to its pristine state. It preserves the built-in

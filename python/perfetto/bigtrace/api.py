@@ -13,8 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List, Optional
-
 import grpc
 import pandas as pd
 
@@ -38,7 +36,7 @@ class Bigtrace:
     self.stub = BigtraceOrchestratorStub(channel)
     self.wait_for_ready_for_testing = wait_for_ready_for_testing
 
-  def query(self, traces: List[str], sql_query: str):
+  def query(self, traces: list[str], sql_query: str):
     if not traces:
       raise PerfettoException("Trace list cannot be empty")
     if not sql_query:

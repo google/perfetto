@@ -22,13 +22,18 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "src/base/test/status_matchers.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_column.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_db.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/sql_source.h"
+#include "src/trace_processor/sqlite/sqlite_utils.h"
 #include "src/trace_processor/util/sql_modules.h"
 #include "test/gtest_and_gmock.h"
 
@@ -36,6 +41,10 @@ namespace perfetto::trace_processor {
 namespace {
 
 using base::gtest_matchers::IsError;
+
+constexpr char kInterruptNeedsProgressHandler[] =
+    "Interrupt() does nothing without SQLite progress handlers, which "
+    "Chromium's SQLite omits";
 
 class PerfettoSqlConnectionTest : public ::testing::Test {
  protected:
@@ -232,6 +241,26 @@ TEST_F(PerfettoSqlConnectionTest, DelegatingFunction_Error_TargetNotFound) {
                   "Target function 'nonexistent_func' not found in registry"));
 }
 
+// A RETURNS TABLE function reuses its statement across calls, so an error in
+// one call (here an overflow; an interrupt behaves the same) must not stick to
+// the statement and fail every later call.
+TEST_F(PerfettoSqlConnectionTest, TableFunction_ErrorDoesNotBreakLaterCalls) {
+  ASSERT_OK(connection_->Execute(SqlSource::FromExecuteQuery(
+      "CREATE PERFETTO FUNCTION f(x LONG) RETURNS TABLE(y LONG) AS "
+      "SELECT abs($x) AS y")));
+
+  // abs() of the smallest 64-bit integer overflows.
+  ASSERT_THAT(connection_->Execute(SqlSource::FromExecuteQuery(
+                  "SELECT * FROM f(-9223372036854775808)")),
+              IsError());
+
+  auto res = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("SELECT y FROM f(-5)"));
+  ASSERT_OK(res);
+  ASSERT_FALSE(res->stmt.IsDone());
+  EXPECT_EQ(sqlite3_column_int64(res->stmt.sqlite_stmt(), 0), 5);
+}
+
 TEST(SqlModulesTest, IsPackagePrefixOf) {
   // Exact match
   EXPECT_TRUE(sql_modules::IsPackagePrefixOf("foo", "foo"));
@@ -406,6 +435,98 @@ TEST_F(PerfettoSqlConnectionTest, NextStatement_TrailingDummyStatement) {
   ASSERT_TRUE(res.ok()) << res.status().c_message();
   ASSERT_TRUE(res->has_value());
   ASSERT_EQ(sqlite3_column_int64((*res)->stmt.sqlite_stmt(), 0), 2);
+}
+
+// An interrupt stops each statement of an interruptible execution before it
+// starts, however short it is. The same SQL runs normally when the execution
+// is not interruptible, as for trace processor's own SQL.
+TEST_F(PerfettoSqlConnectionTest, Interrupt_StopsOnlyInterruptibleExecutions) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
+  connection_->Interrupt();
+
+  auto plain = connection_->Execute(SqlSource::FromExecuteQuery("SELECT 1"));
+  ASSERT_TRUE(plain.ok()) << plain.status().c_message();
+
+  auto interruptible = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("SELECT 1"), /*interruptible=*/true);
+  ASSERT_THAT(interruptible, IsError());
+  EXPECT_THAT(interruptible.status().c_message(),
+              testing::HasSubstr("interrupted"));
+}
+
+// test_interrupt(): interrupts the connection which runs it. It returns no
+// value, so a module can call it with a plain SELECT.
+struct TestInterrupt : public sqlite::Function<TestInterrupt> {
+  static constexpr char kName[] = "test_interrupt";
+  static constexpr int kArgCount = 0;
+
+  using UserData = PerfettoSqlConnection;
+  static void Step(sqlite3_context* ctx, int, sqlite3_value**) {
+    GetUserData(ctx)->Interrupt();
+    return sqlite::utils::ReturnVoidFromFunction(ctx);
+  }
+};
+
+// Makes the module foo.bar available on |connection|. Its first statement
+// interrupts the connection, and its second runs long enough for the progress
+// handler to check the interrupt.
+base::Status RegisterInterruptingModule(PerfettoSqlConnection* connection) {
+  RETURN_IF_ERROR(connection->RegisterFunction<TestInterrupt>(connection));
+  return connection->RegisterPackage(
+      "foo", CreateTestPackage(
+                 {{"foo.bar",
+                   "SELECT test_interrupt(); "
+                   "CREATE PERFETTO TABLE t AS WITH RECURSIVE c(x) AS ("
+                   "SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) "
+                   "SELECT x FROM c"}}));
+}
+
+// An interrupt arriving while an INCLUDE runs lets it finish, so that its
+// module isn't left poisoned. The query is stopped right after it.
+TEST_F(PerfettoSqlConnectionTest, Interrupt_LetsRunningIncludeFinish) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
+  ASSERT_OK(RegisterInterruptingModule(connection_.get()));
+
+  auto res = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar; SELECT 1"),
+      /*interruptible=*/true);
+  ASSERT_THAT(res, IsError());
+  EXPECT_THAT(res.status().c_message(), testing::HasSubstr("interrupted"));
+
+  connection_->ClearInterrupt();
+  ASSERT_OK(connection_->Execute(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar")));
+  auto count = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("SELECT COUNT(*) FROM t"));
+  ASSERT_OK(count);
+  EXPECT_EQ(sqlite::column::Int64(count->stmt.sqlite_stmt(), 0), 100000);
+}
+
+// With SetInterruptIncludes(true), as for BigTrace, an interrupt stops a
+// running INCLUDE halfway, which leaves its module poisoned.
+TEST_F(PerfettoSqlConnectionTest,
+       Interrupt_StopsRunningIncludeWithInterruptIncludes) {
+  if (!sqlite::db::kHasProgressHandler) {
+    GTEST_SKIP() << kInterruptNeedsProgressHandler;
+  }
+  connection_->SetInterruptIncludes(true);
+  ASSERT_OK(RegisterInterruptingModule(connection_.get()));
+
+  auto res = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar; SELECT 1"),
+      /*interruptible=*/true);
+  ASSERT_THAT(res, IsError());
+  EXPECT_THAT(res.status().c_message(), testing::HasSubstr("interrupted"));
+
+  connection_->ClearInterrupt();
+  auto again = connection_->Execute(
+      SqlSource::FromExecuteQuery("INCLUDE PERFETTO MODULE foo.bar"));
+  ASSERT_THAT(again, IsError());
+  EXPECT_THAT(again.status().c_message(), testing::HasSubstr("poisoned"));
 }
 
 TEST_F(PerfettoSqlConnectionTest, PipelinePragmaIncludeChangesCaller) {
@@ -699,6 +820,35 @@ TEST_F(PerfettoSqlConnectionPipelineTest, IntervalIntersectionPerAnyType) {
   ASSERT_TRUE(rows.ok()) << rows.status().message();
   EXPECT_THAT(*rows, testing::ElementsAre("5,5,NULL", "5,5,x"));
 
+  // A bare ts, dur or key is the region's, and an operand's other columns
+  // are found by their bare names too. So a star, or no stage at all, gives
+  // the region and what each operand carries, without the operands' own ts
+  // and dur.
+  const std::string kIntersection =
+      "INTERVAL INTERSECTION OF ("
+      "(SELECT ts, dur, name, n AS a_n FROM a) AS a, b AS b) PER name ";
+  for (const char* stage : {"", "|> SELECT *"}) {
+    SCOPED_TRACE(stage);
+    EXPECT_THAT(ColumnNames(kIntersection + stage),
+                testing::ElementsAre("ts", "dur", "name", "a_n", "n"));
+    rows = Rows(kIntersection + stage);
+    ASSERT_TRUE(rows.ok()) << rows.status().message();
+    EXPECT_THAT(*rows, testing::ElementsAre("5,5,NULL,3,2", "5,5,x,1,1"));
+  }
+  rows = Rows(kIntersection + "|> SELECT a_n, n, a.ts, b.ts AS b_ts");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, testing::ElementsAre("1,1,0,5", "3,2,0,5"));
+  // A new alias covers those same columns, so its ts is the region's.
+  rows = Rows(kIntersection + "|> AS u |> SELECT u.ts, u.a_n");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, testing::ElementsAre("5,1", "5,3"));
+  // Two operands with a column of one name make that name ambiguous.
+  EXPECT_THAT(Rows("INTERVAL INTERSECTION OF (a AS a, b AS b) PER name "
+                   "|> SELECT n")
+                  .status()
+                  .message(),
+              testing::HasSubstr("column 'n' is ambiguous"));
+
   // A key that holds strings in one operand and numbers in another is an
   // error when the plan is lowered.
   EXPECT_THAT(Rows(R"(
@@ -851,10 +1001,21 @@ TEST_F(PerfettoSqlConnectionPipelineTest, Aggregate) {
                   .status()
                   .message(),
               testing::HasSubstr("overflow"));
-  EXPECT_THAT(Rows("FROM spans |> AGGREGATE COUNT(*) AS cpu GROUP BY cpu")
+  // As in any row, two columns can share a name, which is then ambiguous to
+  // refer to.
+  rows = Rows("FROM spans |> AGGREGATE COUNT(*) AS cpu GROUP BY cpu");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, testing::ElementsAre("1,2", "2,2", "NULL,2"));
+  EXPECT_THAT(Rows("FROM spans |> AGGREGATE COUNT(*) AS cpu GROUP BY cpu "
+                   "|> SELECT cpu")
                   .status()
                   .message(),
-              testing::HasSubstr("listed only once"));
+              testing::HasSubstr("column 'cpu' is ambiguous"));
+  // A key listed again groups nothing new, but is another output column.
+  rows = Rows(
+      "FROM spans AS s |> AGGREGATE COUNT(*) AS n GROUP BY cpu, s.cpu AS c");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, testing::ElementsAre("1,1,2", "2,2,2", "NULL,NULL,2"));
 }
 
 // Every alias in pipe syntax needs AS, so a keyword after a relation, like
@@ -898,12 +1059,14 @@ TEST_F(PerfettoSqlConnectionPipelineTest, OrderBy) {
   EXPECT_THAT(*rows, testing::ElementsAre("3,40,40", "2,30,30", "1,60,100",
                                           "0,100,230"));
 
-  // A string key is refused where its type is known, and fails the run
-  // where it is not.
-  EXPECT_THAT(
-      Rows("FROM typed |> ORDER BY name").status().message(),
-      testing::HasSubstr("ordering by a string column is not supported yet"));
-  EXPECT_FALSE(Rows("FROM points |> ORDER BY name").ok());
+  // A string key sorts by its contents, whether its type is known when the
+  // pipeline compiles or only once it runs.
+  auto typed = Rows("FROM typed |> ORDER BY name DESC |> SELECT name", true);
+  ASSERT_TRUE(typed.ok()) << typed.status().message();
+  EXPECT_THAT(*typed, testing::ElementsAre("z", "y", "x", "w", "v"));
+  auto untyped = Rows("FROM points |> ORDER BY name |> SELECT name", true);
+  ASSERT_TRUE(untyped.ok()) << untyped.status().message();
+  EXPECT_THAT(*untyped, testing::ElementsAre("v", "w", "x", "y", "z"));
 
   // A key parses as an expression, but only a column is supported.
   for (const char* key : {"(a | b) DESC", "abs(a)"}) {

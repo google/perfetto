@@ -13,9 +13,10 @@
 # limitations under the License.
 
 import os
+from typing import Optional, Union
 
 
-def repo_root():
+def repo_root() -> Optional[str]:
   """ Finds the repo root by traversing up the hierarchy
 
   This is for use in scripts that get amalgamated, where _file_ can be either
@@ -31,5 +32,5 @@ def repo_root():
   return None
 
 
-def repo_dir(rel_path):
+def repo_dir(rel_path: Union[str, os.PathLike[str]]) -> str:
   return os.path.join(repo_root() or '', rel_path)

@@ -76,6 +76,10 @@ class CollectProcessTrees : public CollectPrimitive {
  public:
   ~CollectProcessTrees() override = default;
 
+  bool ShouldExecute(const Context& context) const override {
+    return context.process_tree_packets > 1;
+  }
+
   base::Status Collect(const protos::pbzero::TracePacket::Decoder& packet,
                        Context* context) const override;
 };
@@ -86,6 +90,10 @@ class ReduceProcessTrees : public TransformPrimitive {
  public:
   ~ReduceProcessTrees() override = default;
 
+  bool ShouldExecute(const Context& context) const override {
+    return context.process_tree_packets > 1;
+  }
+
   base::Status Transform(const Context& context,
                          std::string* packet) const override;
 };
@@ -94,6 +102,10 @@ class ReduceProcessTrees : public TransformPrimitive {
 class AugmentProcessTrees : public AugmentPrimitive {
  public:
   ~AugmentProcessTrees() override = default;
+
+  bool ShouldExecute(const Context& context) const override {
+    return context.process_tree_packets > 1;
+  }
 
   base::Status Augment(const Context& context, std::string* packet) override;
 

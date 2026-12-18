@@ -530,6 +530,11 @@ void HeapprofdProducer::SignalRunningProcesses(DataSource* data_source) {
 
   for (auto pid_it = pids.cbegin(); pid_it != pids.cend();) {
     pid_t pid = *pid_it;
+    if (heapprofd_config.skip_frozen_processes() && IsProcessFrozen(pid)) {
+      PERFETTO_DLOG("Not profiling frozen pid %d", pid);
+      pid_it = pids.erase(pid_it);
+      continue;
+    }
     if (IsPidProfiled(pid)) {
       PERFETTO_LOG("Rejecting concurrent session for %" PRIdMAX,
                    static_cast<intmax_t>(pid));
@@ -1124,11 +1129,11 @@ void HeapprofdProducer::HandleAllocRecord(AllocRecord* alloc_rec) {
 
   const auto& prefixes = ds.config.skip_symbol_prefix();
   if (!prefixes.empty()) {
-    for (unwindstack::FrameData& frame_data : alloc_rec->frames) {
+    for (FrameData& frame_data : alloc_rec->frames) {
       if (frame_data.map_info == nullptr) {
         continue;
       }
-      const std::string& map = frame_data.map_info->name();
+      const std::string& map = frame_data.map_info->map_name;
       if (std::find_if(prefixes.cbegin(), prefixes.cend(),
                        [&map](const std::string& prefix) {
                          return base::StartsWith(map, prefix);

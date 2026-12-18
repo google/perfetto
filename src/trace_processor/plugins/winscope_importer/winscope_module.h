@@ -18,12 +18,14 @@
 #define SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_WINSCOPE_MODULE_H_
 
 #include <cstdint>
+#include <optional>
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/ref_counted.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
+#include "src/trace_processor/importers/proto/proto_to_args_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/android_input_event_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/protolog_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/shell_transitions_parser.h"
@@ -32,7 +34,6 @@
 #include "src/trace_processor/plugins/winscope_importer/viewcapture_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/windowmanager_parser.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_context.h"
-#include "src/trace_processor/util/proto_to_args_parser.h"
 
 namespace perfetto::trace_processor {
 
@@ -50,7 +51,8 @@ class WinscopeModule : public ProtoImporterModule {
  private:
   void ParseWinscopeExtensionsData(protozero::ConstBytes blob,
                                    int64_t timestamp,
-                                   const TracePacketData&);
+                                   const TracePacketData&,
+                                   std::optional<uint32_t> sequence_id);
   void ParseInputMethodClientsData(int64_t timestamp,
                                    protozero::ConstBytes blob);
   void ParseInputMethodManagerServiceData(int64_t timestamp,

@@ -29,6 +29,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -37,7 +38,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
-#include "src/trace_processor/util/cold_sort.h"
+#include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 
@@ -88,77 +89,24 @@ uint32_t FilterPreference(const FilterSpec& fs, const Column& col) {
   return kLeastPreferred;
 }
 
-struct BestIndex {
-  uint32_t best_index_idx;
-  std::vector<uint32_t> best_index_specs;
-};
-std::optional<BestIndex> GetBestIndexForFilterSpecs(
-    uint32_t max_row_count,
-    const std::vector<FilterSpec>& all_specs,
-    const std::vector<uint8_t>& spec_already_handled,
-    const std::vector<Index>& indexes) {
-  // If we have very few rows, there's no point in using an index.
-  if (max_row_count <= 1) {
-    return std::nullopt;
-  }
-  uint32_t best_index_idx = std::numeric_limits<uint32_t>::max();
-  std::vector<uint32_t> best_index_specs;
-  for (uint32_t i = 0; i < indexes.size(); ++i) {
-    const Index& index = indexes[i];
-    std::vector<uint32_t> current_specs_for_this_index;
-    for (uint32_t column : index.columns()) {
-      bool found_spec_for_column = false;
-      for (uint32_t spec_idx = 0; spec_idx < all_specs.size(); ++spec_idx) {
-        if (spec_already_handled[spec_idx]) {
-          continue;
-        }
-        const FilterSpec& current_spec = all_specs[spec_idx];
-        if (current_spec.col == column &&
-            (current_spec.op.Is<Eq>() || current_spec.op.Is<In>())) {
-          current_specs_for_this_index.push_back(spec_idx);
-          found_spec_for_column = true;
-          break;
-        }
-      }
-      if (!found_spec_for_column) {
-        break;
-      }
-      // An In filter produces non-contiguous output, breaking the sort
-      // invariant needed by subsequent columns' binary searches. So In
-      // must be terminal: stop matching further index columns.
-      if (all_specs[current_specs_for_this_index.back()].op.Is<In>()) {
-        break;
-      }
-    }
-    if (current_specs_for_this_index.size() > best_index_specs.size()) {
-      best_index_idx = i;
-      best_index_specs = std::move(current_specs_for_this_index);
-    }
-  }
-  if (best_index_idx == std::numeric_limits<uint32_t>::max()) {
-    return std::nullopt;
-  }
-  return BestIndex{best_index_idx, std::move(best_index_specs)};
-}
-
 // Builds the logical plan for one query.
 class Planner {
  public:
   Planner(uint32_t row_count,
-          const std::vector<std::shared_ptr<Column>>& columns,
-          const std::vector<Index>& indexes)
+          base::Span<const std::shared_ptr<Column>> columns,
+          base::Span<const Index> indexes)
       : columns_(columns), indexes_(indexes), rows_(row_count) {
     plan_.ops.emplace_back(logical::Scan{rows_.rows()});
   }
 
   base::Status Filter(std::vector<FilterSpec>& specs);
-  void Distinct(const std::vector<DistinctSpec>& specs);
-  void Sort(const std::vector<SortSpec>& specs);
+  void Distinct(base::Span<const DistinctSpec> specs);
+  void Sort(base::Span<const SortSpec> specs);
   void MinMax(const SortSpec& spec);
   void Limit(const LimitSpec& limit);
   void Output(uint64_t cols_used);
 
-  bool CanUseMinMaxOptimization(const std::vector<SortSpec>& sort_specs,
+  bool CanUseMinMaxOptimization(base::Span<const SortSpec> sort_specs,
                                 const LimitSpec& limit_spec) const {
     return sort_specs.size() == 1 &&
            GetColumn(sort_specs[0].col)
@@ -180,7 +128,7 @@ class Planner {
   bool TrySortedFilter(FilterSpec& spec);
   void AddIndexFilter(std::vector<FilterSpec>& specs,
                       uint32_t index_idx,
-                      const std::vector<uint32_t>& spec_idxs);
+                      base::Span<const uint32_t> spec_idxs);
   void AddNullFilter(const NullOp& op, FilterSpec& spec);
   void AddEmpty();
 
@@ -192,8 +140,8 @@ class Planner {
 
   const Column& GetColumn(uint32_t idx) const { return *columns_[idx]; }
 
-  const std::vector<std::shared_ptr<Column>>& columns_;
-  const std::vector<Index>& indexes_;
+  base::Span<const std::shared_ptr<Column>> columns_;
+  base::Span<const Index> indexes_;
 
   LogicalPlan plan_;
   RowModel rows_;
@@ -205,7 +153,7 @@ class Planner {
 
 base::Status Planner::Filter(std::vector<FilterSpec>& specs) {
   // Sort filters by efficiency (most selective/cheapest first)
-  ColdStableSortByKey(specs.begin(), specs.end(), [this](const FilterSpec& fs) {
+  StableSortByKey(specs.begin(), specs.end(), [this](const FilterSpec& fs) {
     return FilterPreference(fs, GetColumn(fs.col));
   });
 
@@ -288,35 +236,16 @@ base::Status Planner::Filter(std::vector<FilterSpec>& specs) {
 }
 
 bool Planner::TrySortedFilter(FilterSpec& spec) {
-  auto non_null_op = spec.op.TryDowncast<NonNullOp>();
-  if (!non_null_op) {
-    return false;
-  }
-  const Column& col = GetColumn(spec.col);
-  const auto& nullability = col.null_storage.nullability();
-  if (!nullability.Is<NonNull>() || col.sort_state.Is<Unsorted>()) {
-    return false;
-  }
-  if (!non_null_op->TryDowncast<RangeOp>()) {
+  std::optional<logical::FilterStrategy> strategy =
+      SortedFilterStrategy(GetColumn(spec.col), spec.op);
+  if (!strategy) {
     return false;
   }
 
   // We should have ordered the constraints such that we only reach this
   // point with range indices.
   PERFETTO_CHECK(rows_are_range_);
-
-  StorageType ct = col.storage.type();
-  if (ct.Is<Uint32>() && col.sort_state.Is<SetIdSorted>() &&
-      non_null_op->Is<Eq>()) {
-    AddFilter(spec, logical::SetIdSortedSearch{});
-    return true;
-  }
-  if (col.specialized_storage.Is<SpecializedStorage::SmallValueEq>() &&
-      non_null_op->Is<Eq>()) {
-    AddFilter(spec, logical::SmallValueLookup{});
-    return true;
-  }
-  AddFilter(spec, logical::BinarySearch{});
+  AddFilter(spec, *strategy);
   return true;
 }
 
@@ -359,7 +288,7 @@ void Planner::AddFilter(FilterSpec& spec, logical::FilterStrategy strategy) {
 
 void Planner::AddIndexFilter(std::vector<FilterSpec>& specs,
                              uint32_t index_idx,
-                             const std::vector<uint32_t>& spec_idxs) {
+                             base::Span<const uint32_t> spec_idxs) {
   PERFETTO_CHECK(rows_are_range_);
   logical::IndexFilter idx;
   idx.index = index_idx;
@@ -424,7 +353,7 @@ void Planner::AddEmpty() {
   plan_.ops.emplace_back(logical::Empty{});
 }
 
-void Planner::Distinct(const std::vector<DistinctSpec>& specs) {
+void Planner::Distinct(base::Span<const DistinctSpec> specs) {
   if (specs.empty()) {
     return;
   }
@@ -440,7 +369,7 @@ void Planner::Distinct(const std::vector<DistinctSpec>& specs) {
   plan_.ops.emplace_back(std::move(d));
 }
 
-void Planner::Sort(const std::vector<SortSpec>& sort_specs) {
+void Planner::Sort(base::Span<const SortSpec> sort_specs) {
   if (sort_specs.empty()) {
     return;
   }
@@ -465,7 +394,7 @@ void Planner::Sort(const std::vector<SortSpec>& sort_specs) {
     }
   }
   logical::Sort s;
-  s.keys = sort_specs;
+  s.keys.assign(sort_specs.begin(), sort_specs.end());
   s.rows = rows_.rows();
   rows_are_range_ = false;
   plan_.ops.emplace_back(std::move(s));
@@ -694,13 +623,87 @@ std::string LogicalPlan::ToString() const {
   return res;
 }
 
+std::optional<BestIndex> GetBestIndexForFilterSpecs(
+    uint32_t max_row_count,
+    base::Span<const FilterSpec> all_specs,
+    base::Span<const uint8_t> spec_already_handled,
+    base::Span<const Index> indexes) {
+  // If we have very few rows, there's no point in using an index.
+  if (max_row_count <= 1) {
+    return std::nullopt;
+  }
+  uint32_t best_index_idx = std::numeric_limits<uint32_t>::max();
+  std::vector<uint32_t> best_index_specs;
+  for (uint32_t i = 0; i < indexes.size(); ++i) {
+    const Index& index = indexes[i];
+    std::vector<uint32_t> current_specs_for_this_index;
+    for (uint32_t column : index.columns()) {
+      bool found_spec_for_column = false;
+      for (uint32_t spec_idx = 0; spec_idx < all_specs.size(); ++spec_idx) {
+        if (spec_already_handled[spec_idx]) {
+          continue;
+        }
+        const FilterSpec& current_spec = all_specs[spec_idx];
+        if (current_spec.col == column &&
+            (current_spec.op.Is<Eq>() || current_spec.op.Is<In>())) {
+          current_specs_for_this_index.push_back(spec_idx);
+          found_spec_for_column = true;
+          break;
+        }
+      }
+      if (!found_spec_for_column) {
+        break;
+      }
+      // An In filter produces non-contiguous output, breaking the sort
+      // invariant needed by subsequent columns' binary searches. So In
+      // must be terminal: stop matching further index columns.
+      if (all_specs[current_specs_for_this_index.back()].op.Is<In>()) {
+        break;
+      }
+    }
+    if (current_specs_for_this_index.size() > best_index_specs.size()) {
+      best_index_idx = i;
+      best_index_specs = std::move(current_specs_for_this_index);
+    }
+  }
+  if (best_index_idx == std::numeric_limits<uint32_t>::max()) {
+    return std::nullopt;
+  }
+  return BestIndex{best_index_idx, std::move(best_index_specs)};
+}
+
+std::optional<logical::FilterStrategy> SortedFilterStrategy(const Column& col,
+                                                            const Op& op) {
+  auto non_null_op = op.TryDowncast<NonNullOp>();
+  if (!non_null_op) {
+    return std::nullopt;
+  }
+  const auto& nullability = col.null_storage.nullability();
+  if (!nullability.Is<NonNull>() || col.sort_state.Is<Unsorted>()) {
+    return std::nullopt;
+  }
+  if (!non_null_op->TryDowncast<RangeOp>()) {
+    return std::nullopt;
+  }
+  StorageType ct = col.storage.type();
+  if (ct.Is<Uint32>() && col.sort_state.Is<SetIdSorted>() &&
+      non_null_op->Is<Eq>()) {
+    return logical::SetIdSortedSearch{};
+  }
+  if (col.specialized_storage.Is<SpecializedStorage::SmallValueEq>() &&
+      non_null_op->Is<Eq>()) {
+    return logical::SmallValueLookup{};
+  }
+  return logical::BinarySearch{};
+}
+
 base::StatusOr<LogicalPlan> LogicalPlanner::Plan(
     uint32_t row_count,
-    const std::vector<std::shared_ptr<Column>>& columns,
-    const std::vector<Index>& indexes,
+    base::Span<const std::shared_ptr<Column>> columns,
+    base::Span<const Index> indexes,
     std::vector<FilterSpec>& specs,
-    const std::vector<DistinctSpec>& distinct,
-    const std::vector<SortSpec>& sort_specs,
+    base::Span<const DistinctSpec> distinct,
+    base::Span<const SortSpec> sort_specs,
     const LimitSpec& limit_spec,
     uint64_t cols_used) {
   Planner planner(row_count, columns, indexes);

@@ -25,6 +25,7 @@ import {Chip} from './chip';
 import {type HTMLAttrs, Intent} from './common';
 import {Popup} from './popup';
 import {Stack} from './stack';
+import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
 
 /**
  * This component defines the look and style of the DOM parts of a track (mainly
@@ -105,7 +106,9 @@ export interface TrackShellAttrs extends HTMLAttrs {
   readonly pluginId?: string;
 
   // Render a lighter version of the track shell, with no buttons or chips, just
-  // the track title.
+  // the track title. Only for tracks that are off screen, along with all their
+  // children: lite tracks omit `data-owner` so screen-share snapshots skip
+  // measuring them.
   readonly lite?: boolean;
 
   // Called when the track is expanded or collapsed (when the node is clicked).
@@ -171,6 +174,11 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
       m(
         '.pf-track__header',
         {
+          // Label the header rather than the whole track because the track
+          // also contains its child tracks, which can belong to other plugins.
+          // Off-screen `lite` tracks omit `data-owner` so screen-share
+          // snapshots skip measuring thousands of hidden tracks.
+          [OWNER_ATTRIBUTE]: lite ? undefined : attrs.pluginId,
           className: classNames(
             summary && 'pf-track__header--summary',
             expanded && 'pf-track__header--expanded',
@@ -368,7 +376,7 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
             ),
             attrs.subtitle &&
               !showSubtitleInContent(attrs) &&
-              m('.pf-track__subtitle', attrs.subtitle),
+              m('.pf-track__subtitle', {title: attrs.subtitle}, attrs.subtitle),
           ),
     );
   }
@@ -440,7 +448,7 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
       },
       attrs.subtitle &&
         showSubtitleInContent(attrs) &&
-        m('.pf-track__subtitle', attrs.subtitle),
+        m('.pf-track__subtitle', {title: attrs.subtitle}, attrs.subtitle),
     );
   }
 }

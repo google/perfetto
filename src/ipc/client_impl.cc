@@ -68,8 +68,6 @@ ClientImpl::ClientImpl(ConnArgs conn_args, base::TaskRunner* task_runner)
 }
 
 ClientImpl::~ClientImpl() {
-  // Ensure we are not destroyed in the middle of invoking a reply.
-  PERFETTO_DCHECK(!invoking_method_reply_);
   OnDisconnect(
       nullptr);  // The base::UnixSocket* ptr is not used in OnDisconnect().
 }
@@ -195,12 +193,16 @@ void ClientImpl::OnConnect(base::UnixSocket*, bool connected) {
   sock_inotify_.reset();
 
   // Drain the BindService() calls that were queued before establishing the
-  // connection with the host. Note that if we got disconnected, the call to
-  // OnConnect below might delete |this|, so move everything on the stack first.
+  // connection with the host. Note that if we got disconnected, or if
+  // BindService() fails synchronously, the call to OnConnect below might delete
+  // |this|, so move everything on the stack first and guard with |weak_this|.
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   auto queued_bindings = std::move(queued_bindings_);
   queued_bindings_.clear();
   for (base::WeakPtr<ServiceProxy>& service_proxy : queued_bindings) {
     if (connected) {
+      if (!weak_this)
+        break;
       BindService(service_proxy);
     } else if (service_proxy) {
       service_proxy->OnConnect(false /* success */);
@@ -255,8 +257,16 @@ void ClientImpl::OnDataAvailable(base::UnixSocket*) {
     }
   } while (rsize > 0);
 
-  while (std::unique_ptr<Frame> frame = frame_deserializer_.PopNextFrame())
+  // OnFrameReceived() can synchronously destroy |this| (e.g. via a failed
+  // BindServiceReply invoking OnDisconnect()). Check |weak_this| before
+  // touching |frame_deserializer_| on the next iteration.
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+  while (weak_this) {
+    std::unique_ptr<Frame> frame = frame_deserializer_.PopNextFrame();
+    if (!frame)
+      break;
     OnFrameReceived(*frame);
+  }
 }
 
 void ClientImpl::OnFrameReceived(const Frame& frame) {
@@ -340,10 +350,11 @@ void ClientImpl::OnInvokeMethodReply(QueuedRequest req,
     }
   }
   const RequestID request_id = req.request_id;
-  invoking_method_reply_ = true;
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   service_proxy->EndInvoke(request_id, std::move(decoded_reply),
                            reply.has_more());
-  invoking_method_reply_ = false;
+  if (!weak_this)
+    return;
 
   // If this is a streaming method and future replies will be resolved, put back
   // the |req| with the callback into the set of active requests.

@@ -72,7 +72,10 @@ source_set("abi") {
 source_set("test_support") {
   testonly = true
   public_deps = [ ":v2" ]
-  deps = [ "../../../gn:default_deps" ]
+  deps = [
+    "../../../gn:default_deps",
+    "../core",
+  ]
   sources = [ "shared_ring_buffer_test_utils.h" ]
 }
 

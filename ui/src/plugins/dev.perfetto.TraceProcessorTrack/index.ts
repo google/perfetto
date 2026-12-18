@@ -31,7 +31,7 @@ import {TreeExplorerPanel} from '../../components/tree_explorer_panel';
 import type {MinimapRow} from '../../public/minimap';
 import type {PerfettoPlugin} from '../../public/plugin';
 import {areaSelectionKey, type AreaSelection} from '../../public/selection';
-import type {Trace} from '../../public/trace';
+import type {Storage, Trace} from '../../public/trace';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
@@ -51,6 +51,13 @@ import {
 } from '../../widgets/tree_explorer';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
+import TrackDimensionsPlugin from '../dev.perfetto.TrackDimensions';
+import {
+  type CustomDimensions,
+  getCustomDimensionChips,
+  getCustomDimensions,
+  getProcessCustomDimensions,
+} from '../dev.perfetto.TrackDimensions/custom_dimensions';
 import {CounterSelectionAggregator} from './counter_selection_aggregator';
 import {COUNTER_TRACK_SCHEMAS} from './counter_tracks';
 import {ThreadSliceAggregator} from './thread_slice_aggregator';
@@ -60,7 +67,6 @@ import {TraceProcessorCounterTrack} from './trace_processor_counter_track';
 import {createTraceProcessorSliceTrack} from './trace_processor_slice_track';
 import {createTraceProcessorStateTrack} from './trace_processor_state_track';
 import type {TopLevelTrackGroup, TrackGroupSchema} from './types';
-import type {Store} from '../../base/store';
 import {z} from 'zod';
 import {
   createPerfettoIndex,
@@ -70,7 +76,7 @@ import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_det
 import {CallstackDetailsSection} from './callstack_details_section';
 import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
 
-const TRACE_PROCESSOR_TRACK_PLUGIN_STATE_SCHEMA = z.object({
+export const TRACE_PROCESSOR_TRACK_PLUGIN_STATE_SCHEMA = z.object({
   areaSelectionFlamegraphState: TREE_EXPLORER_STATE_SCHEMA.optional(),
 });
 
@@ -95,38 +101,54 @@ function createDetailsPanel(trace: Trace, utid: number | null) {
     });
 }
 
+function getDimensionChips(
+  dimensions: CustomDimensions,
+  trackIds: ReadonlyArray<number>,
+  topLevelGroup: TopLevelTrackGroup,
+  upid: number | null,
+): string[] {
+  // Process and thread tracks live in the process group, which already shows
+  // the dimensions of the process root tracks.
+  const inherited =
+    (topLevelGroup === 'PROCESS' || topLevelGroup === 'THREAD') && upid !== null
+      ? getProcessCustomDimensions(dimensions, upid)
+      : [];
+  return getCustomDimensionChips(
+    getCustomDimensions(dimensions, trackIds),
+    inherited,
+  );
+}
+
 export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.TraceProcessorTrack';
   static readonly dependencies = [
     ProcessThreadGroupsPlugin,
     StandardGroupsPlugin,
+    TrackDimensionsPlugin,
   ];
 
   private groups = new Map<string, TrackNode>();
-  private store?: Store<TraceProcessorTrackPluginState>;
-
-  private migrateTraceProcessorTrackPluginState(
-    init: unknown,
-  ): TraceProcessorTrackPluginState {
-    const result = TRACE_PROCESSOR_TRACK_PLUGIN_STATE_SCHEMA.safeParse(init);
-    return result.data ?? {};
-  }
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    this.store = ctx.mountStore(TraceProcessorTrackPlugin.id, (init) =>
-      this.migrateTraceProcessorTrackPluginState(init),
-    );
+    const storage = ctx.registerStorage({
+      id: TraceProcessorTrackPlugin.id,
+      schema: TRACE_PROCESSOR_TRACK_PLUGIN_STATE_SCHEMA,
+      defaultValue: {},
+    });
 
     await this.addCounters(ctx);
     await this.addSlices(ctx);
     await this.addStates(ctx);
-    this.addAggregations(ctx);
+    this.addAggregations(ctx, storage);
     this.addMinimapContentProvider(ctx);
     this.addSearchProviders(ctx);
   }
 
   private async addCounters(ctx: Trace) {
     const numMachines = await getMachineCount(ctx.engine);
+    const dimensions = ctx.plugins
+      .getPlugin(TrackDimensionsPlugin)
+      .getCustomDimensions();
     const result = await ctx.engine.query(`
       include perfetto module viz.threads;
 
@@ -259,9 +281,12 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           uri,
           name: trackName,
           sortOrder: utid !== undefined || upid !== undefined ? 30 : 0,
-          chips: removeFalsyValues([
-            isKernelThread === 0 && isMainThread === 1 && 'main thread',
-          ]),
+          chips: [
+            ...removeFalsyValues([
+              isKernelThread === 0 && isMainThread === 1 && 'main thread',
+            ]),
+            ...getDimensionChips(dimensions, [trackId], topLevelGroup, upid),
+          ],
         }),
       );
     }
@@ -269,6 +294,9 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
 
   private async addSlices(ctx: Trace) {
     const numMachines = await getMachineCount(ctx.engine);
+    const dimensions = ctx.plugins
+      .getPlugin(TrackDimensionsPlugin)
+      .getCustomDimensions();
     await ctx.engine.query(`
       include perfetto module viz.threads;
       include perfetto module viz.track_event_callstacks;
@@ -492,9 +520,12 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           uri,
           name: displayName,
           sortOrder: utid !== undefined || upid !== undefined ? 20 : 0,
-          chips: removeFalsyValues([
-            isKernelThread === 0 && isMainThread === 1 && 'main thread',
-          ]),
+          chips: [
+            ...removeFalsyValues([
+              isKernelThread === 0 && isMainThread === 1 && 'main thread',
+            ]),
+            ...getDimensionChips(dimensions, trackIds, topLevelGroup, upid),
+          ],
         }),
       );
     }
@@ -502,6 +533,9 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
 
   private async addStates(ctx: Trace) {
     const numMachines = await getMachineCount(ctx.engine);
+    const dimensions = ctx.plugins
+      .getPlugin(TrackDimensionsPlugin)
+      .getCustomDimensions();
     const schemas = new Map(STATE_TRACK_SCHEMAS.map((x) => [x.type, x]));
     const types = STATE_TRACK_SCHEMAS.map((x) => `'${x.type}'`).join(',');
     const result = await ctx.engine.query(`
@@ -558,7 +592,11 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         group,
         null,
         null,
-        new TrackNode({uri, name: trackName}),
+        new TrackNode({
+          uri,
+          name: trackName,
+          chips: getDimensionChips(dimensions, [trackId], topLevelGroup, null),
+        }),
       );
     }
   }
@@ -642,7 +680,10 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
     return newGroup;
   }
 
-  private addAggregations(ctx: Trace) {
+  private addAggregations(
+    ctx: Trace,
+    storage: Storage<TraceProcessorTrackPluginState>,
+  ) {
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(ctx, new CounterSelectionAggregator()),
     );
@@ -650,11 +691,14 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       createAggregationTab(ctx, new ThreadSliceAggregator(ctx)),
     );
     ctx.selection.registerAreaSelectionTab(
-      this.createSliceFlameGraphPanel(ctx),
+      this.createSliceFlameGraphPanel(ctx, storage),
     );
   }
 
-  private createSliceFlameGraphPanel(trace: Trace) {
+  private createSliceFlameGraphPanel(
+    trace: Trace,
+    storage: Storage<TraceProcessorTrackPluginState>,
+  ) {
     const queue = new AtomicTaskQueue();
     const memo = new AsyncMemo<SliceFlamegraphData | undefined>(queue);
 
@@ -667,25 +711,26 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
           key: {
             selection: selectionKey,
           },
-          compute: () => this.computeSliceFlamegraph(trace, queue, selection),
+          compute: () =>
+            this.computeSliceFlamegraph(trace, queue, selection, storage),
         });
 
         // No data returned, return undefined to hide the tab.
         if (computed === undefined && !isPending) {
           return undefined;
         }
-
-        const store = ensureExists(this.store);
         return {
           isLoading: isPending,
           content:
             computed &&
             m(TreeExplorerPanel, {
               fetcher: computed.fetcher,
-              state: store.state.areaSelectionFlamegraphState,
+              state: storage.get().areaSelectionFlamegraphState,
               onStateChange: (state) => {
-                store.edit((draft) => {
-                  draft.areaSelectionFlamegraphState = state;
+                const current = storage.get();
+                storage.set({
+                  ...current,
+                  areaSelectionFlamegraphState: state,
                 });
               },
             }),
@@ -698,6 +743,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
     trace: Trace,
     queue: AtomicTaskQueue,
     currentSelection: AreaSelection,
+    storage: Storage<TraceProcessorTrackPluginState>,
   ): Promise<SliceFlamegraphData | undefined> {
     const trackIds = [];
     for (const trackInfo of currentSelection.tracks) {
@@ -717,7 +763,7 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       src: `
         select
           id,
-          dur,
+          iif(dur = -1, trace_end() - ts, dur) as dur,
           ts,
           parent_id,
           name
@@ -742,25 +788,20 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
         currentSelection.end,
       ),
     );
-    // Incomplete slices (dur = -1) are dropped by `createIITable` but their
-    // descendants are not: only keep slices reachable from a root so that
-    // every remaining slice's parent is also present.
-    await trace.engine.query('include perfetto module graphs.search;');
+    // Only keep slices reachable from a root so that every remaining slice's
+    // parent is also present.
     const nodesTable = disposables.use(
       await createPerfettoTable({
         engine: trace.engine,
         as: `
-          select s.*
-          from graph_reachable_dfs!(
-            (
-              select parent_id as source_node_id, id as dest_node_id
-              from ${iiTable.name}
-              where parent_id is not null
-            ),
-            (select id as node_id from ${iiTable.name} where parent_id is null)
-          ) r
-          join ${iiTable.name} s on s.id = r.node_id
-          order by s.id
+          GRAPH DFS TREE
+            NODES ${iiTable.name}
+            EDGES (
+              SELECT parent_id AS src, id AS dst
+              FROM ${iiTable.name}
+            )
+            FROM (SELECT id FROM ${iiTable.name} WHERE parent_id IS NULL)
+          |> ORDER BY id
         `,
       }),
     );
@@ -840,12 +881,13 @@ export default class TraceProcessorTrackPlugin implements PerfettoPlugin {
       ],
       nameColumnLabel: 'Slice Name',
     });
-    const store = ensureExists(this.store);
-    store.edit((draft) => {
-      draft.areaSelectionFlamegraphState = updateTreeExplorerState(
-        draft.areaSelectionFlamegraphState,
+    const current = storage.get();
+    storage.set({
+      ...current,
+      areaSelectionFlamegraphState: updateTreeExplorerState(
+        current.areaSelectionFlamegraphState,
         metrics,
-      );
+      ),
     });
     // The fetcher is created here, next to the metrics it serves, and moved
     // into the returned object: it dies with this generation, so its virtual

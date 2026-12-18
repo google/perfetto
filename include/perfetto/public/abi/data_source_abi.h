@@ -161,6 +161,21 @@ enum PerfettoDsFlushReason {
 PERFETTO_SDK_EXPORT uint64_t
 PerfettoDsOnFlushArgsGetReason(struct PerfettoDsOnFlushArgs* args);
 
+// Target of a trace clone operation when the flush reason is
+// PERFETTO_DS_FLUSH_REASON_TRACE_CLONE.
+// Mirrors `perfetto::FlushFlags::CloneTarget` in
+// `perfetto/tracing/core/flush_flags.h`. Keep this enum aligned with it.
+enum PerfettoDsFlushCloneTarget {
+  PERFETTO_DS_FLUSH_CLONE_TARGET_UNKNOWN = 0,
+  PERFETTO_DS_FLUSH_CLONE_TARGET_BUGREPORT = 1,
+};
+
+// Returns the clone target for the flush operation (see enum
+// PerfettoDsFlushCloneTarget).
+// `args` is valid only during the OnFlush callback.
+PERFETTO_SDK_EXPORT uint64_t
+PerfettoDsOnFlushArgsGetCloneTarget(struct PerfettoDsOnFlushArgs* args);
+
 // Called when the tracing service requires all the pending tracing data to be
 // flushed for a data source instance. `user_arg` is the value passed to
 // PerfettoDsSetCbUserArg(). `inst_ctx` is the return value of
@@ -175,6 +190,27 @@ typedef void (*PerfettoDsOnFlushCb)(struct PerfettoDsImpl*,
                                     void* user_arg,
                                     void* inst_ctx,
                                     struct PerfettoDsOnFlushArgs* args);
+
+// Opaque handle used to perform operations from the
+// PerfettoDsWillClearIncrementalStateCb callback.
+struct PerfettoDsWillClearIncrementalStateArgs;
+
+// Called when the tracing service requests clearing incremental state for a
+// data source instance (e.g. periodically via
+// TraceConfig.incremental_state_config.clear_period_ms). `user_arg` is the
+// value passed to PerfettoDsSetCbUserArg(). `inst_ctx` is the return value of
+// PerfettoDsOnSetupCb. `args` is currently unused (nullptr) and reserved for
+// future extensions.
+//
+// Can be called from any thread (outside a trace point, so emitting trace
+// packets from this callback is allowed). Blocking this for too long is not a
+// good idea and can cause deadlocks.
+typedef void (*PerfettoDsWillClearIncrementalStateCb)(
+    struct PerfettoDsImpl*,
+    PerfettoDsInstanceIndex inst_id,
+    void* user_arg,
+    void* inst_ctx,
+    struct PerfettoDsWillClearIncrementalStateArgs* args);
 
 // Creates custom state (either thread local state or incremental state) for
 // instance `inst_id`. `user_arg` is the value passed to
@@ -210,6 +246,10 @@ PERFETTO_SDK_EXPORT void PerfettoDsSetOnDestroyCallback(struct PerfettoDsImpl*,
 
 PERFETTO_SDK_EXPORT void PerfettoDsSetOnFlushCallback(struct PerfettoDsImpl*,
                                                       PerfettoDsOnFlushCb);
+
+PERFETTO_SDK_EXPORT void PerfettoDsSetWillClearIncrementalStateCallback(
+    struct PerfettoDsImpl*,
+    PerfettoDsWillClearIncrementalStateCb);
 
 // Callbacks for custom per instance thread local state.
 //

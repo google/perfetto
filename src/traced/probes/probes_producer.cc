@@ -26,8 +26,6 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/crash_keys.h"
 #include "perfetto/ext/base/file_utils.h"
-#include "perfetto/ext/base/metatrace.h"
-#include "perfetto/ext/base/metatrace_events.h"
 #include "perfetto/ext/base/unix_socket.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/base/watchdog.h"
@@ -45,6 +43,7 @@
 #include "src/traced/probes/android_kernel_wakelocks/android_kernel_wakelocks_data_source.h"
 #include "src/traced/probes/android_log/android_log_data_source.h"
 #include "src/traced/probes/android_system_property/android_system_property_data_source.h"
+#include "src/traced/probes/cgroup/cgroup_data_source.h"
 #include "src/traced/probes/filesystem/inode_file_data_source.h"
 #include "src/traced/probes/ftrace/frozen_ftrace_data_source.h"
 #include "src/traced/probes/ftrace/ftrace_data_source.h"
@@ -59,6 +58,7 @@
 #include "src/traced/probes/sys_stats/sys_stats_data_source.h"
 #include "src/traced/probes/system_info/system_info_data_source.h"
 #include "src/traced/probes/user_list/user_list_data_source.h"
+#include "src/tracing/v2/producer_ring_buffer_arbiter.h"
 
 #include "src/traced/probes/journald/journald_data_source.h"
 
@@ -96,10 +96,6 @@ base::CrashKey g_crash_key_session_count("tracing_session_count");
 
 ProbesProducer* ProbesProducer::instance_ = nullptr;
 
-ProbesProducer* ProbesProducer::GetInstance() {
-  return instance_;
-}
-
 ProbesProducer::ProbesProducer() : weak_factory_(this) {
   PERFETTO_CHECK(instance_ == nullptr);
   instance_ = this;
@@ -128,6 +124,20 @@ void ProbesProducer::Restart() {
   ConnectWithRetries(socket_name, task_runner);
 }
 
+std::unique_ptr<TraceWriter> ProbesProducer::CreateTraceWriter(
+    const DataSourceConfig& config) {
+  const auto buffer_id = static_cast<BufferID>(config.target_buffer());
+  if (!tracing_v2::ProducerRingBufferArbiter::ShouldUseTracingV2(config)) {
+    return endpoint_->CreateTraceWriter(buffer_id,
+                                        BufferExhaustedPolicy::kStall);
+  }
+  // The first instance that selects v2 sizes the ring buffer from its config.
+  // Later calls do nothing.
+  endpoint_->InitializeV2RingBuffer(config);
+  return endpoint_->CreateTraceWriterV2(buffer_id,
+                                        BufferExhaustedPolicy::kStall);
+}
+
 template <>
 std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<FtraceDataSource>(
@@ -153,10 +163,9 @@ ProbesProducer::CreateDSInstance<FtraceDataSource>(
   }
 
   PERFETTO_LOG("Ftrace setup (target_buf=%" PRIu32 ")", config.target_buffer());
-  const BufferID buffer_id = static_cast<BufferID>(config.target_buffer());
   std::unique_ptr<FtraceDataSource> data_source(new FtraceDataSource(
       ftrace_controller_->GetWeakPtr(), session_id, std::move(ftrace_config),
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall)));
+      CreateTraceWriter(config)));
   if (!ftrace_controller_->AddDataSource(data_source.get())) {
     PERFETTO_ELOG("Failed to setup ftrace");
     return nullptr;
@@ -171,12 +180,11 @@ ProbesProducer::CreateDSInstance<InodeFileDataSource>(
     const DataSourceConfig& source_config) {
   PERFETTO_LOG("Inode file map setup (target_buf=%" PRIu32 ")",
                source_config.target_buffer());
-  auto buffer_id = static_cast<BufferID>(source_config.target_buffer());
   if (system_inodes_.empty())
     CreateStaticDeviceToInodeMap("/system", &system_inodes_);
   return std::make_unique<InodeFileDataSource>(
       source_config, task_runner_, session_id, &system_inodes_, &cache_,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      CreateTraceWriter(source_config));
 }
 
 template <>
@@ -184,11 +192,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<ProcessStatsDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<ProcessStatsDataSource>(
-      task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall),
-      config);
+      task_runner_, session_id, CreateTraceWriter(config), config);
 }
 
 template <>
@@ -196,11 +201,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<StatsdBinderDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<StatsdBinderDataSource>(
-      task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall),
-      config);
+      task_runner_, session_id, CreateTraceWriter(config), config);
 }
 
 template <>
@@ -208,10 +210,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidAflagsDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidAflagsDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -219,10 +219,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidPowerDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidPowerDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -230,10 +228,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<LinuxPowerSysfsDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<LinuxPowerSysfsDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -241,10 +237,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidCpuPerUidDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidCpuPerUidDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -252,10 +246,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidKernelWakelocksDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidKernelWakelocksDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -263,10 +255,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidLogDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidLogDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -274,10 +264,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<PackagesListDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<PackagesListDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, task_runner_, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -285,10 +273,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidGameInterventionListDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidGameInterventionListDataSource>(
-      config, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      config, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -296,11 +282,9 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<SysStatsDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
-  return std::make_unique<SysStatsDataSource>(
-      task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall),
-      config, std::make_unique<CpuFreqInfo>());
+  return std::make_unique<SysStatsDataSource>(task_runner_, session_id,
+                                              CreateTraceWriter(config), config,
+                                              std::make_unique<CpuFreqInfo>());
 }
 
 template <>
@@ -308,10 +292,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<MetatraceDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
-  return std::make_unique<MetatraceDataSource>(
-      task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+  return std::make_unique<MetatraceDataSource>(task_runner_, session_id,
+                                               CreateTraceWriter(config));
 }
 
 template <>
@@ -319,11 +301,9 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<SystemInfoDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<SystemInfoDataSource>(
-      session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall),
-      std::make_unique<CpuFreqInfo>(), config);
+      session_id, CreateTraceWriter(config), std::make_unique<CpuFreqInfo>(),
+      config);
 }
 
 template <>
@@ -331,11 +311,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<UserListDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
-  return std::unique_ptr<ProbesDataSource>(new UserListDataSource(
-      config, session_id,
-      endpoint_->CreateTraceWriter(buffer_id,
-                                   perfetto::BufferExhaustedPolicy::kStall)));
+  return std::unique_ptr<ProbesDataSource>(
+      new UserListDataSource(config, session_id, CreateTraceWriter(config)));
 }
 
 template <>
@@ -343,10 +320,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<InitialDisplayStateDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<InitialDisplayStateDataSource>(
-      task_runner_, config, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      task_runner_, config, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -354,10 +329,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<AndroidSystemPropertyDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<AndroidSystemPropertyDataSource>(
-      task_runner_, config, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      task_runner_, config, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -365,10 +338,8 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<FrozenFtraceDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
   return std::make_unique<FrozenFtraceDataSource>(
-      task_runner_, config, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+      task_runner_, config, session_id, CreateTraceWriter(config));
 }
 
 template <>
@@ -376,10 +347,17 @@ std::unique_ptr<ProbesDataSource>
 ProbesProducer::CreateDSInstance<JournaldDataSource>(
     TracingSessionID session_id,
     const DataSourceConfig& config) {
-  auto buffer_id = static_cast<BufferID>(config.target_buffer());
-  return std::make_unique<JournaldDataSource>(
-      config, task_runner_, session_id,
-      endpoint_->CreateTraceWriter(buffer_id, BufferExhaustedPolicy::kStall));
+  return std::make_unique<JournaldDataSource>(config, task_runner_, session_id,
+                                              CreateTraceWriter(config));
+}
+
+template <>
+std::unique_ptr<ProbesDataSource>
+ProbesProducer::CreateDSInstance<CgroupDataSource>(
+    TracingSessionID session_id,
+    const DataSourceConfig& config) {
+  return std::make_unique<CgroupDataSource>(config, task_runner_, session_id,
+                                            CreateTraceWriter(config));
 }
 
 // Another anonymous namespace. This cannot be moved into the anonymous
@@ -408,6 +386,10 @@ constexpr const DataSourceTraits kAllDataSources[] = {
     Ds<AndroidLogDataSource>(),
     Ds<AndroidPowerDataSource>(),
     Ds<AndroidSystemPropertyDataSource>(),
+// Only android's cgroup hierarchy is supported for now.
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+    Ds<CgroupDataSource>(),
+#endif
     Ds<FrozenFtraceDataSource>(),
     Ds<FtraceDataSource>(),
     Ds<InitialDisplayStateDataSource>(),
@@ -714,59 +696,6 @@ void ProbesProducer::OnFlushTimeout(FlushRequestID flush_request_id) {
   PERFETTO_ELOG("Flush(%" PRIu64 ") timed out", flush_request_id);
   pending_flushes_.erase(flush_request_id);
   endpoint_->NotifyFlushComplete(flush_request_id);
-}
-
-// Called when the watchdog is about to kill us. This is to better debug
-// traced_probes' wdog crashes. This function has nothing to do with
-// protocol-level flushes.
-void ProbesProducer::FlushForWatchdogAndCrash(base::WatchdogCrashInfo info) {
-  PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, WATCHDOG_CRASH_REASON,
-                             static_cast<int32_t>(info.reason));
-  PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, WATCHDOG_CRASH_ACTUAL_MONO,
-                             info.actual_mono_s);
-  PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, WATCHDOG_CRASH_ACTUAL_BOOT,
-                             info.actual_boot_s);
-  PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, WATCHDOG_CRASH_ACTUAL_CPU,
-                             info.actual_cpu_s);
-  PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, WATCHDOG_CRASH_TIME_BOOT_MS,
-                             info.alarm_time_ms);
-
-  std::vector<ProbesDataSource*> ds_to_flush;
-
-  // We are only interested in ftrace data sources. Trying to flush other data
-  // sources might cause cascading problems.
-  int ftrace_sessions = 0;
-  for (auto& kv : data_sources_) {
-    ProbesDataSource* ds = kv.second.get();
-    if (!ds || !ds->started ||
-        (ds->descriptor != &FtraceDataSource::descriptor &&
-         ds->descriptor != &MetatraceDataSource::descriptor)) {
-      continue;
-    }
-    ds_to_flush.emplace_back(ds);
-    ftrace_sessions += ds->descriptor == &FtraceDataSource::descriptor ? 1 : 0;
-  }
-
-  PERFETTO_METATRACE_COUNTER(TAG_FTRACE, FTRACE_SESSIONS, ftrace_sessions);
-
-  if (ds_to_flush.empty()) {
-    PERFETTO_FATAL("No active data sources found. Crashing now.");
-  }
-
-  PERFETTO_LOG("FlushWatchdogAndCrash(): Flushing %zu ftrace data sources",
-               ds_to_flush.size());
-  // shared_ptr as this is passed around the various callbacks.
-  auto flushes_pending = std::make_shared<size_t>(ds_to_flush.size());
-  auto flush_callback = [flushes_pending]() {
-    if (--*(flushes_pending) == 0) {
-      PERFETTO_FATAL("Done flushing data sources. Crashing now.");
-    }
-  };
-
-  for (ProbesDataSource* ds : ds_to_flush) {
-    constexpr FlushRequestID kFlushId = UINT64_MAX;
-    ds->Flush(kFlushId, flush_callback);
-  }
 }
 
 void ProbesProducer::ClearIncrementalState(

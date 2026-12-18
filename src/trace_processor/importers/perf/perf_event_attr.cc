@@ -32,6 +32,7 @@
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/importers/perf/perf_counter.h"
 #include "src/trace_processor/importers/perf/perf_event.h"
+#include "src/trace_processor/importers/perf/reader.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/tables/track_tables_py.h"
@@ -40,6 +41,51 @@
 #include "src/trace_processor/util/clock_synchronizer.h"
 
 namespace perfetto::trace_processor::perf_importer {
+namespace {
+
+uint8_t RevByte(uint8_t b) {
+  int rev = (b >> 4) | ((b & 0xf) << 4);
+  rev = ((rev & 0xcc) >> 2) | ((rev & 0x33) << 2);
+  rev = ((rev & 0xaa) >> 1) | ((rev & 0x55) << 1);
+  return static_cast<uint8_t>(rev);
+}
+
+void SwapBitfield(uint8_t* p, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    *p = RevByte(*p);
+    p++;
+  }
+}
+
+}  // namespace
+
+perf_event_attr ByteSwap(perf_event_attr v) {
+  v.type = ByteSwap(v.type);
+  v.size = ByteSwap(v.size);
+  v.config = ByteSwap(v.config);
+  v.sample_period = ByteSwap(v.sample_period);
+  v.sample_type = ByteSwap(v.sample_type);
+  v.read_format = ByteSwap(v.read_format);
+  SwapBitfield(reinterpret_cast<uint8_t*>(&v.read_format + 1),
+               sizeof(uint64_t));
+  // Undo the bit reversal within the only multi-bit flag.
+  v.precise_ip = ((v.precise_ip & 1u) << 1) | (v.precise_ip >> 1);
+  v.wakeup_events = ByteSwap(v.wakeup_events);
+  v.bp_type = ByteSwap(v.bp_type);
+  v.bp_addr = ByteSwap(v.bp_addr);
+  v.bp_len = ByteSwap(v.bp_len);
+  v.branch_sample_type = ByteSwap(v.branch_sample_type);
+  v.sample_regs_user = ByteSwap(v.sample_regs_user);
+  v.sample_stack_user = ByteSwap(v.sample_stack_user);
+  v.clockid = ByteSwap(v.clockid);
+  v.sample_regs_intr = ByteSwap(v.sample_regs_intr);
+  v.aux_watermark = ByteSwap(v.aux_watermark);
+  v.sample_max_stack = ByteSwap(v.sample_max_stack);
+  v.aux_sample_size = ByteSwap(v.aux_sample_size);
+  v.sig_data = ByteSwap(v.sig_data);
+  v.config3 = ByteSwap(v.config3);
+  return v;
+}
 
 namespace {
 
@@ -211,7 +257,7 @@ PerfCounter PerfEventAttr::CreateGlobalCounter() const {
       tracks::kPerfGlobalCounterBlueprint,
       tracks::Dimensions(perf_session_id_.value, name),
       tracks::DynamicName(context_->storage->InternString(name)),
-      [this](ArgsTracker::BoundInserter& inserter) {
+      [this](ArgsInserter& inserter) {
         inserter.AddArg(context_->storage->InternString("is_timebase"),
                         Variadic::Boolean(is_timebase()));
       });
@@ -224,7 +270,7 @@ PerfCounter PerfEventAttr::CreateCpuCounter(uint32_t cpu) const {
       tracks::kPerfCpuCounterBlueprint,
       tracks::Dimensions(cpu, perf_session_id_.value, name),
       tracks::DynamicName(context_->storage->InternString(name)),
-      [this](ArgsTracker::BoundInserter& inserter) {
+      [this](ArgsInserter& inserter) {
         inserter.AddArg(context_->storage->InternString("is_timebase"),
                         Variadic::Boolean(is_timebase()));
       });
@@ -237,7 +283,7 @@ PerfCounter PerfEventAttr::CreateThreadCounter(UniqueTid utid) const {
       tracks::kPerfThreadCounterBlueprint,
       tracks::Dimensions(utid, perf_session_id_.value, name),
       tracks::DynamicName(context_->storage->InternString(name)),
-      [this](ArgsTracker::BoundInserter& inserter) {
+      [this](ArgsInserter& inserter) {
         inserter.AddArg(context_->storage->InternString("is_timebase"),
                         Variadic::Boolean(is_timebase()));
       });
@@ -251,7 +297,7 @@ PerfCounter PerfEventAttr::CreateThreadCpuCounter(UniqueTid utid,
       tracks::kPerfThreadCpuCounterBlueprint,
       tracks::Dimensions(utid, cpu, perf_session_id_.value, name),
       tracks::DynamicName(context_->storage->InternString(name)),
-      [this](ArgsTracker::BoundInserter& inserter) {
+      [this](ArgsInserter& inserter) {
         inserter.AddArg(context_->storage->InternString("is_timebase"),
                         Variadic::Boolean(is_timebase()));
       });

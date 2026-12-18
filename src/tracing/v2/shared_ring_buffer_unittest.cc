@@ -17,6 +17,7 @@
 #include "src/tracing/v2/shared_ring_buffer.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #include <atomic>
 #include <thread>
@@ -69,11 +70,9 @@ uint32_t CompleteWord(WriterID writer, uint32_t num_fragments) {
 // accessors, so that a test observing the ring buffer cannot be fooled by a bug
 // in them.
 uint32_t PeekStateWord(SharedRingBuffer* ring, ChunkIndex chunk_idx) {
-  const uint8_t* chunk = ring->chunk_at(chunk_idx);
-  return static_cast<uint32_t>(chunk[0]) |
-         (static_cast<uint32_t>(chunk[1]) << 8) |
-         (static_cast<uint32_t>(chunk[2]) << 16) |
-         (static_cast<uint32_t>(chunk[3]) << 24);
+  uint32_t state_word;
+  memcpy(&state_word, ring->chunk_at(chunk_idx), sizeof(state_word));
+  return state_word;
 }
 
 // Spins until |condition| holds. Bounded: returns false after a deadline no
@@ -236,7 +235,7 @@ TEST(SharedRingBufferTest, FreshMappingIsFree) {
               0u);
   }
   EXPECT_EQ(Internals::GetReadPos(ring.get()), 0u);
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 0u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 0u);
   EXPECT_EQ(Internals::GetNumWritersWaiting(ring.get()), 0u);
 }
 
@@ -296,7 +295,7 @@ TEST(SharedRingBufferTest, ReserveUntilFull) {
   EXPECT_EQ(full.result, ReserveResult::kFull);
   // Nothing was reserved, so write_pos did not move: a full ring buffer must
   // not burn a position.
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 4u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 4u);
   // The sample the decision was taken against is exactly what a stalling
   // writer has to wait on.
   EXPECT_EQ(full.read_pos_for_wait, 0u);
@@ -312,14 +311,16 @@ TEST(SharedRingBufferTest, CapacityFollowsReadPos) {
   // Publishing read_pos must preserve a concurrently updated write_pos.
   ring->PublishReadPos(1);
   EXPECT_EQ(Internals::GetReadPos(ring.get()), 1u);
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  const auto [read_pos, write_pos] = ring->LoadRwPositionsRelaxed();
+  EXPECT_EQ(read_pos, 1u);
+  EXPECT_EQ(write_pos, 2u);
 
   const auto reservation = ring->TryReserveWritePos();
   ASSERT_EQ(reservation.result, ReserveResult::kReserved);
   EXPECT_EQ(reservation.chunk_pos, 2u);
   EXPECT_EQ(reservation.read_pos_for_wait, 1u);
   EXPECT_EQ(Internals::GetReadPos(ring.get()), 1u);
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 3u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 3u);
 }
 
 // One load of the packed positions decides capacity across uint32_t rollover.
@@ -334,7 +335,7 @@ TEST(SharedRingBufferTest, CapacityAcrossPositionRollover) {
     EXPECT_EQ(reservation.chunk_pos, kSeedPos + i) << i;
   }
   // write_pos has wrapped: 0xfffffffc + 8 = 4.
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 4u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 4u);
 
   const auto full = ring->TryReserveWritePos();
   ASSERT_EQ(full.result, ReserveResult::kFull);
@@ -377,7 +378,7 @@ TEST(SharedRingBufferTest, ReservationLosesToPublication) {
   // The failed CAS returned read_pos=1. Seeing that value here proves that the
   // retry did not keep read_pos=0 from the old value.
   EXPECT_EQ(reservation.read_pos_for_wait, 1u);
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 3u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 3u);
   EXPECT_EQ(Internals::GetReadPos(ring.get()), 1u);
 }
 
@@ -396,7 +397,7 @@ TEST(SharedRingBufferTest, ReservationLossFindsFull) {
       Internals::TryReserveWritePosFromSnapshot(ring.get(), stale_rw_positions);
   EXPECT_EQ(reservation.result, ReserveResult::kFull);
   EXPECT_EQ(reservation.read_pos_for_wait, 0u);
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
 }
 
 // A writer reservation lands between the reader's load and its CAS. The
@@ -411,7 +412,7 @@ TEST(SharedRingBufferTest, PublicationLosesToReservation) {
             0u);  // Now (write=1, read=0).
 
   Internals::PublishReadPosFromSnapshot(ring.get(), stale_rw_positions, 1);
-  EXPECT_EQ(ring->LoadWritePosRelaxed(), 1u);
+  EXPECT_EQ(ring->LoadRwPositionsRelaxed().second, 1u);
   EXPECT_EQ(Internals::GetReadPos(ring.get()), 1u);
 }
 
@@ -441,7 +442,8 @@ TEST(SharedRingBufferTest, TwoChunkRing) {
                 MakeFreeStateWord(static_cast<uint16_t>(traversal + 1)));
     }
     ring->PublishReadPos((traversal + 1) * 2);
-    EXPECT_EQ(Internals::GetReadPos(ring.get()), ring->LoadWritePosRelaxed());
+    EXPECT_EQ(Internals::GetReadPos(ring.get()),
+              ring->LoadRwPositionsRelaxed().second);
   }
 }
 
@@ -982,7 +984,7 @@ TEST(SharedRingBufferTest, WaitTimesOut) {
   test::SharedRingBufferForTesting ring(2, kChunkSize);
   ASSERT_EQ(ring->TryReserveWritePos().result, ReserveResult::kReserved);
   ASSERT_EQ(ring->TryReserveWritePos().result, ReserveResult::kReserved);
-  ASSERT_EQ(ring->LoadWritePosRelaxed(), 2u);
+  ASSERT_EQ(ring->LoadRwPositionsRelaxed().second, 2u);
   ASSERT_EQ(Internals::GetReadPos(ring.get()), 0u);
 
   // Keep the normal timeout path short. Elapsed time is not part of the

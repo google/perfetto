@@ -13,18 +13,19 @@
 # limitations under the License.
 
 import os
-from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple, Union
+from collections.abc import Callable, Generator
+from typing import Any, BinaryIO, Optional, Union
 
 # Limit parsing file to 1MB to maintain parity with the UI
 MAX_BYTES_LOADED = 1 * 1024 * 1024
 
 
-def file_generator(path: str):
+def file_generator(path: str) -> Generator[bytes, None, None]:
   with open(path, 'rb') as f:
     yield from read_generator(f)
 
 
-def read_generator(trace: BinaryIO):
+def read_generator(trace: BinaryIO) -> Generator[bytes, None, None]:
   while True:
     chunk = trace.read(MAX_BYTES_LOADED)
     if not chunk:
@@ -32,11 +33,11 @@ def read_generator(trace: BinaryIO):
     yield chunk
 
 
-def merge_dicts(a: Dict[str, str], b: Dict[str, str]):
+def merge_dicts(a: dict[str, str], b: dict[str, str]) -> dict[str, str]:
   return {**a, **b}
 
 
-def parse_trace_uri(uri: str) -> Tuple[Optional[str], str]:
+def parse_trace_uri(uri: str) -> tuple[Optional[str], str]:
   # This is definitely a path and not a URI
   if uri.startswith('/') or uri.startswith('.'):
     return None, uri
@@ -80,12 +81,12 @@ def to_bool(arg: Union[bool, str]) -> bool:
   raise ValueError(f'Invalid boolean argument: {arg}')
 
 
-def to_list(cs: Any) -> Optional[List[Any]]:
+def to_list(cs: Any) -> Optional[list[Any]]:
   """Converts input into list if it is not already a list.
 
   For resolvers that can accept list types it may happen the user inputs just
   a single value, to make the code generic enough we would want to convert those
-  input into list of single element. It does not do anything for None or List
+  input into list of single element. It does not do anything for None or list
   types.
   """
   if cs is None or isinstance(cs, list):
@@ -93,7 +94,7 @@ def to_list(cs: Any) -> Optional[List[Any]]:
   return [cs]
 
 
-def _cs_list(cs: List[Any], fn: Callable[[Any], str], empty_default: str,
+def _cs_list(cs: list[Any], fn: Callable[[Any], str], empty_default: str,
              condition_sep: str) -> str:
   """Converts list of constraints into list of clauses.
 
@@ -118,7 +119,7 @@ def _cs_list(cs: List[Any], fn: Callable[[Any], str], empty_default: str,
   return f'({condition_sep.join([fn(c) for c in cs])})'
 
 
-def and_list(cs: List[Any], fn: Callable[[Any], str],
+def and_list(cs: list[Any], fn: Callable[[Any], str],
              empty_default: str) -> str:
   """Converts list of constraints into list of AND clauses.
 
@@ -138,7 +139,7 @@ def and_list(cs: List[Any], fn: Callable[[Any], str],
   return _cs_list(cs, fn, empty_default, ' AND ')
 
 
-def or_list(cs: List[Any], fn: Callable[[Any], str], empty_default: str) -> str:
+def or_list(cs: list[Any], fn: Callable[[Any], str], empty_default: str) -> str:
   """Converts list of constraints into list of OR clauses.
 
   Similar to and_list method, just the join string is ' OR ' instead of ' AND '.

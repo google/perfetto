@@ -16,7 +16,7 @@ import './styles.scss';
 import {AsyncMemo, AtomicTaskQueue} from '../../base/async_memo';
 import {LockContentionDetailsTab} from './lock_owner_details_panel';
 import {LOCK_CONTENTION_SQL} from './lock_contention_sql';
-import type {Selection} from '../../public/selection';
+import type {Selection, TrackEventSelection} from '../../public/selection';
 import {Time} from '../../base/time';
 import {TrackNode} from '../../public/workspace';
 import {
@@ -57,6 +57,12 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
   public contentionSliceIds = new Set<number>();
   private lastEventId?: number;
 
+  // Event ids are only unique within a table, so check the event is a slice.
+  public isContentionSlice(trace: Trace, sel: TrackEventSelection): boolean {
+    const table = trace.tracks.getTrack(sel.trackUri)?.renderer.rootTableName;
+    return table === 'slice' && this.contentionSliceIds.has(sel.eventId);
+  }
+
   private async contextualJump(trace: Trace) {
     const selection = trace.selection.selection;
     if (selection.kind !== 'track_event') return;
@@ -68,6 +74,7 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
     ) {
       return;
     }
+    if (!this.isContentionSlice(trace, selection)) return;
 
     const query = await trace.engine.query(`
       SELECT id, owner_tid, blocked_utid 
@@ -284,6 +291,7 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
 
     const result = this.connectionsSlot.use({
       key: {
+        trackUri: selection.trackUri,
         eventId: selection.eventId,
         highlightedTargetIds: Array.from(this.highlightedTargetIds)
           .sort()
@@ -370,6 +378,7 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
       return connections;
     }
 
+    if (!this.isContentionSlice(trace, selection)) return [];
     const query = await trace.engine.query(`
       SELECT owner_tid, blocked_utid, ts, dur, depth 
       FROM __android_lock_contention_owner_events 
@@ -387,15 +396,15 @@ export default class AndroidLockContentionPlugin implements PerfettoPlugin {
       const middleTs = row.ts + row.dur / 2n;
       const ownerTrackUri = `com.android.AndroidLockContention#OwnerEvents_Slice_${row.owner_tid}_${row.blocked_utid}`;
 
-      const targets = [{id: eventId, trackUri: trackUri, depth: 0}];
-      await enrichDepths(trace, targets);
+      const targets = {id: eventId, trackUri: trackUri, depth: 0};
+      await enrichDepths(trace, [targets]);
 
       return [
         {
           start: {
             trackUri: trackUri,
             ts: Time.fromRaw(middleTs),
-            depth: targets[0].depth,
+            depth: targets.depth,
           },
           end: {
             trackUri: ownerTrackUri,
