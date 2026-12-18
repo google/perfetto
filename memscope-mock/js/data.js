@@ -36,10 +36,10 @@ const DUMPS = [
 // category hues, re-stepped to pass the CVD validator.
 const CATEGORIES = [
   {key: 'native', label: 'Native', color: '#4285f4'},
-  {key: 'java', label: 'Java heap', color: '#d19a00'},
+  {key: 'java', label: 'Java heap', color: '#f4b400'},
   {key: 'graphics', label: 'Graphics', color: '#a142f4'},
-  {key: 'code', label: 'Code (file)', color: '#2e9e4f'},
-  {key: 'stack', label: 'Stacks', color: '#d0508a'},
+  {key: 'code', label: 'Code (file)', color: '#34a853'},
+  {key: 'stack', label: 'Stacks', color: '#26c6da'},
   {key: 'other', label: 'Other', color: '#9aa0a6'},
 ];
 

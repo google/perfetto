@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memscope · v2 notebook (leads &amp; trails, mock)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500&family=Source+Sans+3:wght@300;400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo"><span></span><span></span><span></span><span></span></div>
+      <div class="brand-name">Perfetto</div>
+      <div class="badge-gold">MEMSCOPE</div>
+    </div>
+    <div class="trace-box" id="trace-box"></div>
+    <div class="side-h">
+      <span>LEADS</span>
+      <span class="grow"></span>
+      <button class="side-btn" id="btn-lead" title="Open a new lead from the current step">+ lead</button>
+    </div>
+    <div class="leads-list" id="leads"></div>
+    <div class="side-foot">
+      <div class="speed">
+        <span>agent speed</span>
+        <button data-speed="1" class="on">1×</button>
+        <button data-speed="3">3×</button>
+        <button data-speed="inf">⚡</button>
+      </div>
+      <div class="side-actions">
+        <button class="side-btn wide" id="btn-new">New investigation</button>
+        <button class="side-btn wide" id="btn-demo">Explored example</button>
+      </div>
+      <div class="mock-note">Mock: scripted agent, canned data, no trace processor.</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="scopebar" id="scopebar"></div>
+    <div class="rail" id="rail"></div>
+    <div class="canvas-scroll" id="canvas-scroll">
+      <div class="canvas" id="canvas"></div>
+    </div>
+    <div class="toast" id="toast"></div>
+    <div class="composer">
+      <div class="palette" id="palette"></div>
+      <div class="cmp-ctx" id="cmp-ctx"></div>
+      <div class="cmp-box">
+        <span class="cmp-spark">✦</span>
+        <textarea id="prompt" rows="1"></textarea>
+        <button id="send" class="send" title="Send">↑</button>
+      </div>
+      <div class="cmp-sugg" id="cmp-sugg"></div>
+    </div>
+  </main>
+</div>
+
+<div id="tip" class="tip"></div>
+<div id="menu" class="menu"></div>
+<div id="modal" class="modal"></div>
+
+<script src="js/data.js"></script>
+<script src="js/widgets.js"></script>
+<script src="js/agent.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

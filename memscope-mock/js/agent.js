@@ -2,17 +2,21 @@
 // investigation that drives the canvas through the same verbs a real agent
 // would get as tools (see README.md, "Canvas tools"):
 //
-//   ctx.show(kind, params, opts)  -> show_view / present   (returns widget id)
-//   ctx.say(markdown)             -> assistant prose, may cite [wN]
+//   ctx.show(kind, params, opts)  -> show_view / present: a new step that
+//                                    opens a cell (returns the step id)
+//   ctx.refine(step, patch, label)-> refine(cell, patch): a new step that
+//                                    changes the cell in place (returns its id)
+//   ctx.say(markdown)             -> assistant prose, may cite steps as [sN]
 //   ctx.plan(steps) / ctx.tick(i) -> plan card
 //   ctx.finding({...})            -> finding(claim, evidence, confidence)
-//   ctx.leads([...])              -> propose_leads(leads)   (fork buttons)
+//   ctx.leads([...])              -> propose_leads(leads)   (open-lead buttons)
 //   ctx.code({...})               -> code pointer card
 //   ctx.ask(q, options)           -> ask_user(question, options)
-//   ctx.status(s)                 -> set_branch_status
+//   ctx.status(s) / ctx.title(t)  -> set_lead_status / set_lead_title
 //
-// Each widget call returns the data summary the agent would read; scripts
-// here are canned, so they mostly ignore it.
+// Citations point at steps, i.e. the exact state of a cell the assistant
+// read. Each widget call returns the data summary the agent would read;
+// scripts here are canned, so they mostly ignore it.
 
 (() => {
 'use strict';
@@ -89,19 +93,25 @@ SCRIPTS.bitmaps = async (ctx) => {
 SCRIPTS.native = async (ctx) => {
   ctx.title('Native tile buffers never freed');
   await ctx.think('Following lead: native heap');
-  const plan = await ctx.plan(['Native flamegraph (unreleased)', 'Growth of the callstack', 'Allocation sizes', 'Find the code']);
-  const w1 = await ctx.show('native_flamegraph', {dump: 'scope', focus: 'allocBuffer'});
+  const plan = await ctx.plan(['Native flamegraph (unreleased)', 'Narrow to the suspicious callstack',
+    'Growth of the callstack', 'Allocation sizes', 'Find the code']);
+  const w1 = await ctx.show('native_flamegraph', {dump: 'scope'});
   await ctx.say('Unreleased native memory splits into two towers: image decoding on `ImageDecoder-pool` ' +
-    '(260 MB; these are the Bitmap pixels, already covered by the Bitmaps lead) and ' +
-    `**\`TileWorker\` → \`mandel::TileRenderer::allocBuffer\` → \`malloc\` (182 MB)** [${w1}].`);
+    `(260 MB; these are the Bitmap pixels, already covered by the Bitmaps lead) and \`TileWorker-*\` (182 MB) [${w1}].`);
   ctx.tick(plan, 0);
+  const w1b = await ctx.refine(w1, {pivot: 'mandel::TileRenderer::render'}, 'pivot TileRenderer::render');
+  await ctx.say(`Pivoting on \`mandel::TileRenderer::render\` [${w1b}]: every byte under it goes through ` +
+    '`allocBuffer` → `malloc`, one callstack.');
+  const w1c = await ctx.refine(w1b, {callstack: 'tile'}, 'callstack #1234');
+  await ctx.say(`Filtered to that callstack, #1234 [${w1c}]: **182 MB** allocated and never freed.`);
+  ctx.tick(plan, 1);
   const w2 = await ctx.show('trend', {target: 'callsite:tile', metric: 'unreleased'});
   await ctx.say(`It grows at a steady **1.4 MB/s** for the whole trace, and none of it is freed [${w2}].`);
-  ctx.tick(plan, 1);
+  ctx.tick(plan, 2);
   const w3 = await ctx.show('histogram', {source: 'alloc_sizes:tile'});
   await ctx.say(`Every allocation is exactly **1 MiB**: one 512×512 RGBA tile [${w3}]. ` +
     '182 tiles were rendered and all 182 buffers are still live.');
-  ctx.tick(plan, 2);
+  ctx.tick(plan, 3);
   await ctx.code({
     file: 'app/src/main/cpp/tile_renderer.cc', line: 88, lang: 'cpp',
     code: ['Tile TileRenderer::render(const TileSpec& spec) {', '  uint8_t* buf = allocBuffer(spec.w, spec.h);',
@@ -109,10 +119,10 @@ SCRIPTS.native = async (ctx) => {
       '  return Tile{spec.id};   // buf is never freed', '}'],
     hl: 4, note: 'The pixels are copied into a Java array, so the native buffer can be freed immediately.',
   });
-  ctx.tick(plan, 3);
+  ctx.tick(plan, 4);
   await ctx.finding({
     claim: 'TileRenderer::render leaks its 1 MiB tile buffer on every call (182 MB after 2 minutes).',
-    evidence: [w1, w2, w3], confidence: 'measured', status: 'confirmed',
+    evidence: [w1c, w2, w3], confidence: 'measured', status: 'confirmed',
     fix: 'free(buf) after SetByteArrayRegion, or hold it in a std::unique_ptr<uint8_t[]>.',
   });
   ctx.status('confirmed');
@@ -210,13 +220,13 @@ SCRIPTS.fallback = async (ctx) => {
     'or say **compare** or **summarize**.');
 };
 
-// Reaction to a human edit of a widget's params (implicit branch).
+// Reaction to a human refinement of a cell (filter, pivot, class, dump).
 SCRIPTS.edit = async (ctx) => {
-  const {wid, param, from, to, summary} = ctx.input.edit;
-  await ctx.sleep(400);
+  const {step, label, summary, forked} = ctx.input.edit;
+  await ctx.sleep(300);
   const short = summary.length > 150 ? summary.slice(0, 150).replace(/[;,]?\s+\S*$/, '') + '…' : summary;
-  await ctx.say(`You changed [${wid}] \`${param}\`: ${from} → **${to}**. ` +
-    `I re-read it: ${short} I'll take this into account in this branch.`);
+  await ctx.say(`You changed ${label} [${step}]. I re-read it: ${short}` +
+    (forked ? ' The trail branched here, so my earlier reasoning stays with the other version.' : ''));
 };
 
 function route(prompt, selection) {

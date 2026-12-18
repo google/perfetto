@@ -174,7 +174,7 @@ function classMenu(cls, api) {
   }
   items.push({sep: true});
   items.push({icon: '◎', label: 'Use as context for my next question', run: () => api.select({kind: 'class', value: cls, label: shortCls(cls)})});
-  items.push({icon: '⑂', label: 'Fork & ask about this…', run: () => api.forkAsk({kind: 'class', value: cls, label: shortCls(cls)})});
+  items.push({icon: '⇢', label: 'New lead about this…', run: () => api.newLeadAsk({kind: 'class', value: cls, label: shortCls(cls)})});
   return items;
 }
 
@@ -184,7 +184,7 @@ function callsiteMenu(key, label, api) {
     {icon: '▥', label: 'Allocation sizes', run: () => api.addCell('histogram', {source: 'alloc_sizes:' + key})},
     {sep: true},
     {icon: '◎', label: 'Use as context for my next question', run: () => api.select({kind: 'callsite', value: key, label})},
-    {icon: '⑂', label: 'Fork & ask about this…', run: () => api.forkAsk({kind: 'callsite', value: key, label})},
+    {icon: '⇢', label: 'New lead about this…', run: () => api.newLeadAsk({kind: 'callsite', value: key, label})},
   ];
 }
 
@@ -195,7 +195,7 @@ const W = {};
 
 W.composition = {
   label: 'Composition over time', group: 'Scope', icon: '◭',
-  desc: 'smaps categories across snapshots; click a dump to re-scope the branch',
+  desc: 'smaps categories across snapshots; click a dump to re-scope the lead',
   params: {},
   defaults: {},
   title: () => 'Memory composition over time · PSS',
@@ -243,7 +243,7 @@ WHERE upid = $upid GROUP BY ts, category ORDER BY ts;`,
         onclick: () => api.setScope(r.dump.idx),
         onmousemove: (e) => api.tip(e, `<b>Dump ${r.dump.label}</b> · PSS ${fmtMB(r.total)}<br>` +
           [...M.CATEGORIES].reverse().map((c) => `<span class="sw" style="background:${c.color}"></span>${c.label} ${fmtMB(r.cats[c.key])}`).join('<br>') +
-          '<div class="tip-hint">Click to scope this branch to this dump</div>'),
+          '<div class="tip-hint">Click to re-scope this lead to this dump (a new step)</div>'),
         onmouseleave: api.untip}));
     });
     return h('div', null,
@@ -314,7 +314,7 @@ W.kpis = {
       return [
         {label: 'PSS growth', v: fmtMB(M.totalAt(5) - M.totalAt(0), true), sub: '#1 → #6 · 2m 10s'},
         {label: 'Explained by findings', v: '461 MB', sub: '85% of growth', good: true},
-        {label: 'Bugs found', v: '3', sub: 'in 3 branches'},
+        {label: 'Bugs found', v: '3', sub: 'in 3 leads'},
         {label: 'Ruled out', v: '1', sub: 'GC backlog'},
       ];
     }
@@ -346,9 +346,9 @@ W.ranked = {
   data: (p) => {
     if (p.metric === 'explained') {
       return [
-        {label: 'ImageCache: LruCache bounded by entries, not bytes', v: 260, branch: 'Bitmaps retained by ImageCache'},
-        {label: 'TileRenderer::render leaks its tile buffer', v: 182, branch: 'Native tile buffers never freed'},
-        {label: 'MainActivity leaked via ImageCache.mListeners (×3)', v: 19, branch: 'Destroyed MainActivity instances'},
+        {label: 'ImageCache: LruCache bounded by entries, not bytes', v: 260, lead: 'Bitmaps retained by ImageCache'},
+        {label: 'TileRenderer::render leaks its tile buffer', v: 182, lead: 'Native tile buffers never freed'},
+        {label: 'MainActivity leaked via ImageCache.mListeners (×3)', v: 19, lead: 'Destroyed MainActivity instances'},
         {label: 'Unexplained', v: 81, muted: true},
       ];
     }
@@ -372,7 +372,7 @@ W.ranked = {
     h('span.rk-i', null, i + 1),
     h('span.rk-l', {title: r.label}, r.cls ? [h('span.pkg', null, pkgOf(r.cls)), shortCls(r.cls)] : r.label,
       r.sub ? h('span.rk-sub', null, r.sub) : null,
-      r.branch ? h('a.rk-branch', {onclick: () => api.gotoBranch(r.branch)}, '⑂ ' + r.branch) : null),
+      r.lead ? h('a.rk-branch', {onclick: () => api.gotoLead(r.lead)}, '▸ ' + r.lead) : null),
     h('span.rk-bar', null, h('span', {style: {width: `${r.v / max * 100}%`}})),
     h('span.rk-v', null, fmtMB(r.v, true)))));
   },
@@ -488,7 +488,7 @@ W.java_classes = {
   desc: 'heap dump aggregated by class (Memscope "Classes")',
   params: {
     dump: {type: 'dump'}, rootClass: {type: 'text', placeholder: 'any'},
-    sort: {type: 'enum', options: ['retained_native', 'retained', 'count', 'shallow']},
+    sort: {type: 'enum', view: true, options: ['retained_native', 'retained', 'count', 'shallow']},
   },
   defaults: {dump: 'scope', rootClass: '', sort: 'retained'},
   title: (p, env) => `Java heap by class · dump ${dumpLabel(dumpOf(p, env))}`,
@@ -519,7 +519,10 @@ GROUP BY cls ORDER BY ${p.sort} DESC;`,
     sort: p.sort, limit: 8,
     rowKey: (r) => 'class:' + r.cls,
     selection: (r) => ({kind: 'class', value: r.cls, label: shortCls(r.cls)}),
-    menu: (r) => classMenu(r.cls, api),
+    menu: (r) => [
+      ...(pkgOf(r.cls) && !p.rootClass ? [{icon: '⏷', label: `Filter to ${pkgOf(r.cls)}*`, refine: true,
+        run: () => api.refine({rootClass: pkgOf(r.cls)}, `filter ${pkgOf(r.cls)}*`)}] : []),
+      ...classMenu(r.cls, api)],
   }),
 };
 
@@ -527,7 +530,7 @@ W.java_objects = {
   label: 'Java objects', group: 'Explore', icon: '▤',
   desc: 'instances of one class (Memscope "Objects")',
   params: {cls: {type: 'enum', options: CLASS_OPTIONS}, dump: {type: 'dump'},
-    sort: {type: 'enum', options: ['native_size', 'retained', 'shallow']}},
+    sort: {type: 'enum', view: true, options: ['native_size', 'retained', 'shallow']}},
   defaults: {cls: 'android.graphics.Bitmap', dump: 'scope', sort: 'native_size'},
   title: (p, env) => `${shortCls(p.cls)} objects · dump ${dumpLabel(dumpOf(p, env))}`,
   sql: (p) => `SELECT o.id, o.self_size, o.native_size, d.dominated_size_bytes AS retained
@@ -558,7 +561,7 @@ ORDER BY ${p.sort} DESC;`,
       ...(r.cls === 'android.graphics.Bitmap' || r.cls === 'com.example.app.MainActivity' ?
         [{icon: '⛓', label: 'Path to GC root', run: () => api.addCell('path_to_root', {object: r.cls === 'android.graphics.Bitmap' ? 'bitmap' : 'activity'})}] : []),
       {icon: '◎', label: 'Use as context for my next question', run: () => api.select({kind: 'object', value: r.id, cls: r.cls, label: `${shortCls(r.cls)} ${r.id}`})},
-      {icon: '⑂', label: 'Fork & ask about this…', run: () => api.forkAsk({kind: 'object', value: r.id, cls: r.cls, label: `${shortCls(r.cls)} ${r.id}`})},
+      {icon: '⇢', label: 'New lead about this…', run: () => api.newLeadAsk({kind: 'object', value: r.id, cls: r.cls, label: `${shortCls(r.cls)} ${r.id}`})},
     ],
   }),
 };
@@ -585,14 +588,38 @@ function scaleTree(node, f) {
   return {...node, size: node.size * f, children: node.children && node.children.map((c) => scaleTree(c, f))};
 }
 
+// Callstack ids as heapprofd would number them.
+const CALLSTACK_ID = {bitmap: 1187, tile: 1234};
+
+function pruneTo(node, key) {
+  if (node.key === key) return node;
+  const kids = (node.children || []).map((c) => pruneTo(c, key)).filter(Boolean);
+  if (!kids.length) return null;
+  return {...node, size: kids.reduce((s, c) => s + c.size, 0), children: kids};
+}
+
+function pivotOn(root, name) {
+  const hits = [];
+  const walk = (n) => {
+    if (n !== root && n.name === name) { hits.push(n); return; }
+    (n.children || []).forEach(walk);
+  };
+  walk(root);
+  if (!hits.length) return root;
+  return {name, size: hits.reduce((s, x) => s + x.size, 0), key: hits[0].key,
+    children: hits.flatMap((x) => x.children || [])};
+}
+
 W.native_flamegraph = {
   label: 'Native flamegraph', group: 'Explore', icon: '🔥',
   desc: 'heapprofd callstacks (unreleased since profiling started)',
-  params: {dump: {type: 'dump'}, focus: {type: 'text', placeholder: 'none'}},
-  defaults: {dump: 'scope', focus: ''},
-  title: (p, env) => `Native heap · unreleased · dump ${dumpLabel(dumpOf(p, env))}`,
+  params: {dump: {type: 'dump'}, pivot: {type: 'text', placeholder: 'none'},
+    callstack: {type: 'enum', options: ['', 'bitmap', 'tile'], placeholder: 'all'}},
+  defaults: {dump: 'scope', pivot: '', callstack: ''},
+  title: (p, env) => `Native heap · unreleased · dump ${dumpLabel(dumpOf(p, env))}` +
+    (p.callstack ? ` · callstack #${CALLSTACK_ID[p.callstack]}` : '') + (p.pivot ? ` · pivot ${p.pivot}` : ''),
   sql: (p) => `SELECT * FROM experimental_flamegraph(
-  'native', $upid, $dump_ts, NULL, NULL, NULL)  -- unreleased only${p.focus ? `\nWHERE name GLOB '*${p.focus}*'` : ''};`,
+  'native', $upid, $dump_ts, NULL, NULL, NULL)  -- unreleased only${p.callstack ? `\nWHERE callsite_id IN (SELECT id FROM descendants(${CALLSTACK_ID[p.callstack]}))` : ''}${p.pivot ? `\n-- pivot: re-rooted at frames named '${p.pivot}'` : ''};`,
   data: (p, env) => {
     const i = dumpOf(p, env) - 1;
     const ratio = {'ImageDecoder-pool': M.NATIVE_CALLSITES[0].series[i] / 260,
@@ -600,12 +627,15 @@ W.native_flamegraph = {
       main: (M.NATIVE_CALLSITES[2].series[i] + M.NATIVE_CALLSITES[4].series[i]) / 12,
       RenderThread: M.NATIVE_CALLSITES[3].series[i] / 6};
     const kids = M.NATIVE_TREE.children.map((c) => scaleTree(c, ratio[c.name]));
-    return {name: 'all', size: kids.reduce((s, c) => s + c.size, 0), children: kids};
+    let root = {name: 'all', size: kids.reduce((s, c) => s + c.size, 0), children: kids};
+    if (p.callstack) root = pruneTo(root, p.callstack) || root;
+    if (p.pivot) root = pivotOn(root, p.pivot);
+    return root;
   },
-  summary: (p, d) => `${fmtMB(d.size)} unreleased; ` + d.children.map((c) => {
+  summary: (p, d) => `${fmtMB(d.size)} unreleased${p.pivot ? ' under ' + p.pivot : ''}; ` + (d.children || []).map((c) => {
     let n = c;
     while (n.children && n.children.length === 1 && !n.key) n = n.children[0];
-    return `${c.name} ${fmtMB(c.size)} (→ ${n.name})`;
+    return `${c.name} ${fmtMB(c.size)}${n !== c ? ` (→ ${n.name})` : ''}`;
   }).join('; '),
   render: (p, d, api) => {
     const rows = [];
@@ -616,19 +646,26 @@ W.native_flamegraph = {
     };
     walk(d, 0, 0);
     const depthMax = Math.max(...rows.map((r) => r.depth));
-    const focus = (p.focus || '').toLowerCase();
+    const pivoted = d.name !== 'all';
     return h('div.flame', {style: {height: `${(depthMax + 1) * 22}px`}}, rows.map(({n, depth, x0}) => {
       const native = n.name.includes('::') || /^(malloc|calloc|operator new|sqlite|vector)/.test(n.name);
-      const thread = depth === 1;
-      const hit = focus && n.name.toLowerCase().includes(focus);
+      const thread = depth === 1 && !pivoted;
+      const menu = [
+        ...(depth > 0 ? [{icon: '⤓', label: `Pivot on ${n.name}`, run: () => api.refine({pivot: n.name}, `pivot ${n.name}`)}] : []),
+        ...(n.key && !p.callstack ? [{icon: '⏷', label: `Only callstack #${CALLSTACK_ID[n.key]}`,
+          run: () => api.refine({callstack: n.key}, `callstack #${CALLSTACK_ID[n.key]}`)}] : []),
+        ...(n.key ? [{sep: true}, ...callsiteMenu(n.key, n.name, api)] : []),
+      ];
       return h('div.fl', {
-        class: (depth === 0 ? 'root' : thread ? 'thread' : native ? 'native' : 'java') + (hit ? ' hit' : '') +
+        class: (depth === 0 ? (pivoted ? 'native pivot' : 'root') : thread ? 'thread' : native ? 'native' : 'java') +
           (n.key && api.isSelected('callsite:' + n.key) ? ' sel' : ''),
         style: {left: `${x0 / d.size * 100}%`, width: `calc(${n.size / d.size * 100}% - 1px)`, top: `${depth * 22}px`},
-        onmousemove: (e) => api.tip(e, `<b>${n.name}</b><br>${fmtMB(n.size)} unreleased · ${Math.round(n.size / d.size * 100)}%`),
+        onmousemove: (e) => api.tip(e, `<b>${n.name}</b><br>${fmtMB(n.size)} unreleased · ${Math.round(n.size / d.size * 100)}%` +
+          (menu.length ? '<div class="tip-hint">Right-click to pivot or filter (a new step in this cell)</div>' : '')),
         onmouseleave: api.untip,
-        onclick: n.key ? () => api.select({kind: 'callsite', value: n.key, label: n.name}) : null,
-        oncontextmenu: n.key ? (e) => api.menu(e, callsiteMenu(n.key, n.name, api)) : null,
+        onclick: n.key ? () => api.select({kind: 'callsite', value: n.key, label: n.name}) :
+          (depth > 0 && api.zoomFrame ? () => api.zoomFrame(n.name) : null),
+        oncontextmenu: menu.length ? (e) => api.menu(e, menu) : null,
       }, n.size / d.size > 0.08 ? `${n.name} · ${fmtMB(n.size)}` : '');
     }));
   },
@@ -659,7 +696,9 @@ GROUP BY frame ORDER BY unreleased DESC;`,
     sort: 'unreleased',
     rowKey: (r) => 'callsite:' + r.key,
     selection: (r) => ({kind: 'callsite', value: r.key, label: r.fn}),
-    menu: (r) => callsiteMenu(r.key, r.fn, api),
+    menu: (r) => [
+      ...(p.lib === 'all' ? [{icon: '⏷', label: `Only ${r.lib}`, refine: true, run: () => api.refine({lib: r.lib}, `only ${r.lib}`)}] : []),
+      ...callsiteMenu(r.key, r.fn, api)],
   }),
 };
 
@@ -687,7 +726,7 @@ WHERE upid = $upid AND ts = $dump${p.category !== 'all' ? ` AND category = '${p.
             h('td.num', null, h('b', null, fmtMB(sum('pss')))), h('td.num', null, fmtMB(sum('rss'))), h('td.num', null, fmtMB(sum('swap')))),
           open ? ms.map((m) => h('tr', {oncontextmenu: (e) => api.menu(e, [
             {icon: '◎', label: 'Use as context for my next question', run: () => api.select({kind: 'mapping', value: m.name, label: m.name})},
-            {icon: '⑂', label: 'Fork & ask about this…', run: () => api.forkAsk({kind: 'mapping', value: m.name, label: m.name})},
+            {icon: '⇢', label: 'New lead about this…', run: () => api.newLeadAsk({kind: 'mapping', value: m.name, label: m.name})},
           ])},
           h('td.mono.indent', null, m.name, m.note ? h('span.muted', null, '  ' + m.note) : null),
           h('td.num', null, fmtMB(m.pss)), h('td.num', null, fmtMB(m.rss)), h('td.num', null, m.swap ? fmtMB(m.swap) : '—'))) : null,

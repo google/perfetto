@@ -1,155 +1,128 @@
 # Agentic Memscope: mock
 
 A standalone, no-build prototype of the agentic Memscope canvas. It's plain
-HTML and JS with canned data and a scripted agent. There is no trace processor
-and no LLM. It exists to iterate quickly on the UX.
+HTML and JS with canned data and a scripted assistant. There is no trace
+processor and no LLM. It exists to iterate quickly on the UX.
 
 ```
-open memscope-mock/index.html          # loads a pre-explored investigation
-open memscope-mock/index.html?empty    # starts from a freshly loaded trace
+open memscope-mock/index.html          # v4: start page → open traces → session
+open memscope-mock/index.html?fresh    # v4: skip the start page, new session
+open memscope-mock/index.html?demo     # v4: an explored session (3 investigations)
+open memscope-mock/zoom.html           # v3: zoom canvas
+open memscope-mock/notebook.html       # v2: conversation-blended notebook
 ```
-
-The left sidebar sets the agent speed: 1×, 3×, or ⚡ (instant).
 
 The product vision, and the reasoning behind each design choice, are in
 [VISION.md](VISION.md).
 
-## The product in one paragraph
+## The product in one paragraph (v4)
 
-The user is an **app developer** with a **pre-recorded trace** of their app.
-Live recording is out of scope for now and will be a separate experience. The
-UI is a **canvas**, not a chat sidebar. The conversation and the data widgets
-are interleaved like a notebook. The assistant *paints* the canvas by calling
-widget tools instead of running opaque SQL, so you can always see what it
-looked at and take over. Investigations are **trees, not threads**: you can
-fork at any turn, edit any widget (which forks implicitly), and send
-sub-agents down several leads in parallel. Conclusions from every branch
-collect in a shared **findings ledger**, which is also the report.
+The app opens on a choice: **Connect to a live device** (later) or **Open one
+or more traces**. Opening traces starts a **session**, auto-named from the
+files. The data is organized as **processes × snapshots**: two traces of
+`com.example.app` (v1.4.2 and v1.4.3-rc1) give 2 processes and 16 snapshots.
+An investigation's **scope** is snapshot A, optionally compared with B, from
+the same trace or the other one: it works the same way. Each investigation
+is a **path of steps** (*Overview › Java memory › Classes › Class Bitmap ›
+Bitmap 0x12c4a040*). You take each step by clicking on the canvas or by
+picking it in the sidebar. The **sidebar** has three flat sections: the
+investigations (at most five, then *… more*, which opens the grand view), the
+current investigation's steps, and *go deeper* / *alternatives* from the step
+in focus. The **grand view** shows every investigation as a
+full-width section with a summary and its steps as a horizontal tree of cards.
+Overview and Java memory reuse the Memscope plugin's layout. The **conversation** is a strip at the bottom: scratch,
+not part of the canvas.
 
-## What to try
+## What to try (v4)
 
-- **Read the main line.** The overview turn shows plan, widgets, collapsed
-  "looked-at" chips, a finding and a leads card. Citations like `w3` highlight
-  their widget on hover. Yellow citations point into another branch.
-- **Investigation tree (left).** Click any row to jump to that branch. Hover a
-  row and click ⑂ to fork from it.
-- **Map** (top right, or ◫ in the sidebar): a zoomed-out 2D view of all
-  branches, with their status and key finding.
-- **New investigation → "Why is com.example.app using so much memory?"**: watch
-  the assistant stream, then press **Fork all & run in parallel**.
-- **Right-click table rows, flamegraph frames and path nodes** to get *Show
-  objects*, *Trend across dumps*, *Path to GC root*, *Use as context*, and
-  *Fork & ask about this…*.
-- **Click a param chip** on any cell (e.g. `cls`, `dump`, `sort`). This
-  creates a new version of the cell (`w5.2`) on a new branch, and the
-  original stays in its own branch.
-- **Type `/`** in the composer: the same widget catalogue the assistant uses,
-  for adding cells yourself.
-- **Cell footer:** *SQL* shows provenance, *What the assistant read* shows the
-  compact text the tool returned to the agent, and *CLI* shows the same call
-  from a terminal agent.
-- **Click a dump on the composition chart**, or use the scope selector: it
-  re-scopes every widget whose `dump` is `scope`. Widgets pinned to a dump
-  keep their value.
-- **Findings ledger (right).** *Export report* builds a markdown report from
-  the ledger.
-- **Ask "compare…"** to see the `ask_user` question card.
+- **Start page → Open one or more traces.** The file dialog is skipped: two
+  mock traces open, and you land on Overview in a new session.
+- **Overview** looks like the Memscope plugin. In the compact snapshot
+  timeline at the top, click to look at a snapshot (A), shift-click or drag
+  across to compare (B), from either trace. The header's *A / vs B* selectors
+  do the same. The **Memory Breakdown** treemap zooms on click (Anonymous →
+  Native → callsites); a leaf or *⤵ Open …* takes the step. Below it is
+  **Composition over time**.
+- **Java memory**: billboard, reachability, top classes by retained size /
+  instance count / shallow size, largest objects. Click a row to go to the
+  class or the object.
+- **Go deeper** by clicking a card (*Native memory*), a tile (*Flamegraph*), a
+  row (a class, a callstack) or a frame. You can also pick from **Go deeper
+  from…** in the sidebar.
+- **Alternatives** in the sidebar: pick *Java memory* while on Native memory.
+  The steps below are replaced and kept as a version (`‹ 1/2 ›`, ⑂), and the
+  toast offers *Switch back*.
+- **Scroll the canvas.** The step you are reading becomes the focus, and the
+  sidebar's lists follow it. Click a step in the sidebar or the breadcrumb to
+  jump back up.
+- **Compare across traces.** Set A = `T2 #6`, B = `T1 #6`, then go to Native
+  memory › Allocation sites: TileRenderer drops by 181 MB, and bitmaps are
+  unchanged.
+- **⊞ Grand view** (sidebar): one full-width section per investigation, with
+  an assistant-written summary and its steps as a horizontal tree of cards
+  joined by wires (current path on top, versions dashed below). Click any card
+  to open that step.
+- **Ask the assistant** "Where is the memory going?": every step it opens
+  starts with a ✦ *Why I opened this step* prelude (click to collapse). In the
+  grand view, hover a card to read it.
+- **Notes and findings:** *✎ note* on a step, and ★ to promote one. Each
+  investigation's one-to-two-line summary in the grand view is rewritten from
+  its findings.
+- **Right-click** anything clickable: *Open it in a new investigation*, or
+  *Attach to my next message*.
+- **Assistant:** *Where is the memory going?*, *Why are bitmaps growing?*,
+  *Did v1.4.3-rc1 fix it?* (it opens a new investigation for a new question),
+  *Tidy up and summarise*.
+- **⌘Z** undoes any change, and ⌂ goes back to the start page.
 
-## Core model
+## Core model (v4)
 
 | Concept | What it is |
 |---|---|
-| **Widget** | An immutable typed spec `{id, kind, params}`. The same spec is the agent's tool arguments, the human's insert form (`/` palette, param chips) and the persisted cell. |
-| **Node (turn)** | A prompt plus everything it produced, or a batch of cells the human added. |
-| **Branch** | A node with `branch: {title, status}` starts a lane. Status is *open*, *confirmed* or *dead end*. |
-| **Path** | Root → current tip. It is the agent's context and what the canvas shows. Forks share their prefix, which maps naturally onto prompt caching. |
-| **Scope** | Process plus dump, inherited down the path. Widgets either follow it (`dump=scope`) or are pinned (`dump=3`). |
-| **Ledger** | Findings promoted out of their branch. It is the only state shared across branches, and it doubles as the report. |
+| **Session** | Opened traces plus investigations; auto-named; description kept current by the assistant |
+| **Snapshot** | Process × timestamp × trace (`T1 #6 · 2:10`) |
+| **Scope** | Process + A + optional B, per investigation |
+| **Investigation** | Title (automatic until renamed), status, scope, a path of steps, a conversation |
+| **Step** | `{kind, arg}` + notes. It shows cards and offers options (*go deeper*). Its siblings are its alternatives. |
+| **Version** | The previous steps kept when you take a different option from an earlier step |
 
-Human edits: changing a widget param **creates a new version of that cell in
-place and an implicit branch**. The original turn stays as a sibling. View-only
-changes (sort, expand, scroll) do not fork.
+## Canvas tools: the contract (v4)
 
-## Canvas tools: the contract
-
-These are the verbs the agent gets. `js/agent.js` drives the canvas through
-exactly these (as `ctx.*`), and the human UI uses the same primitives.
-
-| Tool | Returns to the agent | Renders |
+| Tool | Returns to the agent | Effect |
 |---|---|---|
-| `show_view(kind, params)` | compact summary of the data shown, plus a widget id | explorer widget (classes, objects, flamegraph, smaps…) |
-| `present(kind, params \| data)` | summary + id | chart or card (breakdown, ranked, trend, histogram, treemap, kpis) |
-| `read_widget(id, {sort, page, filter})` | more rows of an existing widget | highlights the rows being read |
-| `finding(claim, evidence[], confidence, status, fix?)` | id | finding card; promotes to the ledger |
-| `propose_leads(leads[])` | — | leads card with Fork / Fork all |
-| `ask_user(question, options[])` | the chosen option | question card |
-| `set_branch_status(status)` / `set_branch_title(t)` | — | tree + banner |
-| `run_query(sql)` | rows | a visible **Query** cell (escape hatch, never hidden) |
-| `get_selection()` | what the human selected / right-clicked | — |
-
-The mock does not exercise `read_widget` and `get_selection` as agent calls
-(selection is attached to the prompt instead).
-
-Key design rule: **showing is reading**. Every view tool returns the data the
-widget displays, so the cheapest way for the agent to get data is also the
-visible one, and nothing the agent sees is hidden from the human.
-
-### Same tools from a terminal agent
-
-When the user brings their own agent (Claude Code, Gemini CLI…), the skill
-calls a CLI that drives a Memscope tab attached over a websocket:
+| `go(from_step, kind, arg, why)` / `go(path)` | step id, compact summaries of its cards, its options | takes a step (or walks a path); replaces the steps below, keeping them as a version. `why` (required for the agent) becomes the step's *Why I opened this step* prelude |
+| `options(step)` | the sidebar's *go deeper* list, with metrics and Δ | — |
+| `read_card(step, card, {page})` | more rows | — |
+| `note(step, text, finding?)` | id | a note or finding on a step |
+| `set_scope(a, b?, process?)` | — | every step of the investigation |
+| `fold(steps)` / `tidy()` | — | folds and writes the summary; never deletes human notes |
+| `new_investigation(from_step?, title)` | id | copies the steps down to `from_step` |
+| `describe_session(text)` | — | the session summary (grand view) |
+| `set_status` / `set_title`, `run_query(sql)` | — | — |
 
 ```
-memscope canvas add java_objects --cls=android.graphics.Bitmap --dump=scope --branch=n7
-memscope canvas read w5 --sort=native_size --page=2
-memscope canvas finding --claim "…" --evidence w5,w6 --status confirmed
-memscope canvas fork --from n3 --title "Native tile buffers"
+memscope go --from s3 class android.graphics.Bitmap --why "Bitmap retains 300 MB, ×7.6 since #1"
+memscope options s3
+memscope note s5 --finding "All 1,214 bitmaps share one path…"
+memscope scope --a T2#6 --b T1#6
+memscope inv new --from s2 --title "Bitmaps retained by ImageCache"
 ```
-
-The tool surface is identical across hosts, so the skill stays single-source.
-
-## Skill integration (proposal)
-
-This builds on the existing `ai/skills/perfetto` adapter mechanism
-(`environment-references/*.md` declares `provides:`, workflows declare
-`requires:`):
-
-1. **A new host adapter, `environment-references/canvas.md`**, with
-   `provides: [query, canvas]`. It tells the agent to prefer views over raw
-   SQL, to cite a widget id for every number, and to put conclusions in
-   `finding`.
-2. **A new `views/` folder in the skill**, with one entry per view: a param
-   schema, a `.sql` implementation and a `present:` hint. On the canvas host
-   each view is a widget. On the CLI host the same `.sql` runs and prints CSV.
-   Workflows (`heap_dump.md` etc.) say "open the *retention hotspots* view",
-   not "run this SQL", so they work on both hosts.
-3. **Existing scripts** (`triage_*.sql`) gain a `present:` hint so
-   `run_skill_sql` paints automatically on the canvas.
-4. **Evals** add a "canvas hygiene" score: the share of claims that cite a
-   widget, and views vs. raw queries.
 
 ## Files
 
 | File | |
 |---|---|
-| `js/data.js` | mock trace: 6 dumps, smaps, heap classes and objects, native callsites, GC paths |
-| `js/widgets.js` | widget registry: params schema, SQL, data, agent summary, renderer |
-| `js/agent.js` | scripted agent (overview, 4 leads, summary, compare, smaps…) + router |
-| `js/app.js` | state, branching tree, canvas, ledger, map, composer, palette |
-| `style.css` | perfetto.dev / Memscope visual language |
+| `index.html`, `session.css`, `js/session.js` | **v4**: start page, session, snapshots, steps, sidebar, grand view, assistant |
+| `zoom.html`, `canvas.css`, `js/canvas.js` | v3 zoom canvas (`canvas.css` is also used by v4) |
+| `notebook.html`, `js/app.js`, `js/agent.js` | v2 notebook (leads & trails) |
+| `js/data.js` | mock data: dumps, smaps, classes, objects, native callsites, GC paths. v4 derives the second trace and the media process from it. |
+| `js/widgets.js` | v2/v3 widget registry. v4 uses only its DOM helpers. |
+| `style.css` | perfetto.dev / Memscope visual language (shared) |
 
-## Open questions to iterate on
+## Open questions
 
-- **Ledger policy.** The assistant currently auto-pins confirmed and
-  ruled-out findings, and the human can unpin. Alternative: only humans
-  promote.
-- **Merging branches.** Today the ledger is the only cross-branch channel,
-  plus citations into other branches. Do we also need explicit "merge this
-  widget into here"?
-- **Map vs. rail.** The rail is always present and the map is a zoom-out. Is
-  the map useful enough to keep?
-- **When an exploration widget becomes a chip.** The agent decides with
-  `collapsed`. Should the UI decide from whether the widget is cited?
-- **Re-recording with more detail** (future milestone): a "record proposal"
-  card that sends the user to the live experience and brings the new trace
-  back as a second scope.
+See VISION.md §11. The main ones:
+- trees of investigations;
+- scope per investigation or per step;
+- bringing back v3's Jump (⌘K);
+- whether every filter is a step.

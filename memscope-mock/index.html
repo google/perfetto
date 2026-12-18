@@ -3,69 +3,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Memscope · agentic canvas (mock)</title>
+<title>Memscope (mock)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500&family=Source+Sans+3:wght@300;400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="canvas.css">
+<link rel="stylesheet" href="session.css">
 </head>
-<body>
-<div class="app">
-  <aside class="side">
+<body class="zc">
+
+<!-- Landing: what do you want to do? -->
+<div class="landing" id="landing"></div>
+
+<!-- Session -->
+<div class="app" id="app" hidden>
+  <aside class="side side4">
     <div class="brand">
       <div class="logo"><span></span><span></span><span></span><span></span></div>
       <div class="brand-name">Perfetto</div>
       <div class="badge-gold">MEMSCOPE</div>
-    </div>
-    <div class="trace-box" id="trace-box"></div>
-    <div class="side-h">
-      <span>INVESTIGATION</span>
       <span class="grow"></span>
-      <button class="side-btn" id="btn-map" title="Map view of all branches">◫</button>
+      <button class="side-btn" id="btn-home" title="Back to the start page">⌂</button>
     </div>
-    <div class="tree" id="tree"></div>
+    <div class="side-scroll">
+      <div id="s-session"></div>
+      <div id="s-invs"></div>
+      <div id="s-current"></div>
+    </div>
     <div class="side-foot">
-      <div class="speed">
-        <span>agent speed</span>
-        <button data-speed="1" class="on">1×</button>
-        <button data-speed="3">3×</button>
-        <button data-speed="inf">⚡</button>
-      </div>
-      <div class="side-actions">
-        <button class="side-btn wide" id="btn-new">New investigation</button>
-        <button class="side-btn wide" id="btn-demo">Explored example</button>
-      </div>
-      <div class="mock-note">Mock: scripted agent, canned data, no trace processor.</div>
+      <div class="mock-note">Mock: canned data, scripted assistant, no trace processor.
+        Older mocks: <a href="zoom.html">v3 zoom canvas</a> · <a href="notebook.html">v2 notebook</a></div>
     </div>
   </aside>
 
   <main class="main">
-    <div class="scopebar" id="scopebar"></div>
-    <div class="canvas-scroll" id="canvas-scroll">
-      <div class="canvas" id="canvas"></div>
+    <header class="ihead" id="ihead"></header>
+    <nav class="depthbar" id="depthbar"></nav>
+    <div class="canvas-scroll" id="scroll">
+      <div class="zcanvas" id="canvas"></div>
     </div>
-    <div class="map" id="map"></div>
-    <div class="composer">
-      <div class="palette" id="palette"></div>
-      <div class="cmp-ctx" id="cmp-ctx"></div>
-      <div class="cmp-box">
-        <span class="cmp-spark">✦</span>
-        <textarea id="prompt" rows="1"></textarea>
-        <button id="send" class="send" title="Send">↑</button>
+    <section class="convo" id="convo">
+      <div class="convo-log" id="convo-log"></div>
+      <div class="convo-last" id="convo-last"></div>
+      <div class="convo-in">
+        <span class="convo-ic">✦</span>
+        <div class="convo-ctx" id="convo-ctx"></div>
+        <input id="convo-input" autocomplete="off" placeholder="Ask the assistant, or tell it what to do with the canvas…">
+        <button class="convo-hist" id="convo-hist" title="Show the conversation (scratch, not part of the canvas)">history</button>
       </div>
-      <div class="cmp-sugg" id="cmp-sugg"></div>
-    </div>
+    </section>
+    <div class="ztoast" id="toast"></div>
   </main>
-
-  <aside class="ledger" id="ledger"></aside>
 </div>
+
+<!-- Grand view: the whole session on one screen. -->
+<div class="grand" id="grand"></div>
 
 <div id="tip" class="tip"></div>
 <div id="menu" class="menu"></div>
-<div id="modal" class="modal"></div>
 
 <script src="js/data.js"></script>
 <script src="js/widgets.js"></script>
-<script src="js/agent.js"></script>
-<script src="js/app.js"></script>
+<script src="js/session.js"></script>
 </body>
 </html>
