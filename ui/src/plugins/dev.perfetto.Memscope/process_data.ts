@@ -12,7 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Shared types and constants used by both chart_builders and tab_processes.
+// Shared types and helpers for live process memory monitoring.
+
+import type {
+  LineChartData,
+  LineChartSeries,
+} from '../../components/widgets/charts/line_chart';
+import type {SnapshotData} from './sessions/live_session';
 
 export type ProcessGrouping = 'category' | 'oom_score';
 
@@ -114,4 +120,66 @@ export interface ProcessMemoryRow {
   // RSS time series in KB, sorted ascending by ts (nanoseconds). Used to
   // render a per-row sparkline.
   readonly rssTrendKb: readonly number[];
+}
+
+export function buildProcessMemoryBreakdown(
+  data: SnapshotData,
+  pid: number,
+  t0: number,
+): LineChartData | undefined {
+  // SnapshotData keys process counters by upid; resolve from pid.
+  let upid: number | undefined;
+  for (const info of data.processInfo.values()) {
+    if (info.pid === pid) {
+      upid = info.upid;
+      break;
+    }
+  }
+  if (upid === undefined) return undefined;
+  const pidCounters = data.processCountersByUpid.get(upid);
+  if (pidCounters === undefined) return undefined;
+  const SERIES_NAMES = ['RSS Anon + Swap', 'File', 'DMA-BUF'] as const;
+  const counterMapping: Record<string, string> = {
+    'mem.rss.anon': 'RSS Anon + Swap',
+    'mem.swap': 'RSS Anon + Swap',
+    'mem.rss.file': 'File',
+    'mem.dmabuf_rss': 'DMA-BUF',
+  };
+  const tsSet = new Set<number>();
+  const bySeriesTs = new Map<number, Map<string, number>>();
+  for (const [counterName, samples] of pidCounters) {
+    const seriesName = counterMapping[counterName];
+    if (seriesName === undefined) continue;
+    for (const {ts, value} of samples) {
+      tsSet.add(ts);
+      let seriesMap = bySeriesTs.get(ts);
+      if (seriesMap === undefined) {
+        seriesMap = new Map();
+        bySeriesTs.set(ts, seriesMap);
+      }
+      seriesMap.set(
+        seriesName,
+        (seriesMap.get(seriesName) ?? 0) + Math.round(value / 1024),
+      );
+    }
+  }
+  const timestamps = [...tsSet].sort((a, b) => a - b);
+  if (timestamps.length < 2) return undefined;
+  const colors: Record<string, string> = {
+    'RSS Anon + Swap': 'var(--pf-color-warning)',
+    'File': 'var(--pf-color-success)',
+    'DMA-BUF': 'var(--pf-color-primary)',
+  };
+  const series: LineChartSeries[] = [];
+  for (const name of SERIES_NAMES) {
+    const points = timestamps.map((ts) => ({
+      x: (ts - t0) / 1e9,
+      y: bySeriesTs.get(ts)?.get(name) ?? 0,
+    }));
+    if (points.some((p) => p.y > 0)) {
+      series.push({name, points, color: colors[name]});
+    }
+  }
+  if (series.length === 0) return undefined;
+  return {series};
 }

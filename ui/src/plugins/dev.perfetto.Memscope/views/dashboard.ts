@@ -13,11 +13,9 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {classNames} from '../../../base/classnames';
 import {GateDetector} from '../../../base/mithril_utils';
-import type {
-  LineChartData,
-  LineChartSeries,
-} from '../../../components/widgets/charts/line_chart';
+import type {LineChartSeries} from '../../../components/widgets/charts/line_chart';
 import type {App} from '../../../public/app';
 import type {Setting} from '../../../public/settings';
 import {Button, ButtonVariant} from '../../../widgets/button';
@@ -30,11 +28,8 @@ import {PopupPosition} from '../../../widgets/popup';
 import {RadioGroup} from '../../../widgets/radio_group';
 import {Page} from '../components/page';
 import {PreviewBanner} from '../components/preview_banner';
-import type {
-  LiveSession,
-  ProfileView,
-  SnapshotData,
-} from '../sessions/live_session';
+import {buildProcessMemoryBreakdown} from '../process_data';
+import type {LiveSession, ProfileView} from '../sessions/live_session';
 import './dashboard.scss';
 import {ProfilePage} from './profile_page';
 import {renderPageCacheTab} from './tabs/page_cache';
@@ -44,68 +39,6 @@ import {renderSystemTab} from './tabs/system';
 import {Stack} from '../../../widgets/stack';
 
 type Tab = 'processes' | 'system' | 'file_cache' | 'pressure_swap';
-
-function buildProcessMemoryBreakdown(
-  data: SnapshotData,
-  pid: number,
-  t0: number,
-): LineChartData | undefined {
-  // SnapshotData keys process counters by upid; resolve from pid.
-  let upid: number | undefined;
-  for (const info of data.processInfo.values()) {
-    if (info.pid === pid) {
-      upid = info.upid;
-      break;
-    }
-  }
-  if (upid === undefined) return undefined;
-  const pidCounters = data.processCountersByUpid.get(upid);
-  if (pidCounters === undefined) return undefined;
-  const SERIES_NAMES = ['RSS Anon + Swap', 'File', 'DMA-BUF'] as const;
-  const counterMapping: Record<string, string> = {
-    'mem.rss.anon': 'RSS Anon + Swap',
-    'mem.swap': 'RSS Anon + Swap',
-    'mem.rss.file': 'File',
-    'mem.dmabuf_rss': 'DMA-BUF',
-  };
-  const tsSet = new Set<number>();
-  const bySeriesTs = new Map<number, Map<string, number>>();
-  for (const [counterName, samples] of pidCounters) {
-    const seriesName = counterMapping[counterName];
-    if (seriesName === undefined) continue;
-    for (const {ts, value} of samples) {
-      tsSet.add(ts);
-      let seriesMap = bySeriesTs.get(ts);
-      if (seriesMap === undefined) {
-        seriesMap = new Map();
-        bySeriesTs.set(ts, seriesMap);
-      }
-      seriesMap.set(
-        seriesName,
-        (seriesMap.get(seriesName) ?? 0) + Math.round(value / 1024),
-      );
-    }
-  }
-  const timestamps = [...tsSet].sort((a, b) => a - b);
-  if (timestamps.length < 2) return undefined;
-  const colors: Record<string, string> = {
-    'RSS Anon + Swap': 'var(--pf-color-warning)',
-    'File': 'var(--pf-color-success)',
-    'DMA-BUF': 'var(--pf-color-primary)',
-  };
-  const series: LineChartSeries[] = [];
-  for (const name of SERIES_NAMES) {
-    const points = timestamps.map((ts) => ({
-      x: (ts - t0) / 1e9,
-      y: bySeriesTs.get(ts)?.get(name) ?? 0,
-    }));
-    if (points.some((p) => p.y > 0)) {
-      series.push({name, points, color: colors[name]});
-    }
-  }
-  if (series.length === 0) return undefined;
-  return {series};
-}
 
 interface DashboardAttrs {
   readonly app: App;
@@ -289,6 +222,9 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
           },
           session.lastError,
         ),
+      session.error === undefined &&
+        session.data !== undefined &&
+        this.renderMonitorBar(session),
       this.activeTab === 'processes' &&
         m(ProcessesTab, {
           session,
@@ -301,6 +237,38 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
         session.lastError === undefined &&
         m('.pf-memscope-placeholder', 'Waiting for data\u2026'),
     ];
+  }
+
+  private renderMonitorBar(session: LiveSession): m.Children {
+    return m(
+      '.pf-memscope-monitor-bar',
+      m(
+        '.pf-memscope-monitor-bar__badge',
+        {
+          className: classNames(
+            session.isPaused && 'pf-memscope-monitor-bar__badge--paused',
+          ),
+        },
+        session.isPaused ? 'Paused' : 'Live monitor',
+      ),
+      m(
+        '.pf-memscope-monitor-bar__text',
+        'Showing live memory counters only \u2014 not recording a heap profile. ',
+        'Click ',
+        m('span.pf-memscope-monitor-bar__emphasis', 'Profile'),
+        ' on a process before reproducing an issue to capture native and Java allocations.',
+      ),
+      this.activeTab !== 'processes' &&
+        m(Button, {
+          label: 'Choose process',
+          icon: 'apps',
+          variant: ButtonVariant.Outlined,
+          compact: true,
+          onclick: () => {
+            this.activeTab = 'processes';
+          },
+        }),
+    );
   }
 
   private renderSnapshotStats(session: LiveSession): m.Children {
