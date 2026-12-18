@@ -450,6 +450,28 @@ class ArtHprofParser(TestSuite):
         out=Csv('''
           "name","native_size"
           "java.lang.Object",50000
-          "java.lang.Object",50000
           "com.android.icu.charset.CharsetEncoderICU",98
+        '''))
+
+  def test_art_hprof_cleaned_cleaner(self):
+    return DiffTestBlueprint(
+        trace=Path('art_cleaned_cleaner.py'),
+        query="""
+          SELECT c.name, o.native_size
+          FROM heap_graph_object o
+          JOIN heap_graph_class c ON o.type_id = c.id
+          WHERE c.name IN (
+            'LiveTailOwner',
+            'LiveLinkedOwner',
+            'RecycledBitmap',
+            'MixedOwner'
+          )
+          ORDER BY c.name
+        """,
+        out=Csv('''
+          "name","native_size"
+          "LiveLinkedOwner",4096
+          "LiveTailOwner",1048576
+          "MixedOwner",98
+          "RecycledBitmap",0
         '''))
