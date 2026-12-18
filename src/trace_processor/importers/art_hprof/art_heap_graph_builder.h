@@ -247,8 +247,9 @@ class HeapGraphBuilder {
   // HPROF file header
   HprofHeader header_;
 
-  // Current heap name
-  StringId current_heap_;
+  // Current heap name. Stays null if the dump has no kHeapDumpInfo records,
+  // which only Android writes.
+  StringId current_heap_ = StringId::Null();
 
   // Data collections
   base::FlatHashMap<uint64_t, StringId> strings_;
