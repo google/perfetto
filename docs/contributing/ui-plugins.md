@@ -182,24 +182,25 @@ async onTraceLoad(trace: Trace) {
 ### Plugin performance contract
 
 Every plugin runs on every trace loaded by users who have it enabled. Follow
-these four rules to keep trace load fast and usage attribution accurate:
+these four rules to keep trace load fast and plugin UI well-behaved:
 
 1. **Avoid empty-run SQL tax:** Before running `INCLUDE PERFETTO MODULE` or
    querying derived views in `onTraceLoad()`, check whether the trace contains
-   relevant rows using `hasRows()` from `ui/src/trace_processor/sql_utils.ts`
-   against a base table (`track`, `counter_track`, `slice`) and return early
-   when absent.
+   relevant rows against a base table (`track`, `counter_track`, `slice`) and
+   return early when absent. Prefer gating on stable Trace Processor track or
+   table types (such as `counter_track.type`) rather than internal stdlib
+   implementation details that may change over time.
 
    ```ts
-   import {hasRows} from '../../trace_processor/sql_utils';
+   import {NUM} from '../../trace_processor/query_result';
 
    async onTraceLoad(ctx: Trace): Promise<void> {
-     if (
-       !(await hasRows(
-         ctx.engine,
-         `SELECT 1 FROM counter_track WHERE type = 'power_rails'`,
-       ))
-     ) {
+     const res = await ctx.engine.query(
+       `SELECT EXISTS(
+          SELECT 1 FROM counter_track WHERE type = 'power_rails' LIMIT 1
+        ) AS has_data`,
+     );
+     if (res.firstRow({has_data: NUM}).has_data === 0) {
        return;
      }
      await ctx.engine.query('INCLUDE PERFETTO MODULE android.power_rails;');
@@ -207,11 +208,13 @@ these four rules to keep trace load fast and usage attribution accurate:
    }
    ```
 
-2. **Avoid eager heavy materialization:** Defer expensive stdlib module
-   includes, table materializations, and multi-stage queries out of
-   `onTraceLoad()` until the user interacts with the feature (selects a slice,
-   opens a tab, or runs a command). Keep `onTraceLoad()` focused on lightweight
-   registration and fast-exit checks.
+2. **Scope eager work in `onTraceLoad()`:** Doing upfront work during trace
+   load can make sense when a trace actually contains relevant data and users
+   expect snappy interaction afterward. Focus first on skipping heavy stdlib
+   includes and table materializations on traces with **no relevant data**
+   (rule 1), and reserve lazy-loading (deferring work until the user selects a
+   slice, opens a tab, or runs a command) for niche or rarely used features
+   whose underlying data is common across traces.
 
 3. **Avoid default-enabled dead weight:** Only request inclusion in
    [default plugins](#default-plugins) for plugins that benefit a broad set of
@@ -222,8 +225,9 @@ these four rules to keep trace load fast and usage attribution accurate:
 4. **Avoid unattributed UI overlays:** Render overlays, modals, popups, and
    tabs through the standard plugin and widget APIs (`registerOverlay`,
    `registerTab`, `showModal`, `Popup`, `FeatureArea`) rather than mounting raw
-   DOM nodes directly onto `document.body`. This keeps UI ownership and
-   [feature attribution](#feature-attribution) accurate.
+   DOM nodes directly onto `document.body`. This keeps lifecycle cleanup,
+   z-index layering, UI ownership, and
+   [feature attribution](#feature-attribution) intact.
 
 ## Plugin API
 
