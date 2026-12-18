@@ -404,8 +404,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 16px;
-  padding: 7px 12px;
+  gap: 4px 10px;
+  padding: 4px 8px;
   background: var(--pf-color-background-secondary);
   border-bottom: 1px solid var(--pf-color-border);
   font-size: var(--pf-font-size-s);
@@ -414,52 +414,19 @@
     background: var(--pf-color-background);
     border: 1px solid var(--pf-color-border);
     border-radius: 2px;
-    padding: 8px 12px;
-    margin-bottom: 0.75rem;
-  }
-
-  // Align TextInput, Select, and RadioGroup to a uniform 26px control rhythm.
-  .pf-text-input {
-    min-height: 26px;
-    box-sizing: border-box;
-    align-items: center;
-    padding: 2px 8px;
-    gap: 6px;
-    background: var(--pf-color-background);
-    transition:
-      border-color 0.12s ease,
-      box-shadow 0.12s ease;
-
-    &:has(.pf-text-input__input:focus) {
-      border-color: var(--pf-color-primary);
-      box-shadow: 0 0 0 2px
-        color-mix(in srgb, var(--pf-color-primary) 18%, transparent);
-    }
-  }
-
-  .pf-select {
-    height: 26px;
-    box-sizing: border-box;
-    padding: 0 6px;
-    background: var(--pf-color-background);
-    transition: border-color 0.12s ease;
-  }
-
-  .pf-radio-group {
-    min-height: 26px;
-    box-sizing: border-box;
-    align-items: center;
+    padding: 4px 8px;
+    margin-bottom: 0.5rem;
   }
 
   &__group {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
     min-width: 0;
 
     &--grow {
-      flex: 1 1 260px;
-      max-width: 440px;
+      flex: 1 1 200px;
+      max-width: 360px;
 
       .pf-text-input {
         width: 100%;
@@ -468,7 +435,7 @@
   }
 
   &__label {
-    font-size: var(--pf-font-size-s);
+    font-size: var(--pf-font-size-xs);
     font-weight: 500;
     color: var(--pf-color-text-muted);
     white-space: nowrap;
@@ -479,9 +446,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 24px;
-    box-sizing: border-box;
-    padding: 0 8px;
+    padding: 1px 6px;
     border-radius: 999px;
     font-family: var(--pf-font-monospace);
     font-size: var(--pf-font-size-xs);
