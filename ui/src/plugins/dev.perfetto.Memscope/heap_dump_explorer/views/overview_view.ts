@@ -13,7 +13,6 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Duration} from '../../../../base/time';
 import type {SqlValue, Row} from '../../../../trace_processor/query_result';
 import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
 import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
@@ -25,13 +24,6 @@ import * as queries from '../queries';
 import {fmtSize} from '../format';
 import {type HeapLinks, sizeRenderer} from '../components';
 import type {HeapDump} from '../types';
-import {
-  Grid,
-  GridCell,
-  GridHeaderCell,
-  type GridRow,
-} from '../../../../widgets/grid';
-import {removeFalsyValues} from '../../../../base/array_utils';
 import {
   OOME_DETAILS_TITLE,
   renderOomeDetailsGrid,
@@ -229,14 +221,6 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
         return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
 
-      const processLabel =
-        (activeDump.processName ?? '<unknown>') +
-        (activeDump.pid !== null ? ` (pid ${activeDump.pid})` : '');
-      const infoRow = (property: string, value: string): GridRow => [
-        m(GridCell, property),
-        m(GridCell, value),
-      ];
-
       return m(
         DetailsShell,
         {
@@ -250,44 +234,6 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
             callout !== false &&
             m('.pf-hde-mb-4', callout),
 
-          m('.pf-hde-card.pf-hde-mb-4', [
-            m('h3', {class: 'pf-hde-sub-heading'}, 'General Information'),
-            m(Grid, {
-              columns: [
-                {key: 'property', header: m(GridHeaderCell, 'Property')},
-                {key: 'value', header: m(GridHeaderCell, 'Value')},
-              ],
-              rowData: removeFalsyValues([
-                infoRow('Process', processLabel),
-                overview.processUptime !== null &&
-                  infoRow('Uptime', Duration.format(overview.processUptime)),
-                overview.oomBucket !== null &&
-                  infoRow(
-                    'OOM score',
-                    `${overview.oomBucket} (${overview.oomScore})`,
-                  ),
-                infoRow('Classes', overview.classCount.toLocaleString()),
-                infoRow(
-                  'Reachable instances',
-                  overview.reachableInstanceCount.toLocaleString(),
-                ),
-                infoRow(
-                  'Unreachable instances',
-                  overview.unreachableInstanceCount.toLocaleString(),
-                ),
-                overview.anonRssAndSwapSize !== null &&
-                  infoRow(
-                    'Anon RSS + Swap',
-                    fmtSize(Number(overview.anonRssAndSwapSize)),
-                  ),
-                overview.dmabufRssSize !== null &&
-                  infoRow(
-                    'DMA Buffer RSS',
-                    fmtSize(Number(overview.dmabufRssSize)),
-                  ),
-              ]),
-            }),
-          ]),
           overview.oome !== undefined
             ? m('.pf-hde-card.pf-hde-mt-4', [
                 m('h3', {class: 'pf-hde-sub-heading'}, OOME_DETAILS_TITLE),
