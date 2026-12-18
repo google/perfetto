@@ -26,7 +26,6 @@ import {
 import type {
   OverviewData,
   OomeData,
-  HeapInfo,
   InstanceRow,
   InstanceDetail,
   PathEntry,
@@ -325,25 +324,6 @@ export async function getOverview(
     processUptime = statsIt.processUptime;
   }
 
-  const heapRes = await engine.query(`
-    SELECT
-      ifnull(o.heap_type, 'default') AS heap,
-      SUM(o.self_size) AS java,
-      SUM(o.native_size) AS native_
-    FROM heap_graph_object o
-    WHERE o.reachable != 0 AND ${dumpFilter}
-    GROUP BY heap
-    ORDER BY heap
-  `);
-  const heaps: HeapInfo[] = [];
-  for (
-    const it = heapRes.iter({heap: STR, java: NUM, native_: NUM});
-    it.valid();
-    it.next()
-  ) {
-    heaps.push({name: it.heap, java: it.java, native_: it.native_});
-  }
-
   // Duplicate bitmaps grouped by pixel content hash. Each bitmap's compressed
   // DumpData buffer is hashed to detect true content duplicates rather than
   // just matching on dimensions. Skipped for proto heap graphs (no HPROF data).
@@ -526,7 +506,6 @@ export async function getOverview(
     reachableInstanceCount,
     unreachableInstanceCount,
     classCount,
-    heaps,
     duplicateBitmaps:
       duplicateBitmaps.length > 0 ? duplicateBitmaps : undefined,
     duplicateStrings:
