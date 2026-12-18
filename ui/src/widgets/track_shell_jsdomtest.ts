@@ -104,4 +104,35 @@ describe('TrackShell', () => {
     expect(header()?.hasAttribute('data-owner')).toBe(false);
     expect(header()?.hasAttribute('data-feature')).toBe(false);
   });
+
+  test('applies positioned class and layout vars only when topPx is provided', () => {
+    m.render(
+      container,
+      m(TrackShell, {
+        title: 'Normal flow',
+        collapsed: true,
+        heightPx: 24,
+      }),
+    );
+
+    const track = container.querySelector('.pf-track') as HTMLElement | null;
+    expect(track?.classList.contains('pf-track--positioned')).toBe(false);
+    expect(track?.style.getPropertyValue('--top')).toBe('');
+    expect(track?.style.getPropertyValue('--subtree-height')).toBe('');
+
+    m.render(
+      container,
+      m(TrackShell, {
+        title: 'Positioned',
+        collapsed: false,
+        heightPx: 18,
+        topPx: 0,
+        subtreeHeightPx: 90,
+      }),
+    );
+
+    expect(track?.classList.contains('pf-track--positioned')).toBe(true);
+    expect(track?.style.getPropertyValue('--top')).toBe('0');
+    expect(track?.style.getPropertyValue('--subtree-height')).toBe('90');
+  });
 });
