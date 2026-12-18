@@ -13,14 +13,14 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {Duration, Time, type time} from '../../base/time';
+import {Duration, type time} from '../../base/time';
 import {CounterTrack} from '../../components/tracks/counter_track';
 import {DurationWidget} from '../../components/widgets/duration';
 import {Timestamp} from '../../components/widgets/timestamp';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {TrackEventSelection} from '../../public/selection';
 import type {Trace} from '../../public/trace';
-import type {TrackMouseEvent} from '../../public/track';
+import {SourceDataset} from '../../trace_processor/dataset';
 import {
   LONG,
   LONG_NULL,
@@ -36,13 +36,16 @@ import {oomScoreChanges} from './aggregators';
 
 /** OOM score of one process; clicking a step shows that score change. */
 export class OomScoreTrack extends CounterTrack {
+  // Clicks and ',' / '.' select score changes, not repeated scores.
+  private readonly dataset: SourceDataset;
+
   constructor(
     trace: Trace,
     uri: string,
     private readonly upid: number,
     // Process name and pid, shown next to the details panel title.
     private readonly label: string,
-    private readonly processEnd: time | undefined,
+    processEnd: time | undefined,
   ) {
     super({
       trace,
@@ -54,36 +57,15 @@ export class OomScoreTrack extends CounterTrack {
         WHERE upid = ${upid}
       `,
     });
+    this.dataset = new SourceDataset({
+      schema: {id: NUM, ts: LONG, dur: LONG, value: NUM},
+      select: {id: 'id', ts: 'ts', dur: 'dur', value: 'oom_score'},
+      src: oomScoreChanges([upid]),
+    });
   }
 
-  onMouseClick({x, timescale}: TrackMouseEvent): boolean {
-    const ts = timescale.pxToHpTime(x).toTime('floor');
-    if (this.processEnd !== undefined && ts >= this.processEnd) {
-      return false;
-    }
-    this.engine
-      .query(
-        `
-        SELECT id FROM (${oomScoreChanges([this.upid])})
-        WHERE ts <= ${ts}
-        ORDER BY ts DESC
-        LIMIT 1
-      `,
-      )
-      .then((result) => {
-        const it = result.iter({id: NUM});
-        if (it.valid()) this.trace.selection.selectTrackEvent(this.uri, it.id);
-      });
-    return true;
-  }
-
-  async getSelectionDetails(id: number) {
-    const row = (
-      await this.engine.query(`
-        SELECT ts, dur FROM (${oomScoreChanges([this.upid])}) WHERE id = ${id}
-      `)
-    ).firstRow({ts: LONG, dur: LONG});
-    return {ts: Time.fromRaw(row.ts), dur: Duration.fromRaw(row.dur)};
+  override getDataset(): SourceDataset {
+    return this.dataset;
   }
 
   detailsPanel(): TrackEventDetailsPanel {
