@@ -36,11 +36,12 @@ let timelineEl: HTMLElement;
 let pageListeners: number;
 
 // Every snapshot shows 'timeline' on 70% of the screen and 'core' on 30%.
-const measureScreen = () =>
-  new Map([
+const measureScreen = () => ({
+  shares: new Map([
     ['timeline', 700],
     ['core', 300],
-  ]);
+  ]),
+});
 
 function createReporter(traceLoadId?: string) {
   currentTraceLoadId = traceLoadId as TraceLoadId | undefined;
@@ -239,6 +240,25 @@ describe('PluginUsageReporter', () => {
       expect(interactions).toBe(1);
       button.remove();
     });
+
+    test('captures static pf-* hint on unattributed click and clears it next interval', () => {
+      const orphan = document.createElement('div');
+      orphan.className = 'user-class pf-unowned-banner';
+      orphan.textContent = 'Sensitive user trace name';
+      orphan.setAttribute('aria-label', 'Secret label');
+      document.body.appendChild(orphan);
+      try {
+        click(orphan);
+        vi.advanceTimersByTime(MAX_INTERVAL_MS);
+        expect(reports[0]?.unattributedHint).toBe('/ .pf-unowned-banner');
+
+        // Next interval with only attributed usage has no unattributedHint.
+        vi.advanceTimersByTime(MAX_INTERVAL_MS);
+        expect(reports[1]?.unattributedHint).toBeUndefined();
+      } finally {
+        orphan.remove();
+      }
+    });
   });
 
   describe('lifecycle', () => {
@@ -290,6 +310,41 @@ describe('toPluginUsageEvents', () => {
         screenSamples: 3600,
         mouseMs: 500,
         interactions: 2,
+      },
+    ]);
+  });
+
+  test('attaches unattributedHint only to the unattributed event', () => {
+    const report: UsageReport = {
+      reportId: 'report-2',
+      intervalDurationMs: 10000,
+      unattributedHint: '/viewer .pf-mystery-panel',
+      counts: new Map([
+        ['core', {screenSamples: 900, mouseMs: 0, interactions: 0}],
+        [UNATTRIBUTED, {screenSamples: 100, mouseMs: 250, interactions: 1}],
+      ]),
+    };
+    expect(toPluginUsageEvents(report)).toEqual([
+      {
+        kind: 'plugin_usage',
+        reportId: 'report-2',
+        traceLoadId: undefined,
+        intervalMs: 10000,
+        plugin: 'core',
+        screenSamples: 900,
+        mouseMs: 0,
+        interactions: 0,
+      },
+      {
+        kind: 'plugin_usage',
+        reportId: 'report-2',
+        traceLoadId: undefined,
+        intervalMs: 10000,
+        plugin: UNATTRIBUTED,
+        unattributedHint: '/viewer .pf-mystery-panel',
+        screenSamples: 100,
+        mouseMs: 250,
+        interactions: 1,
       },
     ]);
   });
