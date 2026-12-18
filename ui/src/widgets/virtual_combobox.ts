@@ -399,7 +399,7 @@ export class VirtualCombobox implements m.ClassComponent<VirtualComboboxAttrs> {
     return m(
       Popup,
       {
-        trigger,
+        trigger: m('.pf-virtual-combobox__trigger', trigger),
         isOpen: this.isOpen,
         onChange: (shouldOpen: boolean) => {
           if (!shouldOpen) {
@@ -407,6 +407,9 @@ export class VirtualCombobox implements m.ClassComponent<VirtualComboboxAttrs> {
           }
         },
         position: PopupPosition.BottomStart,
+        showArrow: false,
+        matchWidth: true,
+        offset: 4,
         closeOnEscape: true,
         closeOnOutsideClick: true,
         className: 'pf-virtual-combobox__popup',
