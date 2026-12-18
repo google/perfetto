@@ -73,6 +73,13 @@ interface DataFrame {
   readonly maxDisplayValues: Float32Array; // Max value within each bucket
   readonly lastDisplayValues: Float32Array; // Final value within each bucket
   readonly lastDisplayValuesF64: Float64Array; // Full-precision final value within each bucket
+  // True if any sample/bucket in this dataframe contains +/-Infinity.
+  readonly hasNonFinite: boolean;
+  // Finite-only copies passed to drawStepArea (aliased to the raw arrays when
+  // hasNonFinite is false; +/-Infinity replaced with NaN when true).
+  readonly finiteMinDisplayValues: Float32Array;
+  readonly finiteMaxDisplayValues: Float32Array;
+  readonly finiteLastDisplayValues: Float32Array;
 }
 
 interface HoverState {
@@ -499,9 +506,9 @@ export class CounterTrack implements TrackRenderer {
       timestampsRel,
       timestampsRelNext,
       limits: displayValueRange,
-      minDisplayValues,
-      maxDisplayValues,
-      lastDisplayValues,
+      finiteMinDisplayValues,
+      finiteMaxDisplayValues,
+      finiteLastDisplayValues,
       start: dataStart,
     } = data;
 
@@ -555,9 +562,9 @@ export class CounterTrack implements TrackRenderer {
       renderer.drawStepArea(
         {
           xs: timestampsRel,
-          ys: lastDisplayValues,
-          minYs: minDisplayValues,
-          maxYs: maxDisplayValues,
+          ys: finiteLastDisplayValues,
+          minYs: finiteMinDisplayValues,
+          maxYs: finiteMaxDisplayValues,
           xnext: timestampsRelNext,
           fillAlpha,
           count,
@@ -567,23 +574,41 @@ export class CounterTrack implements TrackRenderer {
         0,
         trackHeight,
       );
+
+      if (data.hasNonFinite) {
+        this.drawInfIntervals(ctx, data, trackHeight, endPx, calculateX);
+      }
     }
 
     const hover = this.hover;
     if (hover !== undefined && count >= 1) {
-      ctx.fillStyle = `hsl(${hue}, 45%, 75%)`;
-      ctx.strokeStyle = `hsl(${hue}, 45%, 45%)`;
+      const isPosInf = hover.lastDisplayValue === Infinity;
+      const isNegInf = hover.lastDisplayValue === -Infinity;
+      ctx.fillStyle = isPosInf
+        ? '#f59e0b'
+        : isNegInf
+          ? '#8b5cf6'
+          : `hsl(${hue}, 45%, 75%)`;
+      ctx.strokeStyle = isPosInf
+        ? '#b45309'
+        : isNegInf
+          ? '#6d28d9'
+          : `hsl(${hue}, 45%, 45%)`;
 
       // Convert hover timestamps to relative for calculateX
       const rawXStart = calculateX(hover.tsRel);
       const xStart = Math.max(0, rawXStart);
       const xEnd =
         hover.tsEndRel !== undefined ? calculateX(hover.tsEndRel) : endPx;
-      const y = Math.round(
-        padTop +
-          drawHeight -
-          ((hover.lastDisplayValue - yMin) / yRange) * drawHeight,
-      );
+      const y = isPosInf
+        ? 2
+        : isNegInf
+          ? trackHeight - 2
+          : Math.round(
+              padTop +
+                drawHeight -
+                ((hover.lastDisplayValue - yMin) / yRange) * drawHeight,
+            );
 
       // Highlight line.
       ctx.beginPath();
@@ -878,6 +903,94 @@ export class CounterTrack implements TrackRenderer {
     };
   }
 
+  private drawInfIntervals(
+    ctx: CanvasRenderingContext2D,
+    data: DataFrame,
+    trackHeight: number,
+    endPx: number,
+    calculateX: (relNs: number) => number,
+  ): void {
+    const {
+      timestampsRel,
+      timestampsRelNext,
+      minDisplayValues,
+      maxDisplayValues,
+      lastDisplayValues,
+    } = data;
+    const count = timestampsRel.length;
+
+    const posPattern = getHatchPattern(ctx, 'rgba(217, 119, 6, 0.16)');
+    const negPattern = getHatchPattern(ctx, 'rgba(124, 58, 237, 0.16)');
+
+    ctx.save();
+    ctx.font = 'bold 9px Roboto Condensed';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < count; i++) {
+      const last = lastDisplayValues[i];
+      const max = maxDisplayValues[i];
+      const min = minDisplayValues[i];
+
+      const isPosInfLast = last === Infinity;
+      const isNegInfLast = last === -Infinity;
+      const hasPosInf = isPosInfLast || max === Infinity;
+      const hasNegInf = isNegInfLast || min === -Infinity;
+      if (!hasPosInf && !hasNegInf) continue;
+
+      const x0 = Math.max(0, calculateX(timestampsRel[i]!));
+      const x1 = Math.min(endPx, calculateX(timestampsRelNext[i]!));
+      if (x1 <= 0 || x0 >= endPx) continue;
+      const width = Math.max(2, x1 - x0);
+
+      if (isPosInfLast || isNegInfLast) {
+        const isPos = isPosInfLast;
+        const accent = isPos ? '#d97706' : '#7c3aed';
+        const pattern = isPos ? posPattern : negPattern;
+
+        // Subtle diagonal hatch across the span so +/-Inf is clearly distinct
+        // from both finite filled series and empty NULL gaps.
+        ctx.fillStyle =
+          pattern ??
+          (isPos ? 'rgba(217, 119, 6, 0.10)' : 'rgba(124, 58, 237, 0.10)');
+        ctx.fillRect(x0, 0, width, trackHeight);
+
+        // Bold 2px cap pinned to the top (+Inf) or bottom (-Inf) edge.
+        ctx.fillStyle = accent;
+        ctx.fillRect(x0, isPos ? 0 : trackHeight - 2, width, 2);
+
+        // Compact +∞ / -∞ badge when the interval is wide enough.
+        if (width >= 26) {
+          const label = isPos ? '+∞' : '-∞';
+          const badgeW = 20;
+          const badgeH = 12;
+          const bx = x0 + (width - badgeW) / 2;
+          const by = isPos ? 4 : trackHeight - badgeH - 4;
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, badgeW, badgeH, 3);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(label, bx + badgeW / 2, by + badgeH / 2 + 0.5);
+        }
+      } else {
+        // Zoomed-out bucket with finite last value but an embedded +/-Inf spike:
+        // draw a crisp 2px edge cap so spikes remain visible at any zoom level.
+        const capW = Math.max(3, width);
+        if (hasPosInf) {
+          ctx.fillStyle = '#d97706';
+          ctx.fillRect(x0, 0, capW, 2);
+        }
+        if (hasNegInf) {
+          ctx.fillStyle = '#7c3aed';
+          ctx.fillRect(x0, trackHeight - 2, capW, 2);
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
   private drawLabel(
     ctx: CanvasRenderingContext2D,
     colors: TrackRenderContext['colors'],
@@ -915,6 +1028,13 @@ export class CounterTrack implements TrackRenderer {
   ): string {
     const {yMode, yDisplay} = this;
     const v = yDisplay === 'log' ? Math.exp(value) : value;
+
+    if (!Number.isFinite(v)) {
+      const sym = v === Infinity ? '+∞' : v === -Infinity ? '-∞' : 'NaN';
+      const unitStr = yMode === 'rate' ? this.rateUnit : this.unit;
+      const prefix = yMode === 'delta' ? '\u0394' : '';
+      return unitStr ? `${prefix}${sym} ${unitStr}` : `${prefix}${sym}`;
+    }
 
     switch (yMode) {
       case 'value':
@@ -993,10 +1113,34 @@ export class CounterTrack implements TrackRenderer {
       min: NUM_NULL,
       max: NUM_NULL,
     });
-    const globalLimits: Limits | undefined =
+    let globalLimits: Limits | undefined =
       limits !== undefined && limits.min !== null && limits.max !== null
         ? {min: limits.min, max: limits.max}
         : undefined;
+
+    // If any sample is +/-Infinity, exclude infinities so the Y-axis scales to
+    // the finite values instead of collapsing them to a flat line.
+    if (
+      globalLimits !== undefined &&
+      (!Number.isFinite(globalLimits.min) || !Number.isFinite(globalLimits.max))
+    ) {
+      const finiteLimitsQuery = await this.engine.query(`
+        SELECT
+          MIN(CASE WHEN ABS(value) < 9e999 THEN value END) AS min,
+          MAX(CASE WHEN ABS(value) < 9e999 THEN value END) AS max
+        FROM (${this.getMipmapSourceQuery(sqlSource)})
+      `);
+      const finiteLimits = finiteLimitsQuery.maybeFirstRow({
+        min: NUM_NULL,
+        max: NUM_NULL,
+      });
+      globalLimits =
+        finiteLimits !== undefined &&
+        finiteLimits.min !== null &&
+        finiteLimits.max !== null
+          ? {min: finiteLimits.min, max: finiteLimits.max}
+          : undefined;
+    }
 
     return {
       tableName: table.name,
@@ -1018,15 +1162,20 @@ export class CounterTrack implements TrackRenderer {
     const effectiveEnd =
       this.endTs !== undefined ? Time.min(end, this.endTs) : end;
     if (effectiveEnd <= start) {
+      const empty = new Float32Array(0);
       return {
         start,
         end,
-        timestampsRel: new Float32Array(0),
-        timestampsRelNext: new Float32Array(0),
-        minDisplayValues: new Float32Array(0),
-        maxDisplayValues: new Float32Array(0),
-        lastDisplayValues: new Float32Array(0),
+        timestampsRel: empty,
+        timestampsRelNext: empty,
+        minDisplayValues: empty,
+        maxDisplayValues: empty,
+        lastDisplayValues: empty,
         lastDisplayValuesF64: new Float64Array(0),
+        hasNonFinite: false,
+        finiteMinDisplayValues: empty,
+        finiteMaxDisplayValues: empty,
+        finiteLastDisplayValues: empty,
         limits: undefined,
         globalLimits: table.globalLimits,
       };
@@ -1069,14 +1218,48 @@ export class CounterTrack implements TrackRenderer {
 
     let min = Infinity;
     let max = -Infinity;
+    let hasNonFinite = false;
     for (let row = 0; row < numRows; row++) {
       const rowMin = minCol[row];
       const rowMax = maxCol[row];
-      if (rowMin !== undefined && !Number.isNaN(rowMin)) {
-        min = Math.min(min, rowMin);
+      const rowLast = lastCol[row];
+      if (rowMin !== undefined) {
+        if (Number.isFinite(rowMin)) {
+          min = Math.min(min, rowMin);
+        } else if (!Number.isNaN(rowMin)) {
+          hasNonFinite = true;
+        }
       }
-      if (rowMax !== undefined && !Number.isNaN(rowMax)) {
-        max = Math.max(max, rowMax);
+      if (rowMax !== undefined) {
+        if (Number.isFinite(rowMax)) {
+          max = Math.max(max, rowMax);
+        } else if (!Number.isNaN(rowMax)) {
+          hasNonFinite = true;
+        }
+      }
+      if (
+        rowLast !== undefined &&
+        !Number.isFinite(rowLast) &&
+        !Number.isNaN(rowLast)
+      ) {
+        hasNonFinite = true;
+      }
+    }
+
+    let finiteMinDisplayValues = minDisplayValues;
+    let finiteMaxDisplayValues = maxDisplayValues;
+    let finiteLastDisplayValues = lastDisplayValues;
+    if (hasNonFinite) {
+      finiteMinDisplayValues = new Float32Array(numRows);
+      finiteMaxDisplayValues = new Float32Array(numRows);
+      finiteLastDisplayValues = new Float32Array(numRows);
+      for (let row = 0; row < numRows; row++) {
+        const mn = minDisplayValues[row]!;
+        const mx = maxDisplayValues[row]!;
+        const ls = lastDisplayValues[row]!;
+        finiteMinDisplayValues[row] = Number.isFinite(mn) ? mn : NaN;
+        finiteMaxDisplayValues[row] = Number.isFinite(mx) ? mx : NaN;
+        finiteLastDisplayValues[row] = Number.isFinite(ls) ? ls : NaN;
       }
     }
     const limits: Limits | undefined = min <= max ? {min, max} : undefined;
@@ -1099,6 +1282,10 @@ export class CounterTrack implements TrackRenderer {
       maxDisplayValues,
       lastDisplayValues,
       lastDisplayValuesF64: lastCol,
+      hasNonFinite,
+      finiteMinDisplayValues,
+      finiteMaxDisplayValues,
+      finiteLastDisplayValues,
       limits,
       globalLimits: table.globalLimits,
     };
@@ -1175,4 +1362,36 @@ function roundDown(n: number): number {
   const exp = Math.ceil(Math.log10(Math.abs(n)));
   const step = Math.pow(10, exp) / 20;
   return Math.floor(n / step) * step;
+}
+
+const hatchPatternCache = new Map<string, CanvasPattern | null>();
+
+function getHatchPattern(
+  ctx: CanvasRenderingContext2D,
+  strokeStyle: string,
+): CanvasPattern | null {
+  const cached = hatchPatternCache.get(strokeStyle);
+  if (cached !== undefined) return cached;
+  if (typeof document === 'undefined') return null;
+
+  const tile = document.createElement('canvas');
+  tile.width = 8;
+  tile.height = 8;
+  const tctx = tile.getContext('2d');
+  if (tctx === null) return null;
+
+  tctx.strokeStyle = strokeStyle;
+  tctx.lineWidth = 1.5;
+  tctx.beginPath();
+  tctx.moveTo(-2, 10);
+  tctx.lineTo(10, -2);
+  tctx.moveTo(-2, 2);
+  tctx.lineTo(2, -2);
+  tctx.moveTo(6, 10);
+  tctx.lineTo(10, 6);
+  tctx.stroke();
+
+  const pattern = ctx.createPattern(tile, 'repeat');
+  hatchPatternCache.set(strokeStyle, pattern);
+  return pattern;
 }

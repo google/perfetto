@@ -87,10 +87,15 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
   }
 
   private formatWithUnit(value: number, mode: YMode): string {
+    if (Number.isNaN(value)) return 'N/A';
+    const formatted =
+      value === Infinity
+        ? '+∞'
+        : value === -Infinity
+          ? '-∞'
+          : value.toLocaleString();
     const unitLabel = counterDisplayUnit(mode, this.unit, this.rateUnit);
-    return unitLabel
-      ? `${value.toLocaleString()} ${unitLabel}`
-      : value.toLocaleString();
+    return unitLabel ? `${formatted} ${unitLabel}` : formatted;
   }
 
   private formatRate(info: CounterDetails): string {
