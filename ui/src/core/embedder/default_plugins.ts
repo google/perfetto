@@ -80,6 +80,7 @@ export const defaultPlugins = [
   'dev.perfetto.Memscope',
   'dev.perfetto.MetricsPage',
   'dev.perfetto.MultiTraceOpen',
+  'dev.perfetto.Ninja',
   'dev.perfetto.Notes',
   'dev.perfetto.PowerRails',
   'dev.perfetto.Process',
