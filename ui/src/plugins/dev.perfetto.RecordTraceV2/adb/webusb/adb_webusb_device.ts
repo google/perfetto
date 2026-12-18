@@ -112,11 +112,11 @@ export class AdbWebusbDevice extends AdbDevice {
     // 1. The device accepts the key and responds with a CNXN msg.
     // 2. The device doesn't recognize us, and responds with another AUTH msg.
 
-    // We need to have some tolerance from queued messages from previous
-    // sessions, hence the 10 attempts to deal with spurious messages.
+    // We need tolerance for queued messages left over by previous tab sessions
+    // (drain up to 64 stale packets).
     let authAttempts = 0;
     const modalKey = 'adbauth';
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 64; attempt++) {
       const msg = await this.recvMsg(usb);
 
       if (msg.cmd === 'CNXN') {
@@ -209,10 +209,32 @@ export class AdbWebusbDevice extends AdbDevice {
     return promise;
   }
 
+  private drainStreamTxQueue(stream: AdbWebusbStream): void {
+    const wasInFlight =
+      this.txPending &&
+      this.txQueue.length > 0 &&
+      this.txQueue[0]!.stream === stream;
+    const kept: TxQueueEntry[] = [];
+    for (const tx of this.txQueue) {
+      if (tx.stream === stream) {
+        tx.promise?.resolve();
+      } else {
+        kept.push(tx);
+      }
+    }
+    this.txQueue = kept;
+    if (wasInFlight) {
+      this.txPending = false;
+      const next = this.txQueue[0];
+      if (next !== undefined) {
+        this.streamWriteFromQueue(next);
+      }
+    }
+  }
+
   streamClose(stream: AdbWebusbStream): void {
-    // Remove any pending entry from the tx queue.
-    this.txQueue = this.txQueue.filter((tx) => tx.stream !== stream);
-    this.send('CLSE', stream.localId, stream.remoteId);
+    this.drainStreamTxQueue(stream);
+    void this.send('CLSE', stream.localId, stream.remoteId);
     this.streams.delete(stream.localId);
     stream.notifyClose();
   }
@@ -241,6 +263,22 @@ export class AdbWebusbDevice extends AdbDevice {
     } finally {
       this.rxLoopRunning = false;
       this._connected = false;
+      for (const [, ps] of this.pendingStreams) {
+        ps.promise.resolve(
+          errResult(`USB connection closed while opening ${ps.svc}`),
+        );
+      }
+      this.pendingStreams.clear();
+      const pendingTx = this.txQueue.splice(0);
+      this.txPending = false;
+      for (const tx of pendingTx) {
+        tx.promise?.resolve();
+      }
+      const openStreams = [...this.streams.values()];
+      this.streams.clear();
+      for (const stream of openStreams) {
+        stream.notifyClose();
+      }
     }
   }
 
@@ -276,6 +314,8 @@ export class AdbWebusbDevice extends AdbDevice {
       const localStreamId = msg.arg1;
       const stream = this.streams.get(localStreamId);
       if (stream === undefined) {
+        // Tell adbd to close unknown/stale streams.
+        void this.send('CLSE', 0, msg.arg0);
         return logSpuriousMsg(msg);
       }
       await this.send('OKAY', stream.localId, stream.remoteId);
@@ -297,6 +337,7 @@ export class AdbWebusbDevice extends AdbDevice {
       const stream = this.streams.get(localStreamId);
       // If we initiate the closure, the stream entry is already removed.
       if (stream !== undefined) {
+        this.drainStreamTxQueue(stream);
         this.streams.delete(localStreamId);
         stream.notifyClose();
       }
@@ -308,17 +349,14 @@ export class AdbWebusbDevice extends AdbDevice {
   private popFromTxQueue(
     localStreamId: number,
     remoteStreamId: number,
-  ): TxQueueEntry {
+  ): TxQueueEntry | undefined {
     for (let i = 0; i < this.txQueue.length; i++) {
       const tx = this.txQueue[i]!;
       if (tx.stream.localId !== localStreamId) continue;
       if (tx.stream.remoteId !== remoteStreamId) continue;
       return this.txQueue.splice(i, 1)[0]!;
     }
-    throw new WebusbTransportError(
-      `Could not find ADB queue entry L=${localStreamId}, ` +
-        `R=${remoteStreamId}, TxLen=${this.txQueue.length}`,
-    );
+    return undefined;
   }
 
   private static async recv(
