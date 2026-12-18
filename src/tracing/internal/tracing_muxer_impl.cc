@@ -234,6 +234,9 @@ void TracingMuxerImpl::ProducerImpl::Initialize(
 void TracingMuxerImpl::ProducerImpl::OnConnect() {
   PERFETTO_DLOG("Producer connected");
   PERFETTO_DCHECK_THREAD(thread_checker_);
+  // If we're being destroyed, bail out.
+  if (!muxer_)
+    return;
   PERFETTO_DCHECK(!connected_);
   if (is_producer_provided_smb_ && !service_->IsShmemProvidedByProducer()) {
     PERFETTO_ELOG(
@@ -269,31 +272,29 @@ void TracingMuxerImpl::ProducerImpl::OnDisconnect() {
 }
 
 void TracingMuxerImpl::ProducerImpl::DisposeConnection() {
-  // Keep the old service around as a dead connection in case it has active
-  // trace writers. If any tracing sessions were created, we can't clear
-  // |service_| here because other threads may be concurrently creating new
-  // trace writers. Any reconnection attempt will atomically swap the new
-  // service in place of the old one.
-  if (did_setup_tracing_ || did_setup_startup_tracing_) {
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  // Keep the old service around in |dead_services_| only if it has an arbiter
+  // with active trace writers. Check shared_memory() first because
+  // ProducerEndpointImpl::MaybeSharedMemoryArbiter() fatals before an SMB has
+  // been set up.
+  //
+  // We don't clear |service_| here because other threads may be concurrently
+  // calling std::atomic_load(&service_) in CreateTraceWriter() without a null
+  // check. When unused, |service_| holds the sole remaining ref and is freed
+  // on reconnect by Initialize() (or by ~ProducerImpl() in ResetForTesting()).
+  if (service_->shared_memory() &&
+      !service_->MaybeSharedMemoryArbiter()->TryShutdown()) {
     dead_services_.push_back(service_);
-  } else {
-    service_.reset();
   }
 }
 
 void TracingMuxerImpl::ProducerImpl::OnTracingSetup() {
   PERFETTO_DCHECK_THREAD(thread_checker_);
-  did_setup_tracing_ = true;
   service_->MaybeSharedMemoryArbiter()->SetBatchCommitsDuration(
       shmem_batch_commits_duration_ms_);
   if (shmem_direct_patching_enabled_) {
     service_->MaybeSharedMemoryArbiter()->EnableDirectSMBPatching();
   }
-}
-
-void TracingMuxerImpl::ProducerImpl::OnStartupTracingSetup() {
-  PERFETTO_DCHECK_THREAD(thread_checker_);
-  did_setup_startup_tracing_ = true;
 }
 
 void TracingMuxerImpl::ProducerImpl::SetupDataSource(
@@ -2557,7 +2558,6 @@ TracingMuxerImpl::CreateStartupTracingSession(
       int num_ds = session.num_unbound_data_sources;
       auto on_setup = opts.on_setup;
       if (on_setup) {
-        backend.producer->OnStartupTracingSetup();
         task_runner_->PostTask([on_setup, num_ds] {
           on_setup(Tracing::OnStartupTracingSetupCallbackArgs{num_ds});
         });
