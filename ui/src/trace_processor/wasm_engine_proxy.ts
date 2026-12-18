@@ -46,6 +46,7 @@ export class WasmEngineProxy extends EngineBase implements Disposable {
   readonly id: string;
   private port: MessagePort;
   private worker: Worker;
+  private disposed = false;
 
   constructor(id: string) {
     super();
@@ -66,19 +67,53 @@ export class WasmEngineProxy extends EngineBase implements Disposable {
     idleWasmWorker = new Worker(assetSrc('engine_bundle.js'));
 
     const worker = this.worker;
+    worker.onerror = (e: ErrorEvent) => {
+      if (!this.disposed) {
+        this.fail(e.message || 'WASM worker error');
+      }
+    };
     // warmupWasmWorker() guarantees precompiledWasmModule is set.
-    ensureExists(precompiledWasmModule).then((wasmModule) => {
-      worker.postMessage({port: port1, wasmModule}, [port1]);
-    });
+    ensureExists(precompiledWasmModule).then(
+      (wasmModule) => {
+        if (!this.disposed) {
+          worker.postMessage({port: port1, wasmModule}, [port1]);
+        }
+      },
+      (err) => {
+        if (!this.disposed) {
+          // Reject pending RPCs and record the failure; subsequent RPCs will
+          // also reject immediately via EngineBase.rpcSendRequest().
+          try {
+            this.fail(err instanceof Error ? err.message : `${err}`);
+          } catch {
+            // Avoid an extra unhandled rejection from this unawaited .then().
+          }
+        }
+      },
+    );
     this.port.onmessage = this.onMessage.bind(this);
   }
 
   onMessage(m: MessageEvent) {
-    assertTrue(m.data instanceof Uint8Array);
-    super.onRpcResponseBytes(m.data as Uint8Array);
+    if (this.disposed) return;
+    if (m.data instanceof Uint8Array) {
+      super.onRpcResponseBytes(m.data);
+      return;
+    }
+    if (
+      typeof m.data === 'object' &&
+      m.data !== null &&
+      'error' in m.data &&
+      typeof (m.data as {error: unknown}).error === 'string'
+    ) {
+      this.fail((m.data as {error: string}).error);
+      return;
+    }
+    assertTrue(false, 'Unexpected message from WASM worker');
   }
 
   rpcSendRequestBytes(data: Uint8Array): void {
+    if (this.disposed || this.failed !== undefined) return;
     // We deliberately don't use a transfer list because protobufjs reuses the
     // same buffer when encoding messages (which is good, because creating a new
     // TypedArray for each decode operation would be too expensive).
@@ -86,6 +121,9 @@ export class WasmEngineProxy extends EngineBase implements Disposable {
   }
 
   [Symbol.dispose]() {
+    this.disposed = true;
+    this.worker.onerror = null;
+    this.port.onmessage = null;
     this.worker.terminate();
   }
 }

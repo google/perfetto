@@ -715,6 +715,10 @@ export interface WritableQueryResult {
   //   last batch).
   appendResultBatch(resBytes: Uint8Array): void;
 
+  // Marks the query as failed with |error|, completing it and rejecting any
+  // pending waiters.
+  setError(error: string): void;
+
   // If true all rows have been fetched. If false, more appendResultBatch()
   // calls are expected.
   isComplete(): boolean;
@@ -1118,6 +1122,23 @@ class QueryResultImpl implements QueryResult, WritableQueryResult {
     }
 
     if (this._isComplete && this.allRowsPromise !== undefined) {
+      this.resolveOrReject(this.allRowsPromise, this);
+    }
+  }
+
+  setError(error: string): void {
+    if (this._isComplete) {
+      return;
+    }
+    this._error = error.length > 0 ? error : 'Unknown error';
+    this._isComplete = true;
+
+    if (this.moreRowsPromise !== undefined) {
+      this.resolveOrReject(this.moreRowsPromise, this);
+      this.moreRowsPromise = undefined;
+    }
+
+    if (this.allRowsPromise !== undefined) {
       this.resolveOrReject(this.allRowsPromise, this);
     }
   }
@@ -1588,6 +1609,9 @@ class WaitableQueryResultImpl
   // WritableQueryResult implementation.
   appendResultBatch(resBytes: Uint8Array<ArrayBuffer>) {
     return this.impl.appendResultBatch(resBytes);
+  }
+  setError(error: string) {
+    return this.impl.setError(error);
   }
 
   // PromiseLike<QueryResult> implementaton.
