@@ -146,6 +146,7 @@ class HeapGraphResolver {
   StringId string_offset_field_id_;
   StringId string_count_field_id_;
   StringId cleaner_thunk_field_id_;
+  StringId cleaner_next_field_id_;
   StringId cleaner_thunk_outer_field_id_;
   StringId native_registry_size_field_id_;
 

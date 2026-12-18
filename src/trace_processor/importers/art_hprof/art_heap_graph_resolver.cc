@@ -54,6 +54,8 @@ HeapGraphResolver::HeapGraphResolver(
           context->storage->InternString("java.lang.String.count")),
       cleaner_thunk_field_id_(
           context->storage->InternString("sun.misc.Cleaner.thunk")),
+      cleaner_next_field_id_(
+          context->storage->InternString("sun.misc.Cleaner.next")),
       cleaner_thunk_outer_field_id_(context->storage->InternString(
           "libcore.util.NativeAllocationRegistry$CleanerThunk.this$0")),
       native_registry_size_field_id_(context->storage->InternString(
@@ -114,18 +116,27 @@ void HeapGraphResolver::ExtractAllObjectData() {
         if (obj.IsExactInstanceOf(string_class_id_) && !obj.IsInlineString()) {
           string_object_indices_.push_back(i);
         }
-        // Collect sun.misc.Cleaner objects for CalculateNativeSizes().
-        if (cleaner_class_id != 0 && obj.GetClassId() == cleaner_class_id) {
+        // Collect active sun.misc.Cleaner objects for CalculateNativeSizes().
+        // Skip cleaners whose `next` points to themselves: Cleaner.clean()
+        // unlinks the cleaner by setting next = this once the native allocation
+        // has been freed (matches HeapGraphTracker::PopulateNativeSize()).
+        if (obj.IsExactInstanceOf(cleaner_class_id)) {
           ObjectIndex referent = kInvalidObjectIndex;
           ObjectIndex thunk = kInvalidObjectIndex;
+          bool cleaned = false;
           for (const auto& ref : obj.GetReferences()) {
             if (ref.field_name == referent_field_id_) {
               referent = ref.target_index;
             } else if (ref.field_name == cleaner_thunk_field_id_) {
               thunk = ref.target_index;
+            } else if (ref.field_name == cleaner_next_field_id_ &&
+                       ref.target_index == i) {
+              cleaned = true;
+              break;
             }
           }
-          if (referent != kInvalidObjectIndex && thunk != kInvalidObjectIndex) {
+          if (!cleaned && referent != kInvalidObjectIndex &&
+              thunk != kInvalidObjectIndex) {
             cleaners_.emplace_back(referent, thunk);
           }
         }
