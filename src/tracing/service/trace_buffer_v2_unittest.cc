@@ -172,6 +172,44 @@ class TraceBufferV2Test : public testing::Test {
 
   size_t size_to_end() { return trace_buffer()->size_to_end(); }
 
+  struct RecordedPacket {
+    std::vector<FakePacketFragment> frags;
+    uint32_t loss = 0;
+  };
+
+  // Fills the tail with filler chunks, then writes one |outer_size| chunk at
+  // offset 0, which overwrites the head of the buffer.
+  void WrapAndOverwrite(size_t outer_size) {
+    const ProducerID kFiller(99);
+    ChunkID id = 0;
+    while (size_to_end() > 0) {
+      const size_t chunk_outer = std::min<size_t>(size_to_end(), 1024);
+      FakeChunk chunk = CreateChunk(kFiller, WriterID(1), id++);
+      if (chunk_outer > 16)
+        chunk.AddPacket(chunk_outer - 16, 'f');
+      ASSERT_EQ(chunk_outer, chunk.CopyIntoTraceBuffer());
+    }
+    ASSERT_EQ(outer_size, CreateChunk(kFiller, WriterID(1), id)
+                              .AddPacket(outer_size - 16, 'w')
+                              .CopyIntoTraceBuffer());
+  }
+
+  // Reads back the whole buffer and returns only the packets of |producer|.
+  std::vector<RecordedPacket> ReadAllPacketsFor(ProducerID producer) {
+    std::vector<RecordedPacket> packets;
+    trace_buffer()->BeginRead();
+    for (;;) {
+      TraceBuffer::PacketSequenceProperties props{};
+      uint32_t loss = 0;
+      std::vector<FakePacketFragment> frags = ReadPacket(&props, &loss);
+      if (frags.empty())
+        break;
+      if (props.producer_id_trusted == producer)
+        packets.push_back({std::move(frags), loss});
+    }
+    return packets;
+  }
+
   TraceBufferV2* trace_buffer() {
     return static_cast<TraceBufferV2*>(trace_buffer_.get());
   }
@@ -5494,6 +5532,182 @@ TEST_F(TraceBufferV2Test, Staging_CompactionKeepsWritesStopped) {
   EXPECT_EQ(trace_buffer()->stats().bytes_written(), 4096u);
   trace_buffer()->BeginRead();
   EXPECT_THAT(ReadPacket(), IsEmpty());
+}
+
+// ----------------
+// Overwrite tests
+// ----------------
+
+TEST_F(TraceBufferV2Test, Overwrite_OrphanContinuationOnly) {
+  ResetBuffer(4096);
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+      .AddPacket(48, 'a', kContFromPrevChunk)
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+      .AddPacket(48, 'b')
+      .CopyIntoTraceBuffer();
+
+  WrapAndOverwrite(64);
+  EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+  EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 64u);
+
+  auto packets = ReadAllPacketsFor(ProducerID(1));
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'b')));
+  EXPECT_EQ(
+      packets[0].loss,
+      static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                            DataLossReason::DATA_LOSS_ORPHAN_CONTINUATION));
+}
+
+TEST_F(TraceBufferV2Test, Overwrite_OrphanContinuationThenPackets) {
+  ResetBuffer(4096);
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+      .AddPacket(48, 'a', kContFromPrevChunk)
+      .AddPacket(48, 'b')
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+      .AddPacket(48, 'c')
+      .CopyIntoTraceBuffer();
+
+  WrapAndOverwrite(112);
+  EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+  EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 112u);
+
+  auto packets = ReadAllPacketsFor(ProducerID(1));
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'c')));
+  EXPECT_EQ(packets[0].loss, static_cast<uint32_t>(
+                                 DataLossReason::DATA_LOSS_PRESENT |
+                                 DataLossReason::DATA_LOSS_ORPHAN_CONTINUATION |
+                                 DataLossReason::DATA_LOSS_OVERWRITE));
+}
+
+TEST_F(TraceBufferV2Test, Overwrite_ReadsAheadLastFragmentedPacket) {
+  ResetBuffer(4096);
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+      .AddPacket(496, 'a', kContOnNextChunk)
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+      .AddPacket(48, 'b', kContFromPrevChunk | kContOnNextChunk)
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(2))
+      .AddPacket(48, 'c', kContFromPrevChunk)
+      .AddPacket(48, 'd')
+      .CopyIntoTraceBuffer();
+
+  WrapAndOverwrite(512);
+  EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 2u);
+  EXPECT_EQ(trace_buffer()->stats().bytes_overwritten(), 512u + 64u);
+  EXPECT_EQ(trace_buffer()->stats().readaheads_succeeded(), 1u);
+
+  auto packets = ReadAllPacketsFor(ProducerID(1));
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'd')));
+  EXPECT_EQ(packets[0].loss,
+            static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                                  DataLossReason::DATA_LOSS_OVERWRITE));
+}
+
+TEST_F(TraceBufferV2Test, Overwrite_ReassemblyBlockedByNeedsPatch) {
+  ResetBuffer(4096);
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+      .AddPacket(48, 'a', kContOnNextChunk)
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+      .SetFlags(kChunkNeedsPatching)
+      .AddPacket(48, 'b', kContFromPrevChunk)
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(2))
+      .AddPacket(48, 'c')
+      .CopyIntoTraceBuffer();
+
+  WrapAndOverwrite(64);
+  EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+  EXPECT_EQ(trace_buffer()->stats().readaheads_failed(), 1u);
+
+  auto packets = ReadAllPacketsFor(ProducerID(1));
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'c')));
+  EXPECT_EQ(
+      packets[0].loss,
+      static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                            DataLossReason::DATA_LOSS_OVERWRITE |
+                            DataLossReason::DATA_LOSS_ORPHAN_CONTINUATION));
+}
+
+TEST_F(TraceBufferV2Test, Overwrite_WriterAbortAtChunkEnd) {
+  ResetBuffer(4096);
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+      .AddPacket(48, 'a')
+      .AddPacket({0xff, 0xff, 0xff, 0x7f})
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+      .AddPacket(48, 'b')
+      .CopyIntoTraceBuffer();
+
+  WrapAndOverwrite(64);
+  EXPECT_EQ(trace_buffer()->stats().chunks_overwritten(), 1u);
+
+  auto packets = ReadAllPacketsFor(ProducerID(1));
+  ASSERT_EQ(packets.size(), 1u);
+  EXPECT_THAT(packets[0].frags, ElementsAre(FakePacketFragment(48, 'b')));
+  EXPECT_EQ(packets[0].loss,
+            static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                                  DataLossReason::DATA_LOSS_OVERWRITE |
+                                  DataLossReason::DATA_LOSS_WRITER_ABORT));
+}
+
+// Only producers with a ProtoVM go through ReadNextPacketInSeqOrder() on
+// overwrite. A chunk holding only a 0-byte packet tells the paths apart:
+// parsing it finds no packet, so there is no DATA_LOSS_OVERWRITE, but
+// EraseChunksInSeqOrder() reports it because it doesn't parse the chunk.
+TEST_F(TraceBufferV2Test, Overwrite_ProtoVmProducerStillParsesPackets) {
+  ResetBuffer(4096);
+  trace_buffer()->protovms()->MaybeSetUp("test", "", 1024, ProducerID(1));
+
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))
+      .AddPacket({0x00})
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(2), WriterID(1), ChunkID(0))
+      .AddPacket({0x00})
+      .CopyIntoTraceBuffer();
+  ASSERT_EQ(4096u - size_to_end(), 64u);
+
+  CreateChunk(ProducerID(1), WriterID(1), ChunkID(1))
+      .AddPacket(48, 'a')
+      .CopyIntoTraceBuffer();
+  CreateChunk(ProducerID(2), WriterID(1), ChunkID(1))
+      .AddPacket(48, 'b')
+      .CopyIntoTraceBuffer();
+
+  WrapAndOverwrite(64);
+
+  std::vector<RecordedPacket> p1_packets;
+  std::vector<RecordedPacket> p2_packets;
+  trace_buffer()->BeginRead();
+  for (;;) {
+    TraceBuffer::PacketSequenceProperties props{};
+    uint32_t loss = 0;
+    std::vector<FakePacketFragment> frags = ReadPacket(&props, &loss);
+    if (frags.empty())
+      break;
+    if (props.producer_id_trusted == ProducerID(1)) {
+      p1_packets.push_back({std::move(frags), loss});
+    } else if (props.producer_id_trusted == ProducerID(2)) {
+      p2_packets.push_back({std::move(frags), loss});
+    }
+  }
+
+  ASSERT_EQ(p1_packets.size(), 1u);
+  EXPECT_THAT(p1_packets[0].frags, ElementsAre(FakePacketFragment(48, 'a')));
+  EXPECT_EQ(p1_packets[0].loss, 0u);
+
+  ASSERT_EQ(p2_packets.size(), 1u);
+  EXPECT_THAT(p2_packets[0].frags, ElementsAre(FakePacketFragment(48, 'b')));
+  EXPECT_EQ(p2_packets[0].loss,
+            static_cast<uint32_t>(DataLossReason::DATA_LOSS_PRESENT |
+                                  DataLossReason::DATA_LOSS_OVERWRITE));
 }
 
 }  // namespace perfetto
