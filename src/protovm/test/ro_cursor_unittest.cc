@@ -124,6 +124,21 @@ TEST_F(RoCursorTest, EnterIndexedRepeatedField_FieldAvailable) {
   ASSERT_EQ(cursor_element1.GetScalar().value(), Scalar::VarInt(1));
 }
 
+TEST_F(RoCursorTest, EnterIndexedRepeatedField_Scalar) {
+  protos::Patch patch;
+  patch.add_elements_to_delete(10);
+  patch.add_elements_to_delete(11);
+  auto proto = patch.SerializeAsString();
+
+  RoCursor cursor(AsConstBytes(proto));
+  ASSERT_TRUE(
+      cursor
+          .EnterRepeatedFieldAt(protos::Patch::kElementsToDeleteFieldNumber, 1)
+          .IsOk());
+  ASSERT_TRUE(cursor.IsScalar());
+  ASSERT_EQ(cursor.GetScalar().value(), Scalar::VarInt(11));
+}
+
 TEST_F(RoCursorTest, IterateRepeatedField_IncompatibleWireType) {
   auto cursor = cursor_trace_entry_with_two_elements_;
   ASSERT_TRUE(
