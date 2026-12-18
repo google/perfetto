@@ -68,6 +68,18 @@ export interface TrackShellAttrs extends HTMLAttrs {
   // Height of the track in pixels. All tracks have a fixed height.
   readonly heightPx: number;
 
+  // Optional vertical offset in pixels relative to the parent track container
+  // (or `.pf-track__children`). When provided, the track is absolutely
+  // positioned at this offset with explicit `subtreeHeightPx`, avoiding
+  // accumulated subpixel layout drift across many tracks under fractional
+  // browser/OS zoom while preserving native sticky header bounds.
+  readonly topPx?: number;
+
+  // Total height of this track and its expanded descendants in pixels. Used
+  // together with `topPx` to size the positioned track container. Defaults to
+  // `heightPx`.
+  readonly subtreeHeightPx?: number;
+
   // Optional buttons to place on the RHS of the track shell.
   readonly buttons?: m.Children;
 
@@ -155,6 +167,8 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
       id,
       summary,
       heightPx,
+      topPx,
+      subtreeHeightPx,
       ref,
       depth = 0,
       stickyTop = 0,
@@ -163,16 +177,23 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
 
     const expanded = collapsible && !collapsed;
     const trackHeight = heightPx;
+    const isPositioned = topPx !== undefined;
+    const style: Record<string, number> = {
+      '--height': trackHeight,
+      '--depth': clamp(depth, 0, 16),
+      '--sticky-top': Math.max(0, stickyTop),
+    };
+    if (isPositioned) {
+      style['--top'] = topPx;
+      style['--subtree-height'] = subtreeHeightPx ?? trackHeight;
+    }
 
     return m(
       '.pf-track',
       {
         id,
-        style: {
-          '--height': trackHeight,
-          '--depth': clamp(depth, 0, 16),
-          '--sticky-top': Math.max(0, stickyTop),
-        },
+        className: classNames(isPositioned && 'pf-track--positioned'),
+        style,
         ref,
       },
       m(

@@ -26,6 +26,22 @@
   user-select: none;
   scroll-margin-top: calc(var(--sticky-top) * 1px);
 
+  &--positioned {
+    position: absolute;
+    top: calc(var(--top) * 1px);
+    left: 0;
+    right: 0;
+    height: calc(var(--subtree-height) * 1px);
+
+    > .pf-track__children {
+      position: absolute;
+      top: calc(var(--height) * 1px);
+      left: 0;
+      right: 0;
+      bottom: 0;
+    }
+  }
+
   &__header {
     height: calc(var(--height) * 1px);
     display: grid;
