@@ -15,7 +15,10 @@
 import './modal.scss';
 import m from 'mithril';
 import {defer} from '../base/deferred';
-import {OWNER_IS_OVERLAY_ATTRIBUTE} from '../base/owner_attribute';
+import {
+  OWNER_ATTRIBUTE,
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+} from '../base/owner_attribute';
 import {Icon} from './icon';
 import {Button, ButtonVariant} from './button';
 import {Intent} from './common';
@@ -68,6 +71,11 @@ export interface ModalAttrs {
   // 1. A static set of children, for simple dialogs which content never change.
   // 2. A factory method that returns a m() vnode for dyamic content.
   readonly content?: m.Children | (() => m.Children);
+
+  // Optional owner label for usage attribution (e.g. 'core' or a plugin ID).
+  // When omitted, a nested modal inherits its enclosing owner from the DOM,
+  // and a fullscreen modal uses the host's default owner.
+  readonly owner?: string;
 }
 
 export interface ModalButton {
@@ -157,10 +165,10 @@ export class Modal implements m.ClassComponent<ModalAttrs> {
     return m(
       '.pf-modal-backdrop',
       {
-        // The backdrop covers the whole page, so mark it as an overlay. It has
-        // no owner, so the area it covers counts as unattributed instead of
-        // going to whatever sits underneath.
+        // The backdrop covers the whole page, so mark it as an overlay so
+        // ownership attribution treats it as covering whatever sits underneath.
         [OWNER_IS_OVERLAY_ATTRIBUTE]: '',
+        [OWNER_ATTRIBUTE]: attrs.owner,
         onclick: this.onBackdropClick.bind(this, attrs),
         onkeydown: this.onBackdropKeydown.bind(this, attrs),
         tabIndex: 0,
@@ -211,7 +219,7 @@ let generationCounter = 0;
 // This should be called only by app.ts and nothing else.
 // This generates the modal dialog at the root of the DOM, so it can overlay
 // on top of everything else.
-export function maybeRenderFullscreenModalDialog() {
+export function maybeRenderFullscreenModalDialog(defaultOwner?: string) {
   // We use the generation counter as key to distinguish between: (1) two render
   // passes for the same dialog vs (2) rendering a new dialog that has been
   // created invoking showModal() while another modal dialog was already being
@@ -225,7 +233,11 @@ export function maybeRenderFullscreenModalDialog() {
   } else {
     children = currentModal.content;
   }
-  return [m(Modal, currentModal, children)];
+  const modalAttrs =
+    currentModal.owner === undefined && defaultOwner !== undefined
+      ? {...currentModal, owner: defaultOwner}
+      : currentModal;
+  return [m(Modal, modalAttrs, children)];
 }
 
 // Shows a full-screen modal dialog.
