@@ -348,7 +348,8 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
     }
 
     return m(ProfilePage, {
-      state: profile.state as 'recording' | 'stopping' | 'finished',
+      state: profile.state,
+      error: profile.error,
       bufferUsagePct: profile.bufferUsagePct,
       processName: profile.processName,
       pid: profile.pid,

@@ -29,30 +29,6 @@
   }
 }
 
-.pf-memscope-status-bar__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--pf-color-success);
-  flex-shrink: 0;
-  animation: pf-memscope-pulse 2s ease-in-out infinite;
-
-  &--paused {
-    background: var(--pf-color-warning);
-    animation: none;
-  }
-}
-
-@keyframes pf-memscope-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
-}
-
 .pf-memscope-error {
   color: var(--pf-color-error);
   font-size: var(--pf-font-size-s);
