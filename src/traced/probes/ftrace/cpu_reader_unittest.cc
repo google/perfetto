@@ -40,6 +40,7 @@
 #include "protos/perfetto/common/descriptor.gen.h"
 #include "protos/perfetto/trace/ftrace/dpu.gen.h"
 #include "protos/perfetto/trace/ftrace/f2fs.gen.h"
+#include "protos/perfetto/trace/ftrace/filemap.gen.h"
 #include "protos/perfetto/trace/ftrace/ftrace.gen.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event.gen.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event.pbzero.h"
@@ -1707,6 +1708,121 @@ TEST(CpuReaderTest, TaskRenameEvent) {
       bundle_provider.writer(), &metadata, &generic_descriptors_to_write));
   EXPECT_THAT(metadata.rename_pids, Contains(9999));
   EXPECT_THAT(metadata.pids, Contains(9999));
+}
+
+TEST(CpuReaderTest, SyntheticFilemapFolioOrderAndAccessEvents) {
+  ProtoTranslationTable* table = GetTable("synthetic");
+  FtraceDataSourceConfig ds_config = EmptyConfig();
+
+  const auto kAddId = static_cast<uint16_t>(table->EventToFtraceId(
+      GroupAndName("filemap", "mm_filemap_add_to_page_cache")));
+  const auto kDelId = static_cast<uint16_t>(table->EventToFtraceId(
+      GroupAndName("filemap", "mm_filemap_delete_from_page_cache")));
+  const auto kFaultId = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("filemap", "mm_filemap_fault")));
+  const auto kGetId = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("filemap", "mm_filemap_get_pages")));
+  const auto kMapId = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("filemap", "mm_filemap_map_pages")));
+  ASSERT_GT(kAddId, 0u);
+  ASSERT_GT(kDelId, 0u);
+  ASSERT_GT(kFaultId, 0u);
+  ASSERT_GT(kGetId, 0u);
+  ASSERT_GT(kMapId, 0u);
+
+  const uint32_t kKernelDev = (254u << 20) | 5u;
+  const uint64_t kUserspaceDev =
+      CpuReader::TranslateBlockDeviceIDToUserspace<uint32_t>(kKernelDev);
+
+  auto write_op_event = [&](int32_t pid, uint64_t pfn, uint64_t ino,
+                            uint64_t index, uint8_t order) {
+    BinaryWriter writer;
+    writer.Write<int32_t>(1001);
+    writer.Write<int32_t>(pid);
+    writer.Write<uint64_t>(pfn);
+    writer.Write<uint64_t>(ino);
+    writer.Write<uint64_t>(index);
+    writer.Write<uint32_t>(kKernelDev);
+    writer.Write<uint8_t>(order);
+    writer.Write<uint8_t>(0);
+    writer.Write<uint16_t>(0);
+    return writer;
+  };
+
+  auto write_access_event = [&](int32_t pid, uint64_t ino, uint64_t index,
+                                std::optional<uint64_t> last_index) {
+    BinaryWriter writer;
+    writer.Write<int32_t>(1001);
+    writer.Write<int32_t>(pid);
+    writer.Write<uint64_t>(ino);
+    writer.Write<uint32_t>(kKernelDev);
+    writer.Write<uint32_t>(0);
+    writer.Write<uint64_t>(index);
+    if (last_index.has_value()) {
+      writer.Write<uint64_t>(*last_index);
+    }
+    return writer;
+  };
+
+  BundleProvider bundle_provider(base::GetSysPageSize());
+  FtraceMetadata metadata{};
+  base::FlatSet<uint32_t> generic_descriptors_to_write;
+
+  auto parse = [&](uint16_t id, BinaryWriter& w) {
+    auto buf = w.GetCopy();
+    ASSERT_TRUE(
+        CpuReader::ParseEvent(id, buf.get(), buf.get() + w.written(), table,
+                              &ds_config, bundle_provider.writer()->add_event(),
+                              &metadata, &generic_descriptors_to_write));
+  };
+
+  auto add_w = write_op_event(55, 0x100, 0x100000042ULL, 12, 3);
+  auto del_w = write_op_event(55, 0x200, 0x200000099ULL, 24, 2);
+  auto fault_w = write_access_event(55, 0x100000042ULL, 12, std::nullopt);
+  auto get_w = write_access_event(55, 0x100000042ULL, 12, 19);
+  auto map_w = write_access_event(55, 0x100000042ULL, 20, 35);
+
+  parse(kAddId, add_w);
+  parse(kDelId, del_w);
+  parse(kFaultId, fault_w);
+  parse(kGetId, get_w);
+  parse(kMapId, map_w);
+
+  std::unique_ptr<protos::gen::FtraceEventBundle> bundle =
+      bundle_provider.ParseProto();
+  ASSERT_NE(bundle, nullptr);
+  ASSERT_EQ(bundle->event().size(), 5u);
+
+  const auto& add = bundle->event()[0].mm_filemap_add_to_page_cache();
+  EXPECT_EQ(add.pfn(), 0x100u);
+  EXPECT_EQ(add.i_ino(), 0x100000042ULL);
+  EXPECT_EQ(add.index(), 12u);
+  EXPECT_EQ(add.s_dev(), static_cast<uint64_t>(kUserspaceDev));
+  EXPECT_EQ(add.order(), 3u);
+
+  const auto& del = bundle->event()[1].mm_filemap_delete_from_page_cache();
+  EXPECT_EQ(del.pfn(), 0x200u);
+  EXPECT_EQ(del.i_ino(), 0x200000099ULL);
+  EXPECT_EQ(del.index(), 24u);
+  EXPECT_EQ(del.s_dev(), static_cast<uint64_t>(kUserspaceDev));
+  EXPECT_EQ(del.order(), 2u);
+
+  const auto& fault = bundle->event()[2].mm_filemap_fault();
+  EXPECT_EQ(fault.i_ino(), 0x100000042ULL);
+  EXPECT_EQ(fault.s_dev(), static_cast<uint64_t>(kUserspaceDev));
+  EXPECT_EQ(fault.index(), 12u);
+
+  const auto& get_pages = bundle->event()[3].mm_filemap_get_pages();
+  EXPECT_EQ(get_pages.i_ino(), 0x100000042ULL);
+  EXPECT_EQ(get_pages.s_dev(), static_cast<uint64_t>(kUserspaceDev));
+  EXPECT_EQ(get_pages.index(), 12u);
+  EXPECT_EQ(get_pages.last_index(), 19u);
+
+  const auto& map_pages = bundle->event()[4].mm_filemap_map_pages();
+  EXPECT_EQ(map_pages.i_ino(), 0x100000042ULL);
+  EXPECT_EQ(map_pages.s_dev(), static_cast<uint64_t>(kUserspaceDev));
+  EXPECT_EQ(map_pages.index(), 20u);
+  EXPECT_EQ(map_pages.last_index(), 35u);
 }
 
 // Regression test for b/205763418: Kernels without f0a515780393("tracing: Don't

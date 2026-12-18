@@ -613,3 +613,6 @@ pixel_metrics/long_irq
 pixel_metrics/long_softirq
 gti/gti_field_slice
 gti/gti_field_counter
+filemap/mm_filemap_fault
+filemap/mm_filemap_get_pages
+filemap/mm_filemap_map_pages
