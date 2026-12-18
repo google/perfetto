@@ -19,6 +19,7 @@ import type {Trace} from '../../public/trace';
 import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {TrackNode} from '../../public/workspace';
 import {NUM, STR} from '../../trace_processor/query_result';
+import {hasRows} from '../../trace_processor/sql_utils';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {EntityStateResidencySelectionAggregator} from './entity_state_residency_selection_aggregator';
 
@@ -30,6 +31,15 @@ export default class implements PerfettoPlugin {
   static readonly dependencies = [StandardGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    if (
+      !(await hasRows(
+        ctx.engine,
+        `SELECT 1 FROM counter_track WHERE type = 'entity_state'`,
+      ))
+    ) {
+      return;
+    }
+
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(
         ctx,
