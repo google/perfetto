@@ -3,6 +3,11 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
+   * Added opt-in `archive_resolution` to `SmapsConfig` (`linux.smaps` and
+     `android.java_hprof`) to attempt resolution of uncompressed entries in
+     file-backed ZIP-format archive mappings (`.apk`, `.zip`, `.jar`, `.apex`)
+     to `<archive_path>!/<entry_name>` (or `[zip_cd]` for the Central
+     Directory).
   Trace Processor:
    * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
      out Vulkan memory events that change no `vulkan.mem.*` counter, such as

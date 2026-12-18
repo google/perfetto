@@ -114,7 +114,8 @@ message SmapsConfig {
   // If unset, defaults to: size, rss, anonymous, swap.
   repeated VmaField vma_fields = 1;
 
-  // If false, mappings are aggregated by their path name.
+  // If false, mappings are aggregated by their path name (or resolved archive
+  // entry name when |archive_resolution| is set).
   // If true, each mapping is serialised separately.
   optional bool unaggregated = 2;
 
@@ -125,6 +126,77 @@ message SmapsConfig {
   // If set, the first matching rule decides on the action.
   // If no rules match, the name is written as is.
   repeated RedactionRule name_redaction_rules = 3;
+
+  // If set, attempts resolution of uncompressed entries in file-backed
+  // mappings of ZIP-format archives (.apk, .zip, .jar, .apex) against the
+  // archive's Central Directory, rewriting the mapping name to
+  // "<archive_path>!/<entry_name>" (or "<archive_path>!/[zip_cd]" for the
+  // Central Directory itself). Unresolvable, compressed, deleted, or
+  // whole-archive mappings keep their original path.
+  //
+  // Resolution runs before aggregation (so mappings aggregate per resolved
+  // entry unless |unaggregated| is set) and before |name_redaction_rules|.
+  // |name_redaction_rules| always match against the underlying archive path
+  // (excluding any "!/<entry>" suffix); if a matching rule does not set
+  // |keep_full|, the "!/<entry>" suffix is stripped before redacting.
+  //
+  // Applies to both "linux.smaps" (resolved in traced_perf) and
+  // "android.java_hprof" (resolved by ART's heap-dump plugin).
+  optional ArchiveResolutionConfig archive_resolution = 4;
+}
+
+// Configures resolution of uncompressed entries inside ZIP-format archives.
+//
+// Example (attempt resolution on all readable archives):
+//   process_smaps_config {
+//     smaps_config { archive_resolution {} }
+//     scope { target_cmdline: "com.example.app" }
+//   }
+//
+// Example (strict allowlist for system and app archives):
+//   smaps_config {
+//     archive_resolution {
+//       path_rules {
+//         pattern: "/system/"
+//         match_mode: MATCH_MODE_PREFIX
+//         allow: true
+//       }
+//       path_rules {
+//         pattern: "/data/app/"
+//         match_mode: MATCH_MODE_PREFIX
+//         allow: true
+//       }
+//       path_rules {
+//         pattern: "/"
+//         match_mode: MATCH_MODE_PREFIX
+//         allow: false
+//       }
+//     }
+//   }
+message ArchiveResolutionConfig {
+  // Ordered allow/deny rule matched against the raw mapping path before
+  // attempting to open and parse the archive.
+  message PathRule {
+    // The pattern to match against the mapping path.
+    optional string pattern = 1;
+
+    // How to match |pattern| against the mapping path.
+    // Note for future extensions: unrecognised match modes fail closed by
+    // matching on deny rules (|allow| = false) and not matching on allow rules.
+    optional RedactionRule.MatchMode match_mode = 2;
+
+    // If true, allow resolving matching archive paths. If false (default),
+    // skip archive resolution for matching paths.
+    optional bool allow = 3;
+  }
+
+  // Optional ordered list of path rules deciding which archives may be opened
+  // for entry resolution.
+  // If unset, all readable ZIP-format archive paths are eligible.
+  // If set, the first matching rule decides whether the path is eligible; if
+  // no rule matches, the path is eligible (use a trailing deny rule with
+  // pattern "/" and MATCH_MODE_PREFIX to form a strict allowlist).
+  repeated PathRule path_rules = 1;
 }
 
 message RedactionRule {

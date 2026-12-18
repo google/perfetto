@@ -25,7 +25,14 @@ source_set("smaps") {
     "../../../src/base",
     "../../protozero",
   ]
-  sources = [ "smaps.cc" ]
+  sources = [
+    "archive_entry_resolver.cc",
+    "archive_entry_resolver.h",
+    "smaps.cc",
+    "smaps_internal.h",
+    "zip_central_directory.cc",
+    "zip_central_directory.h",
+  ]
 }
 
 source_set("smaps_data_source") {
@@ -60,10 +67,14 @@ perfetto_unittest_source_set("unittests") {
     "../../../protos/perfetto/trace/profiling:cpp",
     "../../../protos/perfetto/trace/profiling:zero",
     "../../../src/base",
+    "../../../src/base:test_support",
     "../../protozero",
   ]
   sources = [
+    "archive_entry_resolver_unittest.cc",
     "smaps_data_source_unittest.cc",
     "smaps_unittest.cc",
+    "test_zip_utils.h",
+    "zip_central_directory_unittest.cc",
   ]
 }

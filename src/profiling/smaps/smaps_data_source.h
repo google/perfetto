@@ -32,6 +32,7 @@
 #include "perfetto/ext/tracing/core/trace_writer.h"
 #include "perfetto/tracing/core/forward_decls.h"
 #include "protos/perfetto/config/profiling/smaps_config.gen.h"
+#include "src/profiling/smaps/archive_entry_resolver.h"
 
 namespace perfetto {
 namespace profiling {
@@ -111,6 +112,9 @@ class SmapsDataSource {
   // Processes that the current tick hasn't serialized yet, drained in separate
   // per-process tasks.
   std::vector<pid_t> pending_reads_;
+  // Caches parsed archives across processes in one tick; created lazily when
+  // archive resolution is enabled and reset after each tick.
+  std::optional<ArchiveEntryResolver> archive_resolver_;
   bool stopping_ = false;
   std::function<void()> on_stopped_;
 
