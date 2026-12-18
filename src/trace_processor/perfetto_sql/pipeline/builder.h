@@ -132,6 +132,11 @@ class Builder {
     ColumnId dur = 0;
   };
 
+  struct IntervalKeyOverlappingResult {
+    Relation relation;
+    ColumnId key = 0;
+  };
+
   struct IntervalFlattenResult {
     Relation relation;
     ColumnId ts = 0;
@@ -217,6 +222,12 @@ class Builder {
       const std::vector<IntervalOperand>& operands,
       std::string_view ts_name = "ts",
       std::string_view dur_name = "dur");
+  IntervalKeyOverlappingResult IntervalKeyOverlapping(
+      Relation input,
+      ColumnId ts,
+      ColumnId dur,
+      base::Span<const ColumnId> per,
+      NameId key_name);
   IntervalFlattenResult IntervalFlatten(
       Relation input,
       ColumnId ts,

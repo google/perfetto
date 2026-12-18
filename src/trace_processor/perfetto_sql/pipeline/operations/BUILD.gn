@@ -32,6 +32,8 @@ source_set("operations") {
     "interval_flatten.h",
     "interval_intersect.cc",
     "interval_intersect.h",
+    "interval_key_overlapping.cc",
+    "interval_key_overlapping.h",
     "join.cc",
     "join.h",
     "limit.cc",

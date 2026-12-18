@@ -715,7 +715,8 @@ abstract PerfettoPipeStage {
   PerfettoTreeExpand
   PerfettoIntervalFlatten
   PerfettoIntervalFillGaps
-  PerfettoIntervalMerge
+  PerfettoIntervalKeyOverlapping
+  PerfettoIntervalMergeOverlapping
   PerfettoIntervalsFromEvents
   PerfettoPipeJoin
   PerfettoPipeOrderBy
@@ -780,25 +781,30 @@ node PerfettoIntervalFillGaps {
   }
 }
 
-enum PerfettoIntervalMergeKind { OVERLAPPING CONSECUTIVE }
+// `INTERVAL KEY OVERLAPPING [PER cols] AS key`: adds the key of the unbroken
+// span of time each row is part of.
+node PerfettoIntervalKeyOverlapping {
+  per: index PerfettoPerColumnList
+  key_name: inline SyntaqliteTextSpan
 
-// `INTERVAL MERGE OVERLAPPING [PER cols] AGGREGATE ...` coalesces overlapping
-// and abutting rows. `INTERVAL MERGE CONSECUTIVE BY keys [PER cols]
-// AGGREGATE ...` merges only adjacent rows agreeing on the keys.
-node PerfettoIntervalMerge {
-  kind: inline PerfettoIntervalMergeKind
-  keys: index PerfettoPerColumnList
+  fmt {
+    group {
+      "INTERVAL" "KEY" "OVERLAPPING"
+      if_set(per) { space "PER" space child(per) }
+      space "AS" space span(key_name)
+    }
+  }
+}
+
+// `INTERVAL MERGE OVERLAPPING [PER cols] AGGREGATE ...`: merges the rows of
+// each unbroken span of time.
+node PerfettoIntervalMergeOverlapping {
   per: index PerfettoPerColumnList
   aggregates: index PerfettoAggregateList
 
   fmt {
     group {
-      "INTERVAL" "MERGE" space
-      enum_display(kind, {
-        OVERLAPPING="OVERLAPPING"
-        CONSECUTIVE="CONSECUTIVE"
-      })
-      if_set(keys) { space "BY" space child(keys) }
+      "INTERVAL" "MERGE" "OVERLAPPING"
       if_set(per) { space "PER" space child(per) }
       nest { line "AGGREGATE" space child(aggregates) }
     }

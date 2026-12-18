@@ -41,6 +41,7 @@
 #include "src/trace_processor/core/exec/interval_fill_gaps.h"
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
+#include "src/trace_processor/core/exec/interval_key_overlapping.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/exec/limit.h"
@@ -368,6 +369,11 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
     return "TreeAccumulateDown(" + Column(down.spec_.node_column) + ", " +
            Column(down.spec_.parent_column) + "; " +
            Aggregates(down.spec_.aggregates) + ")";
+  }
+  if (transform.Is<IntervalKeyOverlapping>()) {
+    return "IntervalKeyOverlapping(" +
+           Lanes(static_cast<const IntervalKeyOverlapping&>(transform).lanes_) +
+           ")";
   }
   if (transform.Is<TreeKeyPaths>()) {
     const auto& paths = static_cast<const TreeKeyPaths&>(transform);

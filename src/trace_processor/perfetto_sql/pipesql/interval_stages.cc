@@ -28,8 +28,11 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 
 namespace perfetto::trace_processor::pipesql {
 namespace {
@@ -47,6 +50,48 @@ std::optional<PlanType> FillGapsOutputType(const PlanType& input,
     return PlanType(core::Int64{});
   }
   return background ? pipeline::CommonType(input, *background) : input;
+}
+
+// A stage's PER clause: its columns as listed, and the distinct ones.
+struct PerColumns {
+  std::vector<std::pair<NamedColumn, uint32_t>> listed;
+  std::vector<ColumnId> keys;
+};
+
+base::StatusOr<PerColumns> ResolvePer(Translator* t, uint32_t per_id) {
+  PerColumns out;
+  if (!syntaqlite_node_is_present(per_id)) {
+    return out;
+  }
+  const auto* per = Node<SyntaqlitePerfettoPerColumnList>(t->parser(), per_id);
+  for (uint32_t i = 0; i < syntaqlite_list_count(per); ++i) {
+    uint32_t col_id = syntaqlite_list_child_id(per, i);
+    NameId name =
+        t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
+    ASSIGN_OR_RETURN(ColumnId key, t->Resolve(name, col_id));
+    if (std::find(out.keys.begin(), out.keys.end(), key) == out.keys.end()) {
+      out.keys.push_back(key);
+    }
+    out.listed.push_back({NamedColumn{name, key}, col_id});
+  }
+  return out;
+}
+
+// The expression `a OP b` of two columns.
+pipeline::Expr ColumnsExpr(core::exec::ExprStep::Op op,
+                           ColumnId a,
+                           ColumnId b) {
+  using Op = core::exec::ExprStep::Op;
+  pipeline::Expr expr;
+  expr.nodes.resize(3);
+  expr.nodes[0].op = Op::kColumn;
+  expr.nodes[0].a = a;
+  expr.nodes[1].op = Op::kColumn;
+  expr.nodes[1].a = b;
+  expr.nodes[2].op = op;
+  expr.nodes[2].a = 0;
+  expr.nodes[2].b = 1;
+  return expr;
 }
 
 }  // namespace
@@ -157,34 +202,19 @@ base::Status TranslateIntervalFlatten(Translator* t, uint32_t stage) {
   ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts, stage));
   ASSIGN_OR_RETURN(ColumnId dur_col, t->Resolve(dur, stage));
 
-  std::vector<ColumnId> per_keys;
-  std::vector<std::pair<NamedColumn, uint32_t>> keys;
-  if (syntaqlite_node_is_present(n->per)) {
-    const auto* per =
-        Node<SyntaqlitePerfettoPerColumnList>(t->parser(), n->per);
-    for (uint32_t i = 0; i < syntaqlite_list_count(per); ++i) {
-      uint32_t col_id = syntaqlite_list_child_id(per, i);
-      NameId name =
-          t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
-      ASSIGN_OR_RETURN(ColumnId key, t->Resolve(name, col_id));
-      if (std::find(per_keys.begin(), per_keys.end(), key) == per_keys.end()) {
-        per_keys.push_back(key);
-      }
-      keys.push_back({NamedColumn{name, key}, col_id});
-    }
-  }
+  ASSIGN_OR_RETURN(PerColumns per, ResolvePer(t, n->per));
 
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
                    t->TranslateAggregateList(n->aggregates));
   auto built = t->builder().IntervalFlatten(t->root(), ts_col, dur_col,
-                                            per_keys, aggs.items);
+                                            per.keys, aggs.items);
   t->SetRoot(built.relation);
 
   t->ReplaceRow({});
   t->ClearAliases();
   t->Append({ts, built.ts}, stage);
   t->Append({dur, built.dur}, stage);
-  for (auto& [column, node] : keys) {
+  for (auto& [column, node] : per.listed) {
     t->Append(column, node);
   }
   for (size_t i = 0; i < aggs.items.size(); ++i) {
@@ -292,6 +322,74 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
   }
   t->ReplaceRow(std::move(row));
   t->ReplaceAliasColumns(replaced);
+  return base::OkStatus();
+}
+
+base::Status TranslateIntervalKeyOverlapping(Translator* t, uint32_t stage) {
+  t->SetOperation("INTERVAL KEY OVERLAPPING");
+  const auto* n =
+      Node<SyntaqlitePerfettoIntervalKeyOverlapping>(t->parser(), stage);
+  ASSIGN_OR_RETURN(ColumnId ts, t->Resolve(t->Name("ts"), stage));
+  ASSIGN_OR_RETURN(ColumnId dur, t->Resolve(t->Name("dur"), stage));
+  ASSIGN_OR_RETURN(PerColumns per, ResolvePer(t, n->per));
+
+  NameId key_name = t->Name(n->key_name);
+  auto built = t->builder().IntervalKeyOverlapping(t->root(), ts, dur, per.keys,
+                                                   key_name);
+  t->SetRoot(built.relation);
+  t->Append(NamedColumn{key_name, built.key}, stage);
+  return base::OkStatus();
+}
+
+base::Status TranslateIntervalMergeOverlapping(Translator* t, uint32_t stage) {
+  using AggregateItem = Builder::AggregateItem;
+  using Op = core::exec::ExprStep::Op;
+  t->SetOperation("INTERVAL MERGE OVERLAPPING");
+  const auto* n =
+      Node<SyntaqlitePerfettoIntervalMergeOverlapping>(t->parser(), stage);
+  NameId ts_name = t->Name("ts");
+  NameId dur_name = t->Name("dur");
+  NameId end_name = t->Name("end");
+  ASSIGN_OR_RETURN(ColumnId ts, t->Resolve(ts_name, stage));
+  ASSIGN_OR_RETURN(ColumnId dur, t->Resolve(dur_name, stage));
+  ASSIGN_OR_RETURN(PerColumns per, ResolvePer(t, n->per));
+  ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
+                   t->TranslateAggregateList(n->aggregates));
+
+  // Key the rows, then aggregate by the key. Rows without a key have no ts or
+  // dur, so cover no time.
+  Builder& b = t->builder();
+  auto keyed =
+      b.IntervalKeyOverlapping(t->root(), ts, dur, per.keys, t->Name("key"));
+  Builder::Relation rows =
+      b.Where(keyed.relation, {{keyed.key, core::IsNotNull{}, {}}});
+  auto ends = b.Compute(
+      rows, {{end_name, core::Int64{}, ColumnsExpr(Op::kAdd, ts, dur)}});
+
+  std::vector<ColumnId> group_keys = {keyed.key};
+  group_keys.insert(group_keys.end(), per.keys.begin(), per.keys.end());
+  std::vector<AggregateItem> items = std::move(aggs.items);
+  size_t count = items.size();
+  items.push_back({ts_name, AggregateItem::Function::kMin, ts});
+  items.push_back({end_name, AggregateItem::Function::kMax, ends.columns[0]});
+  auto merged = b.Aggregate(ends.relation, group_keys, items);
+  ColumnId merged_ts = merged.columns[count];
+  ColumnId merged_end = merged.columns[count + 1];
+  auto built = b.Compute(merged.relation,
+                         {{dur_name, core::Int64{},
+                           ColumnsExpr(Op::kSub, merged_end, merged_ts)}});
+  t->SetRoot(built.relation);
+
+  t->ReplaceRow({});
+  t->ClearAliases();
+  t->Append({ts_name, merged_ts}, stage);
+  t->Append({dur_name, built.columns[0]}, stage);
+  for (auto& [column, node] : per.listed) {
+    t->Append(column, node);
+  }
+  for (size_t i = 0; i < count; ++i) {
+    t->Append(NamedColumn{items[i].name, merged.columns[i]}, aggs.nodes[i]);
+  }
   return base::OkStatus();
 }
 
