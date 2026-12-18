@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/importers/proto/gpu_event_parser.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,7 @@
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/importers/proto/gpu_counter_sequence_state.h"
+#include "src/trace_processor/importers/proto/gpu_graph_sequence_state.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -174,6 +176,7 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
           context->storage->InternString("render_pass_instance_id")),
       command_instance_ids_id_(
           context->storage->InternString("command_instance_ids")),
+      graph_node_id_id_(context->storage->InternString("graph_node_id")),
       tag_id_(context_->storage->InternString("tag")),
       log_message_id_(context->storage->InternString("message")),
       log_severity_ids_{{context_->storage->InternString("UNSPECIFIED"),
@@ -771,6 +774,144 @@ void GpuEventParser::ParseComputeKernelLaunch(
   }
 }
 
+std::optional<tables::GpuGraphTable::Id> GpuEventParser::InternGpuGraph(
+    PacketSequenceStateGeneration* sequence_state,
+    uint64_t graph_iid) {
+  auto* graph_state = sequence_state->GetCustomState<GpuGraphSequenceState>();
+  if (auto* existing = graph_state->graphs.Find(graph_iid); existing) {
+    return *existing;
+  }
+
+  auto* graph = sequence_state->LookupInternedMessage<
+      protos::pbzero::GpuInternedData::kGpuGraphsFieldNumber,
+      protos::pbzero::InternedGpuGraph>(graph_iid);
+  if (!graph) {
+    return std::nullopt;
+  }
+
+  tables::GpuGraphTable::Row row;
+  if (graph->has_name()) {
+    row.name = context_->storage->InternString(graph->name());
+  }
+  auto graph_id = context_->storage->mutable_gpu_graph_table()->Insert(row).id;
+  graph_state->graphs.Insert(graph_iid, graph_id);
+
+  if (graph->has_args()) {
+    auto inserter = context_->args_tracker->AddArgsTo(graph_id);
+    for (auto it = graph->args(); it; ++it) {
+      ParseExtraComputeArg(sequence_state, *it, &inserter);
+    }
+  }
+  return graph_id;
+}
+
+std::optional<tables::GpuGraphNodeTable::Id> GpuEventParser::InternGpuGraphNode(
+    PacketSequenceStateGeneration* sequence_state,
+    uint64_t root_node_iid) {
+  auto* graph_state = sequence_state->GetCustomState<GpuGraphSequenceState>();
+  if (auto* existing = graph_state->nodes.Find(root_node_iid); existing) {
+    return *existing;
+  }
+
+  struct PendingNodeEdges {
+    const protos::pbzero::InternedGpuGraphNode::Decoder* decoder;
+    tables::GpuGraphNodeTable::Id dest_node_id;
+  };
+  std::vector<PendingNodeEdges> pending_edges;
+
+  auto ensure_node_row =
+      [&](uint64_t node_iid) -> std::optional<tables::GpuGraphNodeTable::Id> {
+    if (auto* existing = graph_state->nodes.Find(node_iid); existing) {
+      return *existing;
+    }
+
+    auto* node = sequence_state->LookupInternedMessage<
+        protos::pbzero::GpuInternedData::kGpuGraphNodesFieldNumber,
+        protos::pbzero::InternedGpuGraphNode>(node_iid);
+    if (!node) {
+      return std::nullopt;
+    }
+
+    tables::GpuGraphNodeTable::Row row;
+    if (node->has_graph_iid()) {
+      row.graph_id = InternGpuGraph(sequence_state, node->graph_iid());
+    }
+    if (node->has_name()) {
+      row.name = context_->storage->InternString(node->name());
+    }
+    if (node->has_subgraph_iid()) {
+      row.subgraph_id = InternGpuGraph(sequence_state, node->subgraph_iid());
+    }
+    // Insert into the map before expanding dependency edges so cycles terminate
+    // immediately and each node's edges are emitted at most once.
+    auto node_id =
+        context_->storage->mutable_gpu_graph_node_table()->Insert(row).id;
+    graph_state->nodes.Insert(node_iid, node_id);
+
+    if (node->has_args()) {
+      auto inserter = context_->args_tracker->AddArgsTo(node_id);
+      for (auto it = node->args(); it; ++it) {
+        ParseExtraComputeArg(sequence_state, *it, &inserter);
+      }
+    }
+    if (node->has_dependency_edges()) {
+      pending_edges.push_back({node, node_id});
+    }
+    return node_id;
+  };
+
+  auto root_id = ensure_node_row(root_node_iid);
+  while (!pending_edges.empty()) {
+    PendingNodeEdges current = pending_edges.back();
+    pending_edges.pop_back();
+
+    for (auto it = current.decoder->dependency_edges(); it; ++it) {
+      protos::pbzero::InternedGpuGraphNode::DependencyEdge::Decoder edge(*it);
+      if (!edge.has_node_iid()) {
+        continue;
+      }
+      auto src_node_id = ensure_node_row(edge.node_iid());
+      if (!src_node_id) {
+        continue;
+      }
+      tables::GpuGraphEdgeTable::Row edge_row;
+      edge_row.source_node_id = *src_node_id;
+      edge_row.dest_node_id = current.dest_node_id;
+      auto edge_id = context_->storage->mutable_gpu_graph_edge_table()
+                         ->Insert(edge_row)
+                         .id;
+      if (edge.has_args()) {
+        auto inserter = context_->args_tracker->AddArgsTo(edge_id);
+        for (auto arg_it = edge.args(); arg_it; ++arg_it) {
+          ParseExtraComputeArg(sequence_state, *arg_it, &inserter);
+        }
+      }
+    }
+  }
+  return root_id;
+}
+
+void GpuEventParser::FlushGpuGraphs(
+    PacketSequenceStateGeneration* sequence_state) {
+  std::vector<uint64_t> graph_iids;
+  sequence_state->ForEachInternedMessageId(
+      protos::pbzero::GpuInternedData::kGpuGraphsFieldNumber,
+      [&](uint64_t iid) { graph_iids.push_back(iid); });
+  std::sort(graph_iids.begin(), graph_iids.end());
+  for (uint64_t iid : graph_iids) {
+    InternGpuGraph(sequence_state, iid);
+  }
+
+  std::vector<uint64_t> node_iids;
+  sequence_state->ForEachInternedMessageId(
+      protos::pbzero::GpuInternedData::kGpuGraphNodesFieldNumber,
+      [&](uint64_t iid) { node_iids.push_back(iid); });
+  std::sort(node_iids.begin(), node_iids.end());
+  for (uint64_t iid : node_iids) {
+    InternGpuGraphNode(sequence_state, iid);
+  }
+}
+
 void GpuEventParser::ParseGpuRenderStageEvent(
     int64_t ts,
     PacketSequenceStateGeneration* sequence_state,
@@ -908,6 +1049,11 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       parent_slice_id = context_->gpu_tracker->FindLatestGpuRenderStageSlice(
           event.parent_event_id());
     }
+    std::optional<tables::GpuGraphNodeTable::Id> graph_node_id;
+    if (event.has_graph_node_iid()) {
+      graph_node_id =
+          InternGpuGraphNode(sequence_state, event.graph_node_iid());
+    }
     auto populate_args = [&](ArgsInserter& inserter) {
       if (event.has_stage_iid()) {
         auto stage_iid = static_cast<size_t>(event.stage_iid());
@@ -1020,6 +1166,10 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       if (parent_slice_id) {
         inserter.AddArg(parent_stage_id_id_,
                         Variadic::Integer(parent_slice_id->value));
+      }
+      if (graph_node_id) {
+        inserter.AddArg(graph_node_id_id_,
+                        Variadic::Integer(graph_node_id->value));
       }
     };
 
@@ -1202,6 +1352,23 @@ void GpuEventParser::ParseGpuMemTotalEvent(int64_t ts, ConstBytes blob) {
       ts, static_cast<double>(gpu_mem_total.size()), track);
 }
 
+void GpuEventParser::OnGpuGraphInternedData(
+    uint32_t packet_sequence_id,
+    const RefPtr<PacketSequenceStateGeneration>& state) {
+  // Eagerly allocate GpuGraphSequenceState so CreateAfterPacketLoss shares the
+  // same state instance with post-loss generations and FlushGpuGraphs does not
+  // emit duplicate rows.
+  state->GetCustomState<GpuGraphSequenceState>();
+  gpu_graph_generations_[packet_sequence_id] = state;
+}
+
+void GpuEventParser::OnIncrementalStateCleared(uint32_t packet_sequence_id) {
+  if (auto* state = gpu_graph_generations_.Find(packet_sequence_id); state) {
+    FlushGpuGraphs(state->get());
+    gpu_graph_generations_.Erase(packet_sequence_id);
+  }
+}
+
 void GpuEventParser::OnEventsFullyExtracted() {
   for (const auto& pending : pending_parent_stages_) {
     auto inserter = context_->args_tracker->AddArgsTo(pending.slice_id);
@@ -1217,6 +1384,17 @@ void GpuEventParser::OnEventsFullyExtracted() {
     }
   }
   pending_parent_stages_.clear();
+
+  std::vector<uint32_t> seq_ids;
+  seq_ids.reserve(gpu_graph_generations_.size());
+  for (auto it = gpu_graph_generations_.GetIterator(); it; ++it) {
+    seq_ids.push_back(it.key());
+  }
+  std::sort(seq_ids.begin(), seq_ids.end());
+  for (uint32_t seq_id : seq_ids) {
+    FlushGpuGraphs(gpu_graph_generations_[seq_id].get());
+  }
+  gpu_graph_generations_.Clear();
 }
 
 }  // namespace perfetto::trace_processor

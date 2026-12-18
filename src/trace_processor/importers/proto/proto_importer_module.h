@@ -143,6 +143,14 @@ class ProtoImporterModule {
   // the module.
   virtual ModuleResult TokenizePacket(const TokenizePacketArgs& args);
 
+  // Called by ProtoTraceReader during the tokenization stage, i.e. before
+  // sorting, when an InternedData packet contains at least one field registered
+  // via RegisterForInternedDataField(). Called once per packet after all
+  // interned entries from that packet have been stored in |state|.
+  virtual void OnInternedData(
+      uint32_t /* packet_sequence_id */,
+      const RefPtr<PacketSequenceStateGeneration>& /* state */) {}
+
   // Called by ProtoTraceReader during the tokenization stage i.e. before
   // sorting. Indicates that sequence with id |packet_sequence_id| has cleared
   // its incremental state. This should be used to clear any cached state the
@@ -174,6 +182,7 @@ class ProtoImporterModule {
 
  protected:
   void RegisterForField(uint32_t field_id);
+  void RegisterForInternedDataField(uint32_t field_id);
 
   ProtoImporterModuleContext* module_context_;
 };
@@ -190,6 +199,10 @@ struct ProtoImporterModuleContext {
   // The module at the index N is registered to handle field id N in
   // TracePacket.
   std::vector<std::vector<ProtoImporterModule*>> modules_by_field;
+  // The module at index N is registered to be notified when InternedData
+  // contains field id N.
+  std::vector<std::vector<ProtoImporterModule*>> modules_by_interned_field;
+  uint32_t min_interned_data_field_id = UINT32_MAX;
   std::vector<std::unique_ptr<ProtoImporterModule>> modules;
   FtraceModule* ftrace_module = nullptr;
   EtwModule* etw_module = nullptr;
