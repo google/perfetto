@@ -17,13 +17,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <memory>
 #include <string>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/protozero/field.h"
 #include "perfetto/protozero/message.h"
-#include "perfetto/protozero/proto_decoder.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
+#include "src/protovm/test/protovm_fuzzer_common.h"
 #include "src/protovm/vm.h"
 
 #include "protos/perfetto/protovm/vm_program.pbzero.h"
@@ -45,56 +45,58 @@ using protos::pbzero::VmProgram;
 constexpr uint32_t kMaxFieldId = 5;
 constexpr uint32_t kNumRegisters = 32;
 constexpr uint32_t kMaxInstructions = 24;
-constexpr uint32_t kMaxPathComponents = 4;
+constexpr uint32_t kMaxPathSteps = 4;
 constexpr int kMaxInstructionDepth = 5;
 constexpr uint32_t kMaxMessageFields = 6;
 constexpr int kMaxMessageDepth = 4;
 
-class Input {
- public:
-  Input(const uint8_t* data, size_t size) : p_(data), end_(data + size) {}
+uint32_t GenFieldId(FuzzerInput& in) {
+  return 1 + in.Choice(kMaxFieldId);
+}
 
-  bool empty() const { return p_ >= end_; }
-  uint8_t U8() { return empty() ? 0 : *p_++; }
-  bool Bool() { return U8() & 1; }
-  uint32_t Choice(uint32_t n) { return U8() % n; }
-  uint32_t FieldId() { return 1 + Choice(kMaxFieldId); }
-  uint32_t Register() { return Choice(kNumRegisters); }
+uint32_t GenRegister(FuzzerInput& in) {
+  return in.Choice(kNumRegisters);
+}
 
- private:
-  const uint8_t* p_;
-  const uint8_t* end_;
-};
-
-void GenPathComponent(Input& in, VmOpSelect::PathComponent* pc) {
-  switch (in.Choice(3)) {
+// An array index or map key is only valid right after a field id.
+void GenPathStep(FuzzerInput& in, VmOpSelect* select) {
+  uint32_t field_id = GenFieldId(in);
+  switch (in.Choice(4)) {
     case 0:
-      pc->set_field_id(in.FieldId());
-      if (in.Bool())
-        pc->set_is_repeated(true);
-      if (in.Bool())
-        pc->set_store_foreach_index_into_register(in.Register());
+      select->add_relative_path()->set_field_id(field_id);
       break;
-    case 1:
-      pc->set_array_index(in.Choice(6));
+    case 1: {
+      auto* component = select->add_relative_path();
+      component->set_field_id(field_id);
+      component->set_is_repeated(true);
       break;
+    }
     case 2:
-      pc->set_map_key_field_id(in.FieldId());
-      pc->set_register_to_match(in.Register());
+      select->add_relative_path()->set_field_id(field_id);
+      select->add_relative_path()->set_array_index(in.Choice(6));
       break;
+    case 3: {
+      select->add_relative_path()->set_field_id(field_id);
+      auto* key = select->add_relative_path();
+      key->set_map_key_field_id(GenFieldId(in));
+      key->set_register_to_match(GenRegister(in));
+      break;
+    }
   }
 }
 
-void GenInstruction(Input& in, VmInstruction* instr, int depth);
+void GenInstruction(FuzzerInput& in, VmInstruction* instr, int depth);
 
-void GenSelect(Input& in, VmInstruction* instr, int depth) {
+void GenSelect(FuzzerInput& in, VmInstruction* instr, int depth) {
   auto* select = instr->set_select();
-  select->set_cursor(static_cast<VmCursorEnum>(1 + in.Choice(3)));
-  uint32_t num_components = 1 + in.Choice(kMaxPathComponents);
-  for (uint32_t i = 0; i < num_components; i++)
-    GenPathComponent(in, select->add_relative_path());
-  // This also ends up set on SRC selects, which the decoder should reject.
-  if (in.Bool())
+  // TODO(gargarnav): add VM_CURSOR_BOTH once the decoder supports it.
+  VmCursorEnum cursor =
+      in.Bool() ? VmCursorEnum::VM_CURSOR_DST : VmCursorEnum::VM_CURSOR_SRC;
+  select->set_cursor(cursor);
+  uint32_t num_steps = 1 + in.Choice(kMaxPathSteps);
+  for (uint32_t i = 0; i < num_steps; i++)
+    GenPathStep(in, select);
+  if (cursor == VmCursorEnum::VM_CURSOR_DST && in.Bool())
     select->set_create_if_not_exist(true);
 
   if (depth < kMaxInstructionDepth) {
@@ -104,15 +106,15 @@ void GenSelect(Input& in, VmInstruction* instr, int depth) {
   }
 }
 
-void GenInstruction(Input& in, VmInstruction* instr, int depth) {
+void GenInstruction(FuzzerInput& in, VmInstruction* instr, int depth) {
   switch (in.Choice(5)) {
     case 0:
       GenSelect(in, instr, depth);
-      return;
+      break;
     case 1: {
       auto* reg_load = instr->set_reg_load();
       reg_load->set_cursor(static_cast<VmCursorEnum>(1 + in.Choice(2)));
-      reg_load->set_dst_register(in.Register());
+      reg_load->set_dst_register(GenRegister(in));
       break;
     }
     case 2: {
@@ -136,7 +138,7 @@ void GenInstruction(Input& in, VmInstruction* instr, int depth) {
   }
 }
 
-std::string GenProgram(Input& in) {
+std::string GenProgram(FuzzerInput& in) {
   protozero::HeapBuffered<VmProgram> program;
   program->set_version(1);
   uint32_t num_instructions = 1 + in.Choice(kMaxInstructions);
@@ -147,16 +149,22 @@ std::string GenProgram(Input& in) {
 
 // Generates a patch (or initial state). Nested messages always carry field 1
 // as a scalar key so that map_key_field_id lookups can hit.
-std::string GenMessage(Input& in, int depth) {
+std::string GenMessage(FuzzerInput& in, int depth) {
   protozero::HeapBuffered<protozero::Message> msg;
   uint32_t num_fields = in.Choice(kMaxMessageFields);
   for (uint32_t i = 0; i < num_fields && !in.empty(); i++) {
-    uint32_t field_id = in.FieldId();
-    switch (in.Choice(4)) {
+    uint32_t field_id = GenFieldId(in);
+    switch (in.Choice(8)) {
       case 0:
         msg->AppendVarInt(field_id, in.U8());
         break;
-      case 1: {
+      case 1:
+        msg->AppendFixed(field_id, static_cast<uint32_t>(in.U8()));
+        break;
+      case 2:
+        msg->AppendFixed(field_id, static_cast<uint64_t>(in.U8()));
+        break;
+      case 3: {
         size_t len = in.Choice(5);
         msg->AppendString(field_id,
                           std::string(len, static_cast<char>(in.U8())));
@@ -185,81 +193,30 @@ protozero::ConstBytes ToBytes(const std::string& s) {
   return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
 }
 
-void CheckProto(const uint8_t* data, size_t size, int depth) {
-  protozero::ProtoDecoder dec(data, size);
-  for (auto f = dec.ReadField(); f.valid(); f = dec.ReadField()) {
-    if (depth < 32 &&
-        f.type() == protozero::proto_utils::ProtoWireType::kLengthDelimited) {
-      CheckProto(f.data(), f.size(), depth + 1);
-    }
-  }
-}
-
-void SerializeAndCheck(const Vm& vm) {
-  protozero::HeapBuffered<protozero::Message> msg;
-  vm.SerializeIncrementalState(msg.get());
-  std::string s = msg.SerializeAsString();
-  CheckProto(reinterpret_cast<const uint8_t*>(s.data()), s.size(), 0);
-}
-
-std::unique_ptr<Vm> CreateVm(const std::string& program,
-                             size_t limit,
-                             protozero::ConstBytes initial_state) {
-  auto vm = Vm::Create(ToBytes(program), limit, initial_state);
-  if (!vm.ok())
-    return nullptr;
-  return std::move(*vm);
-}
-
 int FuzzProtoVm(const uint8_t* data, size_t size) {
-  static constexpr size_t kLimitsKb[] = {0, 1, 2, 4, 8, 16, 64, 256};
-  Input in(data, size);
-  uint8_t flags = in.U8();
-  size_t limit = kLimitsKb[flags % 8] * 1024;
+  FuzzerInput in(data, size);
+  const uint8_t flags = in.U8();
+  const size_t limit = MemoryLimitBytes(flags);
 
   std::string program = GenProgram(in);
   std::string initial_state;
   protozero::ConstBytes initial_state_bytes{nullptr, 0};
-  if (flags & 0x40) {
+  if (flags & kHasInitialStateFlag) {
     initial_state = GenMessage(in, 0);
     initial_state_bytes = ToBytes(initial_state);
   }
 
-  auto vm = CreateVm(program, limit, initial_state_bytes);
-  if (!vm)
-    return 0;
-  uint64_t base_usage = vm->GetMemoryUsageBytes();
+  auto vm = CreateVm(ToBytes(program), limit, initial_state_bytes);
+  PERFETTO_CHECK(vm);
 
-  for (int i = 0; i < 64 && !in.empty(); i++) {
-    switch (in.Choice(8)) {
-      case 0:
-      case 1:
-      case 2:
-      case 3:
-      case 4: {
-        std::string patch = GenMessage(in, 0);
-        vm->ApplyPatch(ToBytes(patch));
-        PERFETTO_CHECK(vm->GetMemoryUsageBytes() <= base_usage + limit);
-        break;
-      }
-      case 5:
-        SerializeAndCheck(*vm);
-        break;
-      case 6: {
-        auto clone = vm->CloneReadOnly();
-        SerializeAndCheck(*clone);
-        PERFETTO_CHECK(clone->SerializeProgram() == vm->SerializeProgram());
-        PERFETTO_CHECK(!clone->ApplyPatch({nullptr, 0}).IsOk());
-        break;
-      }
-      case 7:
-        vm = CreateVm(program, limit, initial_state_bytes);
-        PERFETTO_CHECK(vm);
-        break;
-    }
+  const uint64_t base_usage = vm->GetMemoryUsageBytes();
+  while (!in.empty()) {
+    std::string patch = GenMessage(in, 0);
+    vm->ApplyPatch(ToBytes(patch));
+    PERFETTO_CHECK(vm->GetMemoryUsageBytes() <= base_usage + limit);
   }
 
-  SerializeAndCheck(*vm);
+  SerializeAndCheckClone(*vm);
   return 0;
 }
 

@@ -92,7 +92,10 @@ perfetto_unittest_source_set("unittests") {
 
 perfetto_fuzzer_test("protovm_fuzzer") {
   testonly = true
-  sources = [ "protovm_fuzzer.cc" ]
+  sources = [
+    "test/protovm_fuzzer.cc",
+    "test/protovm_fuzzer_common.h",
+  ]
   deps = [
     ":protovm",
     "../../gn:default_deps",
@@ -103,7 +106,10 @@ perfetto_fuzzer_test("protovm_fuzzer") {
 
 perfetto_fuzzer_test("protovm_structured_fuzzer") {
   testonly = true
-  sources = [ "protovm_structured_fuzzer.cc" ]
+  sources = [
+    "test/protovm_fuzzer_common.h",
+    "test/protovm_structured_fuzzer.cc",
+  ]
   deps = [
     ":protovm",
     "../../gn:default_deps",
