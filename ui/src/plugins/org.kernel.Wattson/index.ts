@@ -177,40 +177,67 @@ function makeWattsonEstimateTrack(
   });
 }
 
+async function queryExists(engine: Engine, sql: string): Promise<boolean> {
+  return (await engine.query(sql)).numRows() > 0;
+}
+
 async function hasWattsonMarkersSupport(engine: Engine): Promise<boolean> {
-  const result = await engine.query(`
-    INCLUDE PERFETTO MODULE wattson.windows;
-    SELECT EXISTS (
-      SELECT 1 FROM wattson_window_markers
-    ) AS supported
-  `);
-  return !!result.firstRow({supported: NUM}).supported;
+  return queryExists(
+    engine,
+    `
+    INCLUDE PERFETTO MODULE wattson.utils;
+    SELECT 1 FROM _wattson_markers_window LIMIT 1
+    `,
+  );
 }
 
 async function hasWattsonCpuSupport(engine: Engine): Promise<boolean> {
-  const result = await engine.query(`
+  const hasTracks = await queryExists(
+    engine,
+    `
+    SELECT 1
+    WHERE
+      EXISTS (SELECT 1 FROM cpu_counter_track WHERE type = 'cpu_frequency')
+      AND EXISTS (SELECT 1 FROM cpu_counter_track WHERE type = 'cpu_idle')
+    `,
+  );
+  if (!hasTracks) return false;
+
+  return queryExists(
+    engine,
+    `
     INCLUDE PERFETTO MODULE wattson.device_infos;
-    SELECT
-      EXISTS (SELECT 1 FROM _wattson_device) as device,
-      EXISTS (SELECT 1 FROM cpu_counter_track WHERE type = 'cpu_frequency') as freq,
-      EXISTS (SELECT 1 FROM cpu_counter_track WHERE type = 'cpu_idle') as idle
-  `);
-  const row = result.firstRow({device: NUM, freq: NUM, idle: NUM});
-  return !!row.device && !!row.freq && !!row.idle;
+    SELECT 1 FROM _wattson_device LIMIT 1
+    `,
+  );
 }
 
 async function hasWattsonGpuSupport(engine: Engine): Promise<boolean> {
-  const result = await engine.query(`
+  const hasFreq = await queryExists(
+    engine,
+    `
     INCLUDE PERFETTO MODULE android.gpu.frequency;
+    SELECT 1 FROM android_gpu_frequency LIMIT 1
+    `,
+  );
+  if (!hasFreq) return false;
+
+  const hasPowerState = await queryExists(
+    engine,
+    `
     INCLUDE PERFETTO MODULE wattson.gpu.freq_idle;
+    SELECT 1 FROM _gpu_power_state LIMIT 1
+    `,
+  );
+  if (!hasPowerState) return false;
+
+  return queryExists(
+    engine,
+    `
     INCLUDE PERFETTO MODULE wattson.curves.utils;
-    SELECT
-      EXISTS (SELECT 1 FROM android_gpu_frequency) as freq,
-      EXISTS (SELECT 1 FROM _gpu_power_state) as idle,
-      EXISTS (SELECT 1 FROM _gpu_filtered_curves) as has_curves
-  `);
-  const row = result.firstRow({freq: NUM, idle: NUM, has_curves: NUM});
-  return !!row.freq && !!row.idle && !!row.has_curves;
+    SELECT 1 FROM _gpu_filtered_curves LIMIT 1
+    `,
+  );
 }
 
 async function hasWattsonTpuSupport(engine: Engine): Promise<boolean> {
@@ -316,13 +343,23 @@ async function addWattsonCpuElements(
   }
 }
 
-async function isProcessMetadataPresent(engine: Engine) {
-  const packageInfo = await engine.query(`
+async function isProcessMetadataPresent(engine: Engine): Promise<boolean> {
+  const hasPackages = await queryExists(
+    engine,
+    `SELECT 1 FROM package_list LIMIT 1`,
+  );
+  if (!hasPackages) return false;
+
+  return queryExists(
+    engine,
+    `
     INCLUDE PERFETTO MODULE android.process_metadata;
-    SELECT COUNT(*) as count FROM android_process_metadata
+    SELECT 1
+    FROM android_process_metadata
     WHERE package_name IS NOT NULL
-  `);
-  return packageInfo.firstRow({count: NUM}).count > 0;
+    LIMIT 1
+    `,
+  );
 }
 
 async function addWattsonGpuElements(ctx: Trace, group: TrackNode) {
