@@ -24,7 +24,11 @@ import type {Raf} from '../public/raf';
 import type {RouteArgs} from '../public/route_schema';
 import type {Setting} from '../public/settings';
 import type {TraceStream} from '../public/stream';
-import type {DurationPrecision, TimestampFormat} from '../public/timeline';
+import type {
+  DurationPrecision,
+  RealtimeTimestampStyle,
+  TimestampFormat,
+} from '../public/timeline';
 import type {NewEngineMode} from '../trace_processor/engine';
 import {
   type AnalyticsInternal,
@@ -84,6 +88,7 @@ export interface AppInitArgs {
   readonly settingsManager: SettingsManagerImpl;
   readonly timestampFormatSetting: Setting<TimestampFormat>;
   readonly durationPrecisionSetting: Setting<DurationPrecision>;
+  readonly realtimeTimestampStyleSetting: Setting<RealtimeTimestampStyle>;
   readonly timezoneOverrideSetting: Setting<string>;
   readonly analyticsSetting: Setting<boolean>;
   readonly startupCommandsSetting: Setting<CommandInvocation[]>;
@@ -157,6 +162,7 @@ export class AppImpl implements App {
 
   readonly timestampFormat: Setting<TimestampFormat>;
   readonly durationPrecision: Setting<DurationPrecision>;
+  readonly realtimeTimestampStyle: Setting<RealtimeTimestampStyle>;
   readonly timezoneOverride: Setting<string>;
   readonly startupCommandsSetting: Setting<CommandInvocation[]>;
   readonly enforceStartupCommandAllowlistSetting: Setting<boolean>;
@@ -167,6 +173,7 @@ export class AppImpl implements App {
   private constructor(initArgs: AppInitArgs) {
     this.timestampFormat = initArgs.timestampFormatSetting;
     this.durationPrecision = initArgs.durationPrecisionSetting;
+    this.realtimeTimestampStyle = initArgs.realtimeTimestampStyleSetting;
     this.timezoneOverride = initArgs.timezoneOverrideSetting;
     this.startupCommandsSetting = initArgs.startupCommandsSetting;
     this.enforceStartupCommandAllowlistSetting =

@@ -33,6 +33,11 @@ export enum DurationPrecision {
   HumanReadable = 'human_readable',
 }
 
+export enum RealtimeTimestampStyle {
+  Iso8601 = 'iso8601',
+  TimeOfDay = 'timeOfDay',
+}
+
 export interface PanIntoViewOptions {
   // Where to place the timestamp/span in the viewport.
   // nearest: pan the minimum amount to make it visible
@@ -223,6 +228,7 @@ export interface Timeline {
   // These control how timestamps and durations are formatted throughout the UI
   timestampFormat: TimestampFormat;
   durationPrecision: DurationPrecision;
+  realtimeTimestampStyle: RealtimeTimestampStyle;
   customTimezoneOffset: number;
   timezoneOverride: Setting<string>;
 }

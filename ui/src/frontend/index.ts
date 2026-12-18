@@ -55,7 +55,11 @@ import {
   SettingsManagerImpl,
 } from '../core/settings_manager';
 import {LocalStorage} from '../core/local_storage';
-import {DurationPrecision, TimestampFormat} from '../public/timeline';
+import {
+  DurationPrecision,
+  RealtimeTimestampStyle,
+  TimestampFormat,
+} from '../public/timeline';
 import {timezoneOffsetMap} from '../base/time';
 import {ThemeProvider} from './theme_provider';
 import {OverlayContainer} from '../widgets/overlay_container';
@@ -260,6 +264,17 @@ function main() {
     defaultValue: DurationPrecision.Full,
   });
 
+  const realtimeTimestampStyleSetting = settingsManager.register({
+    id: 'realtimeTimestampStyle',
+    name: 'Realtime timestamp style',
+    description:
+      'Controls whether realtime timestamps in widgets and tables display ' +
+      'full ISO-8601 date/time with timezone or compact time of day ' +
+      '(timeline axis labels remain compact).',
+    schema: z.enum(RealtimeTimestampStyle),
+    defaultValue: RealtimeTimestampStyle.Iso8601,
+  });
+
   const analyticsSetting = settingsManager.register({
     id: 'analyticsEnable',
     name: 'Enable UI telemetry',
@@ -326,6 +341,7 @@ function main() {
     settingsManager,
     timestampFormatSetting,
     durationPrecisionSetting,
+    realtimeTimestampStyleSetting,
     timezoneOverrideSetting,
     analyticsSetting,
     startupCommandsSetting,

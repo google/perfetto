@@ -108,6 +108,7 @@ export class TraceImpl implements Trace, Disposable {
       traceInfo,
       app.timestampFormat,
       app.durationPrecision,
+      app.realtimeTimestampStyle,
       app.timezoneOverride,
     );
 

@@ -15,7 +15,14 @@
 import {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
 import {type time, Time} from '../base/time';
 import type {Setting} from '../public/settings';
-import type {DurationPrecision, TimestampFormat} from '../public/timeline';
+import {
+  type DurationPrecision,
+  RealtimeTimestampStyle,
+  type TimestampFormat,
+} from '../public/timeline';
+import z from 'zod';
+import {InMemoryStorage} from './in_memory_storage';
+import {SettingsManagerImpl} from './settings_manager';
 import type {TraceInfo} from '../public/trace_info';
 import {TimelineImpl} from './timeline';
 
@@ -88,6 +95,7 @@ describe('TimelineImpl', () => {
       mockTraceInfo,
       {} as Setting<TimestampFormat>,
       {} as Setting<DurationPrecision>,
+      {} as Setting<RealtimeTimestampStyle>,
       {} as Setting<string>,
     );
 
@@ -1156,6 +1164,31 @@ describe('TimelineImpl', () => {
 
       // Should still work, clamping appropriately
       expect(timeline.visibleWindow.contains(timestamp)).toBe(true);
+    });
+  });
+
+  describe('realtimeTimestampStyle', () => {
+    test('gets and sets backed by the injected Setting', () => {
+      const settings = new SettingsManagerImpl(new InMemoryStorage());
+      const styleSetting = settings.register({
+        id: 'realtimeTimestampStyle',
+        name: 'Realtime timestamp style',
+        description: '',
+        schema: z.enum(RealtimeTimestampStyle),
+        defaultValue: RealtimeTimestampStyle.Iso8601,
+      });
+      const tl = new TimelineImpl(
+        mockTraceInfo,
+        {} as Setting<TimestampFormat>,
+        {} as Setting<DurationPrecision>,
+        styleSetting,
+        {} as Setting<string>,
+      );
+
+      expect(tl.realtimeTimestampStyle).toBe(RealtimeTimestampStyle.Iso8601);
+      tl.realtimeTimestampStyle = RealtimeTimestampStyle.TimeOfDay;
+      expect(tl.realtimeTimestampStyle).toBe(RealtimeTimestampStyle.TimeOfDay);
+      expect(styleSetting.get()).toBe(RealtimeTimestampStyle.TimeOfDay);
     });
   });
 });

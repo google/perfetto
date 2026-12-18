@@ -21,6 +21,7 @@ import {
   type DurationPrecision,
   type PanInstantIntoViewOptions,
   type PanIntoViewOptions,
+  type RealtimeTimestampStyle,
   type Timeline,
   TimestampFormat,
 } from '../public/timeline';
@@ -119,6 +120,7 @@ export class TimelineImpl implements Timeline {
     private readonly traceInfo: TraceInfo,
     private readonly _timestampFormat: Setting<TimestampFormat>,
     private readonly _durationPrecision: Setting<DurationPrecision>,
+    private readonly _realtimeTimestampStyle: Setting<RealtimeTimestampStyle>,
     readonly timezoneOverride: Setting<string>,
   ) {
     // Start zoomed out to the whole trace, plus a small gutter on each side so
@@ -430,6 +432,14 @@ export class TimelineImpl implements Timeline {
 
   set durationPrecision(precision: DurationPrecision) {
     this._durationPrecision.set(precision);
+  }
+
+  get realtimeTimestampStyle() {
+    return this._realtimeTimestampStyle.get();
+  }
+
+  set realtimeTimestampStyle(style: RealtimeTimestampStyle) {
+    this._realtimeTimestampStyle.set(style);
   }
 
   get customTimezoneOffset(): number {
