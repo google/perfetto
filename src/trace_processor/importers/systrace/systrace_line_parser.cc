@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace perfetto::trace_processor {
@@ -276,9 +277,14 @@ base::Status SystraceLineParser::ParseLine(const SystraceLine& line) {
         tracks::Dimensions(base::StringView(args["name"])));
     context_->event_tracker->PushCounter(line.ts, rate.value(), track);
   } else if (line.event_name == "workqueue_execute_start") {
-    auto split = base::SplitString(line.args_str, "function ");
-    StringId name_id =
-        context_->storage->InternString(base::StringView(split[1]));
+    static constexpr std::string_view kFunction = "function ";
+    size_t pos = line.args_str.find(kFunction);
+    if (pos == std::string::npos) {
+      return base::Status("Could not find function in workqueue_execute_start");
+    }
+    pos += kFunction.size();
+    StringId name_id = context_->storage->InternString(base::StringView(
+        line.args_str.data() + pos, line.args_str.size() - pos));
     TrackId track = context_->track_tracker->InternThreadTrack(utid);
     context_->slice_tracker->Begin(line.ts, track, workqueue_name_id_, name_id);
   } else if (line.event_name == "workqueue_execute_end") {
