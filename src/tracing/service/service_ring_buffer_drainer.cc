@@ -33,6 +33,7 @@ ServiceRingBufferDrainer::Delegate::~Delegate() = default;
 ServiceRingBufferDrainer::ServiceRingBufferDrainer(
     std::shared_ptr<SharedMemory> memory,
     uint32_t chunk_size_bytes,
+    uint32_t drain_occupancy_threshold,
     ProducerID producer_id,
     ClientIdentity client_identity,
     Delegate* delegate)
@@ -43,7 +44,7 @@ ServiceRingBufferDrainer::ServiceRingBufferDrainer(
       ring_buffer_(static_cast<uint8_t*>(memory_->start()),
                    memory_->size(),
                    chunk_size_bytes),
-      reader_(&ring_buffer_, this) {}
+      reader_(&ring_buffer_, this, drain_occupancy_threshold) {}
 
 ServiceRingBufferDrainer::~ServiceRingBufferDrainer() {
   PERFETTO_DCHECK_THREAD(thread_checker_);

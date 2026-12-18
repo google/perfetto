@@ -313,6 +313,8 @@ class ProducerRingBufferArbiter {
   // - The count covers the positions of all writers.
   // - It includes reservations whose chunks are not published yet.
   // - Fixed at construction and shared by all writers.
+  // - Also sent to the service in AttachV2RingBuffer, so the reader publishes
+  //   read_pos at this interval during a drain pass.
   // - UINT32_MAX in an arbiter from CreateForTesting(). No ring buffer has
   //   that many outstanding positions, so that arbiter never asks for a drain.
   const uint32_t drain_occupancy_threshold_;

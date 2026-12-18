@@ -74,6 +74,8 @@ std::string Packet(const std::string& value) {
 class FakeDelegate : public ServiceRingBufferDrainer::Delegate {
  public:
   TraceBuffer* GetV2RingBufferDestination(BufferID id) override {
+    if (on_get_destination)
+      on_get_destination();
     return id == kBuffer ? buffer.get() : nullptr;
   }
   void ForEachV2RingBufferDestination(
@@ -86,6 +88,7 @@ class FakeDelegate : public ServiceRingBufferDrainer::Delegate {
 
   std::unique_ptr<TraceBufferV2> buffer =
       TraceBufferV2::Create(64 * 1024, TraceBuffer::kOverwrite);
+  std::function<void()> on_get_destination;
   uint64_t chunks_discarded = 0;
 };
 
@@ -102,7 +105,8 @@ class ServiceRingBufferDrainerTest : public testing::Test {
     // The writers' view and the drainer's view share the same bytes, as the
     // producer and the service do.
     drainer_ = std::make_unique<ServiceRingBufferDrainer>(
-        ring_buffer_.arbiter()->memory(), kChunkSize, kProducer,
+        ring_buffer_.arbiter()->memory(), kChunkSize,
+        /*drain_occupancy_threshold=*/kNumChunks, kProducer,
         ClientIdentity(1000, 1001), &delegate_);
   }
 
@@ -350,6 +354,30 @@ TEST_F(ServiceRingBufferDrainerTest, LostRacesRequestAnotherDrain) {
   ASSERT_EQ(packets.size(), 2u);
   EXPECT_EQ(packets[0].str, "first");
   EXPECT_EQ(packets[1].str, "second");
+}
+
+TEST_F(ServiceRingBufferDrainerTest, PublishesReadPosEveryDrainThreshold) {
+  // Use a threshold of 2 on a 4-chunk ring and fill all 4 chunks.
+  // One Drain() pass publishes read_pos after 2 chunks and again at 4.
+  drainer_ = std::make_unique<ServiceRingBufferDrainer>(
+      ring_buffer_.arbiter()->memory(), kChunkSize,
+      /*drain_occupancy_threshold=*/2, kProducer, ClientIdentity(1000, 1001),
+      &delegate_);
+  SharedRingBufferWriter writer =
+      MakeWriter(ring_buffer_.arbiter(), kWriter, kBuffer);
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_TRUE(WriteFragment(&writer, Packet("pkt")));
+    writer.FinishCurrentChunk();
+  }
+
+  std::vector<uint32_t> observed_read_pos;
+  delegate_.on_get_destination = [&] {
+    observed_read_pos.push_back(ReadPos());
+  };
+
+  EXPECT_TRUE(drainer_->Drain());
+  EXPECT_THAT(observed_read_pos, testing::ElementsAre(0u, 0u, 2u, 2u));
+  EXPECT_EQ(ReadPos(), 4u);
 }
 
 }  // namespace
