@@ -22,11 +22,11 @@
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/file_utils.h"
+#include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/protozero/proto_utils.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/protozero/scattered_stream_writer.h"
-#include "src/base/test/tmp_dir_tree.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/ftrace_config_muxer.h"
@@ -58,8 +58,6 @@
 #include "src/traced/probes/ftrace/test/test_messages.pbzero.h"
 
 using protozero::proto_utils::ProtoSchemaType;
-using testing::_;
-using testing::AnyNumber;
 using testing::Contains;
 using testing::Each;
 using testing::ElementsAre;
@@ -67,10 +65,8 @@ using testing::ElementsAreArray;
 using testing::EndsWith;
 using testing::Eq;
 using testing::IsEmpty;
-using testing::NiceMock;
 using testing::Not;
 using testing::Property;
-using testing::Return;
 using testing::SizeIs;
 using testing::StartsWith;
 using testing::StrEq;
@@ -119,31 +115,9 @@ constexpr uint64_t kNanoInMicro = 1000;
          << "." << expected_us;
 }
 
-class MockTracefs : public Tracefs {
- public:
-  MockTracefs() : Tracefs("/root/") {
-    ON_CALL(*this, NumberOfCpus()).WillByDefault(Return(1));
-    ON_CALL(*this, WriteToFile(_, _)).WillByDefault(Return(true));
-    ON_CALL(*this, ClearFile(_)).WillByDefault(Return(true));
-    EXPECT_CALL(*this, NumberOfCpus()).Times(AnyNumber());
-  }
-
-  MOCK_METHOD(bool,
-              WriteToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(char, ReadOneCharFromFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, ClearFile, (const std::string& path), (override));
-  MOCK_METHOD(std::string,
-              ReadFileIntoString,
-              (const std::string& path),
-              (const, override));
-  MOCK_METHOD(size_t, NumberOfCpus, (), (const, override));
-};
-
 class CpuReaderTableTest : public ::testing::Test {
  protected:
-  NiceMock<MockTracefs> tracefs_;
+  FakeTracefs tracefs_;
 };
 
 // Single class to manage the whole protozero -> scattered stream -> chunks ->
@@ -1269,20 +1243,10 @@ TEST_F(CpuReaderParsePagePayloadTest, ParseKprobeAndKretprobe) {
   std::unique_ptr<uint8_t[]> page =
       PageFromXxd(kprobe_fuse_file_write_iter_page);
 
-  base::TmpDirTree ftrace;
-  ftrace.AddFile("available_events", "perfetto_kprobes:fuse_file_write_iter\n");
-  ftrace.AddDir("events");
-  ftrace.AddFile(
-      "events/header_page",
-      R"(        field: u64 timestamp;   offset:0;       size:8; signed:0;
-        field: local_t commit;  offset:8;       size:8; signed:1;
-        field: int overwrite;   offset:8;       size:1; signed:1;
-        field: char data;       offset:16;      size:4080;      signed:1;
-)");
-  ftrace.AddDir("events/perfetto_kprobes");
-  ftrace.AddDir("events/perfetto_kprobes/fuse_file_write_iter");
-  ftrace.AddFile("events/perfetto_kprobes/fuse_file_write_iter/format",
-                 R"format(name: fuse_file_write_iter
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/header_page", kPageHeader64Bit);
+  tracefs.SetFile("events/perfetto_kprobes/fuse_file_write_iter/format",
+                  R"format(name: fuse_file_write_iter
 ID: 1535
 format:
         field:unsigned short common_type;       offset:0;       size:2; signed:0;
@@ -1294,12 +1258,9 @@ format:
 
 print fmt: "(%lx)", REC->__probe_ip
 )format");
-  ftrace.AddFile("trace", "");
 
-  std::unique_ptr<Tracefs> tracefs = Tracefs::Create(ftrace.path() + "/");
-  ASSERT_NE(tracefs.get(), nullptr);
   std::unique_ptr<ProtoTranslationTable> table = ProtoTranslationTable::Create(
-      tracefs.get(), GetStaticEventInfo(), GetStaticCommonFieldsInfo());
+      &tracefs, GetStaticEventInfo(), GetStaticCommonFieldsInfo());
   table->CreateKprobeEvent(
       GroupAndName("perfetto_kprobes", "fuse_file_write_iter"));
 
@@ -2121,10 +2082,10 @@ TEST_F(CpuReaderParsePagePayloadTest, ParseAbsoluteTimestamp) {
   std::vector<Event> events;
   events.emplace_back(std::move(sched_switch_event));
 
-  NiceMock<MockTracefs> mock_ftrace;
+  FakeTracefs tracefs;
   PrintkMap printk_formats;
   ProtoTranslationTable translation_table(
-      &mock_ftrace, events, std::move(common_fields),
+      &tracefs, events, std::move(common_fields),
       ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
       InvalidCompactSchedEventFormatForTesting(), printk_formats);
   ProtoTranslationTable* table = &translation_table;
@@ -3091,10 +3052,10 @@ TEST_F(CpuReaderParsePagePayloadTest, ZeroLengthDataLoc) {
   std::vector<Event> events;
   events.emplace_back(std::move(evt));
 
-  NiceMock<MockTracefs> mock_ftrace;
+  FakeTracefs tracefs;
   PrintkMap printk_formats;
   ProtoTranslationTable translation_table(
-      &mock_ftrace, events, std::move(common_fields),
+      &tracefs, events, std::move(common_fields),
       ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
       InvalidCompactSchedEventFormatForTesting(), printk_formats);
   ProtoTranslationTable* table = &translation_table;
