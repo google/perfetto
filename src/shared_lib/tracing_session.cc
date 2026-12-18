@@ -57,13 +57,20 @@ struct PerfettoTracingSessionImpl* PerfettoTracingSessionInProcessCreate() {
   return CreateSession(perfetto::kInProcessBackend);
 }
 
-void PerfettoTracingSessionSetup(struct PerfettoTracingSessionImpl* session,
-                                 void* cfg_begin,
-                                 size_t cfg_len) {
+bool PerfettoTracingSessionSetup(struct PerfettoTracingSessionImpl* session,
+                                 const void* cfg_begin,
+                                 size_t cfg_len,
+                                 int fd) {
   auto* ts = AsTracingSession(session);
+  if (!cfg_begin && cfg_len > 0) {
+    return false;
+  }
   perfetto::TraceConfig cfg;
-  cfg.ParseFromArray(cfg_begin, cfg_len);
-  ts->Setup(cfg);
+  if (cfg_len > 0 && !cfg.ParseFromArray(cfg_begin, cfg_len)) {
+    return false;
+  }
+  ts->Setup(cfg, fd);
+  return true;
 }
 
 void PerfettoTracingSessionSetErrorCb(
