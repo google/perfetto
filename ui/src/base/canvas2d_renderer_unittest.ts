@@ -181,4 +181,29 @@ describe('Canvas2DRenderer.drawStepArea', () => {
       {op: 'lineTo', x: 30, y: 7},
     ]);
   });
+
+  it('fills between per-segment baselines and ys for stacked step areas', () => {
+    const {ctx, rects} = makeRecordingCtx();
+    new Canvas2DRenderer(ctx).drawStepArea(
+      {
+        xs: new Float32Array([0, 10]),
+        xnext: new Float32Array([10, 20]),
+        ys: new Float32Array([30, 50]),
+        minYs: new Float32Array([30, 50]),
+        maxYs: new Float32Array([30, 50]),
+        baselines: new Float32Array([10, 20]),
+        fillAlpha: new Float32Array([1, 1]),
+        count: 2,
+      },
+      {offsetX: 0, scaleX: 1, offsetY: 100, scaleY: -1},
+      color,
+    );
+
+    // y = 100 - 30 = 70, baseline = 100 - 10 = 90 => height = 20
+    // y = 100 - 50 = 50, baseline = 100 - 20 = 80 => height = 30
+    expect(rects).toEqual([
+      {x: 0, y: 70, w: 10, h: 20},
+      {x: 10, y: 50, w: 10, h: 30},
+    ]);
+  });
 });

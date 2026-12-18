@@ -105,6 +105,9 @@ export interface StepAreaBuffers {
   readonly maxYs: Float32Array;
   // Fill alpha per segment (0 = transparent, 1 = filled)
   readonly fillAlpha: Float32Array;
+  // Optional per-segment bottom Y (in data space) for stacked area charts.
+  // Defaults to 0 when omitted.
+  readonly baselines?: Float32Array;
   // Number of valid data points in the arrays
   readonly count: number;
 }
