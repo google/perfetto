@@ -325,6 +325,208 @@ class AndroidMetrics(TestSuite):
        }
        """))
 
+  def test_android_auto_multiuser_switch_three_digit_user_id(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 3000000000
+              pid: 4032
+              print {
+                buf: "S|5993|UserController.startUser-100-fg-start-mode-1|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 6878000000
+              pid: 4065
+              print {
+                buf: "S|2609|launching: com.android.car.carlauncher|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 7000000000
+              pid: 4032
+              print {
+                buf: "B|4032|finishUserStopped-100-[stopUser]\n"
+              }
+            }
+            event {
+              timestamp: 7100000000
+              pid: 4032
+              print {
+                buf: "E|4032\n"
+              }
+            }
+          }
+        }
+        """),
+        query=Metric('android_auto_multiuser'),
+        out=TextProto(r"""
+       android_auto_multiuser {
+         user_switch {
+            user_id: 100
+            start_event: "UserController.startUser-100-fg-start-mode-1"
+            end_event: "com.android.car.carlauncher"
+            duration_ms: 3877
+            previous_user_info {
+            }
+         }
+       }
+       """))
+
+  def test_android_auto_multiuser_switch_to_user_10(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1
+          process_tree {
+            processes {
+              pid: 11
+              uid: 1100010
+              cmdline: "dummy:1"
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 3000000000
+              pid: 4032
+              print {
+                buf: "S|5993|UserController.startUser-10-fg-start-mode-1|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 1
+            event {
+              timestamp: 3000000001
+              pid: 0
+              sched_switch {
+                prev_comm: "swapper"
+                prev_pid: 0
+                next_comm: "dummy:1"
+                next_pid: 11
+              }
+            }
+            event {
+              timestamp: 3010000000
+              pid: 11
+              sched_switch {
+                prev_comm: "dummy:1"
+                prev_pid: 11
+                prev_state: 2
+                next_comm: "swapper"
+                next_pid: 0
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 3000000001
+          process_stats {
+            processes {
+              pid: 11
+              vm_rss_kb: 1000
+            }
+          }
+        }
+        packet {
+          timestamp: 3000000002
+          process_stats {
+            processes {
+              pid: 11
+              vm_rss_kb: 2000
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 3500000000
+              pid: 4032
+              print {
+                buf: "S|5993|dispatchUserSwitch-11-to-10|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 6878000000
+              pid: 4065
+              print {
+                buf: "S|2609|launching: com.android.car.carlauncher|0\n"
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 2
+            event {
+              timestamp: 7000000000
+              pid: 4032
+              print {
+                buf: "B|4032|finishUserStopped-11-[stopUser]\n"
+              }
+            }
+            event {
+              timestamp: 7100000000
+              pid: 4032
+              print {
+                buf: "E|4032\n"
+              }
+            }
+          }
+        }
+        """),
+        query=Metric('android_auto_multiuser'),
+        out=TextProto(r"""
+       android_auto_multiuser {
+         user_switch {
+            user_id: 10
+            start_event: "UserController.startUser-10-fg-start-mode-1"
+            end_event: "com.android.car.carlauncher"
+            duration_ms: 3877
+            previous_user_info {
+                user_id: 11
+                total_cpu_time_ms: 9
+                total_memory_usage_kb: 1024
+            }
+         }
+         user_switch {
+            user_id: 10
+            start_event: "UserController.startUser-10-fg-start-mode-1"
+            end_event: "finishUserStopped-11-[stopUser]"
+            duration_ms: 4100
+            previous_user_info {
+                user_id: 11
+                total_cpu_time_ms: 9
+                total_memory_usage_kb: 1024
+            }
+         }
+       }
+       """))
+
   def test_android_auto_multiuser_switch_with_previous_user_data(self):
     return DiffTestBlueprint(
         trace=Path("android_auto_multiuser.textproto"),

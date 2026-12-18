@@ -12,15 +12,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import Any
+from typing import BinaryIO
+from typing import NoReturn
+from typing import Optional
+from typing import Protocol
+from typing import Union
+
 from perfetto.common.exceptions import PerfettoException
 from perfetto.trace_processor.protos import ProtoFactory
 from perfetto.trace_processor.backend import TraceProcessorBackend
 
 
+class _Transport(Protocol):
+
+  def send(self, data: bytes, /) -> None:
+    ...
+
+  def read(self, n: int, /) -> bytes:
+    ...
+
+  def close(self) -> None:
+    ...
+
+
 def _not_supported_yet(what: str) -> NotImplementedError:
   return NotImplementedError(
       f'{what} is not supported yet when connected to a trace processor '
-      'session; only query() is.')
+      'session; only query(), metric() and trace_summary() are.')
 
 
 class TraceProcessorRpc(TraceProcessorBackend):
@@ -36,11 +55,13 @@ class TraceProcessorRpc(TraceProcessorBackend):
   read(n) returns exactly n bytes or raises ConnectionError.
   """
 
-  def __init__(self, transport, protos: ProtoFactory):
+  transport: _Transport
+
+  def __init__(self, transport: _Transport, protos: ProtoFactory):
     super().__init__(protos)
     self.transport = transport
 
-  def execute_query(self, query: str):
+  def execute_query(self, query: str) -> Any:
     """Runs `query` and returns a single QueryResult.
 
     The server streams the result as several messages, each carrying one
@@ -48,9 +69,8 @@ class TraceProcessorRpc(TraceProcessorBackend):
     merged here so callers get the same shape TraceProcessorHttp returns.
     """
     stream = self.protos.TraceProcessorRpcStream()
-    # Fill in the request in place inside the stream, so it isn't copied.
-    request = stream.msg.add()
-    request.request = self.protos.TraceProcessorRpc.TPM_QUERY_STREAMING
+    request = self._add_request(
+        stream, self.protos.TraceProcessorRpc.TPM_QUERY_STREAMING)
     request.query_args.sql_query = query
     self.transport.send(stream.SerializeToString())
 
@@ -63,7 +83,40 @@ class TraceProcessorRpc(TraceProcessorBackend):
       if result.batch and result.batch[-1].is_last_batch:
         return result
 
-  def close(self):
+  def compute_metric(self, metrics: list[str]) -> Any:
+    """Computes `metrics` and returns a ComputeMetricResult."""
+    stream = self.protos.TraceProcessorRpcStream()
+    request = self._add_request(
+        stream, self.protos.TraceProcessorRpc.TPM_COMPUTE_METRIC)
+    # format is left unset: the default is BINARY_PROTOBUF, as over HTTP.
+    request.compute_metric_args.metric_names.extend(metrics)
+    self.transport.send(stream.SerializeToString())
+
+    # Unlike queries, the server answers with exactly one message.
+    rpc_message = self.protos.TraceProcessorRpc()
+    rpc_message.ParseFromString(self._read_payload())
+    self._check_envelope(rpc_message)
+    return rpc_message.metric_result
+
+  def trace_summary(self,
+                    specs: list[Union[str, bytes]],
+                    metric_ids: Optional[list[str]] = None,
+                    metadata_query_id: Optional[str] = None) -> Any:
+    """Computes a summary of the trace and returns a TraceSummaryResult."""
+    stream = self.protos.TraceProcessorRpcStream()
+    request = self._add_request(
+        stream, self.protos.TraceProcessorRpc.TPM_SUMMARIZE_TRACE)
+    self._fill_trace_summary_args(request.trace_summary_args, specs, metric_ids,
+                                  metadata_query_id)
+    self.transport.send(stream.SerializeToString())
+
+    # Unlike queries, the server answers with exactly one message.
+    rpc_message = self.protos.TraceProcessorRpc()
+    rpc_message.ParseFromString(self._read_payload())
+    self._check_envelope(rpc_message)
+    return rpc_message.trace_summary_result
+
+  def close(self) -> None:
     self.transport.close()
 
   # The methods below complete the TraceProcessorBackend interface. The
@@ -71,26 +124,26 @@ class TraceProcessorRpc(TraceProcessorBackend):
   # so fail with a clear message.
   # TODO(gabiyev): implement these over the RPC protocol in a follow-up.
 
-  def compute_metric(self, metrics):
-    raise _not_supported_yet('metric()')
-
-  def trace_summary(self, specs, metric_ids=None, metadata_query_id=None):
-    raise _not_supported_yet('trace_summary()')
-
-  def enable_metatrace(self):
+  def enable_metatrace(self) -> NoReturn:
     raise _not_supported_yet('enable_metatrace()')
 
-  def disable_and_read_metatrace(self):
+  def disable_and_read_metatrace(self) -> NoReturn:
     raise _not_supported_yet('disable_and_read_metatrace()')
 
-  def export(self, output_file, export_format):
+  def export(self, output_file: BinaryIO, export_format: str) -> NoReturn:
     raise _not_supported_yet('export()')
 
-  def parse(self, chunk):
+  def parse(self, chunk: bytes) -> NoReturn:
     raise _not_supported_yet('Loading a trace')
 
-  def notify_eof(self):
+  def notify_eof(self) -> NoReturn:
     raise _not_supported_yet('Loading a trace')
+
+  def _add_request(self, out_rpc_stream, method):
+    """Appends an empty `method` request to `out_rpc_stream` and returns it."""
+    request = out_rpc_stream.msg.add()
+    request.request = method
+    return request
 
   def _check_envelope(self, rpc_message):
     """Raises if the server replied with an error instead of a result.

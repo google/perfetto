@@ -25,6 +25,7 @@
 #include <tuple>
 #include <vector>
 
+#include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/circular_queue.h"
 #include "perfetto/ext/base/clock_snapshots.h"
@@ -33,10 +34,13 @@
 #include "perfetto/ext/base/scoped_sched_boost.h"
 #include "perfetto/ext/base/uuid.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
+#include "perfetto/ext/tracing/core/trace_stats.h"
 #include "perfetto/tracing/core/data_source_config.h"
 #include "perfetto/tracing/core/trace_config.h"
 
 #include "src/tracing/service/tracing_service_structs.h"
+
+#include "protos/perfetto/trace/perfetto/tracing_v2_producer_stats.gen.h"
 
 namespace protozero {
 class MessageFilter;
@@ -44,11 +48,7 @@ class MessageFilter;
 
 namespace perfetto {
 
-namespace protos {
-namespace gen {
-enum TraceStats_FinalFlushOutcome : int;
-}
-}  // namespace protos
+class ZstdPacketCompressor;
 
 namespace base {
 class TaskRunner;
@@ -73,6 +73,7 @@ struct TracingSession {
                  ConsumerEndpointImpl*,
                  const TraceConfig&,
                  base::TaskRunner*);
+  ~TracingSession();
   TracingSession(TracingSession&&) = delete;
   TracingSession& operator=(TracingSession&&) = delete;
 
@@ -101,6 +102,10 @@ struct TracingSession {
   // event once the buffer hits the limit. The cap bounds memory, as the buffer
   // is drained only on ReadBuffers().
   void AddConcurrentSessionEventWithLimit(const TracingSession& src);
+
+  // Frees the compressor, if any. Call it when a read ends or stops early, so
+  // its memory doesn't sit idle until the next read.
+  void FreeCompressor();
 
   const TracingSessionID id;
 
@@ -177,6 +182,11 @@ struct TracingSession {
 
   // Outcome of the final Flush() done by FlushAndDisableTracing().
   protos::gen::TraceStats_FinalFlushOutcome final_flush_outcome{};
+
+  // The tracing v2 stats of the source session's producers, copied when the
+  // session was cloned.
+  std::vector<protos::gen::ExperimentalTracingV2ProducerStats>
+      tracing_v2_producer_stats_at_clone;
 
   // Set to true on the first call to MaybeNotifyAllDataSourcesStarted().
   bool did_notify_all_data_source_started = false;
@@ -294,6 +304,13 @@ struct TracingSession {
   uint64_t filter_time_taken_ns = 0;
   std::vector<uint64_t> filter_bytes_discarded_per_buffer;
 
+#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+  // Compresses ReadBuffers() output when the config asks for zstd.
+  // We create it on the first batch of a read and free it when the read
+  // ends, so the batches of a read share one zstd context.
+  std::unique_ptr<ZstdPacketCompressor> zstd_compressor;
+#endif
+
   // A randomly generated trace identifier. Note that this does NOT always
   // match the requested TraceConfig.trace_uuid_msb/lsb. Specifically, it does
   // until a gap-less snapshot is requested. Each snapshot re-generates the
@@ -302,6 +319,12 @@ struct TracingSession {
 
   // This is set when the clone operation was caused by a clone trigger.
   std::optional<TriggerInfo> clone_trigger;
+
+  // The trigger that caused this trace to be finalized: the one that started
+  // (START_TRACING) or stopped (STOP_TRACING) the session, or the one that
+  // caused the clone (CLONE_SNAPSHOT). Emitted as
+  // TracePacket.authoritative_trigger.
+  std::optional<TriggerInfo> authoritative_trigger;
 
   std::optional<base::ScopedSchedBoost> priority_boost;
 

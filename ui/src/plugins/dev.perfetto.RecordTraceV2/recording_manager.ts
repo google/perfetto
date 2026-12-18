@@ -262,9 +262,9 @@ export class RecordingManager {
     const presets = getPresetsForPlatform(this.currentPlatform);
     if (presets.length > 0) {
       this.loadConfig({
-        config: presets[0].session,
-        configId: `preset:${presets[0].id}`,
-        configName: presets[0].title,
+        config: presets[0]!.session,
+        configId: `preset:${presets[0]!.id}`,
+        configName: presets[0]!.title,
       });
     } else {
       this.clearSession();
@@ -335,10 +335,14 @@ export class RecordingManager {
       parsedJson = {};
     }
     const res = RECORD_PLUGIN_SCHEMA.safeParse(parsedJson);
-    if (!res.success) {
-      throw new Error('Record plugin: deserialization failed', res.error);
+    let state: RecordPluginSchema;
+    if (res.success) {
+      state = res.data;
+    } else {
+      // Don't lock the user out of the record page: drop the bad state.
+      console.error('Record plugin: deserialization failed', res.error);
+      state = RECORD_PLUGIN_SCHEMA.parse({});
     }
-    const state = res.data;
     this.savedConfigs = state.savedSessions ?? [];
     for (const page of this.pages.values()) {
       if (page.kind === 'GLOBAL_PAGE') {

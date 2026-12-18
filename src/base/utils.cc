@@ -49,6 +49,7 @@
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) || \
     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+#include <malloc.h>
 #include <sys/prctl.h>
 
 #ifndef PR_GET_TAGGED_ADDR_CTRL
@@ -74,7 +75,6 @@
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
 #include <dlfcn.h>
-#include <malloc.h>
 
 #ifdef M_PURGE
 #define PERFETTO_M_PURGE M_PURGE
@@ -144,6 +144,8 @@ void MaybeReleaseAllocatorMemToOS() {
   if (mallopt_fn(PERFETTO_M_PURGE_ALL, 0) == 0) {
     mallopt_fn(PERFETTO_M_PURGE, 0);
   }
+#elif PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) && defined(__GLIBC__)
+  base::ignore_result(malloc_trim(0));
 #endif
 }
 

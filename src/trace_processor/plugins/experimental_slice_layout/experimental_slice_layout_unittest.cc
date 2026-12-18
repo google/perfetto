@@ -343,5 +343,108 @@ TEST(ExperimentalSliceLayoutTest, FilterOutTracks) {
 )");
 }
 
+TEST(ExperimentalSliceLayoutTest, SameStartLongerSpanPlacedAboveShorter) {
+  StringPool pool;
+  tables::SliceTable slice_table(&pool);
+  StringId name = pool.InternString("Slice");
+
+  // Shorter slices arrive first (lower slice ids) on track 1; the enclosing
+  // span arrives later on track 2 with the exact same start timestamp.
+  Insert(&slice_table, 1 /*ts*/, 2 /*dur*/, 1 /*track_id*/, name, std::nullopt);
+  Insert(&slice_table, 4 /*ts*/, 2 /*dur*/, 1 /*track_id*/, name, std::nullopt);
+  Insert(&slice_table, 1 /*ts*/, 5 /*dur*/, 2 /*track_id*/, name, std::nullopt);
+
+  ExperimentalSliceLayout gen(&pool, &slice_table);
+
+  auto cursor = gen.MakeCursor();
+  bool res = cursor->Run({SqlValue::String("1,2")});
+  EXPECT_TRUE(res);
+  ExpectOutput(slice_table, *cursor->dataframe(), R"(
+ #####
+ ## ##
+)");
+}
+
+TEST(ExperimentalSliceLayoutTest, SameStartThreeWayTieOrderedLongestFirst) {
+  StringPool pool;
+  tables::SliceTable slice_table(&pool);
+  StringId name = pool.InternString("Slice");
+
+  // Three groups with the same start timestamp arriving shortest-to-longest.
+  Insert(&slice_table, 1 /*ts*/, 2 /*dur*/, 1 /*track_id*/, name, std::nullopt);
+  Insert(&slice_table, 1 /*ts*/, 4 /*dur*/, 2 /*track_id*/, name, std::nullopt);
+  Insert(&slice_table, 1 /*ts*/, 6 /*dur*/, 3 /*track_id*/, name, std::nullopt);
+
+  ExperimentalSliceLayout gen(&pool, &slice_table);
+
+  auto cursor = gen.MakeCursor();
+  bool res = cursor->Run({SqlValue::String("1,2,3")});
+  EXPECT_TRUE(res);
+  ExpectOutput(slice_table, *cursor->dataframe(), R"(
+ ######
+ ####
+ ##
+)");
+}
+
+TEST(ExperimentalSliceLayoutTest, SameStartTallestStillBeatsLonger) {
+  StringPool pool;
+  tables::SliceTable slice_table(&pool);
+  StringId name = pool.InternString("Slice");
+
+  // A longer shallow slice starting at the same timestamp must still lose to a
+  // taller call tree.
+  Insert(&slice_table, 1 /*ts*/, 10 /*dur*/, 1 /*track_id*/, name,
+         std::nullopt);
+  auto t0 = Insert(&slice_table, 1 /*ts*/, 4 /*dur*/, 2 /*track_id*/, name,
+                   std::nullopt);
+  Insert(&slice_table, 1 /*ts*/, 2 /*dur*/, 2 /*track_id*/, name, t0);
+
+  ExperimentalSliceLayout gen(&pool, &slice_table);
+
+  auto cursor = gen.MakeCursor();
+  bool res = cursor->Run({SqlValue::String("1,2")});
+  EXPECT_TRUE(res);
+  ExpectOutput(slice_table, *cursor->dataframe(), R"(
+ ####
+ ##
+ ##########
+)");
+}
+
+TEST(ExperimentalSliceLayoutTest, SameStartIncompleteSpanPlacedAboveFinite) {
+  StringPool pool;
+  tables::SliceTable slice_table(&pool);
+  StringId name = pool.InternString("Slice");
+
+  auto finite_id = Insert(&slice_table, 1 /*ts*/, 5 /*dur*/, 1 /*track_id*/,
+                          name, std::nullopt);
+  auto incomplete_id = Insert(&slice_table, 1 /*ts*/, -1 /*dur*/,
+                              2 /*track_id*/, name, std::nullopt);
+
+  ExperimentalSliceLayout gen(&pool, &slice_table);
+
+  auto cursor = gen.MakeCursor();
+  ASSERT_TRUE(cursor->Run({SqlValue::String("1,2")}));
+
+  constexpr auto kSpec = tables::ExperimentalSliceLayoutTable::kSpec;
+  using CI = tables::ExperimentalSliceLayoutTable::ColumnIndex;
+  const auto& df = *cursor->dataframe();
+  ASSERT_EQ(df.row_count(), 2u);
+  std::optional<uint32_t> finite_depth;
+  std::optional<uint32_t> incomplete_depth;
+  for (uint32_t i = 0; i < df.row_count(); ++i) {
+    SliceId id(df.GetCellUnchecked<CI::id>(kSpec, i));
+    uint32_t depth = df.GetCellUnchecked<CI::layout_depth>(kSpec, i);
+    if (id == finite_id) {
+      finite_depth = depth;
+    } else if (id == incomplete_id) {
+      incomplete_depth = depth;
+    }
+  }
+  EXPECT_EQ(incomplete_depth, 0u);
+  EXPECT_EQ(finite_depth, 1u);
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor

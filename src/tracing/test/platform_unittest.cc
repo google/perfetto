@@ -17,6 +17,7 @@
 #include "perfetto/tracing/platform.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -41,9 +42,9 @@ internal::TracingTLS* GetTLS() {
 // We use this class only as a listener to detect thread-local destruction.
 class FakeTraceWriter : public TraceWriterBase {
  public:
-  std::atomic<bool>* destroyed_flag;
+  std::function<void()> on_destroy;
 
-  ~FakeTraceWriter() override { *destroyed_flag = true; }
+  ~FakeTraceWriter() override { on_destroy(); }
   protozero::MessageHandle<protos::pbzero::TracePacket> NewTracePacket()
       override {
     PERFETTO_CHECK(false);
@@ -86,10 +87,11 @@ TEST(PlatformUnittest, ThreadingAndTLSDtor) {
   base::WaitableEvent evt1;
   thread1->PostTask([&] {
     EXPECT_EQ(GetTLS()->generation, 101u);
-    GetTLS()->data_sources_tls[0].per_instance[0].Reset();
+    GetTLS()->GetOrCreateDataSourceTLS(0)->per_instance[0].Reset();
     std::unique_ptr<FakeTraceWriter> tw(new FakeTraceWriter());
-    tw->destroyed_flag = &thread1_destroyed;
-    GetTLS()->data_sources_tls[0].per_instance[0].trace_writer = std::move(tw);
+    tw->on_destroy = [&thread1_destroyed] { thread1_destroyed = true; };
+    GetTLS()->GetOrCreateDataSourceTLS(0)->per_instance[0].trace_writer =
+        std::move(tw);
     evt1.Notify();
   });
   evt1.Wait();
@@ -97,10 +99,11 @@ TEST(PlatformUnittest, ThreadingAndTLSDtor) {
   base::WaitableEvent evt2;
   thread2->PostTask([&] {
     EXPECT_EQ(GetTLS()->generation, 102u);
-    GetTLS()->data_sources_tls[0].per_instance[0].Reset();
+    GetTLS()->GetOrCreateDataSourceTLS(0)->per_instance[0].Reset();
     std::unique_ptr<FakeTraceWriter> tw(new FakeTraceWriter());
-    tw->destroyed_flag = &thread2_destroyed;
-    GetTLS()->data_sources_tls[0].per_instance[0].trace_writer = std::move(tw);
+    tw->on_destroy = [&thread2_destroyed] { thread2_destroyed = true; };
+    GetTLS()->GetOrCreateDataSourceTLS(0)->per_instance[0].trace_writer =
+        std::move(tw);
     evt2.Notify();
   });
   evt2.Wait();
@@ -114,6 +117,113 @@ TEST(PlatformUnittest, ThreadingAndTLSDtor) {
 
   thread2.reset();
   EXPECT_TRUE(thread2_destroyed);
+}
+
+// A thread must pay only for the data sources that it traces. This checks that
+// a new TracingTLS has no DataSourceThreadLocalState, and that each
+// GetOrCreate*TLS() call creates only the one it returns.
+TEST(PlatformUnittest, DataSourceTLSIsCreatedOnFirstUse) {
+  auto* platform = Platform::GetDefaultPlatform();
+  if (!platform)
+    GTEST_SKIP() << "Platform::GetDefaultPlatform() not implemented";
+
+  // The TracingTLS of a new thread is new as well.
+  Platform::CreateTaskRunnerArgs tr_args{};
+  auto thread = platform->CreateTaskRunner(tr_args);
+  ASSERT_TRUE(thread);
+
+  base::WaitableEvent evt;
+  thread->PostTask([&] {
+    internal::TracingTLS* tls = GetTLS();
+    constexpr size_t kIndex = 1;
+
+    // Checks that |ds_tls| is the only entry of |data_sources_tls|, at
+    // |kIndex|. With a null |ds_tls|, checks that every entry is null.
+    auto expect_data_sources_tls =
+        [tls](internal::DataSourceThreadLocalState* ds_tls) {
+          for (size_t i = 0; i < internal::kMaxDataSources; i++) {
+            EXPECT_EQ(tls->data_sources_tls[i].get(),
+                      i == kIndex ? ds_tls : nullptr);
+          }
+        };
+
+    expect_data_sources_tls(nullptr);
+    EXPECT_EQ(tls->track_event_tls, nullptr);
+
+    auto* ds_tls = tls->GetOrCreateDataSourceTLS(kIndex);
+    EXPECT_NE(ds_tls, nullptr);
+    expect_data_sources_tls(ds_tls);
+    EXPECT_EQ(tls->track_event_tls, nullptr);
+
+    auto* te_tls = tls->GetOrCreateTrackEventTLS();
+    EXPECT_NE(te_tls, nullptr);
+    EXPECT_EQ(tls->track_event_tls.get(), te_tls);
+    expect_data_sources_tls(ds_tls);
+
+    // Trace points cache these pointers, so later calls must return them again.
+    EXPECT_EQ(tls->GetOrCreateDataSourceTLS(kIndex), ds_tls);
+    EXPECT_EQ(tls->GetOrCreateTrackEventTLS(), te_tls);
+    evt.Notify();
+  });
+  evt.Wait();
+}
+
+// When a thread exits, ~TracingTLS() destroys its trace writers. A TraceWriter
+// destructor can re-enter a trace point of another data source. For example,
+// in chromium the PostTask() of the destructor can emit a track event. That
+// trace point reads |is_in_trace_point| through the DataSourceThreadLocalState
+// that it cached, so that state must still be alive.
+// This gives data source 0 and track event one TraceWriter each. The
+// destructor of each one reads |is_in_trace_point| through the
+// DataSourceThreadLocalState of the other one, like a re-entrant trace point.
+// On thread exit, both must find the state alive and the flag set.
+TEST(PlatformUnittest, TraceWriterDtorCanReenterTracePointOnThreadExit) {
+  auto* platform = Platform::GetDefaultPlatform();
+  if (!platform)
+    GTEST_SKIP() << "Platform::GetDefaultPlatform() not implemented";
+
+  Platform::CreateTaskRunnerArgs tr_args{};
+  auto thread = platform->CreateTaskRunner(tr_args);
+  ASSERT_TRUE(thread);
+
+  std::atomic<int> skipped_trace_points{};
+  base::WaitableEvent evt;
+  thread->PostTask([&] {
+    internal::TracingTLS* tls = GetTLS();
+    auto* ds_tls = tls->GetOrCreateDataSourceTLS(0);
+    auto* te_tls = tls->GetOrCreateTrackEventTLS();
+    // A real trace point sets |root_tls| in
+    // DataSourceType::GetOrCreateDataSourceTLS().
+    ds_tls->root_tls = tls;
+    te_tls->root_tls = tls;
+
+    // The TraceWriter of |tls_inst| re-enters a trace point that cached
+    // |reentered_tls|.
+    auto add_trace_writer =
+        [&](internal::DataSourceInstanceThreadLocalState& tls_inst,
+            internal::DataSourceThreadLocalState* reentered_tls) {
+          std::unique_ptr<FakeTraceWriter> tw(new FakeTraceWriter());
+          tw->on_destroy = [&skipped_trace_points, tls, reentered_tls] {
+            // A null entry means that the member destructors already started
+            // to free the states, so |reentered_tls| can be freed.
+            if (!tls->data_sources_tls[0] || !tls->track_event_tls)
+              return;
+            if (reentered_tls->root_tls->is_in_trace_point)
+              skipped_trace_points++;
+          };
+          tls_inst.trace_writer = std::move(tw);
+        };
+    // Each TraceWriter re-enters through the DataSourceThreadLocalState of the
+    // other one, so that the result does not depend on which one is destroyed
+    // first.
+    add_trace_writer(ds_tls->per_instance[0], te_tls);
+    add_trace_writer(te_tls->per_instance[0], ds_tls);
+    evt.Notify();
+  });
+  evt.Wait();
+
+  thread.reset();
+  EXPECT_EQ(skipped_trace_points, 2);
 }
 
 }  // namespace

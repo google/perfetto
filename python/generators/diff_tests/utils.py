@@ -18,7 +18,7 @@ import os
 import signal
 import sys
 import time
-from typing import Any, Dict, IO, List
+from typing import Any, IO
 
 from google.protobuf import descriptor_pb2, message_factory
 from python.generators.diff_tests import models
@@ -30,7 +30,7 @@ _main_pid = None
 class ProtoManager:
   """A helper class for all proto related tasks."""
 
-  def __init__(self, descriptor_file_paths: List[str]):
+  def __init__(self, descriptor_file_paths: list[str]):
     files = []
     for file_path in descriptor_file_paths:
       files.extend(self.read_descriptor(file_path).file)
@@ -81,7 +81,7 @@ class ColorFormatter:
     return self.__yellow_str() + s + self.__end_color()
 
 
-def get_env(root_dir: str) -> Dict[str, str]:
+def get_env(root_dir: str) -> dict[str, str]:
   """Returns the environment variables for running trace_processor."""
   env = {
       'PERFETTO_BINARY_PATH': os.path.join(root_dir, 'test', 'data'),
@@ -141,7 +141,7 @@ def setup_ctrl_c_handler():
 
 
 def serialize_textproto_trace(trace_descriptor_path: str,
-                              extension_descriptor_paths: List[str],
+                              extension_descriptor_paths: list[str],
                               text_proto_path: str, out_stream: IO[bytes]):
   from python.generators.diff_tests.trace_generator import TraceGenerator
   TraceGenerator(trace_descriptor_path,
@@ -150,7 +150,7 @@ def serialize_textproto_trace(trace_descriptor_path: str,
 
 
 def serialize_python_trace(root_dir: str, trace_descriptor_path: str,
-                           extension_descriptor_paths: List[str],
+                           extension_descriptor_paths: list[str],
                            python_trace_path: str, out_stream: IO[bytes]):
   from python.generators.diff_tests.trace_generator import TraceGenerator
   TraceGenerator(trace_descriptor_path,
@@ -172,7 +172,7 @@ def get_trace_descriptor_path(out_path: str, trace_descriptor: str):
 
 
 def read_all_tests(name_filter: str,
-                   root_dir: os.PathLike) -> List[models.TestCase]:
+                   root_dir: os.PathLike) -> list[models.TestCase]:
   """Reads all diff tests from the given directory."""
   from python.generators.diff_tests.test_loader import TestLoader
   return TestLoader(root_dir).discover_and_load_tests(name_filter)

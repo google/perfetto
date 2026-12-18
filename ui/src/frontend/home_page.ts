@@ -33,6 +33,7 @@ import {Icons} from '../base/semantic_icons';
 import {Icon} from '../widgets/icon';
 import {classNames} from '../base/classnames';
 import {Router} from '../core/router';
+import {DISCORD_URL} from '../public/utils';
 import {
   type KeyboardLayoutMap,
   nativeKeyboardLayoutMap,
@@ -49,27 +50,19 @@ import {formatBytesSi} from '../base/bytes_format';
 
 export class HomePage implements m.ClassComponent {
   view() {
+    const logoAsset =
+      AppImpl.instance.embedder.branding?.homePageLogo ?? 'assets/logo-3d.png';
     return m(
       '.pf-home-page',
       m(
         '.pf-home-page__center',
         m(
           '.pf-home-page__title',
-          m(`img.logo[src=${assetSrc('assets/logo-3d.png')}]`),
+          m(`img.logo[src=${assetSrc(logoAsset)}]`),
           'Perfetto',
         ),
         m(Hints),
         m(ChannelSelect),
-      ),
-      m(
-        Anchor,
-        {
-          className: 'pf-home-page__privacy',
-          href: 'https://policies.google.com/privacy',
-          target: '_blank',
-          icon: Icons.ExternalLink,
-        },
-        'Privacy policy',
       ),
     );
   }
@@ -260,6 +253,16 @@ class Hints implements m.ClassComponent {
             target: '_blank',
           },
           'Getting started',
+        ),
+        m('.pf-home-page__links-separator'),
+        m(
+          Anchor,
+          {
+            href: DISCORD_URL,
+            icon: Icons.ExternalLink,
+            target: '_blank',
+          },
+          'Ask on Discord',
         ),
         m('.pf-home-page__links-separator'),
         m(Switch, {

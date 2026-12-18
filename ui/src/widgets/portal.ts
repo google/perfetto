@@ -13,6 +13,10 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {
+  OWNER_ATTRIBUTE,
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+} from '../base/owner_attribute';
 
 type Style = string | Partial<CSSStyleDeclaration>;
 
@@ -36,6 +40,11 @@ export interface PortalAttrs {
   readonly onContentMount?: (portalElement: HTMLElement) => void;
   // Called after our portal's content is updated.
   readonly onContentUpdate?: (portalElement: HTMLElement) => void;
+  // Called before our portal is removed. Returning a promise defers unmounting
+  // until the promise resolves (e.g. to play an exit animation).
+  readonly onBeforeContentUnmount?: (
+    portalElement: HTMLElement,
+  ) => Promise<void> | void;
   // Called before our portal is removed.
   readonly onContentUnmount?: (portalElement: HTMLElement) => void;
 }
@@ -71,8 +80,13 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.containerElement = container;
 
     this.portalElement = document.createElement('div');
+    // Portals hold content drawn on top of the page, such as popups and
+    // tooltips. Mark them as overlays so ownership attribution paints them
+    // over the rest of the page even when mounted inside the app.
+    this.portalElement.setAttribute(OWNER_IS_OVERLAY_ATTRIBUTE, '');
     container.appendChild(this.portalElement);
     this.applyPortalProps(attrs);
+    copyOwner(dom, this.portalElement);
 
     m.mount(this.portalElement, this.contentComponent);
 
@@ -85,10 +99,11 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
     this.contentComponent.view = () => children;
   }
 
-  onupdate({attrs}: m.CVnodeDOM<PortalAttrs>) {
+  onupdate({attrs, dom}: m.CVnodeDOM<PortalAttrs>) {
     const {onContentUpdate = () => {}} = attrs;
     if (this.portalElement) {
       this.applyPortalProps(attrs);
+      copyOwner(dom, this.portalElement);
       onContentUpdate(this.portalElement);
     }
   }
@@ -98,6 +113,13 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
       this.portalElement.className = attrs.className ?? '';
       Object.assign(this.portalElement.style, attrs.style);
     }
+  }
+
+  onbeforeremove({attrs}: m.CVnodeDOM<PortalAttrs>): Promise<void> | void {
+    if (this.portalElement && attrs.onBeforeContentUnmount) {
+      return attrs.onBeforeContentUnmount(this.portalElement);
+    }
+    return undefined;
   }
 
   onremove({attrs}: m.CVnodeDOM<PortalAttrs>) {
@@ -111,5 +133,26 @@ export class Portal implements m.ClassComponent<PortalAttrs> {
         container.removeChild(this.portalElement);
       }
     }
+  }
+}
+
+// Copies the owner of the area around the portal's placeholder onto the
+// portal element, so the moved content keeps the owner it was opened from:
+//
+//   <div data-owner="A">
+//     <div></div>               <- the portal's placeholder
+//   </div>
+//   ...
+//   <div data-owner="A">        <- the portal element, at the end of the page,
+//     popup content                 gets a copy of the placeholder's owner
+//   </div>
+function copyOwner(placeholder: Element, portal: HTMLElement) {
+  const owner = placeholder
+    .closest(`[${OWNER_ATTRIBUTE}]`)
+    ?.getAttribute(OWNER_ATTRIBUTE);
+  if (owner) {
+    portal.setAttribute(OWNER_ATTRIBUTE, owner);
+  } else {
+    portal.removeAttribute(OWNER_ATTRIBUTE);
   }
 }

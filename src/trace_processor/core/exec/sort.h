@@ -19,8 +19,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -31,28 +33,48 @@ namespace perfetto::trace_processor::core::exec {
 struct SortSpec {
   using Key = SortKey;
   std::vector<Key> keys;
+  // Holds the strings of the string keys, which there can be only if it is
+  // given. Must outlive the sort.
+  const StringPool* pool = nullptr;
 };
 
 // Stably sorts rows by their keys. Nulls sort as in SQLite: first ascending,
-// last descending.
-// TODO(lalitm): support string keys, which needs the string pool for ranks.
+// last descending. Strings sort by their contents.
 class Sort : public Breaker {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns* out) const override {
+    for (const SortKey& key : spec_.keys) {
+      out->reads.push_back(key.column);
+      if (in_place_) {
+        out->reads_sparse.push_back(key.column);
+      }
+    }
+    // Rows served in place are read where they are held, sparse or not.
+    out->keeps_sparse = in_place_;
+  }
+  void SetUnreadColumns(std::vector<bool> unread) override {
+    unread_ = std::move(unread);
+  }
 
   explicit Sort(SortSpec);
   ~Sort() override;
+
+  // Serves the rows in place, rather than copied into batches, unless they
+  // were packed (see RowStore::Place). Only for a plan's last step, read by
+  // a reader which reads rows in place (see Source::InPlace).
+  void ServeInPlace() { in_place_ = true; }
+  const RowsInPlace* InPlace(const OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
     ~State() override;
-    void Reset() override;
 
-    SortedRows rows;
-    uint32_t emitted = 0;
+    Held<SortedRows> rows{this};
+    RunValue<uint32_t> emitted{this};
   };
 
   std::unique_ptr<Breaker::State> CreateState() const override;
@@ -61,6 +83,9 @@ class Sort : public Breaker {
   bool Serve(RowBatch& out, Breaker::State& state) const override;
 
   SortSpec spec_;
+  // Input columns no later step reads (see Operator::SetUnreadColumns).
+  std::vector<bool> unread_;
+  bool in_place_ = false;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

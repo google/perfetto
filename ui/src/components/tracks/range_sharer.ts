@@ -26,9 +26,11 @@ export class RangeSharer {
   private static traceToRangeSharer = new WeakMap<Trace, RangeSharer>();
 
   private tagToRange: Map<string, [number, number]>;
+  private keyToEnabled: Map<string, boolean>;
 
   constructor() {
     this.tagToRange = new Map();
+    this.keyToEnabled = new Map();
   }
 
   static getRangeSharer(trace: Trace): RangeSharer {
@@ -40,12 +42,20 @@ export class RangeSharer {
     return sharer;
   }
 
+  isEnabled(key: string): boolean {
+    return this.keyToEnabled.get(key) ?? true;
+  }
+
+  setEnabled(key: string, enabled: boolean): void {
+    this.keyToEnabled.set(key, enabled);
+  }
+
   share(
     config: RangeSharingParams,
     [min, max]: [number, number],
   ): [number, number] {
     const key = config.yRangeSharingKey;
-    if (!key) {
+    if (!key || !this.isEnabled(key)) {
       return [min, max];
     }
 

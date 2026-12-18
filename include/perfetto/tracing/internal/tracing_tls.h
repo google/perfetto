@@ -58,7 +58,9 @@ namespace internal {
 //  Instance 2         |               | |               | |               |
 //                     +---------------+ +---------------+ +---------------+
 //
-// Each TLS Object is organized as an array of M DataSourceThreadLocalState.
+// Each TLS Object holds an array of M pointers to DataSourceThreadLocalState
+// (DSTLS). An entry stays null until the thread first traces that data source,
+// so a thread pays only for the data sources that it uses.
 // Each DSTLS itself is an array of up to N per-instance objects.
 // The only per-instance object for now is the TraceWriter.
 // So for each data source, for each instance, for each thread we keep one
@@ -68,6 +70,17 @@ class PERFETTO_EXPORT_COMPONENT TracingTLS
     : public Platform::ThreadLocalObject {
  public:
   ~TracingTLS() override;
+
+  // Returns the thread-local state of the data source that has |ds_index| as
+  // its DataSourceStaticState::index. Creates the state on the first call.
+  DataSourceThreadLocalState* GetOrCreateDataSourceTLS(size_t ds_index);
+
+  // Returns |track_event_tls|. Creates it on the first call.
+  DataSourceThreadLocalState* GetOrCreateTrackEventTLS();
+
+  // Destroys the trace writers, incremental state and custom state of all the
+  // data source instances on this thread, including the ones still active.
+  void DestroyAllTraceWriters();
 
   // This is checked against TraceMuxerImpl's global generation counter to
   // handle destruction of TraceWriter(s) that belong to data sources that
@@ -88,12 +101,15 @@ class PERFETTO_EXPORT_COMPONENT TracingTLS
 
   // By default all data source instances have independent thread-local state
   // (see above).
-  std::array<DataSourceThreadLocalState, kMaxDataSources> data_sources_tls{};
+  // An entry is null until GetOrCreateDataSourceTLS() creates it.
+  std::array<std::unique_ptr<DataSourceThreadLocalState>, kMaxDataSources>
+      data_sources_tls{};
 
   // Track event data sources, however, share the same thread-local state in
   // order to be able to share trace writers and interning state across all
   // track event categories.
-  DataSourceThreadLocalState track_event_tls{};
+  // An entry is null until GetOrCreateDataSourceTLS() creates it.
+  std::unique_ptr<DataSourceThreadLocalState> track_event_tls{};
 };
 
 struct ScopedReentrancyAnnotator {

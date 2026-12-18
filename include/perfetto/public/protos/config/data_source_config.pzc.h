@@ -36,6 +36,7 @@ PERFETTO_PB_MSG_DECL(perfetto_protos_AndroidSdkSyspropGuardConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_AndroidSystemPropertyConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_AndroidUserListConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_AppWakelocksConfig);
+PERFETTO_PB_MSG_DECL(perfetto_protos_CgroupConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_ChromeConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_ChromiumHistogramSamplesConfig);
 PERFETTO_PB_MSG_DECL(perfetto_protos_ChromiumSamplingHeapProfilerConfig);
@@ -165,6 +166,11 @@ PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
                   bool,
                   supports_tracing_v2,
                   147);
+PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
+                  VARINT,
+                  uint32_t,
+                  shared_ring_buffer_size_kb,
+                  152);
 PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
                   MSG,
                   perfetto_protos_DataSourceConfig_ExperimentalTracingV2Config,
@@ -405,6 +411,11 @@ PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
                   perfetto_protos_QnxConfig,
                   qnx_config,
                   150);
+PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
+                  MSG,
+                  perfetto_protos_CgroupConfig,
+                  cgroup_config,
+                  151);
 PERFETTO_PB_FIELD(perfetto_protos_DataSourceConfig,
                   STRING,
                   const char*,

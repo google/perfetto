@@ -26,7 +26,9 @@ CREATE PERFETTO VIEW android_windowmanager(
   -- Focused display id for this snapshot
   focused_display_id LONG,
   -- Indicates whether snapshot was recorded without elapsed timestamp
-  has_invalid_elapsed_ts BOOL
+  has_invalid_elapsed_ts BOOL,
+  -- Sequence id of the trace packet
+  sequence_id LONG
 )
 AS
 SELECT
@@ -35,7 +37,8 @@ SELECT
   arg_set_id,
   base64_proto_id,
   focused_display_id,
-  has_invalid_elapsed_ts
+  has_invalid_elapsed_ts,
+  sequence_id
 FROM __intrinsic_windowmanager;
 
 -- Android WindowManager WindowContainer (from android.windowmanager data source).

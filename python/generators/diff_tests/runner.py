@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Dict, List, Set, Tuple
 
 from python.generators.diff_tests.models import (TestCase, TestResult, TestType,
                                                  PerfResult, Config)
@@ -40,10 +39,10 @@ class TestResults:
 
   Mostly used for printing aggregated results.
   """
-  test_failures: List[str]
-  perf_data: List[PerfResult]
+  test_failures: list[str]
+  perf_data: list[PerfResult]
   test_time_ms: int
-  skipped_tests_filter: List[Tuple[str, str]]
+  skipped_tests_filter: list[tuple[str, str]]
   total_tests_to_run: int
   tests_skipped_by_name: int
 
@@ -144,7 +143,7 @@ class DiffTestsRunner:
                        tests_skipped_by_name)
 
   def _run_test(self, test: TestCase,
-                trace_descriptor_path: str) -> Tuple[str, str, TestResult]:
+                trace_descriptor_path: str) -> tuple[str, str, TestResult]:
     # Simpleperf is not an extension of Perfetto's trace proto, but a separate
     # format. Only pass it for simpleperf-specific tests.
     extension_descriptor_paths = [
@@ -202,7 +201,7 @@ class DiffTestsRunner:
       self,
       result: TestResult,
       trace_path: str,
-      extension_descriptor_paths: List[str],
+      extension_descriptor_paths: list[str],
       trace_descriptor_path: str,
       print_trace_path: bool,
   ) -> str:
@@ -269,7 +268,7 @@ class DiffTestsRunner:
     run_str += f" ({' '.join(run_diagnostics)})\n" if run_diagnostics else "\n"
     return run_str
 
-  def _get_build_config(self) -> Set[str]:
+  def _get_build_config(self) -> set[str]:
     """Returns the modules from trace processor."""
     with tempfile.NamedTemporaryFile(
         mode='w', suffix='.textproto') as empty_trace:

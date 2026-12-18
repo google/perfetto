@@ -90,11 +90,16 @@ void ServiceProxy::EndInvoke(RequestID request_id,
     PERFETTO_DFATAL("Unexpected reply received.");
     return;
   }
-  DeferredBase& reply_callback = callback_it->second;
   AsyncResult<ProtoMessage> reply(std::move(result), has_more);
-  reply_callback.Resolve(std::move(reply));
-  if (!has_more)
+  if (!has_more) {
+    // Move the callback out and erase the map entry before invoking Resolve(),
+    // since the callback may synchronously destroy |this|.
+    DeferredBase reply_callback = std::move(callback_it->second);
     pending_callbacks_.erase(callback_it);
+    reply_callback.Resolve(std::move(reply));
+    return;
+  }
+  callback_it->second.Resolve(std::move(reply));
 }
 
 void ServiceProxy::OnConnect(bool success) {

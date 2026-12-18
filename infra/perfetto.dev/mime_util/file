@@ -21,6 +21,7 @@ def main():
       '.html': 'text/html',
       '.css': 'text/css',
       '.js': 'text/javascript',
+      '.gif': 'image/gif',
       '.gz': 'application/gzip',
       '.jpeg': 'image/jpeg',
       '.jpg': 'image/jpeg',

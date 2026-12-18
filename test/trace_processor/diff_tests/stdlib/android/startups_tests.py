@@ -57,6 +57,60 @@ class Startups(TestSuite):
         0,186974938196632,186975083989042,145792410,145792410,"androidx.benchmark.integration.macrobenchmark.target","cold"
         """))
 
+  def test_startup_processes_phase_durs_cold(self):
+    return DiffTestBlueprint(
+        trace=DataPath('api31_startup_cold.perfetto-trace'),
+        query="""
+        INCLUDE PERFETTO MODULE android.startup.startups;
+        SELECT
+          startup_id,
+          startup_type,
+          bind_application_dur,
+          activity_start_dur,
+          activity_resume_dur
+        FROM android_startup_processes;
+        """,
+        out=Csv("""
+        "startup_id","startup_type","bind_application_dur","activity_start_dur","activity_resume_dur"
+        0,"cold",17565939,29580628,6570418
+        """))
+
+  def test_startup_processes_phase_durs_warm(self):
+    return DiffTestBlueprint(
+        trace=DataPath('api31_startup_warm.perfetto-trace'),
+        query="""
+        INCLUDE PERFETTO MODULE android.startup.startups;
+        SELECT
+          startup_id,
+          startup_type,
+          bind_application_dur,
+          activity_start_dur,
+          activity_resume_dur
+        FROM android_startup_processes;
+        """,
+        out=Csv("""
+        "startup_id","startup_type","bind_application_dur","activity_start_dur","activity_resume_dur"
+        0,"warm","[NULL]",10707813,11126928
+        """))
+
+  def test_startup_processes_phase_durs_hot(self):
+    return DiffTestBlueprint(
+        trace=DataPath('api31_startup_hot.perfetto-trace'),
+        query="""
+        INCLUDE PERFETTO MODULE android.startup.startups;
+        SELECT
+          startup_id,
+          startup_type,
+          bind_application_dur,
+          activity_start_dur,
+          activity_resume_dur
+        FROM android_startup_processes;
+        """,
+        out=Csv("""
+        "startup_id","startup_type","bind_application_dur","activity_start_dur","activity_resume_dur"
+        0,"hot","[NULL]","[NULL]",321979
+        """))
+
   def test_hot_startups_maxsdk28(self):
     return DiffTestBlueprint(
         trace=DataPath('api24_startup_hot.perfetto-trace'),

@@ -106,7 +106,8 @@ base::Status PerfettoExportTableReader::OnPushDataToSorter() {
   ASSIGN_OR_RETURN(auto dataframe,
                    core::dataframe::DeserializeFromArrow(
                        buffer_, context_->storage->mutable_string_pool(),
-                       table->dataframe->CreateSpec()));
+                       table->dataframe->CreateSpec(),
+                       core::dataframe::ArrowSparseColumns::kSplit));
 
   const TraceManifestState::PerfettoExportTable& schema =
       *table->entry->exported_table_schema;
@@ -132,9 +133,10 @@ class PerfettoExportTableImporter
       : TraceImporter(MakeDescriptor()), state_(state) {}
   ~PerfettoExportTableImporter() override;
 
-  bool Sniff(const uint8_t* data, size_t size) const override {
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
     static constexpr char kMagic[] = {'A', 'R', 'R', 'O', 'W', '1'};
-    return size >= sizeof(kMagic) && memcmp(data, kMagic, sizeof(kMagic)) == 0;
+    return {size >= sizeof(kMagic) &&
+            memcmp(data, kMagic, sizeof(kMagic)) == 0};
   }
 
   base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(

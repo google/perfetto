@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/dataframe/specs.h"
@@ -190,6 +191,27 @@ struct LogicalPlan {
   std::string ToString() const;
 };
 
+// The index serving the most of `all_specs` not already handled, and those
+// specs in the index's column order: an equality or IN on each of its
+// leading columns, ending at the first IN. Null if no index serves any, or
+// there are too few rows for one to help.
+struct BestIndex {
+  uint32_t best_index_idx;
+  std::vector<uint32_t> best_index_specs;
+};
+std::optional<BestIndex> GetBestIndexForFilterSpecs(
+    uint32_t max_row_count,
+    base::Span<const FilterSpec> all_specs,
+    base::Span<const uint8_t> spec_already_handled,
+    base::Span<const Index> indexes);
+
+// How `op` on `col` is answered by searching the column rather than testing
+// its rows, if it can be: the column must be sorted and hold no nulls, and
+// `op` one which keeps a contiguous run of its rows. Each strategy narrows a
+// range of rows; see filter_kernels.h for the searches.
+std::optional<logical::FilterStrategy> SortedFilterStrategy(const Column& col,
+                                                            const Op& op);
+
 // Chooses how a query should be run and records that as a LogicalPlan.
 //
 // Everything this class decides -- the order filters are applied in, which
@@ -202,11 +224,11 @@ class LogicalPlanner {
   // spec that the plan can handle has its value_index assigned.
   static base::StatusOr<LogicalPlan> Plan(
       uint32_t row_count,
-      const std::vector<std::shared_ptr<Column>>& columns,
-      const std::vector<Index>& indexes,
+      base::Span<const std::shared_ptr<Column>> columns,
+      base::Span<const Index> indexes,
       std::vector<FilterSpec>& specs,
-      const std::vector<DistinctSpec>& distinct,
-      const std::vector<SortSpec>& sort_specs,
+      base::Span<const DistinctSpec> distinct,
+      base::Span<const SortSpec> sort_specs,
       const LimitSpec& limit_spec,
       uint64_t cols_used);
 };

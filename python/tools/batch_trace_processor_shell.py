@@ -25,12 +25,11 @@ import plotille
 
 from perfetto.batch_trace_processor.api import BatchTraceProcessor, BatchTraceProcessorConfig
 from perfetto.trace_processor import TraceProcessorException, TraceProcessorConfig
-from typing import List
 
 
 class TpBatchShell(cmd.Cmd):
 
-  def __init__(self, files: List[str], batch_tp: BatchTraceProcessor):
+  def __init__(self, files: list[str], batch_tp: BatchTraceProcessor):
     super().__init__()
     self.files = files
     self.batch_tp = batch_tp

@@ -19,6 +19,15 @@
 namespace perfetto::trace_processor::core::exec {
 
 OperatorState::~OperatorState() = default;
+
+void OperatorState::EndHeldRuns() {
+  EndRuns(*held_);
+}
+
+void OperatorState::AddHeld(void* where, void (*end_run)(void*)) {
+  registry().held.push_back({where, end_run});
+}
+
 Operator::~Operator() = default;
 Source::~Source() = default;
 Transform::~Transform() = default;
