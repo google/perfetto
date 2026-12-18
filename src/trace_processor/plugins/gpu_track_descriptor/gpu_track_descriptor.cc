@@ -44,10 +44,12 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
                            TraceProcessorContext* context)
       : TrackEventExtensionParser(parser_context),
         trace_context_(context),
-        ugpu_key_(context->storage->InternString("ugpu")),
-        gpu_key_(context->storage->InternString("gpu")),
-        gpu_domain_key_(context->storage->InternString("gpu_domain")),
-        gpu_hw_queue_key_(context->storage->InternString("gpu_hw_queue")) {
+        ugpu_dim_(RegisterWellKnownDimension(context->storage.get(), "ugpu")),
+        gpu_dim_(RegisterWellKnownDimension(context->storage.get(), "gpu")),
+        gpu_domain_dim_(
+            RegisterWellKnownDimension(context->storage.get(), "gpu_domain")),
+        gpu_hw_queue_dim_(RegisterWellKnownDimension(context->storage.get(),
+                                                     "gpu_hw_queue")) {
     RegisterTrackDescriptorExtension(
         GpuTrackDescriptorExtension::kGpuTrackFieldNumber);
   }
@@ -66,25 +68,25 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
         // with each other.
         auto gpu_id = static_cast<uint32_t>(gpu.gpu_id());
         auto ugpu = trace_context_->gpu_tracker->GetOrCreateGpu(gpu_id);
-        descriptor->dimensions.push_back({ugpu_key_, ugpu.value});
-        descriptor->dimensions.push_back({gpu_key_, gpu_id});
+        descriptor->dimensions.push_back({ugpu_dim_, ugpu.value});
+        descriptor->dimensions.push_back({gpu_dim_, gpu_id});
       }
     }
     if (gpu.has_gpu_domain_id()) {
-      descriptor->dimensions.push_back({gpu_domain_key_, gpu.gpu_domain_id()});
+      descriptor->dimensions.push_back({gpu_domain_dim_, gpu.gpu_domain_id()});
     }
     if (gpu.has_hw_queue_id()) {
       descriptor->dimensions.push_back(
-          {gpu_hw_queue_key_, static_cast<int64_t>(gpu.hw_queue_id())});
+          {gpu_hw_queue_dim_, static_cast<int64_t>(gpu.hw_queue_id())});
     }
   }
 
  private:
   TraceProcessorContext* const trace_context_;
-  const StringId ugpu_key_;
-  const StringId gpu_key_;
-  const StringId gpu_domain_key_;
-  const StringId gpu_hw_queue_key_;
+  const WellKnownDimensionId ugpu_dim_;
+  const WellKnownDimensionId gpu_dim_;
+  const WellKnownDimensionId gpu_domain_dim_;
+  const WellKnownDimensionId gpu_hw_queue_dim_;
 };
 
 class GpuTrackDescriptorPlugin : public Plugin<GpuTrackDescriptorPlugin> {
