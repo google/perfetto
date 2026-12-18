@@ -58,7 +58,11 @@ is an error, and so is a .md file that no reference reaches.
 
   index: only the .md and .sql files that SKILL.md reaches, and an index.json
   with the name, description and files of each skill. The UI adapter uses it,
-  through ui/build.mjs.
+  through ui/build.mjs. With --extension-server-module <id>, the output is that
+  module of an extension server instead, always in this layout (see
+  docs/visualization/extension-server-protocol.md):
+    <out>/modules/<id>/skills                       the index
+    <out>/modules/<id>/skill_files/<skill>/<path>   the files
 
 A skill without adapters, such as an old release tree, is built without one.
 """
@@ -477,7 +481,7 @@ class Skill:
     ]
     return ''.join(lines)
 
-  def index_entry(self) -> dict:
+  def index_entry(self, replaces: bool = False) -> dict:
     paths = sorted(self.files, key=lambda p: (p != SKILL_FILE, p))
     files = []
     for p in paths:
@@ -488,11 +492,14 @@ class Skill:
       if size > MAX_FILE_BYTES:
         raise SkillError(f'{self.name}: {p} is {size} bytes, over the limit')
       files.append({'path': p, 'bytes': size})
-    return {
+    entry = {
         'name': self.name,
         'description': self.description,
         'files': files,
     }
+    if replaces:
+      entry['replaces'] = self.name
+    return entry
 
   def write_tree(self, out: Path) -> None:
     """Writes the host's skill tree with SKILL.md and rendered content files."""
@@ -544,14 +551,27 @@ def main(argv: Optional[List[str]] = None) -> int:
       help='the adapter file of the host to build for; needed when the skill '
       'has adapters')
   parser.add_argument(
+      '--extension-server-module',
+      metavar='MODULE_ID',
+      help='write the skills as module MODULE_ID of an extension server, in '
+      'modules/MODULE_ID/ (implies --layout index), instead of the files for '
+      'the UI build')
+  parser.add_argument(
+      '--extension-server-replace-builtin',
+      action='store_true',
+      help='with --extension-server-module: each skill of the module replaces '
+      'the builtin skill with the same name. The UI honours it only from its '
+      'embedder-managed server. Put skills that add to the builtin ones in '
+      'another module.')
+  parser.add_argument(
       '--drop-report',
       help='write the list of files the host does not get here (one --skill '
       'only)')
   parser.add_argument(
       '--layout',
       choices=('tree', 'index'),
-      default='tree',
-      help='the form of the output (default: tree)')
+      help='the form of the output (default: index with '
+      '--extension-server-module, else tree)')
   parser.add_argument('--out', required=True, help='output directory')
   args = parser.parse_args(argv)
   args.skill = args.skill or [str(DEFAULT_SKILL)]
@@ -559,6 +579,25 @@ def main(argv: Optional[List[str]] = None) -> int:
   try:
     if args.drop_report and len(args.skill) != 1:
       raise SkillError('--drop-report needs exactly one --skill')
+    module = args.extension_server_module
+    replace = args.extension_server_replace_builtin
+    if module is not None and args.layout == 'tree':
+      raise SkillError(
+          '--extension-server-module writes a module in the index layout '
+          '(modules/<id>/skills), so it cannot be used with --layout tree')
+    if replace and module is None:
+      raise SkillError(
+          '--extension-server-replace-builtin marks the skills of an '
+          'extension-server module, so it needs --extension-server-module. '
+          'The UI build\'s own skills are the builtin skills, and a builtin '
+          'skill cannot replace one.')
+    if module is not None and (not PATH_SEGMENT_RE.match(module) or
+                               module in ('.', '..')):
+      raise SkillError(
+          f'invalid --extension-server-module "{module}": the id is one '
+          'segment of the URL modules/<id>/, so it can contain only letters, '
+          "digits, '_', '.' and '-', and it cannot be '.' or '..'")
+    layout = args.layout or ('index' if module is not None else 'tree')
     adapter = Path(args.adapter) if args.adapter else None
     skills = [Skill(Path(s), adapter) for s in args.skill]
     if args.drop_report:
@@ -566,16 +605,20 @@ def main(argv: Optional[List[str]] = None) -> int:
       report.parent.mkdir(parents=True, exist_ok=True)
       report.write_text(skills[0].drop_report())
     out = Path(args.out)
-    if args.layout == 'index':
+    if layout == 'index':
       names = [s.name for s in skills]
       if len(set(names)) != len(names):
         raise SkillError(f'duplicate skill names: {names}')
       # The entries check every file before anything is written.
-      entries = [s.index_entry() for s in skills]
+      entries = [s.index_entry(replace) for s in skills]
+      index_path, files_dir = out / INDEX_FILE, out
+      if module is not None:
+        mod_dir = out / 'modules' / module
+        index_path, files_dir = mod_dir / 'skills', mod_dir / 'skill_files'
       for skill in skills:
-        skill.write_index(out)
-      out.mkdir(parents=True, exist_ok=True)
-      (out / INDEX_FILE).write_bytes(
+        skill.write_index(files_dir)
+      index_path.parent.mkdir(parents=True, exist_ok=True)
+      index_path.write_bytes(
           (json.dumps({'skills': entries}, indent=2) + '\n').encode('utf-8'))
     else:
       for skill in skills:

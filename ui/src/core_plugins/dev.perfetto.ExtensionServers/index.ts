@@ -20,6 +20,7 @@ import type {RouteArgs} from '../../public/route_schema';
 import {
   EMPTY_EXTENSION_CONTENT,
   type ExtensionContent,
+  findEmbedderServer,
   loadManifest,
   loadServerFromManifest,
   loadServers,
@@ -63,7 +64,7 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
       id: 'dev.perfetto.ExtensionServers',
       name: 'Extension Servers',
       description:
-        'Configure servers that provide additional macros, SQL modules, and proto descriptors.',
+        'Configure servers that provide additional macros, SQL modules, proto descriptors, and agent skills.',
       defaultValue: [],
       schema: extensionServersSchema,
       render: renderExtensionServersSettings,
@@ -102,6 +103,7 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
     ctx.addMacros(content.then((c) => c.macros));
     ctx.addSqlPackages(content.then((c) => c.sqlPackages));
     ctx.addProtoDescriptors(content.then((c) => c.protoDescriptors));
+    ctx.skills.addSources(content.then((c) => c.skillSources));
     content.then((c) => showErrorsOnCompletion(c.results));
 
     // The shared-server flow waits for the user to confirm a dialog, so it
@@ -346,7 +348,7 @@ async function maybeAddEmbedderExtServer(
   if (!manifest.ok) return EMPTY_EXTENSION_CONTENT;
 
   // If already configured by the user, initialize the existing entry.
-  const existing = setting.get().find((s) => sameServerLocation(s, location));
+  const existing = findEmbedderServer(setting, location);
   if (existing) {
     return loadServerFromManifest(existing, Promise.resolve(manifest));
   }

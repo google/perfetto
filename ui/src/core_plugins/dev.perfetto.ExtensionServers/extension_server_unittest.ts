@@ -12,7 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {loadManifest, loadServers, buildFetchRequest} from './extension_server';
+import {
+  loadManifest,
+  loadServers,
+  buildFetchRequest,
+  findEmbedderServer,
+} from './extension_server';
+import type {Setting} from '../../public/settings';
+import {SkillManagerImpl, type SkillSource} from '../../core/skill_manager';
 import type {ExtensionServer, UserInput} from './types';
 
 // =============================================================================
@@ -422,6 +429,162 @@ describe('extension_server', () => {
       // Should return empty array due to validation failure
       const {sqlPackages} = await loadServers([testExtServer()]);
       expect(sqlPackages).toEqual([]);
+    });
+  });
+
+  describe('skills', () => {
+    const manifest = {
+      name: 'Acme',
+      namespace: 'com.acme',
+      features: [{name: 'skills'}],
+      modules: [
+        {id: 'default', name: 'Default'},
+        {id: 'gpu', name: 'GPU'},
+      ],
+    };
+    const skillIndex = (name: string, replaces?: string) => ({
+      skills: [
+        {
+          name,
+          description: `The ${name} skill.`,
+          files: [
+            {path: 'SKILL.md', bytes: 20},
+            {path: 'workflows/x.md', bytes: 5},
+          ],
+          ...(replaces === undefined ? {} : {replaces}),
+        },
+      ],
+    });
+
+    function serveSkills(replaces?: string) {
+      const requested: string[] = [];
+      mockFetch.mockImplementation((url: string) => {
+        requested.push(url);
+        if (url.endsWith('/manifest')) return mockJsonResponse(manifest);
+        if (url.endsWith('/modules/default/skills')) {
+          return mockJsonResponse(skillIndex('perfetto', replaces));
+        }
+        if (url.endsWith('/modules/gpu/skills')) {
+          return mockJsonResponse(skillIndex('gpu-extra'));
+        }
+        if (url.includes('/skill_files/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => `text of ${url}`,
+          } as Response);
+        }
+        return mockErrorResponse(404);
+      });
+      return requested;
+    }
+
+    const NO_BUILTIN: SkillSource = {
+      id: 'builtin',
+      loadIndex: async () => ({skills: []}),
+      fetchFile: async () => '',
+    };
+    const BUILTIN_PERFETTO: SkillSource = {
+      id: 'builtin',
+      loadIndex: async () => skillIndex('perfetto'),
+      fetchFile: async () => 'builtin text',
+    };
+
+    // A skill manager with `builtin` and the skill sources of `servers`.
+    function skillsOf(servers: ExtensionServer[], builtin = NO_BUILTIN) {
+      const skills = new SkillManagerImpl(builtin);
+      skills.addSources(loadServers(servers).then((c) => c.skillSources));
+      return skills;
+    }
+
+    test('lists server skills under the namespace, files on demand', async () => {
+      const requested = serveSkills();
+      const skills = skillsOf([
+        testExtServer({enabledModules: ['default', 'gpu']}),
+      ]);
+
+      const list = await skills.list();
+      expect(list.map((s) => s.name)).toEqual([
+        'com.acme/gpu-extra',
+        'com.acme/perfetto',
+      ]);
+      expect(requested.some((u) => u.includes('/skill_files/'))).toBe(false);
+
+      const text = await skills.readFile(
+        'com.acme/gpu-extra',
+        '$SKILL_ROOT/workflows/x.md',
+      );
+      expect(text).toBe(
+        'text of https://server.com/modules/gpu/skill_files/gpu-extra/workflows/x.md',
+      );
+    });
+
+    test('the embedder-managed server can replace a builtin skill', async () => {
+      serveSkills('perfetto');
+      const skills = skillsOf(
+        [{...testExtServer(), origin: 'embedder_managed'}],
+        BUILTIN_PERFETTO,
+      );
+      const list = await skills.list();
+      expect(list.map((s) => s.name)).toEqual(['perfetto']);
+      expect(await skills.readFile('perfetto', 'SKILL.md')).toBe(
+        'text of https://server.com/modules/default/skill_files/perfetto/SKILL.md',
+      );
+    });
+
+    test('a user-added entry at the embedder location can replace', async () => {
+      serveSkills('perfetto');
+      let saved: ExtensionServer[] = [testExtServer()];
+      const setting = {
+        get: () => saved,
+        set: (v: ExtensionServer[]) => {
+          saved = v;
+        },
+      } as unknown as Setting<ExtensionServer[]>;
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const server = findEmbedderServer(setting, {
+        type: 'https',
+        url: 'https://server.com',
+        auth: {type: 'none'},
+      });
+      expect(server?.origin).toBe('embedder_managed');
+      expect(saved.map((s) => s.origin)).toEqual(['embedder_managed']);
+
+      const skills = skillsOf([server!], BUILTIN_PERFETTO);
+      const list = await skills.list();
+      expect(list.map((s) => s.name)).toEqual(['perfetto']);
+      expect(await skills.readFile('perfetto', 'SKILL.md')).toBe(
+        'text of https://server.com/modules/default/skill_files/perfetto/SKILL.md',
+      );
+    });
+
+    test('no skills when the feature is not declared', async () => {
+      mockFetch.mockImplementation((url: string) =>
+        url.endsWith('/manifest')
+          ? mockJsonResponse({...manifest, features: []})
+          : mockErrorResponse(404),
+      );
+      expect(await skillsOf([testExtServer()]).list()).toEqual([]);
+    });
+
+    test('a failed skill index is reported with the other errors', async () => {
+      mockFetch.mockImplementation((url: string) =>
+        url.endsWith('/manifest')
+          ? mockJsonResponse(manifest)
+          : mockErrorResponse(404),
+      );
+      const content = await loadServers([testExtServer()]);
+      const errors = content.results.flatMap((r) => (r.ok ? [] : [r.error]));
+      expect(errors).toEqual([
+        'Fetch failed: https://server.com/modules/default/skills returned 404',
+      ]);
+    });
+
+    test('no skill source when the manifest fails', async () => {
+      mockFetch.mockImplementation(() => mockErrorResponse(404));
+      const content = await loadServers([testExtServer()]);
+      expect(content.skillSources).toEqual([]);
     });
   });
 
