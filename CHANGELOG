@@ -62,6 +62,10 @@ Unreleased:
      page (`/memory`).
    * Fixed "Add debug track" failing when a query column isn't a plain name,
      e.g. an expression without AS.
+   * Added "Filter into new track" to track and group menus, and the
+     dev.perfetto.AddFilteredTrack command. They copy slice tracks keeping
+     only slices matching a name pattern and/or depth range, or CPU
+     scheduling tracks keeping only matching threads or processes.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and

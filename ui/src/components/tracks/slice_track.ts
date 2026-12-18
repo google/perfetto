@@ -723,6 +723,11 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     return getDataset(this.attrs);
   }
 
+  // A copy of this track that draws `dataset` instead, e.g. a filtered subset.
+  withDataset(uri: string, dataset: SourceDataset<T>): SliceTrack<T> {
+    return new SliceTrack({...this.attrs, uri, dataset});
+  }
+
   private measureCharWidth(ctx: CanvasRenderingContext2D) {
     const charWidth = this.charWidth;
     if (charWidth.title < 0) {
