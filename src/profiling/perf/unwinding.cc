@@ -43,6 +43,51 @@ constexpr uint32_t kDataSourceShutdownRetryDelayMs = 400;
 
 namespace perfetto {
 namespace profiling {
+namespace {
+constexpr base::TimeMillis kSampledAddressMapReparseCooldownMs{50};
+}  // namespace
+
+// static
+std::optional<ResolvedAddress> Unwinder::ResolveSampledAddress(
+    uint64_t addr,
+    CpuArch arch,
+    ProcessUnwindState* unwind_state,
+    base::TimeMillis* last_maps_reparse_time,
+    bool already_reparsed,
+    bool resolve_elf) {
+  if (unwind_state == nullptr) {
+    return std::nullopt;
+  }
+  std::optional<uint64_t> untagged_addr = UntagUserspaceAddress(addr, arch);
+  if (!untagged_addr.has_value()) {
+    return std::nullopt;
+  }
+
+  std::shared_ptr<const UnwoundMapping> mapping =
+      unwind_state->FindMapping(*untagged_addr, arch, resolve_elf);
+  if (mapping == nullptr && last_maps_reparse_time != nullptr) {
+    base::TimeMillis now = base::GetWallTimeMs();
+    if (already_reparsed) {
+      *last_maps_reparse_time = now;
+    } else if (last_maps_reparse_time->count() == 0 ||
+               now >= *last_maps_reparse_time +
+                          kSampledAddressMapReparseCooldownMs) {
+      PERFETTO_METATRACE_SCOPED(TAG_PRODUCER, PROFILER_MAPS_REPARSE);
+      if (unwind_state->ReparseMapsOnly()) {
+        mapping = unwind_state->FindMapping(*untagged_addr, arch, resolve_elf);
+      }
+      // Only cool down on miss so sequential new VMAs resolve immediately.
+      if (mapping == nullptr) {
+        *last_maps_reparse_time = now;
+      }
+    }
+  }
+  if (mapping == nullptr) {
+    return std::nullopt;
+  }
+  uint64_t offset = *untagged_addr - mapping->map_start;
+  return ResolvedAddress{std::move(mapping), offset};
+}
 
 Unwinder::Delegate::~Delegate() = default;
 
@@ -288,6 +333,7 @@ base::FlatSet<DataSourceInstanceID> Unwinder::ConsumeAndUnwindReadySamples() {
     if (PERFETTO_UNLIKELY(!entry.sample.regs &&
                           proc_state.status ==
                               ProcessState::Status::kFdsResolved &&
+                          ds.unwind_mode != UnwindMode::kSkip &&
                           ds.unwind_mode != UnwindMode::kKernelFramePointer)) {
       PERFETTO_DLOG(
           "Unwinder discarding sample for pid [%d]: uspace->kthread pid reuse",
@@ -313,9 +359,9 @@ base::FlatSet<DataSourceInstanceID> Unwinder::ConsumeAndUnwindReadySamples() {
                      proc_state.unwind_state != nullptr);
 
       ProcessUnwindState* opt_user_state = proc_state.unwind_state.get();
-      CompletedSample unwound_sample =
-          UnwindSample(entry.sample, opt_user_state,
-                       proc_state.attempted_unwinding, ds.unwind_mode);
+      CompletedSample unwound_sample = UnwindSample(
+          entry.sample, opt_user_state, &proc_state.last_maps_reparse_time,
+          proc_state.attempted_unwinding, ds.unwind_mode);
       proc_state.attempted_unwinding = true;
 
       PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, PROFILER_UNWIND_CURRENT_PID, 0);
@@ -351,6 +397,7 @@ base::FlatSet<DataSourceInstanceID> Unwinder::ConsumeAndUnwindReadySamples() {
 
 CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
                                        ProcessUnwindState* opt_user_state,
+                                       base::TimeMillis* last_maps_reparse_time,
                                        bool pid_unwound_before,
                                        UnwindMode unwind_mode) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
@@ -362,6 +409,15 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
   // section has no build_id, hence the empty-string fill).
   ret.frames = SymbolizeKernelCallchain(sample);
   ret.build_ids.resize(ret.frames.size(), "");
+
+  if (unwind_mode == UnwindMode::kSkip) {
+    // CurrentCpuArch() handles 32-bit compat tasks too (user VAs < 4 GiB).
+    ret.sampled_address = ResolveSampledAddress(
+        sample.common.addr, CurrentCpuArch(), opt_user_state,
+        last_maps_reparse_time, /*already_reparsed=*/false,
+        /*resolve_elf=*/false);
+    return ret;
+  }
 
   // |kKernelFramePointer|: the kernel also walked the userspace frame
   // pointer chain on our behalf, so the user IPs sit in the same callchain.
@@ -377,6 +433,10 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
           frame.map_info != nullptr ? frame.map_info->build_id : "");
       ret.frames.emplace_back(std::move(frame));
     }
+    ret.sampled_address = ResolveSampledAddress(
+        sample.common.addr, CurrentCpuArch(), opt_user_state,
+        last_maps_reparse_time, /*already_reparsed=*/false,
+        /*resolve_elf=*/true);
     return ret;
   }
 
@@ -419,6 +479,7 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
                               /*skip_initial_maps=*/nullptr};
         return unwind_state->Unwind(input_sample, options, &frames);
       }
+      case UnwindMode::kSkip:
       case UnwindMode::kKernelFramePointer:
         // Handled above by short-circuiting prior to userspace unwinding.
         PERFETTO_FATAL("unreachable");
@@ -440,6 +501,7 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
   // error around the truncated part is not unexpected.
   //
   // TODO(rsavitski): consider rate-limiting unwind retries.
+  bool maps_reparsed = false;
   if (should_retry && sample.stack_maxed) {
     PERFETTO_DLOG("Skipping reparse/reunwind due to maxed stack for tid [%d]",
                   static_cast<int>(sample.common.tid));
@@ -449,6 +511,7 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
       PERFETTO_DLOG("Reparsing maps for pid [%d]",
                     static_cast<int>(sample.common.pid));
       unwind_state->ReparseMaps();
+      maps_reparsed = true;
     }
     // reunwind attempt
     unwind = attempt_unwind();
@@ -468,6 +531,12 @@ CompletedSample Unwinder::UnwindSample(const ParsedSample& sample,
       ret.frames.emplace_back(std::move(frame));
     }
   }
+
+  // Resolve after unwinding so a reparse on miss cannot disrupt frame lookups.
+  // Match callstack frame interning by resolving ELF metadata.
+  ret.sampled_address = ResolveSampledAddress(
+      sample.common.addr, sample.regs->arch, unwind_state,
+      last_maps_reparse_time, maps_reparsed, /*resolve_elf=*/true);
 
   // In case of an unwinding error, add a synthetic error frame (which will
   // appear as a caller of the partially-unwound fragment), for easier
@@ -650,8 +719,10 @@ void Unwinder::ClearCachedStatePeriodic(DataSourceInstanceID ds_id,
   PERFETTO_DLOG("Clearing unwinder's cached state.");
 
   for (auto& pid_and_process : ds.process_states) {
-    if (pid_and_process.second.status == ProcessState::Status::kFdsResolved)
+    if (pid_and_process.second.status == ProcessState::Status::kFdsResolved) {
       pid_and_process.second.unwind_state->ResetMaps();
+      pid_and_process.second.last_maps_reparse_time = base::TimeMillis{0};
+    }
   }
   ResetAndEnableUnwinderCache();
   base::MaybeReleaseAllocatorMemToOS();

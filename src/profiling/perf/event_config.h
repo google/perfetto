@@ -140,8 +140,12 @@ class EventConfig {
   const DataSourceConfig& raw_ds_config() const { return raw_ds_config_; }
   // non-trivial accessors:
   bool sample_callstacks() const { return user_frames() || kernel_frames_; }
+  bool needs_proc_descriptors() const {
+    return user_frames() || sample_address_;
+  }
   bool user_frames() const { return IsUserFramesEnabled(unwind_mode_); }
   bool kernel_frames() const { return kernel_frames_; }
+  bool sample_address() const { return sample_address_; }
   bool kernel_unwinds_user_frames() const {
     return unwind_mode_ ==
            protos::gen::PerfEventConfig::UNWIND_KERNEL_FRAME_POINTER;
@@ -159,6 +163,7 @@ class EventConfig {
               std::vector<PerfCounter> follower_events,
               RecordingMode recording_mode,
               bool kernel_frames,
+              bool sample_address,
               protos::gen::PerfEventConfig::UnwindMode unwind_mode,
               TargetFilter target_filter,
               uint32_t ring_buffer_pages,
@@ -203,6 +208,10 @@ class EventConfig {
 
   // If true, include kernel frames in sampled callstacks.
   const bool kernel_frames_;
+
+  // If true, sample PERF_SAMPLE_ADDR and resolve against virtual memory
+  // mappings.
+  const bool sample_address_;
 
   // Userspace unwinding mode.
   const protos::gen::PerfEventConfig::UnwindMode unwind_mode_;

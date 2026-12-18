@@ -588,6 +588,56 @@ TEST(EventConfigTest, EventModifiers) {
   EXPECT_TRUE(follower_attr.exclude_hv);
 }
 
+TEST(EventConfigTest, SampleAddressOption) {
+  {
+    protos::gen::PerfEventConfig cfg;
+    cfg.mutable_callstack_sampling();
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+    ASSERT_TRUE(event_config.has_value());
+    EXPECT_FALSE(event_config->sample_address());
+    EXPECT_EQ(event_config->perf_attr()->sample_type & PERF_SAMPLE_ADDR, 0u);
+  }
+  {
+    // sample_address can be combined with UNWIND_SKIP to resolve sampled VMAs
+    // without sampling userspace stacks or registers.
+    protos::gen::PerfEventConfig cfg;
+    cfg.mutable_callstack_sampling()->set_user_frames(
+        protos::gen::PerfEventConfig::UNWIND_SKIP);
+    cfg.mutable_callstack_sampling()->set_kernel_frames(false);
+    cfg.mutable_callstack_sampling()->set_sample_address(true);
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+    ASSERT_TRUE(event_config.has_value());
+    EXPECT_TRUE(event_config->sample_address());
+    EXPECT_FALSE(event_config->user_frames());
+    EXPECT_FALSE(event_config->sample_callstacks());
+    EXPECT_TRUE(event_config->needs_proc_descriptors());
+    EXPECT_EQ(event_config->perf_attr()->sample_type & PERF_SAMPLE_ADDR,
+              static_cast<uint64_t>(PERF_SAMPLE_ADDR));
+    EXPECT_EQ(event_config->perf_attr()->sample_type &
+                  (PERF_SAMPLE_STACK_USER | PERF_SAMPLE_REGS_USER),
+              0u);
+  }
+  {
+    protos::gen::PerfEventConfig cfg;
+    cfg.mutable_timebase()->set_counter(
+        protos::gen::PerfEvents::SW_PAGE_FAULTS_MAJ);
+    cfg.mutable_timebase()->set_period(1);
+    cfg.mutable_callstack_sampling()->set_sample_address(true);
+    cfg.add_followers()->set_counter(
+        protos::gen::PerfEvents::SW_PAGE_FAULTS_MIN);
+
+    std::optional<EventConfig> event_config = CreateEventConfig(cfg);
+    ASSERT_TRUE(event_config.has_value());
+    EXPECT_TRUE(event_config->sample_address());
+    EXPECT_EQ(event_config->perf_attr()->sample_type & PERF_SAMPLE_ADDR,
+              static_cast<uint64_t>(PERF_SAMPLE_ADDR));
+    ASSERT_EQ(event_config->perf_attr_followers().size(), 1u);
+    EXPECT_EQ(
+        event_config->perf_attr_followers()[0].sample_type & PERF_SAMPLE_ADDR,
+        static_cast<uint64_t>(PERF_SAMPLE_ADDR));
+  }
+}
+
 }  // namespace
 }  // namespace profiling
 }  // namespace perfetto

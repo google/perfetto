@@ -18,9 +18,11 @@
 #define SRC_PROFILING_PERF_PERF_PRODUCER_H_
 
 #include <unistd.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 
 #include "perfetto/base/task_runner.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -106,7 +108,13 @@ class PerfProducer : public Producer,
       base::FlatSet<std::string>* additional_cmdlines,
       std::function<bool(std::string*)> read_proc_pid_cmdline);
 
+  static bool LooksLikeKernelThread(
+      const ParsedSample& sample,
+      const EventConfig& event_config,
+      std::function<bool(pid_t, std::string*)> read_proc_cmdline);
+
  private:
+  friend struct PerfProducerForTesting;
   // State of the producer's connection to tracing service (traced).
   enum State {
     kNotStarted = 0,
@@ -157,6 +165,9 @@ class PerfProducer : public Producer,
     std::vector<EventReader> per_cpu_readers;
     // Tracks the incremental state for interned entries.
     InterningOutputTracker interning_output;
+    // Pins refcounted sampled-address mappings until ClearIncrementalState so
+    // repeated hits reuse one IID instead of re-emitting on every sample.
+    std::set<Interned<Mapping>> retained_sampled_mappings;
     // Producer thread's view of sampled processes. This is the primary tracking
     // structure, but a subset of updates are replicated to a similar structure
     // in the |Unwinder|, which needs to track whether the necessary unwinding

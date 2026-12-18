@@ -94,6 +94,11 @@ class EventReader {
 
   uint32_t cpu() const { return cpu_; }
 
+  // public for testing:
+  static ParsedSample ParseSampleRecord(uint32_t cpu,
+                                        const perf_event_attr& event_attr,
+                                        const char* record_start);
+
   ~EventReader() = default;
 
   // move-only

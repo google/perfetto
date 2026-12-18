@@ -69,9 +69,11 @@ class FDMaps : public unwindstack::Maps {
   virtual ~FDMaps() override = default;
 
   bool Parse() override;
+  bool Reparse();
   void Reset();
 
  private:
+  bool ParseInto(std::vector<std::shared_ptr<unwindstack::MapInfo>>* out);
   base::ScopedFile fd_;
 };
 
@@ -137,23 +139,35 @@ class LibunwindstackProcessState : public ProcessUnwindState {
                              CpuArch arch,
                              bool resolve_names) override;
 
+  std::shared_ptr<const UnwoundMapping> FindMapping(uint64_t addr,
+                                                    CpuArch arch,
+                                                    bool resolve_elf) override;
+
   UnwindResult Unwind(const UnwindInputSample& sample,
                       const UnwindOptions& options,
                       std::vector<FrameData>* out_frames) override;
 
   void ReparseMaps() override;
+  bool ReparseMapsOnly() override;
   void ResetMaps() override;
 
  private:
   const std::shared_ptr<const UnwoundMapping>& WrapMapping(
-      unwindstack::MapInfo* map_info);
+      unwindstack::MapInfo* map_info,
+      bool resolve_elf = true);
 
-  using MappingCache = base::FlatHashMap<const unwindstack::MapInfo*,
-                                         std::shared_ptr<const UnwoundMapping>>;
+  struct CachedMapping {
+    std::shared_ptr<const UnwoundMapping> mapping;
+    bool elf_resolved = false;
+  };
+  using MappingCache =
+      base::FlatHashMap<const unwindstack::MapInfo*, CachedMapping>;
 
   UnwindingMetadata metadata_;
-  // Cache of plain UnwoundMapping structs keyed by raw MapInfo* for the
-  // current parsed maps generation; cleared on ReparseMaps() and ResetMaps().
+  // Cache of UnwoundMapping structs keyed by raw MapInfo* for the current
+  // parsed maps generation; cleared on ReparseMaps(), ReparseMapsOnly(), and
+  // ResetMaps(). A raw entry (elf_resolved == false) is upgraded in place if
+  // a later caller requests resolve_elf == true.
   MappingCache mapping_cache_;
   // Reusable scratch vector swapped into unwindstack::Unwinder to retain
   // buffer capacity across unwinds without holding refs between calls.
