@@ -17,6 +17,7 @@ import {assertUnreachable} from '../../../base/assert';
 import {showPopupWindow} from '../../../base/popup_window';
 import {exists} from '../../../base/utils';
 import {Button, ButtonVariant} from '../../../widgets/button';
+import {Callout} from '../../../widgets/callout';
 import {Intent} from '../../../widgets/common';
 import {TextInput} from '../../../widgets/text_input';
 import {RadioGroup} from '../../../widgets/radio_group';
@@ -40,6 +41,10 @@ import {AsyncWebsocket} from '../../dev.perfetto.RecordTraceV2/websocket/async_w
 import {Page} from '../components/page';
 import {Hero} from '../components/hero';
 import {PreviewBanner} from '../components/preview_banner';
+import {
+  checkAndroidDeviceSupport,
+  checkLinuxTargetSupport,
+} from '../sessions/device_checks';
 
 export interface ConnectionResult {
   device?: AdbDevice;
@@ -138,7 +143,16 @@ export class ConnectionPage implements m.ClassComponent<ConnectionPageAttrs> {
           m(RadioGroup.Button, {value: 'linux', icon: 'computer'}, 'Linux'),
         ),
         this.renderConnectBox(attrs),
-        this.error && m('.pf-memscope-error', this.error),
+        this.error !== undefined &&
+          m(
+            Callout,
+            {
+              className: 'pf-memscope-error-callout',
+              icon: 'error',
+              intent: Intent.Danger,
+            },
+            this.error,
+          ),
       ),
     );
   }
@@ -371,6 +385,15 @@ export class ConnectionPage implements m.ClassComponent<ConnectionPageAttrs> {
         return;
       }
 
+      const support = await checkAndroidDeviceSupport(result.value);
+      if (!support.ok) {
+        result.value.close();
+        this.error = support.error;
+        this.usbConnecting = false;
+        m.redraw();
+        return;
+      }
+
       this.usbConnecting = false;
       attrs.onConnected({
         device: result.value,
@@ -412,13 +435,23 @@ export class ConnectionPage implements m.ClassComponent<ConnectionPageAttrs> {
     try {
       for await (const check of target.runPreflightChecks()) {
         if (!check.status.ok) {
+          target.disconnect();
           this.error = `${check.name}: ${check.status.error}`;
           this.linuxConnecting = false;
           m.redraw();
           return;
         }
       }
+      const support = await checkLinuxTargetSupport(target);
+      if (!support.ok) {
+        target.disconnect();
+        this.error = support.error;
+        this.linuxConnecting = false;
+        m.redraw();
+        return;
+      }
     } catch (e) {
+      target.disconnect();
       this.error = `Connection failed: ${e}`;
       this.linuxConnecting = false;
       m.redraw();
@@ -494,6 +527,15 @@ export class ConnectionPage implements m.ClassComponent<ConnectionPageAttrs> {
       );
       if (!result.ok) {
         this.error = result.error;
+        this.wsDeviceConnecting = false;
+        m.redraw();
+        return;
+      }
+
+      const support = await checkAndroidDeviceSupport(result.value);
+      if (!support.ok) {
+        result.value.close();
+        this.error = support.error;
         this.wsDeviceConnecting = false;
         m.redraw();
         return;
@@ -630,6 +672,15 @@ export class ConnectionPage implements m.ClassComponent<ConnectionPageAttrs> {
       );
       if (!result.ok) {
         this.error = result.error;
+        this.wdpDeviceConnecting = false;
+        m.redraw();
+        return;
+      }
+
+      const support = await checkAndroidDeviceSupport(result.value);
+      if (!support.ok) {
+        result.value.close();
+        this.error = support.error;
         this.wdpDeviceConnecting = false;
         m.redraw();
         return;

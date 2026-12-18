@@ -22,11 +22,17 @@ vi.mock('jsbn-rsa', () => ({
   RSAKey: class {},
 }));
 
-import {okResult} from '../../../base/result';
+vi.mock('../sessions/device_checks', () => ({
+  checkAndroidDeviceSupport: vi.fn(),
+  checkLinuxTargetSupport: vi.fn(),
+}));
+
+import {errResult, okResult} from '../../../base/result';
 import type {App} from '../../../public/app';
 import {adbKeyManager} from '../../dev.perfetto.RecordTraceV2/adb/webusb/adb_key_manager';
 import {AdbWebusbDevice} from '../../dev.perfetto.RecordTraceV2/adb/webusb/adb_webusb_device';
 import {ADB_DEVICE_FILTER} from '../../dev.perfetto.RecordTraceV2/adb/webusb/adb_webusb_utils';
+import {checkAndroidDeviceSupport} from '../sessions/device_checks';
 import {ConnectionPage, type ConnectionResult} from './connection';
 
 function fakeApp(): App {
@@ -108,8 +114,9 @@ class FakeUsb {
 }
 
 async function flush() {
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
   m.redraw.sync();
 }
 
@@ -148,7 +155,7 @@ describe('ConnectionPage WebUSB', () => {
     const connectSpy = vi
       .spyOn(AdbWebusbDevice, 'connect')
       .mockResolvedValue(okResult(fakeAdb));
-
+    vi.mocked(checkAndroidDeviceSupport).mockResolvedValue(okResult(undefined));
     let connected: ConnectionResult | undefined;
     m.mount(container, {
       view: () =>
@@ -220,6 +227,7 @@ describe('ConnectionPage WebUSB', () => {
     const connectSpy = vi
       .spyOn(AdbWebusbDevice, 'connect')
       .mockResolvedValue(okResult(fakeAdb));
+    vi.mocked(checkAndroidDeviceSupport).mockResolvedValue(okResult(undefined));
 
     m.mount(container, {
       view: () => m(ConnectionPage, {app: fakeApp(), onConnected: () => {}}),
@@ -256,5 +264,42 @@ describe('ConnectionPage WebUSB', () => {
     expect(fakeUsb.requestDevice).toHaveBeenCalledTimes(1);
     expect(connectSpy).toHaveBeenCalledTimes(2);
     expect(connectSpy.mock.calls[1]?.[1]).toBe(firstKeyMgr);
+  });
+
+  test('shows an error and closes the device when traced is unsupported', async () => {
+    const dev = fakeUsbDevice('OLD1', 'Pixel 6');
+    fakeUsb.devices = [dev];
+
+    const closeSpy = vi.fn();
+    const fakeAdb = {close: closeSpy} as unknown as AdbWebusbDevice;
+    vi.spyOn(AdbWebusbDevice, 'connect').mockResolvedValue(okResult(fakeAdb));
+    vi.mocked(checkAndroidDeviceSupport).mockResolvedValue(
+      errResult(
+        'This device is not supported by Memscope. Detected: Android 13 (API 33).',
+      ),
+    );
+
+    const onConnected = vi.fn();
+    m.mount(container, {
+      view: () =>
+        m(ConnectionPage, {
+          app: fakeApp(),
+          onConnected,
+        }),
+    });
+    await flush();
+
+    const devBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Pixel 6 [OLD1]'),
+    );
+    expect(devBtn).toBeDefined();
+    devBtn!.click();
+    await flush();
+
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(
+      'This device is not supported by Memscope',
+    );
   });
 });

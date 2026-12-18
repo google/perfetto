@@ -63,6 +63,11 @@ export class TracingProtocol {
       const rxFrame = rxFrameBuf.readMessage();
       rxFrame && repsponsePromise.resolve(rxFrame);
     };
+    stream.onClose = () => {
+      repsponsePromise.reject(
+        new Error('traced connection closed before BindService reply'),
+      );
+    };
     TracingProtocol.sendFrame(stream, txFrame);
 
     // Wait for the IPC reply. There is no state machine or queueing needed at
@@ -144,6 +149,10 @@ export class TracingProtocol {
 
   get connected() {
     return this.stream.connected;
+  }
+
+  hasMethod(methodName: RpcAllMethodName): boolean {
+    return this.boundMethods.has(methodName);
   }
 
   [Symbol.dispose]() {

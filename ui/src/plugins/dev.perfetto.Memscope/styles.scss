@@ -58,6 +58,12 @@
   font-size: var(--pf-font-size-s);
 }
 
+.pf-memscope-error-callout {
+  max-width: 520px;
+  width: 100%;
+  text-align: left;
+}
+
 .pf-memscope-oom-item {
   display: flex;
   align-items: center;

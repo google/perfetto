@@ -90,6 +90,10 @@ export class ConsumerIpcTracingSession implements TracingSession {
     return this._state;
   }
 
+  get supportsSnapshot(): boolean {
+    return this.consumerIpc.hasMethod('CloneSession');
+  }
+
   private async start(traceConfig: protos.ITraceConfig): Promise<void> {
     const req = new protos.EnableTracingRequest({traceConfig});
     this.log(`Starting trace, durationMs: ${traceConfig.durationMs}`);
@@ -207,6 +211,12 @@ export class ConsumerIpcTracingSession implements TracingSession {
     if (!ipcStatus.ok) return ipcStatus;
     const consumerIpc = ipcStatus.value;
     try {
+      if (!consumerIpc.hasMethod('CloneSession')) {
+        return errResult(
+          'Connected traced service does not support CloneSession ' +
+            '(requires Perfetto v32+ / Android 14+).',
+        );
+      }
       let cloneResp = await consumerIpc.invoke(
         'CloneSession',
         this.cachedSessionId !== undefined

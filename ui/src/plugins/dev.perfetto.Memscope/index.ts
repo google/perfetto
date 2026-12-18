@@ -114,7 +114,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
             app,
             onConnected: (result) => {
               session = new LiveSession(app, result);
-              session.onSnapshot(() => m.redraw());
+              session.onUpdate(() => m.redraw());
             },
           });
         }
