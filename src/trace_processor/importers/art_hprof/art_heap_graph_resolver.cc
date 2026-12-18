@@ -100,10 +100,18 @@ void HeapGraphResolver::ExtractAllObjectData() {
           }
           obj.SetSelfSizeOverride(size);
         } else if (cls) {
-          obj.SetSelfSizeOverride(cls->GetInstanceSize());
+          uint64_t size = cls->GetInstanceSize();
+          if (obj.IsInlineString()) {
+            // mirror::String::SizeOf(): RoundUp(instance_size + payload, 8).
+            size = (size + obj.GetArrayDataBytes() + kArtObjectAlignment - 1) &
+                   ~uint64_t{kArtObjectAlignment - 1};
+          }
+          obj.SetSelfSizeOverride(size);
         }
-        // Collect string objects for DecodeJavaStrings().
-        if (string_class_id_ != 0 && obj.GetClassId() == string_class_id_) {
+        // Collect non-inline string instances for DecodeJavaStrings() (JVM /
+        // pre-M Android). Exclude Class<java.lang.String>, whose class_id
+        // equals string_class_id_.
+        if (obj.IsExactInstanceOf(string_class_id_) && !obj.IsInlineString()) {
           string_object_indices_.push_back(i);
         }
         // Collect sun.misc.Cleaner objects for CalculateNativeSizes().
@@ -244,6 +252,11 @@ bool HeapGraphResolver::ExtractObjectReferences(Object& obj,
     uint64_t target_id = ReadBigEndian<uint64_t>(context_, data, data_size,
                                                  field.offset, id_size);
     if (target_id != 0) {
+      // Skip ART's synthetic java.lang.String.value edge when the backing
+      // array was folded inline at parse time.
+      if (obj.IsInlineString() && field.name == string_value_field_id_) {
+        continue;
+      }
       obj.AddReference(field.name, objects_.FindIndex(target_id),
                        field.is_weak_referent);
       stats_.reference_count++;
@@ -298,19 +311,6 @@ std::optional<std::string> HeapGraphResolver::DecodeJavaString(
   std::string result;
   result.reserve(static_cast<size_t>(count));
 
-  auto append_utf8_from_utf16 = [&](uint16_t ch) {
-    if (ch < 0x80) {
-      result.push_back(static_cast<char>(ch));
-    } else if (ch < 0x800) {
-      result.push_back(static_cast<char>(0xC0 | (ch >> 6)));
-      result.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
-    } else {
-      result.push_back(static_cast<char>(0xE0 | (ch >> 12)));
-      result.push_back(static_cast<char>(0x80 | ((ch >> 6) & 0x3F)));
-      result.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
-    }
-  };
-
   const uint8_t* array_data = array->GetArrayData().data();
 
   if (array->GetArrayElementType() == FieldType::kByte) {
@@ -324,7 +324,7 @@ std::optional<std::string> HeapGraphResolver::DecodeJavaString(
       memcpy(&ch,
              array_data + static_cast<size_t>(offset + i) * sizeof(uint16_t),
              sizeof(ch));
-      append_utf8_from_utf16(ch);
+      AppendUtf8FromUtf16(ch, &result);
     }
     return result;
   }
