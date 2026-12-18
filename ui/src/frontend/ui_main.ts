@@ -25,7 +25,7 @@ import {SidePanelContainer} from './side_panel';
 import {renderStatusBar} from './statusbar';
 import {taskTracker} from './task_tracker';
 import {Topbar} from './topbar';
-import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
+import {OWNER_ATTRIBUTE, withOwner} from '../base/owner_attribute';
 import {CORE_OWNER} from '../core/ownership';
 
 const showStatusBarFlag = featureFlags.register({
@@ -82,7 +82,7 @@ export class UiMain implements m.ClassComponent {
         }),
       ),
       m(CookieConsent),
-      maybeRenderFullscreenModalDialog(),
+      withOwner(CORE_OWNER, maybeRenderFullscreenModalDialog()),
       showStatusBarFlag.get() &&
         !app.initialRouteArgs.hideStatusbar &&
         renderStatusBar(app),
