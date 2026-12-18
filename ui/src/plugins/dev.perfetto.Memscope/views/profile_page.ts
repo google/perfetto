@@ -330,9 +330,12 @@ function renderBreakdownChart(attrs: ProfilePageAttrs): m.Children {
       m('h2', 'Process Memory Breakdown'),
       m(
         'p',
-        `Stacked area chart of memory usage for ${attrs.processName}. ` +
-          'Anon + Swap = anonymous resident + swapped pages. ' +
-          'File = file-backed resident pages. DMA-BUF = GPU/DMA buffer RSS.',
+        attrs.state === 'recording'
+          ? `Recording native (heapprofd) and Java (java_hprof) allocations for ${attrs.processName}. ` +
+              'Reproduce the issue on the device, then click Stop & Open Trace.'
+          : `Stacked area chart of memory usage for ${attrs.processName}. ` +
+              'Anon + Swap = anonymous resident + swapped pages. ' +
+              'File = file-backed resident pages. DMA-BUF = GPU/DMA buffer RSS.',
       ),
     ),
     m('.pf-memscope-panel__body', body),

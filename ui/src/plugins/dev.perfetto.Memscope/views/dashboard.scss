@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+@use "../common" as c;
+
 // Title bar sub-layout (left group, actions).
 .pf-memscope-title-bar__left {
   display: flex;
@@ -116,4 +118,63 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 16px;
+}
+
+.pf-memscope-monitor-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  border-radius: c.$memscope-section-radius;
+  background: var(--pf-col-surface);
+  border: 0.5px solid var(--pf-col-border);
+}
+
+.pf-memscope-monitor-bar__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  font-size: var(--pf-font-size-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pf-color-success);
+
+  &::before {
+    content: "";
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--pf-color-success);
+    box-shadow: 0 0 0 3px
+      color-mix(in srgb, var(--pf-color-success) 25%, transparent);
+    animation: pf-memscope-pulse 2s ease-in-out infinite;
+  }
+
+  &--paused {
+    color: var(--pf-color-warning);
+
+    &::before {
+      background: var(--pf-color-warning);
+      box-shadow: 0 0 0 3px
+        color-mix(in srgb, var(--pf-color-warning) 25%, transparent);
+      animation: none;
+    }
+  }
+}
+
+.pf-memscope-monitor-bar__text {
+  flex: 1;
+  min-width: 240px;
+  font-size: var(--pf-font-size-s);
+  color: var(--pf-color-text-muted);
+  line-height: 1.4;
+}
+
+.pf-memscope-monitor-bar__emphasis {
+  font-weight: 600;
+  color: var(--pf-color-text);
 }

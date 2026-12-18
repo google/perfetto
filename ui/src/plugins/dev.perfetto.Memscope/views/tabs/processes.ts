@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import './processes.scss';
 import m from 'mithril';
+import {classNames} from '../../../../base/classnames';
 import {
   LineChartSvg,
   type LineChartData,
@@ -20,6 +22,8 @@ import {
 } from '../../../../components/widgets/charts_svg/line_chart_svg';
 import type {Setting} from '../../../../public/settings';
 import {Button, ButtonGroup, ButtonVariant} from '../../../../widgets/button';
+import {Callout} from '../../../../widgets/callout';
+import {Chip} from '../../../../widgets/chip';
 import {Intent} from '../../../../widgets/common';
 import {MenuDivider, MenuItem, PopupMenu} from '../../../../widgets/menu';
 import {PopupPosition} from '../../../../widgets/popup';
@@ -56,6 +60,7 @@ import {
 } from '../../utils';
 import {formatBytesIec} from '../../../../base/bytes_format';
 import {
+  buildProcessMemoryBreakdown,
   type ProcessGrouping,
   type ProcessMetric,
   type ProcessMemoryRow,
@@ -419,6 +424,99 @@ const CATEGORY_COLOR_MAP = new Map<string, string>(
   ),
 );
 
+interface ProfileButtonAttrs {
+  readonly pid: number;
+  readonly processName: string;
+  readonly canProfile: boolean;
+  readonly supportsVideo: boolean;
+  readonly recordVideo: boolean;
+  readonly label: string;
+  readonly variant: ButtonVariant;
+  readonly compact: boolean;
+  readonly session: LiveSession;
+  readonly profileDisplayVideo: Setting<boolean>;
+}
+
+function renderProfileButton(opts: ProfileButtonAttrs): m.Children {
+  const {
+    pid,
+    processName,
+    canProfile,
+    supportsVideo,
+    recordVideo,
+    label,
+    variant,
+    compact,
+    session,
+    profileDisplayVideo,
+  } = opts;
+  const intent =
+    canProfile || variant === ButtonVariant.Filled
+      ? Intent.Primary
+      : Intent.None;
+  const profileTooltip = !canProfile
+    ? 'Process is not marked debuggable. Profiling may fail if the device is not a userdebug or eng build.'
+    : recordVideo
+      ? 'Profile with display video'
+      : 'Start recording native (heapprofd) and Java (java_hprof) heap profiles';
+  const mainProfileButton = m(Button, {
+    label,
+    icon: canProfile ? undefined : 'warning',
+    rightIcon: recordVideo ? 'videocam' : 'arrow_forward',
+    rounded: true,
+    compact,
+    variant,
+    intent,
+    tooltip: profileTooltip,
+    onclick: () => {
+      void session.startProfile(pid, processName, {recordVideo});
+    },
+  });
+  if (!supportsVideo) return mainProfileButton;
+
+  const videoMenuItem = m(MenuItem, {
+    label: recordVideo
+      ? 'Profile without display video'
+      : 'Profile with display video',
+    icon: recordVideo ? 'videocam_off' : 'videocam',
+    onclick: () => {
+      const next = !recordVideo;
+      profileDisplayVideo.set(next);
+      void session.startProfile(pid, processName, {recordVideo: next});
+    },
+  });
+
+  return m(
+    ButtonGroup,
+    {className: 'pf-memscope-profile-split-button'},
+    mainProfileButton,
+    m(
+      PopupMenu,
+      {
+        trigger: m(Button, {
+          icon: 'arrow_drop_down',
+          rounded: true,
+          compact,
+          variant,
+          intent,
+          title: 'More profiling options',
+        }),
+        position: PopupPosition.BottomEnd,
+      },
+      recordVideo
+        ? videoMenuItem
+        : m(
+            Tooltip,
+            {
+              trigger: videoMenuItem,
+              position: PopupPosition.Right,
+            },
+            'Captures what each display showed during the profile.',
+          ),
+    ),
+  );
+}
+
 export interface ProcessesTabAttrs {
   readonly session: LiveSession;
   readonly profileDisplayVideo: Setting<boolean>;
@@ -429,6 +527,7 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
   private metric: ProcessMetric = 'anon_swap';
   private selectedCategory?: CategoryId;
   private selectedOomBucket?: number;
+  private selectedPid?: number;
   private processSearch: string = '';
 
   view({attrs}: m.CVnode<ProcessesTabAttrs>): m.Children {
@@ -453,16 +552,6 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
         ? OOM_SCORE_BUCKETS[this.selectedOomBucket]
         : undefined;
 
-    const chartData: LineChartData | undefined = isDrilledDown
-      ? this.selectedCategory !== undefined
-        ? buildCategoryDrilldown(data, this.selectedCategory, t0, counters)
-        : this.selectedOomBucket !== undefined
-          ? buildOomDrilldown(data, this.selectedOomBucket, t0, counters)
-          : undefined
-      : this.grouping === 'category'
-        ? buildCategoryTimeSeries(data, t0, counters)
-        : buildOomScoreTimeSeries(data, t0, counters);
-
     // Pin the x-axis to a fixed-width window ending at the latest sample.
     // All samples are passed to the chart; the x-axis is manually limited to
     // the window and the chart clips anything outside the plot area.
@@ -470,6 +559,23 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
     const formatX = formatRelativeXValue(data.xMax);
 
     const latestProcesses = buildLatestProcessMemory(data);
+    const selectedProcess =
+      this.selectedPid !== undefined
+        ? latestProcesses.find((p) => p.pid === this.selectedPid)
+        : undefined;
+
+    const chartData: LineChartData | undefined =
+      selectedProcess !== undefined
+        ? buildProcessMemoryBreakdown(data, selectedProcess.pid, t0)
+        : isDrilledDown
+          ? this.selectedCategory !== undefined
+            ? buildCategoryDrilldown(data, this.selectedCategory, t0, counters)
+            : this.selectedOomBucket !== undefined
+              ? buildOomDrilldown(data, this.selectedOomBucket, t0, counters)
+              : undefined
+          : this.grouping === 'category'
+            ? buildCategoryTimeSeries(data, t0, counters)
+            : buildOomScoreTimeSeries(data, t0, counters);
 
     const processes =
       this.grouping === 'category' && this.selectedCategory
@@ -505,6 +611,9 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
     const totalFileKb = latestProcesses.reduce((s, p) => s + p.fileKb, 0);
     const totalDmabufKb = latestProcesses.reduce((s, p) => s + p.dmabufKb, 0);
 
+    const supportsVideo = attrs.session.supportsDisplayVideo;
+    const recordVideo = supportsVideo && attrs.profileDisplayVideo.get();
+
     return m.fragment({}, [
       latestProcesses.length > 0 &&
         m(
@@ -525,109 +634,126 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
             desc: 'Sum of DMA-BUF heap RSS across all processes',
           }),
         ),
-      m(
-        '.pf-memscope-panel',
-        m(
-          '.pf-memscope-panel__header',
-          m(
-            '.pf-memscope-panel__title-row',
-            isDrilledDown &&
-              m(Button, {
-                variant: ButtonVariant.Filled,
-                icon: 'arrow_back',
-                label:
-                  this.grouping === 'category'
-                    ? 'All categories'
-                    : 'All OOM buckets',
-                minimal: true,
-                onclick: () => {
-                  this.selectedCategory = undefined;
-                  this.selectedOomBucket = undefined;
-                },
-              }),
-            m('h2', title),
-            m(HelpTooltip, [
-              m('div', [
-                'Stacked memory per process (or per category / OOM bucket). ' +
-                  'Totals may exceed actual usage because RSS counts shared ' +
-                  'pages (COW, mmap) in every process that maps them.',
-              ]),
-              m('div', [
-                'Source: linux.process_stats data source (traced_probes) polling ' +
-                  '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
-                  'and /proc/<pid>/stat.',
-              ]),
-            ]),
+      selectedProcess !== undefined
+        ? this.renderSelectedProcessPanel({
+            process: selectedProcess,
+            isUserDebug: data.isUserDebug,
+            chartData,
+            xWindow,
+            formatX,
+            supportsVideo,
+            recordVideo,
+            attrs,
+          })
+        : m(
+            '.pf-memscope-panel',
             m(
-              '.pf-memscope-panel__controls',
+              '.pf-memscope-panel__header',
               m(
-                RadioGroup,
-                {
-                  intent: Intent.Primary,
-                  selectedValue: this.grouping,
-                  onValueChange: (value) => {
-                    const g = value as ProcessGrouping;
-                    if (g === this.grouping) return;
-                    this.grouping = g;
-                    this.selectedCategory = undefined;
-                    this.selectedOomBucket = undefined;
-                  },
-                },
-                m(RadioGroup.Button, {value: 'category'}, 'By Category'),
-                m(RadioGroup.Button, {value: 'oom_score'}, 'By OOM Score'),
-              ),
-              m(
-                RadioGroup,
-                {
-                  intent: Intent.Primary,
-                  selectedValue: this.metric,
-                  onValueChange: (value) => {
-                    const newMetric = value as ProcessMetric;
-                    if (newMetric === this.metric) return;
-                    this.metric = newMetric;
-                    this.selectedCategory = undefined;
-                    this.selectedOomBucket = undefined;
-                  },
-                },
-                PROCESS_METRIC_OPTIONS.map((o) =>
-                  m(RadioGroup.Button, {value: o.key}, o.label),
+                '.pf-memscope-panel__title-row',
+                isDrilledDown &&
+                  m(Button, {
+                    variant: ButtonVariant.Filled,
+                    icon: 'arrow_back',
+                    label:
+                      this.grouping === 'category'
+                        ? 'All categories'
+                        : 'All OOM buckets',
+                    minimal: true,
+                    onclick: () => {
+                      this.selectedCategory = undefined;
+                      this.selectedOomBucket = undefined;
+                    },
+                  }),
+                m('h2', title),
+                m(HelpTooltip, [
+                  m('div', [
+                    'Stacked memory per process (or per category / OOM bucket). ' +
+                      'Totals may exceed actual usage because RSS counts shared ' +
+                      'pages (COW, mmap) in every process that maps them.',
+                  ]),
+                  m('div', [
+                    'Source: linux.process_stats data source (traced_probes) polling ' +
+                      '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
+                      'and /proc/<pid>/stat.',
+                  ]),
+                ]),
+                m(
+                  '.pf-memscope-panel__controls',
+                  m(
+                    RadioGroup,
+                    {
+                      intent: Intent.Primary,
+                      selectedValue: this.grouping,
+                      onValueChange: (value) => {
+                        const g = value as ProcessGrouping;
+                        if (g === this.grouping) return;
+                        this.grouping = g;
+                        this.selectedCategory = undefined;
+                        this.selectedOomBucket = undefined;
+                      },
+                    },
+                    m(RadioGroup.Button, {value: 'category'}, 'By Category'),
+                    m(RadioGroup.Button, {value: 'oom_score'}, 'By OOM Score'),
+                  ),
+                  m(
+                    RadioGroup,
+                    {
+                      intent: Intent.Primary,
+                      selectedValue: this.metric,
+                      onValueChange: (value) => {
+                        const newMetric = value as ProcessMetric;
+                        if (newMetric === this.metric) return;
+                        this.metric = newMetric;
+                        this.selectedCategory = undefined;
+                        this.selectedOomBucket = undefined;
+                      },
+                    },
+                    PROCESS_METRIC_OPTIONS.map((o) =>
+                      m(RadioGroup.Button, {value: o.key}, o.label),
+                    ),
+                  ),
                 ),
               ),
             ),
+            m(
+              '.pf-memscope-panel__body',
+              chartData
+                ? m(LineChartSvg, {
+                    data: chartData,
+                    height: 350,
+                    showLegend: true,
+                    showPoints: false,
+                    stacked: true,
+                    gridLines: 'both',
+                    xAxisMin: xWindow.min,
+                    xAxisMax: xWindow.max,
+                    // Show time relative to the latest sample: 0s on the right,
+                    // -60s on the left.
+                    formatXValue: formatX,
+                    formatYValue: (v: number) => formatBytesIec(v * 1024),
+                    yAxisMinInterval: niceKbInterval(
+                      maxSeriesKb(chartData.series),
+                    ),
+                    onSeriesClick: (seriesName: string) =>
+                      this.onSeriesClick(seriesName, isDrilledDown),
+                  })
+                : m('.pf-memscope-placeholder', 'Waiting for data\u2026'),
+            ),
           ),
-        ),
-        m(
-          '.pf-memscope-panel__body',
-          chartData
-            ? m(LineChartSvg, {
-                data: chartData,
-                height: 350,
-                showLegend: true,
-                showPoints: false,
-                stacked: true,
-                gridLines: 'both',
-                xAxisMin: xWindow.min,
-                xAxisMax: xWindow.max,
-                // Show time relative to the latest sample: 0s on the right,
-                // -60s on the left.
-                formatXValue: formatX,
-                formatYValue: (v: number) => formatBytesIec(v * 1024),
-                yAxisMinInterval: niceKbInterval(maxSeriesKb(chartData.series)),
-                onSeriesClick: isDrilledDown
-                  ? undefined
-                  : (seriesName: string) => this.onSeriesClick(seriesName),
-              })
-            : m('.pf-memscope-placeholder', 'Waiting for data\u2026'),
-        ),
-      ),
       m(
         '.pf-memscope-panel',
         m(ProcessTable, {
           processes: filteredProcesses,
+          totalProcessCount: latestProcesses.length,
           isUserDebug: data.isUserDebug,
           session: attrs.session,
           profileDisplayVideo: attrs.profileDisplayVideo,
           searchQuery: this.processSearch,
+          selectedPid: selectedProcess?.pid,
+          onSelectProcess: (pid) => {
+            this.selectedPid = this.selectedPid === pid ? undefined : pid;
+          },
           onSearchChange: (q) => {
             this.processSearch = q;
           },
@@ -636,7 +762,109 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
     ]);
   }
 
-  private onSeriesClick(seriesName: string) {
+  private renderSelectedProcessPanel(opts: {
+    readonly process: ProcessMemoryRow;
+    readonly isUserDebug: boolean;
+    readonly chartData: LineChartData | undefined;
+    readonly xWindow: {readonly min: number; readonly max: number};
+    readonly formatX: (x: number) => string;
+    readonly supportsVideo: boolean;
+    readonly recordVideo: boolean;
+    readonly attrs: ProcessesTabAttrs;
+  }): m.Children {
+    const {
+      process,
+      isUserDebug,
+      chartData,
+      xWindow,
+      formatX,
+      supportsVideo,
+      recordVideo,
+      attrs,
+    } = opts;
+    const canProfile = process.debuggable || isUserDebug;
+    const cat = categorizeProcess(process.processName);
+    const color = CATEGORY_COLOR_MAP.get(cat.name);
+
+    return m(
+      '.pf-memscope-panel',
+      m(
+        '.pf-memscope-panel__header',
+        m(
+          '.pf-memscope-panel__title-row',
+          m(Button, {
+            variant: ButtonVariant.Minimal,
+            icon: 'arrow_back',
+            label: 'All processes',
+            onclick: () => {
+              this.selectedPid = undefined;
+            },
+          }),
+          m('h2', process.processName),
+          m(Chip, {label: `PID ${process.pid}`, compact: true}),
+          m(ColorChip, {color}, cat.name),
+          m(
+            '.pf-memscope-panel__controls',
+            renderProfileButton({
+              pid: process.pid,
+              processName: process.processName,
+              canProfile,
+              supportsVideo,
+              recordVideo,
+              label: 'Start Profiling',
+              variant: ButtonVariant.Filled,
+              compact: false,
+              session: attrs.session,
+              profileDisplayVideo: attrs.profileDisplayVideo,
+            }),
+          ),
+        ),
+      ),
+      m(
+        Callout,
+        {
+          className: 'pf-memscope-inspect-callout',
+          icon: canProfile ? 'info' : 'warning',
+          intent: canProfile ? Intent.None : Intent.Warning,
+        },
+        canProfile
+          ? 'Live RSS counters only \u2014 not recording a heap profile for this process. ' +
+              'Click Start Profiling above before reproducing an issue to capture native and Java allocations.'
+          : 'Live RSS counters only \u2014 not recording a heap profile. ' +
+              'This process is not marked debuggable, so profiling may fail unless the device runs a userdebug or eng build.',
+      ),
+      m(
+        '.pf-memscope-panel__body',
+        chartData
+          ? m(LineChartSvg, {
+              data: chartData,
+              height: 350,
+              showLegend: true,
+              showPoints: false,
+              stacked: true,
+              gridLines: 'both',
+              xAxisMin: xWindow.min,
+              xAxisMax: xWindow.max,
+              formatXValue: formatX,
+              formatYValue: (v: number) => formatBytesIec(v * 1024),
+              yAxisMinInterval: niceKbInterval(maxSeriesKb(chartData.series)),
+            })
+          : m('.pf-memscope-placeholder', 'Collecting live RSS samples\u2026'),
+      ),
+    );
+  }
+
+  private onSeriesClick(seriesName: string, isDrilledDown: boolean) {
+    if (isDrilledDown) {
+      const pidMatch = seriesName.match(/\((\d+)\)$/);
+      if (pidMatch !== null) {
+        const pid = Number.parseInt(pidMatch[1] ?? '', 10);
+        if (Number.isFinite(pid)) {
+          this.selectedPid = pid;
+        }
+      }
+      return;
+    }
     if (this.grouping === 'category') {
       const catIds = Object.keys(CATEGORIES) as CategoryId[];
       const id = catIds.find((k) => CATEGORIES[k].name === seriesName);
@@ -650,10 +878,13 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
 
 interface ProcessTableAttrs {
   readonly processes: ProcessMemoryRow[];
+  readonly totalProcessCount: number;
   readonly isUserDebug: boolean;
   readonly session: LiveSession;
   readonly profileDisplayVideo: Setting<boolean>;
   readonly searchQuery: string;
+  readonly selectedPid?: number;
+  readonly onSelectProcess: (pid: number) => void;
   readonly onSearchChange: (q: string) => void;
 }
 
@@ -689,10 +920,13 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
   view({attrs}: m.CVnode<ProcessTableAttrs>): m.Children {
     const {
       processes,
+      totalProcessCount,
       isUserDebug,
       session,
       profileDisplayVideo,
       searchQuery,
+      selectedPid,
+      onSelectProcess,
       onSearchChange,
     } = attrs;
 
@@ -756,7 +990,11 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
       {
         key: 'process',
         header: this.headerCell('process', 'Process', 'ASC'),
-        maxInitialWidthPx: 400,
+        maxInitialWidthPx: 360,
+      },
+      {
+        key: 'profile',
+        header: m(GridHeaderCell, 'Profile'),
       },
       {key: 'category', header: this.headerCell('category', 'Category', 'ASC')},
       {key: 'pid', header: this.headerCell('pid', 'PID')},
@@ -797,152 +1035,114 @@ class ProcessTable implements m.ClassComponent<ProcessTableAttrs> {
         return `${s}s`;
       })();
       const canProfile = p.debuggable || isUserDebug;
-      const profileTooltip = !canProfile
-        ? 'Process is not marked debuggable. Profiling may fail if the device is not a userdebug or eng build.'
-        : recordVideo
-          ? 'Profile with display video'
-          : undefined;
-      const mainProfileButton = m(Button, {
+      const isSelected = selectedPid === p.pid;
+      const profileButton = renderProfileButton({
+        pid: p.pid,
+        processName: p.processName,
+        canProfile,
+        supportsVideo,
+        recordVideo,
         label: 'Profile',
-        icon: canProfile ? undefined : 'warning',
-        rightIcon: recordVideo ? 'videocam' : 'arrow_forward',
-        rounded: true,
-        variant: ButtonVariant.Filled,
-        intent: Intent.Primary,
-        tooltip: profileTooltip,
-        onclick: () =>
-          session
-            .startProfile(p.pid, p.processName, {recordVideo})
-            .then(() => m.redraw()),
+        variant: ButtonVariant.Outlined,
+        compact: true,
+        session,
+        profileDisplayVideo,
       });
-      const videoMenuItem = m(MenuItem, {
-        label: recordVideo
-          ? 'Profile without display video'
-          : 'Profile with display video',
-        icon: recordVideo ? 'videocam_off' : 'videocam',
-        onclick: () => {
-          const next = !recordVideo;
-          profileDisplayVideo.set(next);
-          session
-            .startProfile(p.pid, p.processName, {recordVideo: next})
-            .then(() => m.redraw());
-        },
-      });
-      const profileButton = supportsVideo
-        ? m(
-            ButtonGroup,
-            {className: 'pf-memscope-profile-split-button'},
-            mainProfileButton,
-            m(
-              PopupMenu,
-              {
-                trigger: m(Button, {
-                  icon: 'arrow_drop_down',
-                  rounded: true,
-                  variant: ButtonVariant.Filled,
-                  intent: Intent.Primary,
-                  title: 'More options',
-                }),
-                position: PopupPosition.BottomEnd,
-              },
-              recordVideo
-                ? videoMenuItem
-                : m(
-                    Tooltip,
-                    {
-                      trigger: videoMenuItem,
-                      position: PopupPosition.Right,
-                    },
-                    'Captures what each display showed during the profile.',
-                  ),
-            ),
-          )
-        : mainProfileButton;
-      const mutedStyle = canProfile
-        ? undefined
-        : {color: 'var(--pf-color-text-muted)', opacity: '0.7'};
+      const cellClass = classNames(
+        'pf-memscope-process-cell',
+        !canProfile && 'pf-memscope-process-cell--muted',
+        isSelected && 'pf-memscope-process-cell--selected',
+      );
       // Chip cells skip opacity so the colored tags remain crisp.
-      const mutedTextOnly = canProfile
-        ? undefined
-        : {color: 'var(--pf-color-text-muted)'};
+      const chipCellClass = classNames(
+        'pf-memscope-process-cell',
+        !canProfile && 'pf-memscope-process-cell--muted-text',
+        isSelected && 'pf-memscope-process-cell--selected',
+      );
+      const onCellClick = () => onSelectProcess(p.pid);
+
       return [
         m(
           GridCell,
-          {actionButtons: profileButton, style: mutedStyle},
+          {className: cellClass, onclick: onCellClick},
           p.processName,
         ),
-        m(GridCell, {style: mutedTextOnly}, m(ColorChip, {color}, cat.name)),
-        m(GridCell, {align: 'right', style: mutedStyle}, `${p.pid}`),
         m(
           GridCell,
-          {align: 'right', style: mutedTextOnly},
+          {
+            className: classNames(
+              'pf-memscope-profile-cell',
+              isSelected && 'pf-memscope-profile-cell--selected',
+            ),
+          },
+          profileButton,
+        ),
+        m(
+          GridCell,
+          {className: chipCellClass, onclick: onCellClick},
+          m(ColorChip, {color}, cat.name),
+        ),
+        m(
+          GridCell,
+          {align: 'right', className: cellClass, onclick: onCellClick},
+          `${p.pid}`,
+        ),
+        m(
+          GridCell,
+          {align: 'right', className: chipCellClass, onclick: onCellClick},
           oomBucket
             ? m(ColorChip, {color: oomBucket.color}, oomLabel)
             : oomLabel,
         ),
-        m(GridCell, {align: 'right', style: mutedStyle}, ageStr),
         m(
           GridCell,
-          {align: 'right', style: mutedStyle},
+          {align: 'right', className: cellClass, onclick: onCellClick},
+          ageStr,
+        ),
+        m(
+          GridCell,
+          {align: 'right', className: cellClass, onclick: onCellClick},
           formatBytesIec(p.rssKb * 1024),
         ),
-        m(GridCell, {style: mutedStyle}, sparkline(p.rssTrendKb)),
         m(
           GridCell,
-          {align: 'right', style: mutedStyle},
+          {className: cellClass, onclick: onCellClick},
+          sparkline(p.rssTrendKb),
+        ),
+        m(
+          GridCell,
+          {align: 'right', className: cellClass, onclick: onCellClick},
           p.anonKb + p.swapKb > 0
             ? formatBytesIec((p.anonKb + p.swapKb) * 1024)
             : '-',
         ),
         m(
           GridCell,
-          {align: 'right', style: mutedStyle},
+          {align: 'right', className: cellClass, onclick: onCellClick},
           p.fileKb > 0 ? formatBytesIec(p.fileKb * 1024) : '-',
         ),
         m(
           GridCell,
-          {align: 'right', style: mutedStyle},
+          {align: 'right', className: cellClass, onclick: onCellClick},
           p.shmemKb > 0 ? formatBytesIec(p.shmemKb * 1024) : '-',
         ),
       ];
     });
 
-    const profile = session.profile;
-    const isStopping = profile?.state === 'stopping';
+    const countLabel =
+      sorted.length === totalProcessCount
+        ? `${totalProcessCount} processes`
+        : `${sorted.length} of ${totalProcessCount} processes`;
 
     return [
-      profile !== undefined &&
+      m(
+        '.pf-memscope-panel__header.pf-memscope-processes-header',
+        m('h2', 'Running Processes'),
         m(
-          '.pf-memscope-status-bar',
-          m('.pf-memscope-status-bar__dot'),
-          isStopping
-            ? `Stopping and reading trace for ${profile.processName}\u2026`
-            : `Recording heap profile for ${profile.processName} (PID ${profile.pid})`,
-          !isStopping && [
-            m(Button, {
-              label: 'Stop & Download',
-              icon: 'download',
-              minimal: true,
-              intent: Intent.Danger,
-              onclick: () =>
-                session.stopAndDownloadProfile().then(() => m.redraw()),
-            }),
-            m(Button, {
-              label: 'Stop & Open',
-              icon: 'stop',
-              minimal: true,
-              intent: Intent.Danger,
-              onclick: () =>
-                session.stopAndOpenProfile().then(() => m.redraw()),
-            }),
-            m(Button, {
-              label: 'Cancel',
-              icon: 'close',
-              minimal: true,
-              onclick: () => session.cancelProfile().then(() => m.redraw()),
-            }),
-          ],
+          'span.pf-memscope-processes-header__meta',
+          `${countLabel} \u00b7 Click a row to inspect live RSS, or click Profile to start recording.`,
         ),
+      ),
       m(
         '.pf-memscope-panel__header.pf-memscope-search-row',
         m(TextInput, {
