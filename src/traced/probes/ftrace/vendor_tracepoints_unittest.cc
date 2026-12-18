@@ -22,13 +22,11 @@
 
 #include "src/base/test/tmp_dir_tree.h"
 #include "src/traced/probes/ftrace/atrace_hal_wrapper.h"
-#include "src/traced/probes/ftrace/tracefs.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 
-using testing::_;
-using testing::AnyNumber;
 using testing::ElementsAre;
 using testing::HasSubstr;
-using testing::NiceMock;
+using testing::IsEmpty;
 using testing::Pair;
 using testing::Return;
 using testing::Sequence;
@@ -48,63 +46,35 @@ class MockHal : public AtraceHalWrapper {
   MOCK_METHOD(bool, DisableAllCategories, (), (override));
 };
 
-class MockTracefs : public Tracefs {
- public:
-  MockTracefs() : Tracefs("/root/") {
-    ON_CALL(*this, NumberOfCpus()).WillByDefault(Return(1));
-    ON_CALL(*this, WriteToFile(_, _)).WillByDefault(Return(true));
-    ON_CALL(*this, ClearFile(_)).WillByDefault(Return(true));
-    EXPECT_CALL(*this, NumberOfCpus()).Times(AnyNumber());
-  }
-
-  MOCK_METHOD(bool,
-              WriteToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(bool,
-              AppendToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(char, ReadOneCharFromFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, ClearFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, IsFileWriteable, (const std::string& path), (override));
-  MOCK_METHOD(std::string,
-              ReadFileIntoString,
-              (const std::string& path),
-              (const, override));
-  MOCK_METHOD(std::vector<std::string>, ReadEnabledEvents, (), (override));
-  MOCK_METHOD(size_t, NumberOfCpus, (), (const, override));
-  MOCK_METHOD(const std::set<std::string>,
-              GetEventNamesForGroup,
-              (const std::string& path),
-              (const, override));
-};
-
 TEST(DiscoverVendorTracepointsTest, DiscoverVendorTracepointsWithHal) {
   MockHal hal;
-  MockTracefs ftrace;
+  FakeTracefs tracefs;
+  tracefs.AddEvent("foo", "bar");
+  tracefs.AddEvent("a", "b");
   Sequence s;
 
   EXPECT_CALL(hal, ListCategories())
       .InSequence(s)
       .WillOnce(Return(std::vector<std::string>({"gfx"})));
-  EXPECT_CALL(ftrace, WriteToFile("/root/events/enable", "0"))
-      .InSequence(s)
-      .WillOnce(Return(true));
   EXPECT_CALL(hal, EnableCategories(ElementsAre("gfx")))
       .InSequence(s)
-      .WillOnce(Return(true));
-  EXPECT_CALL(ftrace, ReadEnabledEvents())
-      .InSequence(s)
-      .WillOnce(Return(std::vector<std::string>({"foo/bar", "a/b"})));
-  EXPECT_CALL(hal, DisableAllCategories()).InSequence(s).WillOnce(Return(true));
-  EXPECT_CALL(ftrace, WriteToFile("/root/events/enable", "0"))
-      .InSequence(s)
-      .WillOnce(Return(true));
+      .WillOnce([&](const std::vector<std::string>&) {
+        // All events were disabled before enabling the category.
+        EXPECT_THAT(tracefs.TakeWrites(), ElementsAre("write events/enable 0"));
+        // The category enables its events.
+        tracefs.SetFile("set_event", "foo:bar\na:b\n");
+        return true;
+      });
+  EXPECT_CALL(hal, DisableAllCategories()).InSequence(s).WillOnce([&] {
+    EXPECT_THAT(tracefs.TakeWrites(), IsEmpty());
+    return true;
+  });
 
-  EXPECT_THAT(DiscoverVendorTracepointsWithHal(&hal, &ftrace),
+  EXPECT_THAT(DiscoverVendorTracepointsWithHal(&hal, &tracefs),
               ElementsAre(Pair("gfx", ElementsAre(GroupAndName("foo", "bar"),
                                                   GroupAndName("a", "b")))));
+  // All events are disabled again after disabling the category.
+  EXPECT_THAT(tracefs.TakeWrites(), ElementsAre("write events/enable 0"));
 }
 
 TEST(DiscoverVendorTracepointsTest, DiscoverVendorTracepointsWithFileOk) {
@@ -260,18 +230,13 @@ TEST(DiscoverVendorTracepointsTest,
       "memory\n"
       " g/c\n";
   tree.AddFile("vendor_atrace.txt", contents);
-  MockTracefs ftrace;
-
-  EXPECT_CALL(ftrace, IsFileWriteable("/root/events/g/a/enable"))
-      .WillOnce(Return(false));
-  EXPECT_CALL(ftrace, IsFileWriteable("/root/events/g/b/enable"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(ftrace, IsFileWriteable("/root/events/g/c/enable"))
-      .WillOnce(Return(false));
+  // Only g/b can be enabled.
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/g/b/enable", "0");
 
   std::map<std::string, std::vector<GroupAndName>> result;
   base::Status status = DiscoverAccessibleVendorTracepointsWithFile(
-      tree.AbsolutePath("vendor_atrace.txt"), &result, &ftrace);
+      tree.AbsolutePath("vendor_atrace.txt"), &result, &tracefs);
 
   ASSERT_TRUE(status.ok()) << status.message();
   EXPECT_THAT(result,
