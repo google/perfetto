@@ -46,4 +46,9 @@ TraceBufferProtoVms* TraceBuffer::protovms() {
 
 void TraceBuffer::ClearMaxRetentionMs() {}
 
+TraceBuffer_WriterStats::ChunkUsage* TraceBuffer_WriterStats::InsertNewKey(
+    ProducerAndWriterID key) {
+  return map_.Insert(key, {}).first;
+}
+
 }  // namespace perfetto
