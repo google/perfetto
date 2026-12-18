@@ -14,10 +14,19 @@
 
 @use "../assets/theme" as *;
 
-// If we're in a popup menu, remove the padding
+// If we're in a popup menu, remove the padding and let tall menus (e.g. the
+// custom timezone list) scroll vertically within the viewport. Use a direct
+// child selector so nested submenu portals (mounted inside `.pf-popup`, outside
+// `.pf-popup-content`) are never clipped.
 .pf-popup-menu.pf-popup {
-  .pf-popup-content {
+  > .pf-popup-content {
     padding: 0;
+    // Leave room for Popper's 8px vertical preventOverflow padding plus the
+    // 1px border on top and bottom.
+    max-height: calc(100vh - 20px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
   }
 }
 
