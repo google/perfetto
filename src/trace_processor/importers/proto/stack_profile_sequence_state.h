@@ -51,6 +51,11 @@ class StackProfileSequenceState final
   VirtualMemoryMapping* FindOrInsertMapping(
       PacketSequenceStateGeneration* state,
       uint64_t iid);
+  // Returns nullptr if none could be found.
+  VirtualMemoryMapping* FindOrInsertMapping(
+      PacketSequenceStateGeneration* state,
+      std::optional<UniquePid> upid,
+      uint64_t iid);
   std::optional<CallsiteId> FindOrInsertCallstack(
       PacketSequenceStateGeneration* state,
       std::optional<UniquePid> upid,
@@ -77,11 +82,6 @@ class StackProfileSequenceState final
       PacketSequenceStateGeneration* state,
       uint64_t iid);
 
-  // Returns `nullptr`if non could be found.
-  VirtualMemoryMapping* FindOrInsertMappingImpl(
-      PacketSequenceStateGeneration* state,
-      std::optional<UniquePid> upid,
-      uint64_t iid);
   std::optional<FrameId> FindOrInsertFrame(PacketSequenceStateGeneration* state,
                                            std::optional<UniquePid> upid,
                                            uint64_t iid);

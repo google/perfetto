@@ -1410,3 +1410,125 @@ class Profiling(TestSuite):
         "com.example.fallback",10363,0,0,0,"[NULL]"
         "com.example.sampleapp",10362,0,0,1,1
         """))
+
+  def test_perf_sample_sampled_address(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          sequence_flags: 1
+          trace_packet_defaults {
+            perf_sample_defaults { timebase { counter: SW_PAGE_FAULTS_MAJ } }
+          }
+          interned_data {
+            build_ids { iid: 1 str: "" }
+            mapping_paths { iid: 1 str: "data/app/libapp.so" }
+            mapping_paths { iid: 2 str: "data/app/base.vdex" }
+            mappings { iid: 1 start: 4096 end: 8192 path_string_ids: 1 build_id: 1 }
+            mappings { iid: 2 exact_offset: 8192 start: 16384 end: 65536 path_string_ids: 2 build_id: 1 }
+            function_names { iid: 1 str: "ReadVdex" }
+            frames { iid: 1 function_name_id: 1 mapping_id: 1 }
+            callstacks { iid: 1 frame_ids: 1 }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 1000
+          perf_sample {
+            cpu: 0 pid: 42 tid: 42 cpu_mode: MODE_KERNEL
+            timebase_count: 1 callstack_iid: 1
+            sampled_address_mapping_iid: 2 sampled_address_mapping_offset: 4096
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 1500
+          perf_sample {
+            cpu: 0 pid: 42 tid: 42 cpu_mode: MODE_KERNEL
+            timebase_count: 1 callstack_iid: 1
+            sampled_address_mapping_iid: 1 sampled_address_mapping_offset: 1024
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 2000
+          perf_sample {
+            cpu: 0 pid: 42 tid: 42 cpu_mode: MODE_KERNEL
+            timebase_count: 2
+            sampled_address_mapping_iid: 2 sampled_address_mapping_offset: 12288
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 2500
+          perf_sample {
+            cpu: 0 pid: 42 tid: 42 cpu_mode: MODE_KERNEL
+            timebase_count: 2
+            sampled_address_mapping_iid: 2 sampled_address_mapping_offset: 0
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 2750
+          perf_sample {
+            cpu: 0 pid: 42 tid: 42 cpu_mode: MODE_KERNEL
+            timebase_count: 2
+            sampled_address_mapping_iid: 2
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 3000
+          perf_sample {
+            cpu: 0 pid: 42 tid: 42 cpu_mode: MODE_KERNEL
+            timebase_count: 3
+            sampled_address_mapping_iid: 999 sampled_address_mapping_offset: 4096
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 3500
+          perf_sample {
+            cpu: 0 pid: 99 tid: 99 cpu_mode: MODE_KERNEL
+            timebase_count: 4
+            sampled_address_mapping_iid: 2 sampled_address_mapping_offset: 8192
+          }
+        }
+        """),
+        query="""
+        SELECT
+          ps.ts,
+          ps.callsite_id IS NOT NULL AS has_callstack,
+          spm.name AS sampled_mapping_name,
+          spm.exact_offset,
+          ps.sampled_address_mapping_offset,
+          ps.sampled_address_mapping_id = spf.mapping AS same_mapping_as_frame,
+          (SELECT count(*) FROM stack_sample) AS stack_sample_count,
+          (
+            SELECT count(DISTINCT sampled_address_mapping_id)
+            FROM perf_sample
+          ) AS distinct_mappings,
+          (
+            SELECT value
+            FROM stats
+            WHERE name = 'stackprofile_invalid_mapping_id'
+          ) AS invalid_mapping_count
+        FROM perf_sample AS ps
+        LEFT JOIN stack_profile_mapping AS spm
+          ON ps.sampled_address_mapping_id = spm.id
+        LEFT JOIN stack_profile_callsite AS spc
+          ON ps.callsite_id = spc.id
+        LEFT JOIN stack_profile_frame AS spf
+          ON spc.frame_id = spf.id
+        ORDER BY ps.ts;
+        """,
+        out=Csv("""
+        "ts","has_callstack","sampled_mapping_name","exact_offset","sampled_address_mapping_offset","same_mapping_as_frame","stack_sample_count","distinct_mappings","invalid_mapping_count"
+        1000,1,"/data/app/base.vdex",8192,4096,0,2,3,1
+        1500,1,"/data/app/libapp.so",0,1024,1,2,3,1
+        2000,0,"/data/app/base.vdex",8192,12288,"[NULL]",2,3,1
+        2500,0,"/data/app/base.vdex",8192,0,"[NULL]",2,3,1
+        2750,0,"/data/app/base.vdex",8192,"[NULL]","[NULL]",2,3,1
+        3000,0,"[NULL]","[NULL]","[NULL]","[NULL]",2,3,1
+        3500,0,"/data/app/base.vdex",8192,8192,"[NULL]",2,3,1
+        """))

@@ -408,6 +408,18 @@ void ProfileModule::ParsePerfSample(
   row.unwind_error = unwind_error_id;
   row.session_id = sampling_stream.perf_session_id;
   row.counter_set_id = counter_set_id;
+  if (sample.has_sampled_address_mapping_iid()) {
+    VirtualMemoryMapping* sampled_mapping =
+        stack_profile_sequence_state.FindOrInsertMapping(
+            sequence_state, upid, sample.sampled_address_mapping_iid());
+    if (sampled_mapping) {
+      row.sampled_address_mapping_id = sampled_mapping->mapping_id();
+      if (sample.has_sampled_address_mapping_offset()) {
+        row.sampled_address_mapping_offset =
+            static_cast<int64_t>(sample.sampled_address_mapping_offset());
+      }
+    }
+  }
   context_->profiler_sample_tracker->AddSample(row);
 }
 
