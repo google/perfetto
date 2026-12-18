@@ -17,10 +17,12 @@ import m from 'mithril';
 import {RelatedEventsOverlay} from '../../components/related_events/related_events_overlay';
 import type {ArrowConnection} from '../../components/related_events/arrow_visualiser';
 import {TrackPinningManager} from '../../components/related_events/utils';
-import {showModal} from '../../widgets/modal';
+import {redrawModal, showModal} from '../../widgets/modal';
 import {Select} from '../../widgets/select';
+import {Spinner} from '../../widgets/spinner';
 import {Form, FormLabel} from '../../widgets/form';
 import {STR} from '../../trace_processor/query_result';
+import {hasRows} from '../../trace_processor/sql_utils';
 import {Time} from '../../base/time';
 import {z} from 'zod';
 import type {App} from '../../public/app';
@@ -76,11 +78,38 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
   private activeExcludeSpeculative?: boolean;
   private pinnedApp?: string;
   private pinnedTrackUris: string[] = [];
+  private initPromise?: Promise<boolean>;
+  private initialized = false;
+  private readonly activeExtensions: InputLifecycleExtension[] = [];
 
-  async onTraceLoad(trace: Trace): Promise<void> {
+  private ensureInitialized(trace: Trace): Promise<boolean> {
+    if (this.initPromise === undefined) {
+      this.initPromise = this.initialize(trace)
+        .then((ok) => {
+          this.initialized = true;
+          return ok;
+        })
+        .catch((err) => {
+          this.initPromise = undefined;
+          throw err;
+        });
+    }
+    return this.initPromise;
+  }
+
+  private async initialize(trace: Trace): Promise<boolean> {
+    if (
+      !(await hasRows(
+        trace.engine,
+        `SELECT 1 FROM slice WHERE name GLOB 'sendMessage(*'`,
+      ))
+    ) {
+      return false;
+    }
+
     await trace.engine.query('INCLUDE PERFETTO MODULE android.input;');
 
-    const activeExtensions: InputLifecycleExtension[] = [];
+    const active: InputLifecycleExtension[] = [];
     for (const ext of EXTENSIONS) {
       if (AndroidInputLifecyclePlugin.isExtensionEnabled(ext.id)) {
         if (await ext.isEligible(trace)) {
@@ -89,12 +118,20 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
               await trace.engine.query(`INCLUDE PERFETTO MODULE ${mod};`);
             }
           }
-          activeExtensions.push(ext);
+          active.push(ext);
         }
       }
     }
+    this.activeExtensions.push(...active);
+    return true;
+  }
 
-    const source = new AndroidInputEventSource(trace, activeExtensions);
+  async onTraceLoad(trace: Trace): Promise<void> {
+    const source = new AndroidInputEventSource(
+      trace,
+      this.activeExtensions,
+      () => this.ensureInitialized(trace),
+    );
     const pinningManager = new TrackPinningManager(trace);
 
     trace.tracks.registerOverlay(
@@ -116,7 +153,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
             pinningManager,
             onToggleVisibility: (rowId) => this.toggleVisibility(rowId),
             onToggleAllVisibility: () => this.toggleAllVisibility(rows),
-            activeExtensions,
+            activeExtensions: this.activeExtensions,
           }),
         };
       },
@@ -126,7 +163,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
       id: 'com.android.AndroidInputLifecycle.drawAllArrowsWithSpeculative',
       name: 'Android: Draw all input arrows (With speculative)',
       callback: async () => {
-        await this.toggleDrawAllArrows(source, false);
+        await this.toggleDrawAllArrows(trace, source, false);
       },
     });
 
@@ -134,7 +171,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
       id: 'com.android.AndroidInputLifecycle.drawAllArrowsNoSpeculative',
       name: 'Android: Draw all input arrows (No speculative)',
       callback: async () => {
-        await this.toggleDrawAllArrows(source, true);
+        await this.toggleDrawAllArrows(trace, source, true);
       },
     });
 
@@ -142,27 +179,52 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
       id: 'com.android.AndroidInputLifecycle.pinTracks',
       name: 'Android: Pin input pipeline related tracks',
       callback: async () => {
-        const apps = await this.getUniqueInputApps(trace);
-        if (apps.length === 0) {
-          await showModal({
-            title: 'Pin input pipeline related tracks',
-            icon: 'warning',
-            content: m(
-              'p',
-              'No Android apps were found receiving input in this trace.',
-            ),
-            buttons: [{text: 'OK', primary: true}],
-          });
-          return;
-        }
+        let loading = true;
+        let closed = false;
+        let apps: string[] = [];
+        let selectedApp: string | undefined;
+        let loadError: string | undefined;
 
-        let selectedApp = apps[0];
+        void this.getUniqueInputApps(trace)
+          .then((result) => {
+            apps = result;
+            selectedApp = apps[0];
+          })
+          .catch((err) => {
+            loadError = String(err);
+          })
+          .finally(() => {
+            loading = false;
+            if (!closed) {
+              redrawModal();
+            }
+          });
 
         await showModal({
           title: 'Pin input pipeline tracks for app',
           icon: 'help',
-          content: () =>
-            m(
+          onClose: () => {
+            closed = true;
+          },
+          content: () => {
+            if (loading) {
+              return m(
+                'div',
+                {style: {display: 'flex', alignItems: 'center', gap: '8px'}},
+                m(Spinner, {easing: true}),
+                m('span', 'Loading input apps...'),
+              );
+            }
+            if (loadError !== undefined) {
+              return m('p', `Failed to load input apps: ${loadError}`);
+            }
+            if (apps.length === 0) {
+              return m(
+                'p',
+                'No Android apps were found receiving input in this trace.',
+              );
+            }
+            return m(
               Form,
               m(
                 FormLabel,
@@ -182,12 +244,15 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
                   m('option', {value: app, selected: app === selectedApp}, app),
                 ),
               ),
-            ),
+            );
+          },
           buttons: [
             {
               text: 'Pin Tracks',
               primary: true,
+              disabled: () => loading || selectedApp === undefined,
               action: async () => {
+                if (selectedApp === undefined) return;
                 this.pinnedApp = selectedApp;
                 pinningManager.unpinTracks(this.pinnedTrackUris);
 
@@ -260,6 +325,9 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
   }
 
   private async getUniqueInputApps(trace: Trace): Promise<string[]> {
+    if (!(await this.ensureInitialized(trace))) {
+      return [];
+    }
     const query = `
       SELECT DISTINCT process_name
       FROM android_input_events
@@ -278,6 +346,7 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
   }
 
   private async toggleDrawAllArrows(
+    trace: Trace,
     source: AndroidInputEventSource,
     excludeSpeculative: boolean,
   ): Promise<void> {
@@ -285,6 +354,10 @@ export default class AndroidInputLifecyclePlugin implements PerfettoPlugin {
       this.allEventConnections = [];
       this.activeExcludeSpeculative = undefined;
       return;
+    }
+
+    if (!this.initialized) {
+      trace.omnibox.showStatusMessage('Loading input lifecycle...');
     }
 
     const rows = await source.getRowsForApp(this.pinnedApp, excludeSpeculative);
