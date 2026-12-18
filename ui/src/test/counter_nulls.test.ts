@@ -311,3 +311,284 @@ test('counter tracks handle NULL gaps and trailing NULLs', async () => {
     );
   });
 });
+
+// Minimal protobuf wire-format helpers for building synthetic TrackEvent
+// counter traces in memory without needing a committed binary trace file.
+function encodeVarint(value: number | bigint): Uint8Array {
+  let v = typeof value === 'bigint' ? value : BigInt(value);
+  const out: number[] = [];
+  do {
+    let byte = Number(v & 0x7fn);
+    v >>= 7n;
+    if (v !== 0n) byte |= 0x80;
+    out.push(byte);
+  } while (v !== 0n);
+  return Uint8Array.from(out);
+}
+
+function concatBytes(parts: ReadonlyArray<Uint8Array>): Uint8Array {
+  let total = 0;
+  for (const part of parts) {
+    total += part.length;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function protoVarint(field: number, value: number | bigint): Uint8Array {
+  return concatBytes([encodeVarint((field << 3) | 0), encodeVarint(value)]);
+}
+
+function protoFixed64Double(field: number, value: number): Uint8Array {
+  const buf = new ArrayBuffer(8);
+  new DataView(buf).setFloat64(0, value, true);
+  return concatBytes([encodeVarint((field << 3) | 1), new Uint8Array(buf)]);
+}
+
+function protoBytes(field: number, payload: Uint8Array): Uint8Array {
+  return concatBytes([
+    encodeVarint((field << 3) | 2),
+    encodeVarint(payload.length),
+    payload,
+  ]);
+}
+
+function protoString(field: number, value: string): Uint8Array {
+  return protoBytes(field, new TextEncoder().encode(value));
+}
+
+interface SyntheticCounterTrackSpec {
+  readonly uuid: number;
+  readonly name: string;
+  readonly yAxisShareKey?: string;
+  readonly samples: ReadonlyArray<{
+    readonly tsNs: bigint;
+    readonly value: number;
+  }>;
+}
+
+function buildSyntheticCounterTrace(
+  tracks: ReadonlyArray<SyntheticCounterTrackSpec>,
+): Buffer {
+  const packets: Uint8Array[] = [];
+  const sequenceId = 1;
+
+  for (const [i, track] of tracks.entries()) {
+    const counterDesc =
+      track.yAxisShareKey !== undefined
+        ? protoString(7, track.yAxisShareKey)
+        : new Uint8Array(0);
+    const trackDesc = concatBytes([
+      protoVarint(1, track.uuid),
+      protoString(2, track.name),
+      protoBytes(8, counterDesc),
+    ]);
+    const packetFields: Uint8Array[] = [
+      protoVarint(8, 0), // timestamp
+      protoVarint(10, sequenceId), // trusted_packet_sequence_id
+    ];
+    if (i === 0) {
+      packetFields.push(protoVarint(41, 1)); // incremental_state_cleared
+    }
+    packetFields.push(protoBytes(60, trackDesc)); // track_descriptor
+    packets.push(protoBytes(1, concatBytes(packetFields)));
+  }
+
+  for (const track of tracks) {
+    for (const sample of track.samples) {
+      const trackEvent = concatBytes([
+        protoVarint(9, 4), // TYPE_COUNTER
+        protoVarint(11, track.uuid), // track_uuid
+        protoFixed64Double(44, sample.value), // double_counter_value
+      ]);
+      const packet = concatBytes([
+        protoVarint(8, sample.tsNs), // timestamp
+        protoVarint(10, sequenceId), // trusted_packet_sequence_id
+        protoBytes(11, trackEvent), // track_event
+      ]);
+      packets.push(protoBytes(1, packet));
+    }
+  }
+
+  return Buffer.from(concatBytes(packets));
+}
+
+async function openTraceBuffer(
+  targetPage: Page,
+  targetPth: PerfettoTestHelper,
+  name: string,
+  buffer: Buffer,
+) {
+  await targetPage.goto('/?testing=1');
+  const file = await targetPage.waitForSelector('input.trace_file', {
+    state: 'attached',
+  });
+  await targetPage.evaluate(() =>
+    localStorage.setItem('dismissedPanningHint', 'true'),
+  );
+  await ensureExists(file).setInputFiles({
+    name,
+    mimeType: 'application/octet-stream',
+    buffer,
+  });
+  await targetPth.waitForPerfettoIdle();
+  await targetPage.mouse.move(0, 0);
+}
+
+async function setTrackDisplayMinMax(
+  targetPage: Page,
+  targetPth: PerfettoTestHelper,
+  track: Locator,
+) {
+  await track.scrollIntoViewIfNeeded();
+  await track.locator('.pf-track__shell').first().hover();
+  await track.getByTitle('Track options', {exact: true}).click();
+  await targetPage
+    .getByText('Display (currently: zero)', {exact: true})
+    .click();
+  await targetPage.getByText('Min/Max', {exact: true}).click();
+  await targetPth.waitForPerfettoIdle();
+}
+
+async function readTrackYAxisLabels(
+  targetPage: Page,
+  track: Locator,
+): Promise<string[]> {
+  await track.scrollIntoViewIfNeeded();
+  const box = ensureExists(await track.boundingBox());
+  const shellBox = ensureExists(
+    await track.locator('.pf-track__shell').boundingBox(),
+  );
+  const canvasLeft = box.x + shellBox.width;
+  return await targetPage.evaluate(
+    async ({top, bottom, canvasLeft}) => {
+      const labels: string[] = [];
+      const origFillText = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function (
+        text: string,
+        x: number,
+        y: number,
+        maxWidth?: number,
+      ) {
+        const canvas = this.canvas;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const m = this.getTransform();
+          const scaleX = canvas.width / rect.width;
+          const scaleY = canvas.height / rect.height;
+          const pageX = rect.left + (m.a * x + m.c * y + m.e) / scaleX;
+          const pageY = rect.top + (m.b * x + m.d * y + m.f) / scaleY;
+          // Top labels sit at y=0 (baseline='top') and bottom labels sit at
+          // y=trackHeight (baseline='bottom'). Nudge 2px inward along the
+          // baseline direction so adjacent tracks sharing a border never
+          // match each other's labels.
+          const effectiveY =
+            this.textBaseline === 'top'
+              ? pageY + 2
+              : this.textBaseline === 'bottom'
+                ? pageY - 2
+                : pageY;
+          if (
+            effectiveY >= top &&
+            effectiveY <= bottom &&
+            pageX >= canvasLeft - 2 &&
+            pageX <= canvasLeft + 80
+          ) {
+            labels.push(text);
+          }
+        }
+        return maxWidth === undefined
+          ? origFillText.call(this, text, x, y)
+          : origFillText.call(this, text, x, y, maxWidth);
+      };
+      try {
+        await new Promise<void>((resolve) => {
+          const sub = self.app.raf.addCanvasRedrawCallback(() => {
+            sub[Symbol.dispose]();
+            resolve();
+          });
+          self.app.raf.scheduleFullRedraw();
+        });
+      } finally {
+        CanvasRenderingContext2D.prototype.fillText = origFillText;
+      }
+      return labels;
+    },
+    {top: box.y, bottom: box.y + box.height, canvasLeft},
+  );
+}
+
+test('shared counter y-axis ignores all-NULL tracks', async ({browser}) => {
+  const sharedPage = await browser.newPage();
+  const sharedPth = new PerfettoTestHelper(sharedPage);
+  try {
+    // 'All NULL counter' sorts before 'Positive counter', so it renders first
+    // and would pollute RangeSharer with [0, 0] if NULL-only tracks contributed
+    // a synthetic zero range.
+    const traceBuffer = buildSyntheticCounterTrace([
+      {
+        uuid: 1,
+        name: 'All NULL counter',
+        yAxisShareKey: 'shared_null_test',
+        samples: [
+          {tsNs: 1_000_000_000n, value: Number.NaN},
+          {tsNs: 1_500_000_000n, value: Number.NaN},
+          {tsNs: 2_000_000_000n, value: Number.NaN},
+        ],
+      },
+      {
+        uuid: 2,
+        name: 'Positive counter',
+        yAxisShareKey: 'shared_null_test',
+        samples: [
+          {tsNs: 1_000_000_000n, value: 100},
+          {tsNs: 1_400_000_000n, value: Number.NaN},
+          {tsNs: 1_800_000_000n, value: 200},
+          {tsNs: 2_000_000_000n, value: 200},
+        ],
+      },
+    ]);
+
+    await openTraceBuffer(
+      sharedPage,
+      sharedPth,
+      'shared_counter_nulls.pftrace',
+      traceBuffer,
+    );
+
+    const group = sharedPth.locateTrack('Global Track Events');
+    await sharedPth.expandTrackGroup(group);
+
+    const allNullTrack = sharedPth.locateTrack(
+      'Global Track Events/All NULL counter',
+    );
+    const positiveTrack = sharedPth.locateTrack(
+      'Global Track Events/Positive counter',
+    );
+    await expect(allNullTrack).toBeVisible();
+    await expect(positiveTrack).toBeVisible();
+
+    // Switch the all-NULL track to Min/Max first so it enters the shared
+    // minmax RangeSharer bucket before the positive track.
+    await setTrackDisplayMinMax(sharedPage, sharedPth, allNullTrack);
+    await setTrackDisplayMinMax(sharedPage, sharedPth, positiveTrack);
+
+    // Positive counter must keep its [100, 200] range (not pulled to [0, 200]),
+    // and the all-NULL sibling adopts the shared [100, 200] range.
+    expect(await readTrackYAxisLabels(sharedPage, positiveTrack)).toEqual([
+      '200',
+      '100',
+    ]);
+    expect(await readTrackYAxisLabels(sharedPage, allNullTrack)).toEqual([
+      '200',
+      '100',
+    ]);
+  } finally {
+    await sharedPage.close();
+  }
+});

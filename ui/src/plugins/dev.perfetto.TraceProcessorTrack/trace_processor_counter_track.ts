@@ -69,6 +69,10 @@ export class TraceProcessorCounterTrack extends CounterTrack {
 
   onMouseClick({x, timescale}: TrackMouseEvent): boolean {
     const time = timescale.pxToHpTime(x).toTime('floor');
+    if (this.endTs !== undefined && time >= this.endTs) {
+      this.trace.selection.clearSelection();
+      return true;
+    }
 
     const query = `
       select

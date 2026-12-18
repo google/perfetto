@@ -297,8 +297,19 @@ export class Canvas2DRenderer implements Renderer {
         ctx.moveTo(x, y);
         ctx.lineTo(nextX, y);
       } else if (hasRange) {
-        ctx.moveTo(x, ty(rawMaxY));
-        ctx.lineTo(x, ty(rawMinY));
+        const y0 = ty(rawMaxY);
+        const y1 = ty(rawMinY);
+        if (Math.abs(y1 - y0) < 1) {
+          // A zero-length subpath draws nothing with the default 'butt'
+          // lineCap. Extend to 1px so single-value buckets followed by a NULL
+          // gap remain visible (matching WebGL's 1x1 vertical stroke).
+          const yMid = (y0 + y1) / 2;
+          ctx.moveTo(x, yMid - 0.5);
+          ctx.lineTo(x, yMid + 0.5);
+        } else {
+          ctx.moveTo(x, y0);
+          ctx.lineTo(x, y1);
+        }
       }
     }
 

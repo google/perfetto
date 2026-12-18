@@ -57,16 +57,16 @@ interface Limits {
 
 interface MipmapTableResult extends AsyncDisposable {
   readonly tableName: string; // The name of the virtual table containing the mipmap data which can be used in SQL queries.
-  readonly globalLimits: Limits; // Min and max values across all samples.
+  readonly globalLimits?: Limits; // Min and max values across all samples, or undefined when there are no finite samples.
 }
 
 interface DataFrame {
   readonly start: time; // Start time of the dataframe
   readonly end: time; // End time of the dataframe
-  readonly limits: Limits; // Min and max values within the dataframe
+  readonly limits?: Limits; // Min and max values within the dataframe, or undefined when all samples are NULL / empty.
   // Global limits of the table this frame was loaded from. While a rebuilt
   // table's data loads, the previous frame is drawn with its own limits.
-  readonly globalLimits: Limits;
+  readonly globalLimits?: Limits;
   readonly timestampsRel: Float32Array; // Timestamps relative to dataStart
   readonly timestampsRelNext: Float32Array; // Timestamps of next sample relative to dataStart
   readonly minDisplayValues: Float32Array; // Min value within each bucket
@@ -328,7 +328,7 @@ export class CounterTrack implements TrackRenderer {
   private chartHeightSize: ChartHeightSize;
 
   // Immutable display options (set from attrs)
-  private readonly endTs?: time;
+  protected readonly endTs?: time;
   private readonly _unit?: string;
   private readonly _rateUnit?: string;
   private readonly yOverrideMaximum?: number;
@@ -709,7 +709,7 @@ export class CounterTrack implements TrackRenderer {
 
   private useData(
     trackCtx: TrackRenderContext,
-  ): {counters: DataFrame; limits: Limits} | undefined {
+  ): {counters: DataFrame; limits?: Limits} | undefined {
     const {size, visibleWindow} = trackCtx;
 
     // Step 0: Call onInit with a constant key
@@ -789,9 +789,9 @@ export class CounterTrack implements TrackRenderer {
   // Compute the range of values to display and range label.
   private computeYRange(
     // Global min/max across the entire counter track (all data).
-    globalLimits: Limits,
+    globalLimits: Limits | undefined,
     // Min/max of display values in the currently visible viewport.
-    viewportLimits: Limits,
+    viewportLimits: Limits | undefined,
   ): {
     yMin: number;
     yMax: number;
@@ -804,47 +804,61 @@ export class CounterTrack implements TrackRenderer {
       yOverrideMinimum: overrideYMin,
     } = this;
 
-    let yMin = globalLimits.min;
-    let yMax = globalLimits.max;
+    const limits = yRange === 'viewport' ? viewportLimits : globalLimits;
+    const sharingConfig = {
+      yRangeSharingKey: this.yRangeSharingKey,
+      yMode: this.yMode,
+      yDisplay: this.yDisplay,
+      chartHeightSize: this.chartHeightSize,
+    };
 
-    if (yRange === 'viewport') {
-      const {min, max} = viewportLimits;
-      yMin = min;
-      yMax = max;
-    }
+    let yMin: number;
+    let yMax: number;
 
-    if (yDisplay === 'zero') {
-      yMin = Math.min(0, yMin);
-      yMax = Math.max(0, yMax);
-    }
-
-    if (overrideYMax !== undefined) {
-      yMax = Math.max(overrideYMax, yMax);
-    }
-
-    if (overrideYMin !== undefined) {
-      yMin = Math.min(overrideYMin, yMin);
-    }
-
-    if (yRangeRounding === 'human_readable') {
-      if (yDisplay === 'log') {
-        yMax = Math.log(roundUp(Math.exp(yMax)));
-        yMin = Math.log(roundDown(Math.exp(yMin)));
-      } else {
-        yMax = roundUp(yMax);
-        yMin = roundDown(yMin);
+    if (limits === undefined) {
+      // No finite samples in this track/viewport. Avoid contributing a
+      // synthetic [0, 0] to RangeSharer (which would pull sibling minmax/log
+      // tracks toward 0), while still adopting an existing shared range.
+      const shared = this.rangeSharer.getRange(sharingConfig);
+      yMin = shared?.[0] ?? 0;
+      yMax = shared?.[1] ?? 0;
+      if (overrideYMax !== undefined) {
+        yMax =
+          shared !== undefined ? Math.max(overrideYMax, yMax) : overrideYMax;
       }
-    }
+      if (overrideYMin !== undefined) {
+        yMin =
+          shared !== undefined ? Math.min(overrideYMin, yMin) : overrideYMin;
+      }
+    } else {
+      yMin = limits.min;
+      yMax = limits.max;
 
-    [yMin, yMax] = this.rangeSharer.share(
-      {
-        yRangeSharingKey: this.yRangeSharingKey,
-        yMode: this.yMode,
-        yDisplay: this.yDisplay,
-        chartHeightSize: this.chartHeightSize,
-      },
-      [yMin, yMax],
-    );
+      if (yDisplay === 'zero') {
+        yMin = Math.min(0, yMin);
+        yMax = Math.max(0, yMax);
+      }
+
+      if (overrideYMax !== undefined) {
+        yMax = Math.max(overrideYMax, yMax);
+      }
+
+      if (overrideYMin !== undefined) {
+        yMin = Math.min(overrideYMin, yMin);
+      }
+
+      if (yRangeRounding === 'human_readable') {
+        if (yDisplay === 'log') {
+          yMax = Math.log(roundUp(Math.exp(yMax)));
+          yMin = Math.log(roundDown(Math.exp(yMin)));
+        } else {
+          yMax = roundUp(yMax);
+          yMin = roundDown(yMin);
+        }
+      }
+
+      [yMin, yMax] = this.rangeSharer.share(sharingConfig, [yMin, yMax]);
+    }
 
     // A constant series has an empty range, which would divide by zero when
     // scaling values to pixels. Fall back to a range including zero instead.
@@ -979,10 +993,14 @@ export class CounterTrack implements TrackRenderer {
       min: NUM_NULL,
       max: NUM_NULL,
     });
+    const globalLimits: Limits | undefined =
+      limits !== undefined && limits.min !== null && limits.max !== null
+        ? {min: limits.min, max: limits.max}
+        : undefined;
 
     return {
       tableName: table.name,
-      globalLimits: {min: limits?.min ?? 0, max: limits?.max ?? 0},
+      globalLimits,
       [Symbol.asyncDispose]: async () => {
         await table[Symbol.asyncDispose]();
       },
@@ -1009,10 +1027,7 @@ export class CounterTrack implements TrackRenderer {
         maxDisplayValues: new Float32Array(0),
         lastDisplayValues: new Float32Array(0),
         lastDisplayValuesF64: new Float64Array(0),
-        limits: {
-          min: 0,
-          max: 0,
-        },
+        limits: undefined,
         globalLimits: table.globalLimits,
       };
     }
@@ -1052,8 +1067,8 @@ export class CounterTrack implements TrackRenderer {
     const maxDisplayValues = new Float32Array(maxCol);
     const lastDisplayValues = new Float32Array(lastCol);
 
-    let min = 0;
-    let max = 0;
+    let min = Infinity;
+    let max = -Infinity;
     for (let row = 0; row < numRows; row++) {
       const rowMin = minCol[row];
       const rowMax = maxCol[row];
@@ -1064,6 +1079,7 @@ export class CounterTrack implements TrackRenderer {
         max = Math.max(max, rowMax);
       }
     }
+    const limits: Limits | undefined = min <= max ? {min, max} : undefined;
 
     // timestampsRelNext[i] = timestampsRel[i+1], last element = effectiveEnd - start.
     const timestampsRelNext = new Float32Array(numRows);
@@ -1083,10 +1099,7 @@ export class CounterTrack implements TrackRenderer {
       maxDisplayValues,
       lastDisplayValues,
       lastDisplayValuesF64: lastCol,
-      limits: {
-        min,
-        max,
-      },
+      limits,
       globalLimits: table.globalLimits,
     };
   }

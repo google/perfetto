@@ -131,6 +131,29 @@ describe('Canvas2DRenderer.drawStepArea', () => {
     ]);
   });
 
+  it('draws a 1px vertical mark when ys is NaN and minYs equals maxYs', () => {
+    const {ctx, rects, pathOps} = makeRecordingCtx();
+    new Canvas2DRenderer(ctx).drawStepArea(
+      {
+        xs: new Float32Array([10]),
+        xnext: new Float32Array([20]),
+        ys: new Float32Array([NaN]),
+        minYs: new Float32Array([5]),
+        maxYs: new Float32Array([5]),
+        fillAlpha: new Float32Array([0.5]),
+        count: 1,
+      },
+      Transform2D.Identity,
+      color,
+    );
+
+    expect(rects).toEqual([]);
+    expect(pathOps).toEqual([
+      {op: 'moveTo', x: 10, y: 4.5},
+      {op: 'lineTo', x: 10, y: 5.5},
+    ]);
+  });
+
   it('omits vertical range indicator when minYs or maxYs is NaN', () => {
     const {ctx, rects, pathOps} = makeRecordingCtx();
     new Canvas2DRenderer(ctx).drawStepArea(
