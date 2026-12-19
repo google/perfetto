@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {assertFalse} from '../../base/assert';
 import {assetSrc} from '../../base/assets';
 import type {
   BrandingBadge,
@@ -29,6 +30,19 @@ export interface ResolvedBranding {
   readonly sidebarLogoUrl: string;
   readonly homePageLogoUrl: string;
   readonly faviconUrl: string;
+}
+
+function resolveBrandingAsset(value: string): string {
+  if (value.startsWith('data:')) {
+    return value;
+  }
+  assertFalse(
+    value.startsWith('http://') ||
+      value.startsWith('https://') ||
+      value.startsWith('//'),
+    `Branding asset must be a bundled relative path or data: URI, got: ${value}`,
+  );
+  return assetSrc(value);
 }
 
 /**
@@ -54,9 +68,13 @@ export class ResolvedEmbedder {
     const b = this.raw.branding;
     return {
       badge: b?.badge,
-      sidebarLogoUrl: assetSrc(b?.sidebarLogo ?? DEFAULT_SIDEBAR_LOGO),
-      homePageLogoUrl: assetSrc(b?.homePageLogo ?? DEFAULT_HOME_PAGE_LOGO),
-      faviconUrl: assetSrc(b?.favicon ?? DEFAULT_FAVICON),
+      sidebarLogoUrl: resolveBrandingAsset(
+        b?.sidebarLogo ?? DEFAULT_SIDEBAR_LOGO,
+      ),
+      homePageLogoUrl: resolveBrandingAsset(
+        b?.homePageLogo ?? DEFAULT_HOME_PAGE_LOGO,
+      ),
+      faviconUrl: resolveBrandingAsset(b?.favicon ?? DEFAULT_FAVICON),
     };
   }
 }
