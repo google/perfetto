@@ -82,7 +82,7 @@ export class UiMain implements m.ClassComponent {
         }),
       ),
       m(CookieConsent),
-      maybeRenderFullscreenModalDialog(),
+      maybeRenderFullscreenModalDialog(CORE_OWNER),
       showStatusBarFlag.get() &&
         !app.initialRouteArgs.hideStatusbar &&
         renderStatusBar(app),
