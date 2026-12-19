@@ -35,6 +35,9 @@ export const MEMORY_ROUTES = {
   upidOnly: 'memory/upid/:upid',
   summary: 'memory/upid/:upid/snapshot/:snap',
   smaps: 'memory/upid/:upid/snapshot/:snap/smaps',
+  smapsFiles: 'memory/upid/:upid/snapshot/:snap/smaps/files',
+  smapsAnon: 'memory/upid/:upid/snapshot/:snap/smaps/anon',
+  smapsGraphics: 'memory/upid/:upid/snapshot/:snap/smaps/graphics',
   javaDefault: 'memory/upid/:upid/snapshot/:snap/java',
   javaOverview: 'memory/upid/:upid/snapshot/:snap/java/overview',
   javaFlamegraph: 'memory/upid/:upid/snapshot/:snap/java/flamegraph',
@@ -54,6 +57,8 @@ export const MEMORY_ROUTES = {
   nativeAllocators: 'memory/upid/:upid/snapshot/:snap/native/allocators',
 } as const;
 
+export type SmapsViewPath = 'files' | 'anon' | 'graphics';
+
 export type NativeViewPath = 'flamegraph' | 'tree' | 'allocators';
 
 // View-level patterns (after stripping `memory/upid/:upid/snapshot/:snap`) used
@@ -62,6 +67,9 @@ export type NativeViewPath = 'flamegraph' | 'tree' | 'allocators';
 export const MEMORY_VIEW_ROUTES = {
   summary: '',
   smaps: 'smaps',
+  smapsFiles: 'smaps/files',
+  smapsAnon: 'smaps/anon',
+  smapsGraphics: 'smaps/graphics',
   javaOverview: 'java/overview',
   javaFlamegraph: 'java/flamegraph',
   javaClasses: 'java/classes',
@@ -81,8 +89,15 @@ export const MEMORY_VIEW_ROUTES = {
 export const MEMORY_OVERVIEW_PATTERNS: ReadonlyArray<string> =
   Object.values(MEMORY_ROUTES);
 
+const SMAPS_ROUTE_PREFIX = 'memory/upid/:upid/snapshot/:snap/smaps/';
 const JAVA_ROUTE_PREFIX = 'memory/upid/:upid/snapshot/:snap/java/';
 const NATIVE_ROUTE_PREFIX = 'memory/upid/:upid/snapshot/:snap/native/';
+
+export function isSmapsRoute(pattern: string): boolean {
+  return (
+    pattern === MEMORY_ROUTES.smaps || pattern.startsWith(SMAPS_ROUTE_PREFIX)
+  );
+}
 
 export function isJavaRoute(pattern: string): boolean {
   return (
@@ -184,8 +199,14 @@ export const memoryOverviewHref = {
   summary: (upid: number, snap: SnapshotSelection): string =>
     `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}`,
 
-  smaps: (upid: number, snap: SnapshotSelection): string =>
-    `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}/smaps`,
+  smaps: (
+    upid: number,
+    snap: SnapshotSelection,
+    viewPath?: SmapsViewPath,
+  ): string =>
+    viewPath !== undefined
+      ? `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}/smaps/${viewPath}`
+      : `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}/smaps`,
 
   java: (upid: number, snap: SnapshotSelection, state: NavState): string =>
     `#!${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(upid, snap)}/java/${stateToSubpage(state)}`,
@@ -377,6 +398,9 @@ export function retargetSubpageForSnapshot(opts: RetargetSnapshotOpts): string {
   if (match.pattern === MEMORY_ROUTES.smaps) {
     return `${prefix}/smaps`;
   }
+  if (match.pattern.startsWith(SMAPS_ROUTE_PREFIX)) {
+    return `${prefix}/smaps/${match.pattern.slice(SMAPS_ROUTE_PREFIX.length)}`;
+  }
   if (match.pattern === MEMORY_ROUTES.javaDefault) {
     return `${prefix}/java/${defaultHeapView}`;
   }
@@ -445,8 +469,14 @@ export function retargetSubpageForProcess(opts: RetargetSubpageOpts): string {
   ) {
     return prefix;
   }
-  if (match.pattern === MEMORY_ROUTES.smaps) {
-    return targetHasSmaps ? `${prefix}/smaps` : prefix;
+  if (isSmapsRoute(match.pattern)) {
+    if (!targetHasSmaps) {
+      return prefix;
+    }
+    if (match.pattern === MEMORY_ROUTES.smaps) {
+      return `${prefix}/smaps`;
+    }
+    return `${prefix}/smaps/${match.pattern.slice(SMAPS_ROUTE_PREFIX.length)}`;
   }
   if (isNativeRoute(match.pattern)) {
     if (!targetHasNative) {
