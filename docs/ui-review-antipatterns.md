@@ -410,6 +410,8 @@ How to use it:
   over a query is slow, materialize a backing table first (the datagrid
   materializes nothing itself). *(#3455, #3423, #5276)*
 
+- **Plugin performance:** follow the [Plugin performance contract](contributing/ui-plugins.md#plugin-performance-contract) for `onTraceLoad()` fast-exit gating, scoping eager vs. lazy work, default-plugin eligibility, and UI attribution.
+
 ---
 
 ## 11. PR Hygiene & Scope
