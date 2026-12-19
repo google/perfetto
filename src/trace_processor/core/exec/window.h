@@ -23,20 +23,11 @@
 
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
-
-struct WindowCall {
-  // The value `offset` rows after (kLead) or before (kLag) the row.
-  enum class Function : uint8_t { kLead, kLag };
-  Function function = Function::kLead;
-  uint32_t column = 0;
-  uint32_t offset = 1;
-  // Of `column`'s type, read on the row itself when out of the partition.
-  std::optional<uint32_t> default_column;
-};
 
 struct WindowSpec {
   // Numbers each row's partition. Without one, all rows are one partition.

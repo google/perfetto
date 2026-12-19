@@ -26,6 +26,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_store.h"
+#include "src/trace_processor/core/exec/window_function.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -38,6 +39,10 @@ struct Window::State : OperatorState {
   RowBatch& part = NewScratch<RowBatch>();
   FlexVector<uint32_t>& places = NewScratch<FlexVector<uint32_t>>();
   FlexVector<uint16_t>& kept = NewScratch<FlexVector<uint16_t>>();
+  // By call, what its function prepared of the partition held.
+  FlexVector<uint64_t>& prepared = NewForRun<FlexVector<uint64_t>>();
+  // The partition row each output row of a call reads.
+  FlexVector<uint64_t>& reads = NewScratch<FlexVector<uint64_t>>();
   // The partition held, the input row to hold from next and the rows output.
   uint32_t& group = NewValue<uint32_t>();
   uint32_t& resume = NewValue<uint32_t>();
@@ -127,6 +132,13 @@ bool Window::Emit(RowBatch& out, State& s) const {
     }
   }
   uint32_t first = s.emitted;
+  if (first == 0) {
+    s.prepared.clear();
+    for (const WindowCall& call : spec_.calls) {
+      s.prepared.push_back(
+          GetWindowFunction(call.function).Prepare(call, s.rows));
+    }
+  }
   s.rows.View(&out, first, kMaxBatchRows);
   uint32_t size = out.size();
   s.kept.resize(size);
@@ -135,14 +147,15 @@ bool Window::Emit(RowBatch& out, State& s) const {
   const uint16_t* kept =
       selection.prefix() ? s.kept.data() : selection.indices();
   s.places.resize(out.row_count());
+  s.reads.resize(size);
   uint64_t partition = s.rows.size();
   const GatherSource* sources = s.sources.data();
-  for (const WindowCall& call : spec_.calls) {
+  for (uint32_t c = 0; c < spec_.calls.size(); ++c) {
+    const WindowCall& call = spec_.calls[c];
+    GetWindowFunction(call.function)
+        .Rows(call, s.prepared[c], first, size, s.reads.data());
     for (uint32_t i = 0; i < size; ++i) {
-      // Before the first row wraps past the end.
-      uint64_t row = call.function == WindowCall::Function::kLead
-                         ? uint64_t{first} + i + call.offset
-                         : uint64_t{first} + i - call.offset;
+      uint64_t row = s.reads[i];
       uint32_t place = (2 * held) << kPlaceRowBits;
       if (row < partition) {
         place = s.rows.RowPlace(static_cast<uint32_t>(row));

@@ -106,6 +106,8 @@ source_set("exec") {
     "variant.h",
     "window.cc",
     "window.h",
+    "window_function.cc",
+    "window_function.h",
   ]
   deps = [
     "../../../../gn:default_deps",
