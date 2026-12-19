@@ -20,7 +20,7 @@ export type NavState =
   | {view: 'dominators'; params: Record<string, never>}
   | {view: 'objects'; params: {cls?: string}}
   | {view: 'object'; params: {id: number}}
-  | {view: 'bitmaps'; params: {filterKey?: string}}
+  | {view: 'bitmaps'; params: {filterKey?: string; dim?: string}}
   | {view: 'strings'; params: {q?: string}}
   | {view: 'arrays'; params: {arrayHash?: string}}
   | {
@@ -173,6 +173,82 @@ export function stripMatrixParamFromHash(hash: string, key: string): string {
   return `${prefix}${cleanedPath}${suffix}`;
 }
 
+// Reads the first `;key=value` matrix parameter from a `#!...` hash.
+export function readMatrixParamFromHash(
+  hash: string,
+  key: string,
+): string | undefined {
+  const body = hash.startsWith('#!') ? hash.slice(2) : hash;
+  const suffixIdx = body.search(/[?#]/);
+  const pathPart = suffixIdx === -1 ? body : body.slice(0, suffixIdx);
+  for (const segment of pathPart.split('/')) {
+    if (!segment.includes(';')) continue;
+    const parts = segment.split(';');
+    for (let i = 1; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      if (eq === -1) continue;
+      try {
+        if (decodeURIComponent(part.slice(0, eq)) === key) {
+          return decodeURIComponent(part.slice(eq + 1));
+        }
+      } catch {
+        // Ignore malformed segments.
+      }
+    }
+  }
+  return undefined;
+}
+
+// Sets or removes a `;key=value` matrix parameter on the last path segment of
+// a `#!...` hash, preserving any `?` route args or trailing `#` fragment.
+export function setMatrixParamInHash(
+  hash: string,
+  key: string,
+  value: string | undefined,
+): string {
+  const stripped = stripMatrixParamFromHash(hash, key);
+  if (value === undefined || value === '') return stripped;
+  const prefix = stripped.startsWith('#!') ? '#!' : '';
+  const body = stripped.slice(prefix.length);
+  const suffixIdx = body.search(/[?#]/);
+  const pathPart = suffixIdx === -1 ? body : body.slice(0, suffixIdx);
+  const suffix = suffixIdx === -1 ? '' : body.slice(suffixIdx);
+  return `${prefix}${pathPart};${encodeURIComponent(key)}=${encodeURIComponent(value)}${suffix}`;
+}
+
+// Updates a `;key=value` matrix param in window.location.hash in place via
+// history.replaceState (no history entry or hashchange event) so filters stay
+// bookmarkable and reload-safe without tripping Router's livelock guard.
+export function replaceMatrixParam(
+  key: string,
+  value: string | undefined,
+): void {
+  if (typeof window === 'undefined') return;
+  const currentHash = window.location.hash;
+  const nextHash = setMatrixParamInHash(currentHash, key, value);
+  if (nextHash !== currentHash) {
+    window.history.replaceState(null, '', nextHash);
+  }
+}
+
+// Reads a sticky matrix parameter from window.location.hash when active on a
+// Memory Explorer route (where replaceMatrixParam updates the hash in place),
+// falling back to Router's parsed query param otherwise.
+export function readStickyParam(
+  key: string,
+  fallback?: string,
+): string | undefined {
+  if (
+    typeof window === 'undefined' ||
+    !window.location.hash.includes('memory/')
+  ) {
+    return fallback;
+  }
+  return readMatrixParamFromHash(window.location.hash, key);
+}
+
 export function stateToSubpage(state: NavState): string {
   switch (state.view) {
     case 'overview':
@@ -194,7 +270,10 @@ export function stateToSubpage(state: NavState): string {
     case 'bitmaps':
       return (
         HEAP_SUBROUTES.bitmaps +
-        formatMatrixParams([['fk', state.params.filterKey]])
+        formatMatrixParams([
+          ['fk', state.params.filterKey],
+          ['dim', state.params.dim],
+        ])
       );
     case 'strings':
       return (
