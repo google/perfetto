@@ -45,6 +45,10 @@ import type {Trace} from '../../public/trace';
 import {Icons} from '../../base/semantic_icons';
 import {MenuItem} from '../../widgets/menu';
 import {AtomicTaskQueue, AsyncMemo} from '../../base/async_memo';
+import {
+  createPerfettoTable,
+  type DisposableSqlEntity,
+} from '../../trace_processor/sql_utils';
 import {z} from 'zod';
 
 const ROW_H = 24;
@@ -97,7 +101,9 @@ interface LogEntries {
 export class LogPanel implements m.ClassComponent<LogPanelAttrs> {
   private readonly trace: Trace;
   private readonly executor = new AtomicTaskQueue();
-  private readonly viewQuery = new AsyncMemo<AsyncDisposable>(this.executor);
+  private readonly viewQuery = new AsyncMemo<DisposableSqlEntity>(
+    this.executor,
+  );
   private readonly entriesQuery = new AsyncMemo<LogEntries>(this.executor);
   private pagination: Pagination = {
     offset: 0,
@@ -119,22 +125,24 @@ export class LogPanel implements m.ClassComponent<LogPanelAttrs> {
     const pagination = this.pagination;
     const engine = attrs.trace.engine;
 
-    // Query 1: Create the filtered_logs table (no staleOn = always-fresh)
+    // Query 1: Create the filtered logs table (no retainOn = always-fresh)
     const viewResult = this.viewQuery.use({
       key: {filters},
       compute: () => updateLogView(engine, filters),
     });
+    const tableName = viewResult.data?.name;
 
-    // Query 2: Read from the table (staleOn=['pagination'] for smooth scrolling)
+    // Query 2: Read from the table (retainOn=['pagination', 'viewport'] for smooth scrolling)
     const entriesResult = this.entriesQuery.use({
       key: {
-        filters,
+        tableName,
         viewport: {start: visibleSpan.start, end: visibleSpan.end},
         pagination,
       },
       retainOn: ['pagination', 'viewport'],
-      compute: () => updateLogEntries(engine, visibleSpan, pagination),
-      enabled: !!viewResult.data,
+      compute: () =>
+        updateLogEntries(engine, tableName!, visibleSpan, pagination),
+      enabled: tableName !== undefined,
     });
 
     const entries = entriesResult.data;
@@ -509,6 +517,7 @@ export class LogsFilters implements m.ClassComponent<LogsFiltersAttrs> {
 
 async function updateLogEntries(
   engine: Engine,
+  tableName: string,
   span: TimeSpan,
   pagination: Pagination,
 ): Promise<LogEntries> {
@@ -525,7 +534,7 @@ async function updateLogEntries(
           is_process_highlighted as isProcessHighlighted,
           ifnull(process_name, '') as processName,
           machine_id as machineId
-        from filtered_logs
+        from ${tableName}
         where ts >= ${span.start} and ts <= ${span.end}
         order by ts
         limit ${pagination.offset}, ${pagination.count}
@@ -573,7 +582,7 @@ async function updateLogEntries(
   const queryRes = await engine.query(`
     select
       count(*) as totalEvents
-    from filtered_logs
+    from ${tableName}
     where ts >= ${span.start} and ts <= ${span.end}
   `);
   const {totalEvents} = queryRes.firstRow({totalEvents: NUM});
@@ -597,7 +606,7 @@ async function updateLogEntries(
 async function updateLogView(
   engine: Engine,
   filter: LogFilteringCriteria,
-): Promise<AsyncDisposable> {
+): Promise<DisposableSqlEntity> {
   const globMatch = composeGlobMatch(filter.hideNonMatching, filter.textEntry);
   let selectedRows = `select android_logs.id, prio, ts, pid, tid, tag, msg,
       process.name as process_name,
@@ -621,15 +630,12 @@ async function updateLogView(
   }
 
   // We extract only the rows which will be visible.
-  await engine.query(`create perfetto table filtered_logs as select *
-    from (${selectedRows})
-    where is_msg_chosen is 1 or is_process_chosen is 1`);
-
-  return {
-    async [Symbol.asyncDispose]() {
-      await engine.query('drop table filtered_logs');
-    },
-  };
+  return createPerfettoTable({
+    engine,
+    as: `select *
+      from (${selectedRows})
+      where is_msg_chosen is 1 or is_process_chosen is 1`,
+  });
 }
 
 function serializeTags(tags: string[]) {
