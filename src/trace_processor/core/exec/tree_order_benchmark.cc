@@ -118,7 +118,7 @@ void BM_TreeOrderNumberOnly(benchmark::State& state) {
                      ReadDirection::kForwards);
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
-  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   Pipeline pipeline(scan, std::move(ops));
   Run(state, pipeline, rows, nullptr);
 }
@@ -133,8 +133,8 @@ void BM_TreeParentFirst(benchmark::State& state) {
                      ReadDirection::kForwards);
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
-  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
-  ops.push_back(arena.New<TreeParentFirst>(2u, 3u));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
+  ops.push_back(arena.New<TreeParentFirst>(2u, 3u, "TREE"));
   Pipeline pipeline(scan, std::move(ops));
   Run(state, pipeline, rows, nullptr);
 }
@@ -149,10 +149,10 @@ void BM_TreeChildFirst(benchmark::State& state) {
                      ReadDirection::kForwards);
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
-  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   // A plan ends the pipeline in the breaker, and serves it to the next.
   Pipelines pipelines;
-  auto child_first = arena.New<TreeChildFirst>(2u, 3u);
+  auto child_first = arena.New<TreeChildFirst>(2u, 3u, "TREE");
   const TreeChildFirst& breaker = *child_first;
   uint32_t id = pipelines.Add(arena.New<Pipeline>(scan, std::move(ops)),
                               std::move(child_first));

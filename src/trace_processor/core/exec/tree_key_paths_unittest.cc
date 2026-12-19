@@ -116,8 +116,8 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
   ObjectArena arena;
   KeyedRows source(parents, keys, chunk_rows);
   FlexVector<Pipeline::Step> ops;
-  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
-  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
   ops.push_back(arena.New<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));
   Pipeline pipeline(source, std::move(ops));
 

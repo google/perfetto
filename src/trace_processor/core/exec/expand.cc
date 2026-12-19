@@ -103,11 +103,11 @@ void Expand::DescribeColumns(StepColumns* out) const {
 }
 
 OperatorState* Expand::MakeState(Context& context) const {
-  return context.NewState<State>();
+  return context.NewState<OperatorState>();
 }
 
 bool Expand::Process(RowBatch& batch, OperatorState& state) const {
-  Context& context = state.Cast<State>().context();
+  Context& context = state.context();
   for (uint32_t column : columns_) {
     ColumnView view = batch.column(column);
     PERFETTO_DCHECK(view.kind() == ColumnView::Kind::kSparse);

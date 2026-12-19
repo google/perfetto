@@ -64,7 +64,7 @@ steps read only through the run's `Context`. There are two kinds:
   builds it the first time the source of the pipeline after it, `Served`, asks
   for it in a run. Lowering keeps breakers among a pipeline's steps, so column
   pruning and expansion see the whole chain, and cuts the pipeline at each one
-  when it builds it. This follows pipitdb's sinks, which follow DuckDB's.
+  when it builds it, as DuckDB's sinks do.
 - An operator with more than one input, such as `INTERVAL INTERSECTION OF`,
   reads each extra input through a side pipeline (`AddSidePipeline`) lowered
   the same way. It streams the side pipeline's batches in through `Context`,
