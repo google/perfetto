@@ -98,7 +98,6 @@ class Selection {
 
   // Keeps the rows whose bit is set in `mask`, which has one for each of the
   // rows kept, of which there must be a prefix. Bits past those are clear.
-  // Only when simd::Enabled() (see util/simd.h).
   void KeepMask(const uint64_t* mask);
 
   // Reverses the order of the rows kept.

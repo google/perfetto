@@ -2869,8 +2869,6 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "src_trace_processor_core_util_util",
     srcs = [
-        "src/trace_processor/core/util/avx2.h",
-        "src/trace_processor/core/util/avx512.h",
         "src/trace_processor/core/util/bit_vector.h",
         "src/trace_processor/core/util/flex_vector.cc",
         "src/trace_processor/core/util/flex_vector.h",
@@ -2886,7 +2884,6 @@ perfetto_filegroup(
         "src/trace_processor/core/util/run_arenas.h",
         "src/trace_processor/core/util/simd.cc",
         "src/trace_processor/core/util/simd.h",
-        "src/trace_processor/core/util/simd_common.h",
         "src/trace_processor/core/util/slab.h",
     ],
 )

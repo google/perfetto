@@ -262,50 +262,23 @@ class Sum final : public AggregateFunction {
                    uint32_t group,
                    GroupStates states,
                    bool* overflow) const override {
-    // The high and low 32 bits of the values are summed apart, which can't
-    // overflow for a batch and vectorizes, unlike checking each addition.
     PERFETTO_DCHECK(in.rows <= kMaxBatchRows);
+    // Rows not kept by a masked selection come as invalid too (see
+    // LoadMasked), so this often sums rows of few bits.
+    int64_t batch;
+    if (in.valid && simd::SumMasked(in.values, in.valid, in.rows, &batch)) {
+      int64_t& total = states.words[group * states.stride];
+      *overflow |= !base::CheckedAdd(total, batch, &total);
+      if (states.seen) {
+        states.seen[group] |= CountValid(in) != 0;
+      }
+      return;
+    }
+    // The high and low 32 bits of the values are summed apart, which can't
+    // overflow for a batch, unlike checking each addition.
     int64_t high = 0;
     uint64_t low = 0;
-    if (!in.valid) {
-#if PERFETTO_TP_SIMD()
-      bool summed = simd::SumSplit(in.values, in.rows, &high, &low);
-#else
-      bool summed = false;
-#endif
-      if (!summed) {
-        for (uint32_t row = 0; row < in.rows; ++row) {
-          high += in.values[row] >> 32;
-          low += static_cast<uint32_t>(in.values[row]);
-        }
-      }
-    } else {
-      // Rows not kept by a masked selection come as invalid too (see
-      // LoadMasked), so this sums many rows of few bits at once: a word of
-      // bits is expanded to lane masks, rather than each row branched on.
-#if PERFETTO_TP_SIMD()
-      int64_t batch;
-      if (simd::SumMasked(in.values, in.valid, in.rows, &batch)) {
-        int64_t& total = states.words[group * states.stride];
-        *overflow |= !base::CheckedAdd(total, batch, &total);
-        if (states.seen) {
-          states.seen[group] |= CountValid(in) != 0;
-        }
-        return;
-      }
-#endif
-      // A word of validity at a time, rather than a bit for each row.
-      for (uint32_t row = 0; row < in.rows; row += 64) {
-        uint32_t n = std::min(64u, in.rows - row);
-        uint64_t valid = in.valid[row / 64];
-        for (uint32_t i = 0; i < n; ++i) {
-          int64_t value =
-              in.values[row + i] & -static_cast<int64_t>((valid >> i) & 1);
-          high += value >> 32;
-          low += static_cast<uint32_t>(value);
-        }
-      }
-    }
+    simd::SumSplit(in.values, in.valid, in.rows, &high, &low);
     // The sum is high * 2^32 + low, which fits in 64 bits if, once low's
     // carry is in high, high fits in 32.
     high += static_cast<int64_t>(low >> 32);
@@ -413,21 +386,7 @@ class Extreme final : public AggregateFunction {
                    bool*) const override {
     auto& state =
         reinterpret_cast<uint64_t&>(states.words[group * states.stride]);
-    uint64_t best = state;
-#if PERFETTO_TP_SIMD()
-    bool done = simd::MaxXor(in.values, in.valid, in.rows, mask_, &best);
-#else
-    bool done = false;
-#endif
-    if (!done) {
-      for (uint32_t row = 0; row < in.rows; ++row) {
-        bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
-        uint64_t value =
-            (static_cast<uint64_t>(in.values[row]) ^ mask_) & -uint64_t{valid};
-        best = std::max(best, value);
-      }
-    }
-    state = best;
+    state = simd::MaxXor(in.values, in.valid, in.rows, mask_, state);
     if (states.seen) {
       states.seen[group] |= CountValid(in) != 0;
     }

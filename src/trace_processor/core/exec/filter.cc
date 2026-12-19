@@ -438,47 +438,10 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
   return fn(column, cast, pool, r);
 }
 
-#if PERFETTO_TP_SIMD()
-
 // The rows kept of a batch whose selection is a prefix, one bit each. While
 // conditions can be tested on whole vectors of rows, every row is, and the
 // results ANDed: nothing is read by index and nothing branches on a row.
 using RowMask = std::array<uint64_t, kMaxBatchRows / 64>;
-
-template <typename T>
-void AndCompareAs(simd::Cmp cmp,
-                  const T* data,
-                  const uint64_t* sparse_valid,
-                  T value,
-                  uint32_t rows,
-                  uint64_t* mask) {
-  auto run = [&](auto c) {
-    constexpr simd::Cmp kCmp = decltype(c)::value;
-    if (sparse_valid) {
-      simd::AndCompareSparse<T, kCmp>(data, sparse_valid, value, rows, mask);
-    } else {
-      simd::AndCompare<T, kCmp>(data, value, rows, mask);
-    }
-  };
-  using simd::Cmp;
-  switch (cmp) {
-    case Cmp::kEq:
-      return run(std::integral_constant<Cmp, Cmp::kEq>());
-    case Cmp::kNe:
-      return run(std::integral_constant<Cmp, Cmp::kNe>());
-    case Cmp::kLt:
-      return run(std::integral_constant<Cmp, Cmp::kLt>());
-    case Cmp::kLe:
-      return run(std::integral_constant<Cmp, Cmp::kLe>());
-    case Cmp::kGt:
-      return run(std::integral_constant<Cmp, Cmp::kGt>());
-    case Cmp::kGe:
-      return run(std::integral_constant<Cmp, Cmp::kGe>());
-    case Cmp::kNone:
-      break;
-  }
-  PERFETTO_FATAL("Not a comparison");
-}
 
 // Below one row kept in this many, the rows left are tested by index.
 constexpr uint32_t kSparseRatio = 16;
@@ -550,11 +513,14 @@ bool AndCondition(const ColumnView& column,
                 column.validity()->count_set_bits_until_in_word(first));
   }
   const void* base = sparse ? column.sparse_data() : column.data();
-  const uint64_t* sparse_valid = sparse ? valid.data() : nullptr;
   auto compare = [&](auto value) {
     using T = decltype(value);
-    AndCompareAs<T>(cmp, static_cast<const T*>(base) + first, sparse_valid,
-                    value, rows, mask.data());
+    const T* data = static_cast<const T*>(base) + first;
+    if (sparse) {
+      simd::AndCompareSparse(cmp, data, valid.data(), value, rows, mask.data());
+    } else {
+      simd::AndCompare(cmp, data, value, rows, mask.data());
+    }
   };
   StorageType type = column.type();
   if (type.Is<String>()) {
@@ -576,8 +542,6 @@ bool AndCondition(const ColumnView& column,
   }
   return true;
 }
-
-#endif  // PERFETTO_TP_SIMD()
 
 }  // namespace
 
@@ -605,8 +569,9 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   }
   const ParamValue* values = s.context().params().b;
   const Condition* condition = conditions_.begin();
-#if PERFETTO_TP_SIMD()
-  if (r.contiguous && simd::Enabled()) {
+  // On vectors, testing every row of a batch is faster than testing only
+  // those kept, by index, unless few are kept.
+  if (r.contiguous && simd::Vectorized()) {
     RowMask mask;
     for (uint32_t i = 0; i < r.count; i += 64) {
       mask[i / 64] = simd::FirstBits(std::min(64u, r.count - i));
@@ -639,7 +604,6 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
       }
     }
   }
-#endif
   for (; condition != conditions_.end(); ++condition) {
     const Condition& c = *condition;
     const ColumnView& column = batch.column(c.column);

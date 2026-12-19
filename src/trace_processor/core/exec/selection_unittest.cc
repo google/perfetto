@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <vector>
 
-#include "src/trace_processor/core/util/simd.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -96,7 +95,6 @@ TEST(SelectionTest, KeepMatchingTheFirstRowsStaysAPrefix) {
   EXPECT_EQ(selection.size(), 18u);
 }
 
-#if PERFETTO_TP_SIMD()
 // The rows of `mask_rows` whose bit is set in `mask`.
 std::vector<uint32_t> MaskRows(const uint64_t* mask, uint32_t mask_rows) {
   std::vector<uint32_t> rows;
@@ -109,9 +107,6 @@ std::vector<uint32_t> MaskRows(const uint64_t* mask, uint32_t mask_rows) {
 }
 
 TEST(SelectionTest, KeepMaskKeepsTheMaskUntilChanged) {
-  if (!simd::Enabled()) {
-    GTEST_SKIP() << "No vector kernels on this CPU";
-  }
   uint64_t mask[kMaxBatchRows / 64] = {};
   for (uint32_t i = 0; i < 100; i += 3) {
     mask[i / 64] |= uint64_t{1} << (i % 64);
@@ -153,7 +148,6 @@ TEST(SelectionTest, KeepMaskKeepsTheMaskUntilChanged) {
   EXPECT_TRUE(whole.prefix());
   EXPECT_FALSE(whole.masked());
 }
-#endif
 
 }  // namespace
 }  // namespace perfetto::trace_processor::core::exec

@@ -140,13 +140,12 @@ void Selection::KeepMatching(const uint32_t* values,
                              uint32_t value,
                              bool equal) {
   masked_ = false;
-#if PERFETTO_TP_SIMD()
-  if (prefix_ && simd::Enabled()) {
+  if (prefix_ && simd::Vectorized()) {
     uint64_t mask[kMaxBatchRows / 64];
     for (uint32_t i = 0; i < size_; i += 64) {
       mask[i / 64] = simd::FirstBits(std::min(64u, size_ - i));
     }
-    simd::AndCompare<uint32_t, simd::Cmp::kEq>(values, value, size_, mask);
+    simd::AndCompare(simd::Cmp::kEq, values, value, size_, mask);
     if (!equal) {
       for (uint32_t i = 0; i < size_; i += 64) {
         mask[i / 64] ^= simd::FirstBits(std::min(64u, size_ - i));
@@ -155,7 +154,6 @@ void Selection::KeepMatching(const uint32_t* values,
     KeepMask(mask);
     return;
   }
-#endif
   uint32_t n = 0;
   if (prefix_) {
     uint32_t i = 0;
@@ -186,7 +184,6 @@ void Selection::KeepMatching(const uint32_t* values,
   size_ = n;
 }
 
-#if PERFETTO_TP_SIMD()
 void Selection::KeepMask(const uint64_t* mask) {
   PERFETTO_DCHECK(prefix_);
   static_assert(kMaxBatchRows % 32 == 0);
@@ -207,7 +204,6 @@ void Selection::KeepMask(const uint64_t* mask) {
   prefix_ = n == 0 || indices_[n - 1] == n - 1;
   size_ = n;
 }
-#endif
 
 void Selection::Reverse() {
   masked_ = false;

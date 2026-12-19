@@ -150,16 +150,12 @@ template <typename Comparator, typename ValueType, typename DataType>
     uint32_t* output,
     const ValueType& value,
     const Comparator& comparator) {
-#if PERFETTO_TP_SIMD()
   if constexpr (simd::kCmpOf<Comparator> != simd::Cmp::kNone &&
                 simd::kComparable<DataType> &&
                 std::is_same_v<DataType, ValueType>) {
-    if (simd::Enabled()) {
-      return simd::Filter<DataType, simd::kCmpOf<Comparator>>(data, begin, end,
-                                                              output, value);
-    }
+    return simd::Filter(simd::kCmpOf<Comparator>, data, begin, end, output,
+                        value);
   }
-#endif
   const uint32_t* o_read = output;
   uint32_t* o_write = output;
   for (const uint32_t* it = begin; it != end; ++it, ++o_read) {
@@ -183,16 +179,12 @@ template <typename Comparator, typename ValueType, typename DataType>
     uint32_t* output,
     const ValueType& value,
     const Comparator& comparator) {
-#if PERFETTO_TP_SIMD()
   if constexpr (simd::kCmpOf<Comparator> != simd::Cmp::kNone &&
                 simd::kComparable<DataType> &&
                 std::is_same_v<DataType, ValueType>) {
-    if (simd::Enabled()) {
-      return simd::FilterRange<DataType, simd::kCmpOf<Comparator>>(
-          data, begin, end, output, value);
-    }
+    return simd::FilterRange(simd::kCmpOf<Comparator>, data, begin, end, output,
+                             value);
   }
-#endif
   uint32_t* o_write = output;
   for (uint32_t i = begin; i < end; ++i) {
     if (comparator(data[i], value)) {
