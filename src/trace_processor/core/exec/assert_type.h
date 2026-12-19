@@ -57,11 +57,10 @@ class AssertType final : public Transform {
  private:
   friend class PipelineFormatter;
 
-  struct State : OperatorState {
-    explicit State(Context& context) : OperatorState(context) {}
-  };
-
-  bool Widen(const ColumnView&, const Selection&, ColumnChunk&, State&) const;
+  bool Widen(const ColumnView&,
+             const Selection&,
+             ColumnChunk&,
+             OperatorState&) const;
 
   uint32_t column_;
   // One of AssertTypeTarget's types, as a StorageType, which is what a column
@@ -89,10 +88,6 @@ class NullColumn final : public Transform {
 
  private:
   friend class PipelineFormatter;
-
-  struct State : OperatorState {
-    explicit State(Context& context) : OperatorState(context) {}
-  };
 
   uint32_t column_;
   StorageType type_;

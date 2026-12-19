@@ -126,8 +126,8 @@ service ProducerPort {
   //      |   (only with v2 and a TBv2 target buffer)        |
   //      |                                                  |
   //   3. | AttachV2RingBuffer                               |
-  //      |   chunk_size_bytes, sealed memfd --------------->| maps, checks,
-  //      |                                                  | installs reader,
+  //      |   chunk_size_bytes, drain_occupancy_threshold,   | maps, checks,
+  //      |   sealed memfd --------------------------------->| installs reader,
   //      |                                                  | drains once
   //      |<------------------------- attachment accepted    |
   //      |                                                  |
@@ -157,9 +157,9 @@ service ProducerPort {
   // drain pass runs first. A delayed retry can run after the later request.
   //
   // Attaches one ring buffer per producer connection, shared by all its tracing
-  // sessions. The request carries the chunk size and an out-of-band sealed
-  // memfd. The service maps the memfd and installs a reader. Each peer owns its
-  // own mapping.
+  // sessions. The request carries the chunk size, the drain occupancy threshold
+  // and an out-of-band sealed memfd. The service maps the memfd and installs a
+  // reader. Each peer owns its own mapping.
   //
   // The service rejects the request if:
   // - v2 is not in the connection's common ABI mask,
@@ -318,6 +318,11 @@ message AttachV2RingBufferRequest {
   // Bytes per chunk in the shared memory. The service rejects the ring buffer
   // if the size and this value give no valid layout.
   optional uint32 chunk_size_bytes = 1;
+
+  // The producer's drain threshold, in positions. The service also publishes
+  // read_pos at this interval during a drain pass, or only at the end of the
+  // pass if it is absent or 0.
+  optional uint32 drain_occupancy_threshold = 2;
 }
 
 // The service sends it if it attached the ring buffer, and rejects the

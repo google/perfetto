@@ -52,6 +52,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -384,7 +385,7 @@ Builder::GraphTreeResult Builder::GraphTree(
 }
 
 Builder::IntervalIntersectResult Builder::IntervalIntersect(
-    const std::vector<IntervalOperand>& operands,
+    base::Span<const IntervalOperand> operands,
     std::string_view ts_name,
     std::string_view dur_name) {
   PERFETTO_CHECK(plan_ != nullptr);
@@ -464,6 +465,29 @@ Builder::RelationWithColumns Builder::IntervalFillGaps(
   PlanNodeId node_id =
       plan_->AddNode(std::move(fill), {input.id, background.id});
   return {Relation{node_id}, std::move(out_cols)};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::Window(
+    Relation input,
+    base::Span<const ColumnId> partition,
+    base::Span<const SortKey> order,
+    NameId name,
+    const core::exec::WindowCall& call) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  if (partition.size() > 64) {
+    return base::ErrStatus("more than 64 key columns are not supported");
+  }
+  pipeline::Window window;
+  window.partition_.assign(partition.begin(), partition.end());
+  window.order_.assign(order.begin(), order.end());
+  ColumnId value = plan_->AddColumn(name, ColumnType(call.column));
+  window.call_ = {call.function, call.default_column.has_value()};
+  window.call_.argument = call.column;
+  window.call_.offset = call.offset;
+  window.call_.value = value;
+  window.call_.default_column = call.default_column.value_or(0);
+  PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
+  return RelationWithColumns{Relation{node_id}, {value}};
 }
 
 PreparedStatement Builder::Finish(Relation root,

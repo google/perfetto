@@ -17,11 +17,13 @@
 #include "src/trace_processor/rpc/rpc.h"
 
 #include <cinttypes>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,6 +31,8 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/base/task_runner.h"
+#include "perfetto/base/thread_annotations.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -36,6 +40,7 @@
 #include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/base/version.h"
+#include "perfetto/ext/base/weak_runner.h"
 #include "perfetto/ext/protozero/proto_ring_buffer.h"
 #include "perfetto/ext/trace_processor/rpc/query_result_serializer.h"
 #include "perfetto/protozero/field.h"
@@ -54,26 +59,182 @@
 namespace perfetto::trace_processor {
 
 // Takes ownership of a Stream's responses and hands them to the transport's
-// RpcResponseFunction one slice at a time.
+// RpcResponseFunction one slice at a time, in order. The Stream picks one of
+// the two implementations below.
 class Rpc::Outbox {
  public:
-  explicit Outbox(RpcResponseFunction response_fn)
-      : response_fn_(std::move(response_fn)) {}
+  virtual ~Outbox();
 
-  void Send(std::vector<protozero::ScatteredHeapBuffer::Slice> slices) {
-    for (const auto& slice : slices) {
-      auto range = slice.GetUsedRange();
-      response_fn_(range.begin, static_cast<uint32_t>(range.size()));
+  virtual void Send(std::vector<protozero::ScatteredHeapBuffer::Slice>) = 0;
+
+  // Marks the end of the responses to one EndRequest(), in order with them.
+  virtual void RequestDone() = 0;
+
+  // Asks the transport to close the channel, in order with the responses.
+  virtual void Close() = 0;
+
+  // The connection is gone: what's left to write is dropped.
+  virtual void Disconnect() = 0;
+};
+
+Rpc::Outbox::~Outbox() = default;
+
+namespace {
+
+void WriteSlices(
+    const Rpc::RpcResponseFunction& response_fn,
+    const std::vector<protozero::ScatteredHeapBuffer::Slice>& slices) {
+  for (const auto& slice : slices) {
+    auto range = slice.GetUsedRange();
+    response_fn(range.begin, static_cast<uint32_t>(range.size()));
+  }
+}
+
+// Writes each response inline, on the sender's thread. For transports where
+// the thread that runs the requests may also write, like the single-threaded
+// WASM build.
+class DirectOutbox : public Rpc::Outbox {
+ public:
+  DirectOutbox(Rpc::RpcResponseFunction response_fn,
+               std::function<void()> request_done_fn)
+      : response_fn_(std::move(response_fn)),
+        request_done_fn_(std::move(request_done_fn)) {}
+
+  void Send(
+      std::vector<protozero::ScatteredHeapBuffer::Slice> slices) override {
+    WriteSlices(response_fn_, slices);
+  }
+
+  void RequestDone() override {
+    if (request_done_fn_)
+      request_done_fn_();
+  }
+
+  void Close() override { response_fn_(nullptr, 0); }
+
+  // Nothing to drop: every response was written when it was sent.
+  void Disconnect() override {}
+
+ private:
+  const Rpc::RpcResponseFunction response_fn_;
+  const std::function<void()> request_done_fn_;
+};
+
+// Hands responses to the transport thread, the one running |task_runner|, one
+// at a time.
+//
+// The transport thread creates it, disconnects it and destroys it, and is the
+// only one to call the transport's functions. Any other thread may send, while
+// the outbox is alive. A send waits while the previous response is still in
+// the outbox. A drain task takes each response out, which frees the outbox for
+// the next one, and then writes it. A transport thread that can't keep up
+// stalls the sender, instead of letting responses pile up in memory.
+class OneSlotOutbox : public Rpc::Outbox {
+ public:
+  OneSlotOutbox(Rpc::RpcResponseFunction response_fn,
+                std::function<void()> request_done_fn,
+                base::TaskRunner* task_runner)
+      : response_fn_(std::move(response_fn)),
+        request_done_fn_(std::move(request_done_fn)),
+        weak_runner_(task_runner) {}
+
+  // Drains run on the transport thread, and may still be pending: destroying
+  // it anywhere else would race with them.
+  ~OneSlotOutbox() override { PERFETTO_CHECK(OnTransportThread()); }
+
+  void Send(
+      std::vector<protozero::ScatteredHeapBuffer::Slice> slices) override {
+    Put(Item{Item::Kind::kSlices, std::move(slices)});
+  }
+
+  void RequestDone() override {
+    if (request_done_fn_)
+      Put(Item{Item::Kind::kRequestDone, {}});
+  }
+
+  void Close() override { Put(Item{Item::Kind::kClose, {}}); }
+
+  void Disconnect() override {
+    PERFETTO_CHECK(OnTransportThread());
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      disconnected_ = true;
+      // The connection is gone: don't write the waiting response either.
+      slot_.reset();
+    }
+    // Wakes a sender waiting for room.
+    cv_.notify_all();
+  }
+
+ private:
+  struct Item {
+    enum class Kind { kSlices, kRequestDone, kClose };
+    Kind kind;
+    std::vector<protozero::ScatteredHeapBuffer::Slice> slices;
+  };
+
+  // 'std::unique_lock' doesn't work well with thread annotations (see
+  // https://github.com/llvm/llvm-project/issues/63239), so the static analysis
+  // is off for this method.
+  void Put(Item item) PERFETTO_NO_THREAD_SAFETY_ANALYSIS {
+    // The transport thread would wait for a drain that only it can run.
+    PERFETTO_CHECK(!OnTransportThread());
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [this]() PERFETTO_EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
+      return !slot_ || disconnected_;
+    });
+    if (disconnected_)
+      return;
+    slot_ = std::move(item);
+    lock.unlock();
+    // Each response posts one drain, and each drain takes one response, so
+    // they are written in the order they were sent.
+    weak_runner_.PostTask([this] { Drain(); });
+  }
+
+  void Drain() {
+    PERFETTO_DCHECK(OnTransportThread());
+    std::optional<Item> item;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      // Taken out first, so that the sender can put in the next response while
+      // this one is written.
+      item = std::exchange(slot_, std::nullopt);
+    }
+    cv_.notify_one();
+    // Writing can block, while a slow client reads.
+    if (item)
+      Deliver(*item);
+  }
+
+  void Deliver(const Item& item) {
+    switch (item.kind) {
+      case Item::Kind::kSlices:
+        WriteSlices(response_fn_, item.slices);
+        break;
+      case Item::Kind::kRequestDone:
+        request_done_fn_();
+        break;
+      case Item::Kind::kClose:
+        response_fn_(nullptr, 0);
+        break;
     }
   }
 
-  void Close() { response_fn_(nullptr, 0); }
+  bool OnTransportThread() const {
+    return weak_runner_.task_runner()->RunsTasksOnCurrentThread();
+  }
 
- private:
-  RpcResponseFunction response_fn_;
+  const Rpc::RpcResponseFunction response_fn_;
+  const std::function<void()> request_done_fn_;
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::optional<Item> slot_ PERFETTO_GUARDED_BY(mutex_);
+  bool disconnected_ PERFETTO_GUARDED_BY(mutex_) = false;
+  // Drains posted through it do nothing once this outbox is gone.
+  base::WeakRunner weak_runner_;
 };
 
-namespace {
 // Writes a "Loading trace ..." update every N bytes.
 constexpr size_t kProgressUpdateBytes = 50ul * 1000 * 1000;
 using TraceProcessorRpcStream = protos::pbzero::TraceProcessorRpcStream;
@@ -281,10 +442,25 @@ void Rpc::ResetTraceProcessorInternal(const Config& config) {
   // message numbering continues regardless of the reset.
 }
 
-Rpc::Stream::Stream(Rpc& rpc, RpcResponseFunction response_fn)
-    : rpc_(rpc), outbox_(std::make_unique<Outbox>(std::move(response_fn))) {}
+Rpc::Stream::Stream(Rpc& rpc,
+                    RpcResponseFunction response_fn,
+                    base::TaskRunner* task_runner,
+                    std::function<void()> request_done_fn)
+    : rpc_(rpc) {
+  if (task_runner) {
+    outbox_ = std::make_unique<OneSlotOutbox>(
+        std::move(response_fn), std::move(request_done_fn), task_runner);
+  } else {
+    outbox_ = std::make_unique<DirectOutbox>(std::move(response_fn),
+                                             std::move(request_done_fn));
+  }
+}
 
 Rpc::Stream::~Stream() = default;
+
+void Rpc::Stream::Disconnect() {
+  outbox_->Disconnect();
+}
 
 Rpc::RequestHandle::~RequestHandle() {
   PERFETTO_CHECK(stream_ == nullptr);
@@ -304,16 +480,14 @@ Rpc::RequestHandle& Rpc::RequestHandle::operator=(
 
 void Rpc::RequestHandle::EndRequest(size_t size_written) {
   PERFETTO_CHECK(stream_ != nullptr);
-  Stream* stream = std::exchange(stream_, nullptr);
   write_.EndWrite(size_written);
-  stream->FinishRequest();
-  stream->rpc_.DrainStream(*stream);
+  std::exchange(stream_, nullptr)->EndRequest();
 }
 
 void Rpc::RequestHandle::AbortRequest() {
   PERFETTO_CHECK(stream_ != nullptr);
   write_.AbortWrite();
-  std::exchange(stream_, nullptr)->FinishRequest();
+  std::exchange(stream_, nullptr)->CloseReservation();
 }
 
 Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
@@ -325,7 +499,13 @@ Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
   return RequestHandle(this, rxbuf_.BeginWrite(size));
 }
 
-void Rpc::Stream::FinishRequest() {
+void Rpc::Stream::EndRequest() {
+  CloseReservation();
+  rpc_.DrainStream(*this);
+  outbox_->RequestDone();
+}
+
+void Rpc::Stream::CloseReservation() {
   PERFETTO_CHECK(request_in_flight_);
   request_in_flight_ = false;
 }

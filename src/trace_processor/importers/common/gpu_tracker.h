@@ -67,6 +67,15 @@ class GpuTracker {
   // event_wait_ids that reference this event_id.
   void AddGpuRenderStageSlice(uint64_t event_id, SliceId slice_id);
 
+  // Returns the most recently registered GPU render stage slice for event_id,
+  // or std::nullopt if none has been registered.
+  std::optional<SliceId> FindLatestGpuRenderStageSlice(
+      uint64_t event_id) const {
+    const auto* gpu_slices = event_id_to_gpu_slices_.Find(event_id);
+    return gpu_slices ? std::optional<SliceId>(gpu_slices->back())
+                      : std::nullopt;
+  }
+
   // Registers a track event slice as a submission point. Correlates it with
   // all GPU render stage slices (past and future) that share the same
   // event_id.

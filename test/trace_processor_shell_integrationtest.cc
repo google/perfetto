@@ -19,6 +19,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -68,6 +69,7 @@ using testing::IsEmpty;
 using testing::Not;
 using testing::Property;
 using testing::SizeIs;
+using testing::StartsWith;
 
 const std::string_view kSimpleSystrace = R"(# tracer
 surfaceflinger-598   (  598) [004] .... 10852.771242: tracing_mark_write: B|598|some event
@@ -438,6 +440,80 @@ bool WaitForTcpPort(int port) {
   return false;
 }
 
+// Decodes the chunked HTTP body at the start of |in| into |data|. Returns how
+// many bytes of |in| the body spans, or 0 if |in| doesn't hold a whole chunked
+// body (yet).
+size_t DecodeChunkedBody(const std::string& in, std::string* data) {
+  data->clear();
+  size_t pos = 0;
+  for (;;) {
+    size_t eol = in.find("\r\n", pos);
+    if (eol == std::string::npos)
+      return 0;
+    std::optional<uint32_t> len =
+        base::StringToUInt32(in.substr(pos, eol - pos), 16);
+    if (!len)
+      return 0;
+    size_t end = eol + 2 + *len + 2;  // The chunk is followed by a CRLF.
+    if (in.size() < end)
+      return 0;
+    data->append(in, eol + 2, *len);
+    pos = end;
+    if (*len == 0)
+      return pos;
+  }
+}
+
+// A minimal HTTP client for the /rpc endpoint, which takes one POST per batch
+// of requests and answers each with a chunked reply. It sends one POST at a
+// time, all on the same connection.
+class RpcHttpClient {
+ public:
+  explicit RpcHttpClient(int port)
+      : sock_(base::UnixSocketRaw::CreateMayFail(base::SockFamily::kInet,
+                                                 base::SockType::kStream)) {
+    PERFETTO_CHECK(sock_);
+    sock_.SetBlocking(true);
+    PERFETTO_CHECK(sock_.Connect("127.0.0.1:" + std::to_string(port)));
+    PERFETTO_CHECK(sock_.SetRxTimeout(100));
+  }
+
+  // POSTs |body| and waits up to 10s for the whole reply. Returns its status
+  // line and headers, or "" if it didn't arrive in time, and puts its body in
+  // |data|. Any bytes after the reply are kept for the next call, so a reply
+  // which was ended twice makes the next one unreadable.
+  std::string Post(const std::string& body, std::string* data) {
+    std::string req =
+        "POST /rpc HTTP/1.1\r\nContent-Length: " + std::to_string(body.size()) +
+        "\r\n\r\n" + body;
+    PERFETTO_CHECK(sock_.SendStr(req) == static_cast<ssize_t>(req.size()));
+    const auto deadline = base::GetWallTimeMs() + base::TimeMillis(10000);
+    while (base::GetWallTimeMs() < deadline) {
+      size_t head_end = rx_.find("\r\n\r\n");
+      if (head_end != std::string::npos) {
+        size_t body_len = DecodeChunkedBody(rx_.substr(head_end + 4), data);
+        if (body_len > 0) {
+          std::string head = rx_.substr(0, head_end);
+          rx_.erase(0, head_end + 4 + body_len);
+          return head;
+        }
+      }
+      char buf[4096];
+      ssize_t rsize = sock_.Receive(buf, sizeof(buf));
+      if (rsize == 0)
+        break;  // The server closed the connection.
+      if (rsize > 0)
+        rx_.append(buf, static_cast<size_t>(rsize));
+    }
+    data->clear();
+    return "";
+  }
+
+ private:
+  base::UnixSocketRaw sock_;
+  std::string rx_;
+};
+
 TEST(TraceProcessorShellIntegrationTest, ServerUnixBindAndCleanup) {
   // `server unix` binds the socket, then unlinks it on SIGTERM.
   auto trace = WriteSimpleSystrace();
@@ -615,6 +691,46 @@ TEST(TraceProcessorShellIntegrationTest, RemoteWebSocketRoundTrip) {
   auto r = RunShell({"query", "--remote", addr, "SELECT 200 + 61 AS v"});
   EXPECT_EQ(r.exit_code, 0) << r.out;
   EXPECT_THAT(r.out, HasSubstr("261"));
+
+  server.KillAndWaitForTermination(SIGTERM);
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerHttpRpcEndpoint) {
+  // Each POST /rpc gets a chunked reply with the responses to its requests,
+  // ended once they have all been sent.
+  auto trace = WriteSimpleSystrace();
+  int port = GetFreeInetPort();
+
+  base::Subprocess server({ShellPath(), "server", "http", "--ip-address",
+                           "127.0.0.1", "--port", std::to_string(port),
+                           trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForTcpPort(port));
+
+  RpcHttpClient client(port);
+  TraceProcessorRpcStream req;
+  auto* rpc = req.add_msg();
+  rpc->set_seq(1);
+  rpc->set_request(TraceProcessorRpc::TPM_QUERY_STREAMING);
+  rpc->mutable_query_args()->set_sql_query("SELECT 1 AS x");
+
+  std::string data;
+  ASSERT_THAT(client.Post(req.SerializeAsString(), &data),
+              StartsWith("HTTP/1.1 200 OK"));
+  TraceProcessorRpcStream resp;
+  ASSERT_TRUE(resp.ParseFromString(data));
+  ASSERT_THAT(resp.msg(), SizeIs(1));
+  EXPECT_EQ(resp.msg()[0].response(), TraceProcessorRpc::TPM_QUERY_STREAMING);
+  const auto& batches = resp.msg()[0].query_result().batch();
+  ASSERT_THAT(batches, Not(IsEmpty()));
+  EXPECT_TRUE(batches.back().is_last_batch());
+
+  // A POST with no requests gets an empty reply. Sent on the same connection,
+  // it also checks that the first reply was ended exactly once.
+  ASSERT_THAT(client.Post("", &data), StartsWith("HTTP/1.1 200 OK"));
+  EXPECT_THAT(data, IsEmpty());
 
   server.KillAndWaitForTermination(SIGTERM);
 }

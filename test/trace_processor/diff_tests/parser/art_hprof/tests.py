@@ -16,6 +16,7 @@
 from python.generators.diff_tests.testing import DataPath
 from python.generators.diff_tests.testing import Csv
 from python.generators.diff_tests.testing import DiffTestBlueprint
+from python.generators.diff_tests.testing import Path
 from python.generators.diff_tests.testing import TestSuite
 
 
@@ -62,7 +63,7 @@ class ArtHprofParser(TestSuite):
         """,
         out=Csv('''
           "COUNT()"
-          25919
+          25547
         '''))
 
   def test_art_hprof_heap_graph_metadata(self):
@@ -151,7 +152,7 @@ class ArtHprofParser(TestSuite):
         """,
         out=Csv('''
                 "COUNT()"
-                53937
+                53565
         '''))
 
   def test_art_hprof_reference_examples_smoke(self):
@@ -243,6 +244,117 @@ class ArtHprofParser(TestSuite):
           "!/"
           "$Proxy"
           "java.lang.String"
+        '''))
+
+  def test_art_hprof_inline_string_sizes(self):
+    return DiffTestBlueprint(
+        trace=DataPath('test-dump.hprof'),
+        query="""
+          INCLUDE PERFETTO MODULE android.memory.heap_graph.dominator_tree;
+          SELECT
+            od.value_string,
+            o.self_size,
+            dt.dominated_size_bytes,
+            dt.dominated_obj_count
+          FROM heap_graph_object o
+          JOIN heap_graph_class c ON o.type_id = c.id
+          JOIN heap_graph_object_data od ON od.id = o.object_data_id
+          JOIN heap_graph_dominator_tree dt ON dt.id = o.id
+          WHERE c.name = 'java.lang.String'
+            AND od.value_string IN (
+              '',
+              '!/',
+              'java.lang.String',
+              'Sigma (Ʃ) is not ASCII'
+            )
+          GROUP BY 1, 2, 3, 4
+          ORDER BY 2, 1
+        """,
+        out=Csv('''
+          "value_string","self_size","dominated_size_bytes","dominated_obj_count"
+          "",16,16,1
+          "!/",24,24,1
+          "java.lang.String",32,32,1
+          "Sigma (Ʃ) is not ASCII",64,64,1
+        '''))
+
+  def test_art_hprof_inline_string_invariants(self):
+    return DiffTestBlueprint(
+        trace=DataPath('test-dump.hprof'),
+        query="""
+          SELECT
+            (SELECT COUNT(*)
+             FROM heap_graph_reference
+             WHERE field_name = 'java.lang.String.value') AS synthetic_value_refs,
+            (SELECT COUNT(*)
+             FROM heap_graph_object o
+             JOIN heap_graph_class c ON o.type_id = c.id
+             WHERE c.name = 'java.lang.String'
+               AND o.self_size % 8 != 0) AS unaligned_strings,
+            (SELECT COUNT(*)
+             FROM heap_graph_object o
+             JOIN heap_graph_class c ON o.type_id = c.id
+             WHERE c.name = 'byte[]') AS byte_arrays,
+            (SELECT COUNT(*)
+             FROM heap_graph_object o
+             JOIN heap_graph_class c ON o.type_id = c.id
+             WHERE c.name = 'char[]') AS char_arrays
+        """,
+        out=Csv('''
+          "synthetic_value_refs","unaligned_strings","byte_arrays","char_arrays"
+          0,0,902,9
+        '''))
+
+  def test_jvm_hprof_strings_not_collapsed(self):
+    return DiffTestBlueprint(
+        trace=Path('jvm_hprof_strings.py'),
+        query="""
+          SELECT
+            (SELECT od.value_string
+             FROM heap_graph_object o
+             JOIN heap_graph_class c ON o.type_id = c.id
+             JOIN heap_graph_object_data od ON od.id = o.object_data_id
+             WHERE c.name = 'java.lang.String') AS value_string,
+            (SELECT o.self_size
+             FROM heap_graph_object o
+             JOIN heap_graph_class c ON o.type_id = c.id
+             WHERE c.name = 'java.lang.String') AS string_self_size,
+            (SELECT COUNT(*)
+             FROM heap_graph_reference
+             WHERE field_name = 'java.lang.String.value') AS value_refs,
+            (SELECT COUNT(*)
+             FROM heap_graph_object o
+             JOIN heap_graph_class c ON o.type_id = c.id
+             WHERE c.name = 'char[]') AS char_arrays
+        """,
+        out=Csv('''
+          "value_string","string_self_size","value_refs","char_arrays"
+          "hi",16,1,1
+        '''))
+
+  def test_art_hprof_compact_header_strings(self):
+    return DiffTestBlueprint(
+        trace=Path('art_compact_header_strings.py'),
+        query="""
+          SELECT
+            od.value_string,
+            o.self_size,
+            (SELECT COUNT(*)
+             FROM heap_graph_reference r
+             WHERE r.owner_id = o.id
+               AND r.field_name = 'java.lang.String.value') AS value_refs
+          FROM heap_graph_object o
+          JOIN heap_graph_class c ON o.type_id = c.id
+          JOIN heap_graph_object_data od ON od.id = o.object_data_id
+          WHERE c.name = 'java.lang.String'
+          ORDER BY od.value_string
+        """,
+        out=Csv('''
+          "value_string","self_size","value_refs"
+          "",16,0
+          "hello",24,0
+          "hi",16,0
+          "neg",12,1
         '''))
 
   def test_art_hprof_array_json(self):
@@ -338,6 +450,28 @@ class ArtHprofParser(TestSuite):
         out=Csv('''
           "name","native_size"
           "java.lang.Object",50000
-          "java.lang.Object",50000
           "com.android.icu.charset.CharsetEncoderICU",98
+        '''))
+
+  def test_art_hprof_cleaned_cleaner(self):
+    return DiffTestBlueprint(
+        trace=Path('art_cleaned_cleaner.py'),
+        query="""
+          SELECT c.name, o.native_size
+          FROM heap_graph_object o
+          JOIN heap_graph_class c ON o.type_id = c.id
+          WHERE c.name IN (
+            'LiveTailOwner',
+            'LiveLinkedOwner',
+            'RecycledBitmap',
+            'MixedOwner'
+          )
+          ORDER BY c.name
+        """,
+        out=Csv('''
+          "name","native_size"
+          "LiveLinkedOwner",4096
+          "LiveTailOwner",1048576
+          "MixedOwner",98
+          "RecycledBitmap",0
         '''))

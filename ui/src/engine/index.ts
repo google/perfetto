@@ -32,5 +32,8 @@ selfWorker.onmessage = (msg: MessageEvent) => {
     port: MessagePort;
     wasmModule: WebAssembly.Module;
   };
-  wasmBridge.initialize(data.port, data.wasmModule);
+  wasmBridge.initialize(data.port, data.wasmModule).catch((err) => {
+    const message = err instanceof Error ? err.message : `${err}`;
+    data.port.postMessage({error: message});
+  });
 };

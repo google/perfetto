@@ -85,15 +85,18 @@ void ProxyProducerEndpoint::InitializeV2RingBuffer(
 void ProxyProducerEndpoint::AttachV2RingBuffer(
     const std::shared_ptr<SharedMemory>& memory,
     uint32_t chunk_size_bytes,
+    uint32_t drain_occupancy_threshold,
     std::function<void(bool)> callback) {
   // Without a backend, the default implementation rejects the ring buffer, so
   // the callback still runs.
   if (!backend_) {
     ProducerEndpoint::AttachV2RingBuffer(memory, chunk_size_bytes,
+                                         drain_occupancy_threshold,
                                          std::move(callback));
     return;
   }
-  backend_->AttachV2RingBuffer(memory, chunk_size_bytes, std::move(callback));
+  backend_->AttachV2RingBuffer(memory, chunk_size_bytes,
+                               drain_occupancy_threshold, std::move(callback));
 }
 void ProxyProducerEndpoint::DrainV2RingBuffer() {
   if (!backend_) {

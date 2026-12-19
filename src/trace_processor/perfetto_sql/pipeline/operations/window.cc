@@ -1,0 +1,99 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
+
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
+
+namespace perfetto::trace_processor::pipeline {
+
+constexpr OperationRegistration Window::kRegistration{15,
+                                                      &MakeOperation<Window>};
+
+std::optional<uint32_t> Window::Prune(std::vector<bool>* needed) {
+  if (!(*needed)[call_.value]) {
+    return 0;
+  }
+  (*needed)[call_.argument] = true;
+  (*needed)[call_.default_column] =
+      (*needed)[call_.default_column] || call_.has_default;
+  for (ColumnId key : partition_) {
+    (*needed)[key] = true;
+  }
+  for (const SortKey& key : order_) {
+    (*needed)[key.column] = true;
+  }
+  return std::nullopt;
+}
+
+InputNeeds Window::Needs(uint32_t) const {
+  InputNeeds needs;
+  needs.arranged = OutputProperties::Arrangement{partition_, order_};
+  needs.group_numbers = true;
+  return needs;
+}
+
+std::vector<std::vector<InputColumn>> Window::CommonTypes() const {
+  if (!call_.has_default) {
+    return {};
+  }
+  return {{{0, call_.argument}, {0, call_.default_column}}};
+}
+
+OutputProperties Window::Derive(DeriveContext& c) const {
+  OutputProperties out = c.input(0);
+  OutputProperties::Column value = out.columns[*out.PositionOf(call_.argument)];
+  value.id = call_.value;
+  out.columns.push_back(value);
+  // Its order has been read, so it can no longer be undone.
+  out.open_sort.reset();
+  out.full_batches = false;
+  return out;
+}
+
+void Window::Lower(Lowering* c, const PlanNode& node) const {
+  c->LowerInput(node, 0);
+  core::exec::WindowSpec spec;
+  if (!partition_.empty()) {
+    spec.group_column =
+        c->QueryPosition(*c->QueryRows().GroupNumbersOf(partition_));
+  }
+  spec.calls.push_back({call_.function, c->QueryPosition(call_.argument),
+                        call_.offset, std::nullopt});
+  if (call_.has_default) {
+    spec.calls[0].default_column = c->QueryPosition(call_.default_column);
+  }
+  c->AddOperator(c->New<core::exec::Window>(std::move(spec)));
+}
+
+const OperationRegistration& Window::registration() const {
+  return kRegistration;
+}
+
+void Window::Serialize(PlanCodec& c) {
+  c.Vec(&partition_);
+  c.Vec(&order_);
+  c.Pod(&call_);
+}
+
+}  // namespace perfetto::trace_processor::pipeline

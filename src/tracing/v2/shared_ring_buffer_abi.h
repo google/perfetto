@@ -127,8 +127,8 @@ constexpr size_t kDefaultChunkBudgetBytes = 256 * 1024;
 // read_pos and its high 32 bits hold write_pos.
 // Keeping both in one atomic avoids combining counters read at different times.
 //
-// The reader is the only one that moves read_pos. It publishes a new value once
-// per drain pass and then wakes any writer parked on a full ring buffer.
+// The reader is the only one that moves read_pos. It publishes new values
+// during each drain pass and wakes any writer parked on a full ring buffer.
 // The futex waits on the 32-bit half of rw_positions that holds read_pos, at
 // kReadPosByteOffset.
 //

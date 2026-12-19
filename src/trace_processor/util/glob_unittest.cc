@@ -147,9 +147,9 @@ TEST(GlobUnittest, QuestionMarks) {
   ASSERT_TRUE(matcher.Matches("ABCABDDDDDCAB"));
   ASSERT_TRUE(matcher.Matches("ABXCABCAB"));
   ASSERT_TRUE(matcher.Matches("ABXCABCABCABABABCAB"));
-  ASSERT_TRUE(matcher.Matches("ABCAB"));
 
   // Non-matching patterns.
+  ASSERT_FALSE(matcher.Matches("ABCAB"));
   ASSERT_FALSE(matcher.Matches("ABXCA"));
   ASSERT_FALSE(matcher.Matches("ABXCABCABCA"));
 }
@@ -266,6 +266,62 @@ TEST(GlobUnittest, Complex) {
 
   // Non-matching patterns.
   ASSERT_FALSE(matcher.Matches("ABDDDDDDCIFJKNFAB"));
+}
+
+TEST(GlobUnittest, QuestionMatchesOneUtf8Character) {
+  GlobMatcher two = GlobMatcher::FromPattern("??");
+  ASSERT_TRUE(two.Matches("ab"));
+  ASSERT_FALSE(two.Matches("\xc3\xa9"));
+  ASSERT_TRUE(two.Matches("a\xc3\xa9"));
+
+  GlobMatcher middle = GlobMatcher::FromPattern("a?b");
+  ASSERT_TRUE(
+      middle.Matches("a\xc3\xa9"
+                     "b"));
+  ASSERT_TRUE(
+      middle.Matches("a\xe2\x82\xac"
+                     "b"));
+  ASSERT_TRUE(
+      middle.Matches("a\xf0\x9f\x98\x80"
+                     "b"));
+  ASSERT_FALSE(middle.Matches("ab"));
+
+  GlobMatcher star = GlobMatcher::FromPattern("*?x");
+  ASSERT_TRUE(star.Matches("\xc3\xa9x"));
+  ASSERT_FALSE(star.Matches("x"));
+}
+
+TEST(GlobUnittest, CharacterClassMatchesOneUtf8Character) {
+  GlobMatcher matcher = GlobMatcher::FromPattern("a[\xc3\xa9\xc3\xa8]b");
+  ASSERT_TRUE(
+      matcher.Matches("a\xc3\xa9"
+                      "b"));
+  ASSERT_TRUE(
+      matcher.Matches("a\xc3\xa8"
+                      "b"));
+  ASSERT_FALSE(
+      matcher.Matches("a\xc3"
+                      "b"));
+
+  GlobMatcher range = GlobMatcher::FromPattern("[\xc3\xa0-\xc3\xbf]");
+  ASSERT_TRUE(range.Matches("\xc3\xa9"));
+  ASSERT_FALSE(range.Matches("a"));
+
+  GlobMatcher invert = GlobMatcher::FromPattern("[^a]");
+  ASSERT_TRUE(invert.Matches("\xc3\xa9"));
+  ASSERT_FALSE(invert.Matches("a"));
+}
+
+TEST(GlobUnittest, UnterminatedCharacterClassNeverMatches) {
+  GlobMatcher matcher = GlobMatcher::FromPattern("a[b");
+  ASSERT_FALSE(matcher.Matches("a[b"));
+  ASSERT_FALSE(matcher.Matches("ab"));
+}
+
+TEST(GlobUnittest, LastSegmentDoesNotOverlapFirst) {
+  GlobMatcher matcher = GlobMatcher::FromPattern("AB*B");
+  ASSERT_FALSE(matcher.Matches("AB"));
+  ASSERT_TRUE(matcher.Matches("ABB"));
 }
 
 }  // namespace

@@ -180,8 +180,7 @@ ExpandStar(Translator* t, uint32_t star_id, bool allow_unqualified_star) {
       }
       if (matches.size() > 1) {
         return t->Err(item_id, Translator::Error::kAmbiguousColumn,
-                      t->Text(target),
-                      t->AmbiguousCandidates({matches.begin(), matches.end()}));
+                      t->Text(target), t->AmbiguousCandidates(matches));
       }
       std::optional<NameId> qualifier;
       if (IsSpanPresent(item->qualifier)) {

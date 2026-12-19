@@ -22,6 +22,8 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/android_utils.h"
@@ -36,6 +38,7 @@
 #include "test/test_helper.h"
 
 #include "protos/perfetto/config/profiling/heapprofd_config.gen.h"
+#include "protos/perfetto/trace/interned_data/interned_data.gen.h"
 #include "protos/perfetto/trace/profiling/profile_common.gen.h"
 #include "protos/perfetto/trace/profiling/profile_packet.gen.h"
 #include "protos/perfetto/trace/trace_packet.gen.h"
@@ -47,6 +50,65 @@ namespace {
 // counter. It is used to wait for the test apps to actually perform
 // allocations.
 constexpr std::string_view kReportCyclePath = "report_cycle.txt";
+
+// Substring of the JNI entry point for the test apps' allocation loop
+// (see test_apps/jni/target.cc).
+constexpr std::string_view kTestAllocFunction = "MainActivity_runNative";
+
+// Non-owning index over interned callstack metadata in |packets|.
+class InternedCallstacks {
+ public:
+  explicit InternedCallstacks(
+      const std::vector<protos::gen::TracePacket>& packets) {
+    for (const auto& packet : packets) {
+      const auto& interned = packet.interned_data();
+      for (const auto& fn : interned.function_names())
+        fn_names_[fn.iid()] = fn.str();
+      for (const auto& frame : interned.frames())
+        frame_fn_ids_[frame.iid()] = frame.function_name_id();
+      for (const auto& cs : interned.callstacks())
+        callstack_frames_[cs.iid()] = &cs.frame_ids();
+    }
+  }
+
+  bool HasFunction(uint64_t cs_id, std::string_view substr) const {
+    auto it = callstack_frames_.find(cs_id);
+    if (it == callstack_frames_.end())
+      return false;
+    for (uint64_t fid : *it->second) {
+      if (FrameName(fid).find(substr) != std::string_view::npos)
+        return true;
+    }
+    return false;
+  }
+
+  std::string Format(uint64_t cs_id) const {
+    auto it = callstack_frames_.find(cs_id);
+    if (it == callstack_frames_.end())
+      return "<unknown callstack>";
+    std::vector<std::string> names;
+    names.reserve(it->second->size());
+    for (uint64_t fid : *it->second) {
+      std::string_view name = FrameName(fid);
+      names.push_back(name.empty() ? "<frame:" + std::to_string(fid) + ">"
+                                   : std::string(name));
+    }
+    return base::Join(names, "\n  ");
+  }
+
+ private:
+  std::string_view FrameName(uint64_t frame_id) const {
+    auto fit = frame_fn_ids_.find(frame_id);
+    if (fit == frame_fn_ids_.end())
+      return {};
+    auto nit = fn_names_.find(fit->second);
+    return nit == fn_names_.end() ? std::string_view{} : nit->second;
+  }
+
+  std::unordered_map<uint64_t, std::string_view> fn_names_;
+  std::unordered_map<uint64_t, uint64_t> frame_fn_ids_;
+  std::unordered_map<uint64_t, const std::vector<uint64_t>*> callstack_frames_;
+};
 
 // Asks FileContentProvider.java inside the app to read a file.
 class ContentProviderReader {
@@ -264,23 +326,28 @@ void AssertExpectedMallocsPresent(
     const std::vector<protos::gen::TracePacket>& packets) {
   ASSERT_GT(packets.size(), 0u);
 
-  // TODO(rsavitski): assert particular stack frames once we clarify the
-  // expected behaviour of unwinding native libs within an apk.
-  // Until then, look for an allocation that is a multiple of the expected
-  // allocation size.
+  // Only inspect allocations originating from the test app's JNI allocation
+  // loop (MainActivity.runNative), avoiding collisions with unrelated
+  // framework/library allocations.
+  const InternedCallstacks callstacks(packets);
+
   bool found_alloc = false;
   bool found_proc_dump = false;
   for (const auto& packet : packets) {
     for (const auto& proc_dump : packet.profile_packet().process_dumps()) {
       found_proc_dump = true;
       for (const auto& sample : proc_dump.samples()) {
+        if (!callstacks.HasFunction(sample.callstack_id(), kTestAllocFunction))
+          continue;
         if (sample.self_allocated() > 0 &&
             sample.self_allocated() % expected_individual_alloc_sz == 0) {
           found_alloc = true;
 
           EXPECT_TRUE(sample.self_freed() > 0 &&
                       sample.self_freed() % expected_individual_alloc_sz == 0)
-              << "self_freed: " << sample.self_freed();
+              << "self_allocated: " << sample.self_allocated()
+              << " self_freed: " << sample.self_freed() << "\ncallstack:\n  "
+              << callstacks.Format(sample.callstack_id());
         }
       }
     }

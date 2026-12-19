@@ -18344,6 +18344,7 @@ filegroup {
         "src/trace_processor/core/exec/tree_key_paths.cc",
         "src/trace_processor/core/exec/tree_number_nodes.cc",
         "src/trace_processor/core/exec/tree_order.cc",
+        "src/trace_processor/core/exec/window.cc",
     ],
 }
 
@@ -18387,6 +18388,7 @@ filegroup {
         "src/trace_processor/core/exec/tree_key_paths_unittest.cc",
         "src/trace_processor/core/exec/tree_number_nodes_unittest.cc",
         "src/trace_processor/core/exec/tree_order_unittest.cc",
+        "src/trace_processor/core/exec/window_unittest.cc",
     ],
 }
 
@@ -19643,6 +19645,7 @@ filegroup {
         "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/where.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/window.cc",
     ],
 }
 
@@ -22996,7 +22999,10 @@ filegroup {
     name: "perfetto_src_trace_redaction_trace_redaction",
     srcs: [
         "src/trace_redaction/add_synth_threads_to_process_trees.cc",
+        "src/trace_redaction/binder_transaction_index.cc",
         "src/trace_redaction/broadphase_packet_filter.cc",
+        "src/trace_redaction/build_binder_transactions.cc",
+        "src/trace_redaction/collect_binder_transactions.cc",
         "src/trace_redaction/collect_clocks.cc",
         "src/trace_redaction/collect_frame_cookies.cc",
         "src/trace_redaction/collect_heap_dumps.cc",
@@ -23013,6 +23019,7 @@ filegroup {
         "src/trace_redaction/modify.cc",
         "src/trace_redaction/package_validation.cc",
         "src/trace_redaction/populate_allow_lists.cc",
+        "src/trace_redaction/populate_binder_anonymization.cc",
         "src/trace_redaction/process_thread_timeline.cc",
         "src/trace_redaction/proto_util.cc",
         "src/trace_redaction/prune_heap_dumps.cc",
@@ -23020,6 +23027,7 @@ filegroup {
         "src/trace_redaction/prune_package_list.cc",
         "src/trace_redaction/prune_perf_events.cc",
         "src/trace_redaction/prune_shell_packets.cc",
+        "src/trace_redaction/redact_binder_events.cc",
         "src/trace_redaction/redact_ftrace_events.cc",
         "src/trace_redaction/redact_process_events.cc",
         "src/trace_redaction/redact_sched_events.cc",
@@ -23041,6 +23049,8 @@ filegroup {
     name: "perfetto_src_trace_redaction_unittests",
     srcs: [
         "src/trace_redaction/broadphase_packet_filter_unittest.cc",
+        "src/trace_redaction/build_binder_transactions_unittest.cc",
+        "src/trace_redaction/collect_binder_transactions_unittest.cc",
         "src/trace_redaction/collect_clocks_unittest.cc",
         "src/trace_redaction/collect_frame_cookies_unittest.cc",
         "src/trace_redaction/collect_system_info_unittest.cc",
@@ -23052,12 +23062,14 @@ filegroup {
         "src/trace_redaction/merge_process_tree_unittest.cc",
         "src/trace_redaction/merge_synthetic_sched_unittest.cc",
         "src/trace_redaction/package_validation_unittest.cc",
+        "src/trace_redaction/populate_binder_anonymization_unittest.cc",
         "src/trace_redaction/process_thread_timeline_unittest.cc",
         "src/trace_redaction/proto_util_unittest.cc",
         "src/trace_redaction/prune_heap_dumps_unittest.cc",
         "src/trace_redaction/prune_missing_uid_packets_unittest.cc",
         "src/trace_redaction/prune_package_list_unittest.cc",
         "src/trace_redaction/prune_shell_packets_unittest.cc",
+        "src/trace_redaction/redact_binder_events_unittest.cc",
         "src/trace_redaction/redact_process_events_unittest.cc",
         "src/trace_redaction/redact_sched_events_unittest.cc",
         "src/trace_redaction/scrub_service_event_unittest.cc",
@@ -23471,6 +23483,7 @@ filegroup {
     name: "perfetto_src_traced_probes_ftrace_test_support",
     srcs: [
         "src/traced/probes/ftrace/test/cpu_reader_support.cc",
+        "src/traced/probes/ftrace/test/fake_tracefs.cc",
     ],
 }
 
@@ -23495,6 +23508,7 @@ filegroup {
         "src/traced/probes/ftrace/predefined_tracepoints_unittest.cc",
         "src/traced/probes/ftrace/printk_formats_parser_unittest.cc",
         "src/traced/probes/ftrace/proto_translation_table_unittest.cc",
+        "src/traced/probes/ftrace/test/fake_tracefs_unittest.cc",
         "src/traced/probes/ftrace/tracefs_unittest.cc",
         "src/traced/probes/ftrace/vendor_tracepoints_unittest.cc",
     ],

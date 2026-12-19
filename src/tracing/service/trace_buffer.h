@@ -22,6 +22,7 @@
 #include <memory>
 #include <new>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
 #include "perfetto/ext/tracing/core/client_identity.h"
@@ -242,14 +243,22 @@ class TraceBuffer_WriterStats {
   void Insert(ProducerAndWriterID key,
               HistValue val,
               uint32_t protocol_abi_version) {
-    ChunkUsage& usage = *map_.Insert(key, {}).first;
-    usage.protocol_abi_versions |= protocol_abi_version;
-    usage.chunk_payload_histogram.Add(val);
+    ChunkUsage* usage = map_.Find(key);
+    if (PERFETTO_UNLIKELY(!usage))
+      usage = InsertNewKey(key);
+    usage->protocol_abi_versions |= protocol_abi_version;
+    usage->chunk_payload_histogram.Add(val);
   }
 
   WriterStatsMap::Iterator GetIterator() const { return map_.GetIterator(); }
 
  private:
+  // Called by Insert() the first time a writer shows up. FlatHashMap::Insert()
+  // is always inlined and takes ChunkUsage by value, so keeping this call out
+  // of line stops every Insert() from zero-initializing a ChunkUsage on the
+  // stack, even under LTO.
+  PERFETTO_NO_INLINE ChunkUsage* InsertNewKey(ProducerAndWriterID key);
+
   WriterStatsMap map_;
 };
 

@@ -1154,6 +1154,9 @@ void ProtoTraceReader::ParseTraceStats(ConstBytes blob) {
         stats::traced_buf_patches_failed, buf_num,
         static_cast<int64_t>(buf.patches_failed()));
     context_->stats_tracker->SetIndexedStats(
+        stats::traced_buf_patches_discarded, buf_num,
+        static_cast<int64_t>(buf.patches_discarded()));
+    context_->stats_tracker->SetIndexedStats(
         stats::traced_buf_readaheads_succeeded, buf_num,
         static_cast<int64_t>(buf.readaheads_succeeded()));
     context_->stats_tracker->SetIndexedStats(

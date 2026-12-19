@@ -21,23 +21,20 @@
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/event_info_constants.h"
 #include "src/traced/probes/ftrace/test/cpu_reader_support.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 #include "src/traced/probes/ftrace/tracefs.h"
 #include "test/gtest_and_gmock.h"
 
 #include "protos/perfetto/common/descriptor.gen.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event_bundle.gen.h"
 
-using testing::_;
 using testing::AllOf;
-using testing::AnyNumber;
 using testing::Contains;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::IsNull;
-using testing::NiceMock;
 using testing::Pointee;
 using testing::Property;
-using testing::Return;
 using testing::StrEq;
 using testing::TestWithParam;
 using testing::Values;
@@ -66,16 +63,12 @@ MATCHER_P(FtraceFieldMatcher, expected_struct, "") {
       arg, result_listener);
 }
 
-class MockTracefs : public Tracefs {
- public:
-  MockTracefs() : Tracefs("/root/") {}
-
-  MOCK_METHOD(std::string, ReadPageHeaderFormat, (), (const, override));
-  MOCK_METHOD(std::string,
-              ReadEventFormat,
-              (const std::string& group, const std::string& name),
-              (const, override));
-};
+// A page header with a 4 byte commit field.
+constexpr char kPageHeader32BitCommit[] =
+    R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
+	field: local_t commit;	offset:8;	size:4;	signed:1;
+	field: int overwrite;	offset:8;	size:1;	signed:1;
+	field: char data;	offset:16;	size:4080;	signed:0;)";
 
 class AllTranslationTableTest : public TestWithParam<const char*> {
  public:
@@ -179,20 +172,18 @@ TEST(TranslationTableTest, Synthetic) {
 }
 
 TEST_P(TranslationTableCreationTest, Create) {
-  MockTracefs ftrace;
+  FakeTracefs tracefs;
   std::vector<Field> common_fields;
   std::vector<Event> events;
 
-  ON_CALL(ftrace, ReadPageHeaderFormat())
-      .WillByDefault(Return(
-          R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
+  tracefs.SetFile(
+      "events/header_page",
+      R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
 	field: local_t commit;	offset:8;	size:)" +
           std::to_string(GetParam()) + R"(;	signed:1;
 	field: int overwrite;	offset:8;	size:1;	signed:1;
-	field: char data;	offset:16;	size:4080;	signed:0;)"));
-  ON_CALL(ftrace, ReadEventFormat(_, _)).WillByDefault(Return(""));
-  ON_CALL(ftrace, ReadEventFormat("group", "foo"))
-      .WillByDefault(Return(R"(name: foo
+	field: char data;	offset:16;	size:4080;	signed:0;)");
+  tracefs.SetFile("events/group/foo/format", R"(name: foo
 ID: 42
 format:
 	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
@@ -203,10 +194,7 @@ format:
 	field:int field_d;	offset:28;	size:4;	signed:1;
 	field:u32 field_e;	offset:32;	size:4;	signed:0;
 
-print fmt: "some format")"));
-
-  EXPECT_CALL(ftrace, ReadPageHeaderFormat()).Times(AnyNumber());
-  EXPECT_CALL(ftrace, ReadEventFormat(_, _)).Times(AnyNumber());
+print fmt: "some format")");
 
   {
     events.emplace_back(Event{});
@@ -260,7 +248,7 @@ print fmt: "some format")"));
     event->proto_field_id = 22;
   }
 
-  auto table = ProtoTranslationTable::Create(&ftrace, std::move(events),
+  auto table = ProtoTranslationTable::Create(&tracefs, std::move(events),
                                              std::move(common_fields));
   PERFETTO_CHECK(table);
   EXPECT_EQ(table->EventToFtraceId(GroupAndName("group", "foo")), 42ul);
@@ -326,8 +314,8 @@ TEST(TranslationTableTest, CompactSchedFormatParsingSyntheticData) {
 
 TEST(TranslationTableTest, CompactSchedFormatParsingMissingSchedWaking) {
   // sched_switch format from a 32-bit 3.10 kernel, without sched_waking.
-  InMemoryTracefs tracefs;
-  tracefs.AddFile("events/sched/sched_switch/format", R"(name: sched_switch
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/sched/sched_switch/format", R"(name: sched_switch
 ID: 68
 format:
 	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
@@ -419,7 +407,7 @@ TEST(TranslationTableTest, InferFtraceType) {
 }
 
 TEST(TranslationTableTest, Getters) {
-  MockTracefs ftrace;
+  FakeTracefs tracefs;
   std::vector<Field> common_fields;
   std::vector<Event> events;
 
@@ -448,7 +436,7 @@ TEST(TranslationTableTest, Getters) {
   }
 
   ProtoTranslationTable table(
-      &ftrace, events, std::move(common_fields),
+      &tracefs, events, std::move(common_fields),
       ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
       InvalidCompactSchedEventFormatForTesting(), PrintkMap());
 
@@ -472,19 +460,12 @@ TEST(TranslationTableTest, Getters) {
 }
 
 TEST(TranslationTableTest, GenericEvent) {
-  MockTracefs ftrace;
+  FakeTracefs tracefs;
   std::vector<Field> common_fields;
   std::vector<Event> events;
 
-  ON_CALL(ftrace, ReadPageHeaderFormat())
-      .WillByDefault(Return(
-          R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
-	field: local_t commit;	offset:8;	size:4;	signed:1;
-	field: int overwrite;	offset:8;	size:1;	signed:1;
-	field: char data;	offset:16;	size:4080;	signed:0;)"));
-  ON_CALL(ftrace, ReadEventFormat(_, _)).WillByDefault(Return(""));
-  ON_CALL(ftrace, ReadEventFormat("group", "foo"))
-      .WillByDefault(Return(R"(name: foo
+  tracefs.SetFile("events/header_page", kPageHeader32BitCommit);
+  tracefs.SetFile("events/group/foo/format", R"(name: foo
 ID: 42
 format:
 	field:unsigned short common_type;	offset:0;	size:2;	signed:0;
@@ -495,12 +476,9 @@ format:
 	field:int field_c;	offset:25;	size:4;	signed:1;
 	field:u32 field_d;	offset:33;	size:4;	signed:0;
 
-print fmt: "some format")"));
+print fmt: "some format")");
 
-  EXPECT_CALL(ftrace, ReadPageHeaderFormat()).Times(AnyNumber());
-  EXPECT_CALL(ftrace, ReadEventFormat(_, _)).Times(AnyNumber());
-
-  auto table = ProtoTranslationTable::Create(&ftrace, std::move(events),
+  auto table = ProtoTranslationTable::Create(&tracefs, std::move(events),
                                              std::move(common_fields));
   PERFETTO_CHECK(table);
   GroupAndName group_and_name("group", "foo");
@@ -677,21 +655,14 @@ TEST(TranslationTableTest, FuncgraphEvents) {
 }
 
 TEST(TranslationTableTest, CreateRemoveKprobeEvent) {
-  NiceMock<MockTracefs> ftrace;
-  ON_CALL(ftrace, ReadEventFormat(_, _)).WillByDefault(Return(""));
-  ON_CALL(ftrace, ReadPageHeaderFormat())
-      .WillByDefault(Return(
-          R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
-	field: local_t commit;	offset:8;	size:4;	signed:1;
-	field: int overwrite;	offset:8;	size:1;	signed:1;
-	field: char data;	offset:16;	size:4080;	signed:0;)"));
-  auto table = ProtoTranslationTable::Create(&ftrace, GetStaticEventInfo(),
+  FakeTracefs tracefs;
+  tracefs.SetFile("events/header_page", kPageHeader32BitCommit);
+  auto table = ProtoTranslationTable::Create(&tracefs, GetStaticEventInfo(),
                                              GetStaticCommonFieldsInfo());
   PERFETTO_CHECK(table);
 
-  EXPECT_CALL(ftrace,
-              ReadEventFormat("perfetto_kprobe", "fuse_file_write_iter"))
-      .WillOnce(Return(R"format(name: fuse_file_write_iter
+  tracefs.SetFile("events/perfetto_kprobe/fuse_file_write_iter/format",
+                  R"format(name: fuse_file_write_iter
 ID: 1535
 format:
         field:unsigned short common_type;       offset:0;       size:2; signed:0;
@@ -702,7 +673,7 @@ format:
         field:unsigned long __probe_ip; offset:8;       size:8; signed:0;
 
 print fmt: "(%lx)", REC->__probe_ip
-)format"));
+)format");
   const Event* event =
       table->CreateKprobeEvent({"perfetto_kprobe", "fuse_file_write_iter"});
   ASSERT_NE(event, nullptr);
@@ -717,9 +688,8 @@ print fmt: "(%lx)", REC->__probe_ip
   EXPECT_EQ(table->GetEventsByGroup("perfetto_kprobe"), nullptr);
   EXPECT_EQ(table->GetEventById(1535), nullptr);
 
-  EXPECT_CALL(ftrace,
-              ReadEventFormat("perfetto_kprobe", "fuse_file_write_iter"))
-      .WillOnce(Return(R"format(name: fuse_file_write_iter
+  tracefs.SetFile("events/perfetto_kprobe/fuse_file_write_iter/format",
+                  R"format(name: fuse_file_write_iter
 ID: 1536
 format:
         field:unsigned short common_type;       offset:0;       size:2; signed:0;
@@ -730,7 +700,7 @@ format:
         field:unsigned long __probe_ip; offset:8;       size:8; signed:0;
 
 print fmt: "(%lx)", REC->__probe_ip
-)format"));
+)format");
   event = table->CreateKprobeEvent({"perfetto_kprobe", "fuse_file_write_iter"});
   ASSERT_NE(event, nullptr);
   EXPECT_EQ(event->ftrace_event_id, 1536u);

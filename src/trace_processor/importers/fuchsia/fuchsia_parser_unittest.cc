@@ -1213,6 +1213,113 @@ TEST_F(FuchsiaTraceParserTest, AmbiguousFlowEvents) {
   EXPECT_EQ(flow.slice_in(), SliceId(2u));   // Slice 2 (NAME_S_3)
 }
 
+TEST_F(FuchsiaTraceParserTest,
+       FlowEventsSkipEndedDurationCompleteAndInstantChildren) {
+  EXPECT_CALL(*process_, UpdateThread(2, 1)).WillRepeatedly(Return(1u));
+  EXPECT_CALL(*process_, UpdateThread(3, 1)).WillRepeatedly(Return(2u));
+  EXPECT_CALL(*process_, UpdateThread(4, 1)).WillRepeatedly(Return(3u));
+
+  constexpr uint64_t kCat = 0x414141415f544143ULL;   // "CAT_AAAA"
+  constexpr uint64_t kFlow = 0x5858585f574f4c46ULL;  // "FLOW_XXX"
+
+  auto push_complete = [&](uint64_t ts, uint64_t end_ts, uint64_t pid,
+                           uint64_t tid, uint64_t name_word) {
+    uint64_t header = (uint64_t{0x8008} << 48) | (uint64_t{0x8008} << 32) |
+                      (uint64_t{4} << 16) | (uint64_t{7} << 4) | 4;
+    push_word(header);
+    push_word(ts);
+    push_word(pid);
+    push_word(tid);
+    push_word(kCat);
+    push_word(name_word);
+    push_word(end_ts);
+  };
+  auto push_instant = [&](uint64_t ts, uint64_t pid, uint64_t tid,
+                          uint64_t name_word) {
+    uint64_t header = (uint64_t{0x8008} << 48) | (uint64_t{0x8008} << 32) |
+                      (uint64_t{0} << 16) | (uint64_t{6} << 4) | 4;
+    push_word(header);
+    push_word(ts);
+    push_word(pid);
+    push_word(tid);
+    push_word(kCat);
+    push_word(name_word);
+  };
+  auto push_flow = [&](uint64_t event_type, uint64_t ts, uint64_t pid,
+                       uint64_t tid, uint64_t correlation_id) {
+    uint64_t header = (uint64_t{0x8008} << 48) | (uint64_t{0x8008} << 32) |
+                      (event_type << 16) | (uint64_t{7} << 4) | 4;
+    push_word(header);
+    push_word(ts);
+    push_word(pid);
+    push_word(tid);
+    push_word(kCat);
+    push_word(kFlow);
+    push_word(correlation_id);
+  };
+
+  // Thread 1: multi-level stack — PARENT_1 [100, 300), CHILD__1 [110, 140),
+  // instant INST___1 nested inside CHILD__1 @ 120, kFlowBegin @ 150.
+  push_complete(100, 300, 1, 2, 0x315f544e45524150ULL);  // "PARENT_1" (id 0)
+  push_complete(110, 140, 1, 2, 0x315f5f444c494843ULL);  // "CHILD__1" (id 1)
+  push_instant(120, 1, 2, 0x315f5f5f54534e49ULL);        // "INST___1" (id 2)
+  push_flow(8, 150, 1, 2, 100);
+
+  // Thread 2: single ended child — PARENT_2 [160, 360), ended CHILD__2
+  // [170, 180), kFlowStep @ 200.
+  push_complete(160, 360, 1, 3, 0x325f544e45524150ULL);  // "PARENT_2" (id 3)
+  push_complete(170, 180, 1, 3, 0x325f5f444c494843ULL);  // "CHILD__2" (id 4)
+  push_flow(9, 200, 1, 3, 100);
+
+  // Thread 3: earlier instant directly inside parent — PARENT_3 [220, 420),
+  // INST___3 @ 250, kFlowEnd @ 280.
+  push_complete(220, 420, 1, 4, 0x335f544e45524150ULL);  // "PARENT_3" (id 5)
+  push_instant(250, 1, 4, 0x335f5f5f54534e49ULL);        // "INST___3" (id 6)
+  push_flow(10, 280, 1, 4, 100);
+
+  EXPECT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  const auto& flows = storage_->flow_table();
+  ASSERT_EQ(flows.row_count(), 2u);
+  EXPECT_EQ(flows[0u].slice_out(), SliceId(0u));  // PARENT_1
+  EXPECT_EQ(flows[0u].slice_in(), SliceId(3u));   // PARENT_2
+  EXPECT_EQ(flows[1u].slice_out(), SliceId(3u));  // PARENT_2
+  EXPECT_EQ(flows[1u].slice_in(), SliceId(5u));   // PARENT_3
+}
+
+TEST_F(FuchsiaTraceParserTest,
+       FlowEventAfterDurationCompleteEndsRecordsNoEnclosingSlice) {
+  EXPECT_CALL(*process_, UpdateThread(2, 1)).WillRepeatedly(Return(1u));
+
+  // kDurationComplete [100, 120)
+  push_word((uint64_t{0x8008} << 48) | (uint64_t{0x8008} << 32) |
+            (uint64_t{4} << 16) | (uint64_t{7} << 4) | 4);
+  push_word(100);
+  push_word(1);
+  push_word(2);
+  push_word(0x414141415f544143ULL);  // "CAT_AAAA"
+  push_word(0x315f5f5f594c4e4fULL);  // "ONLY___1"
+  push_word(120);
+
+  // kFlowBegin @ 120 (at end_ts, half-open slice has already ended)
+  push_word((uint64_t{0x8008} << 48) | (uint64_t{0x8008} << 32) |
+            (uint64_t{8} << 16) | (uint64_t{7} << 4) | 4);
+  push_word(120);
+  push_word(1);
+  push_word(2);
+  push_word(0x414141415f544143ULL);  // "CAT_AAAA"
+  push_word(0x5858585f574f4c46ULL);  // "FLOW_XXX"
+  push_word(101);
+
+  EXPECT_TRUE(Tokenize().ok());
+  context_.sorter->ExtractEventsForced();
+
+  EXPECT_EQ(storage_->flow_table().row_count(), 0u);
+  EXPECT_EQ(context_.stats_tracker->GetStats(stats::flow_no_enclosing_slice),
+            1);
+}
+
 class FuchsiaKernelObjectTest : public ::testing::Test {
  public:
   FuchsiaKernelObjectTest() {

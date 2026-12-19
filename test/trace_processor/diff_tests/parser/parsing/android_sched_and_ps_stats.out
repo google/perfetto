@@ -201,6 +201,7 @@
 "traced_buf_oversized_packets_dropped",0,"data_loss","trace",0
 "traced_buf_padding_bytes_cleared",0,"info","trace",0
 "traced_buf_padding_bytes_written",0,"info","trace",0
+"traced_buf_patches_discarded",0,"info","trace",0
 "traced_buf_patches_failed",0,"data_loss","trace",0
 "traced_buf_patches_succeeded",0,"info","trace",8215
 "traced_buf_readaheads_failed",0,"info","trace",0

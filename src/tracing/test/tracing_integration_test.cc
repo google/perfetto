@@ -470,7 +470,9 @@ class RingBufferTransportIntegrationTest : public TracingIntegrationTest {
             /*num_chunks=*/16, /*chunk_size=*/256, &AllocatePosixSharedMemory);
     auto attached = task_runner_->CreateCheckpoint("ring_buffer_attached");
     producer_endpoint_->AttachV2RingBuffer(ring_buffer_->arbiter()->memory(),
-                                           256, [attached](bool success) {
+                                           /*chunk_size_bytes=*/256,
+                                           /*drain_occupancy_threshold=*/0,
+                                           [attached](bool success) {
                                              EXPECT_TRUE(success);
                                              attached();
                                            });
@@ -1433,7 +1435,9 @@ TEST_F(RingBufferTransportIntegrationTest, EarlyPublicationAndDrain) {
                                               "early\x04"));
   writer.FinishCurrentChunk();
   auto attached = task_runner_->CreateCheckpoint("ring_buffer_attached");
-  producer_endpoint_->AttachV2RingBuffer(ring_buffer.arbiter()->memory(), 256,
+  producer_endpoint_->AttachV2RingBuffer(ring_buffer.arbiter()->memory(),
+                                         /*chunk_size_bytes=*/256,
+                                         /*drain_occupancy_threshold=*/0,
                                          [attached](bool success) {
                                            EXPECT_TRUE(success);
                                            attached();
@@ -1497,6 +1501,7 @@ TEST_F(RingBufferTransportIntegrationTest,
         PosixSharedMemory::Create(size).ValueOrDie();
     auto done = task_runner_->CreateCheckpoint(checkpoint);
     producer_endpoint_->AttachV2RingBuffer(memory, chunk_size,
+                                           /*drain_occupancy_threshold=*/0,
                                            [=](bool result) {
                                              EXPECT_EQ(result, accepted);
                                              done();

@@ -355,6 +355,34 @@ TEST(SharedRingBufferReaderTest, DrainPublishesOnce) {
   EXPECT_EQ(delegate.chunks.size(), 4u);
 }
 
+TEST(SharedRingBufferReaderTest, DrainPublishesEveryInterval) {
+  test::SharedRingBufferForTesting ring(16, 256);
+  struct ReadPosDelegate : RecordingDelegate {
+    void OnChunkRead(
+        const SharedRingBufferReader::ChunkContents& contents) override {
+      published.push_back(Internals::GetReadPos(ring));
+      RecordingDelegate::OnChunkRead(contents);
+    }
+    SharedRingBuffer* ring = nullptr;
+    std::vector<uint32_t> published;
+  } delegate;
+  delegate.ring = ring.get();
+  SharedRingBufferReader reader(ring.get(), &delegate,
+                                /*read_pos_publish_interval=*/4);
+
+  std::vector<std::unique_ptr<SharedRingBufferWriter>> writers;
+  for (uint32_t i = 0; i < 10; ++i) {
+    writers.push_back(std::make_unique<SharedRingBufferWriter>(
+        ring.arbiter(), static_cast<WriterID>(10 + i), kBuffer));
+    ASSERT_TRUE(WriteFragment(writers.back().get(), "x"));
+  }
+
+  EXPECT_EQ(reader.Drain(16).positions_consumed, 10u);
+  EXPECT_EQ(delegate.published,
+            (std::vector<uint32_t>{0, 0, 0, 0, 4, 4, 4, 4, 8, 8}));
+  EXPECT_EQ(Internals::GetReadPos(ring.get()), 10u);
+}
+
 TEST(SharedRingBufferReaderTest, DrainBudget) {
   // Drain stops at its budget and reports that work may remain.
   test::SharedRingBufferForTesting ring(8, 256);

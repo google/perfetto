@@ -36,24 +36,32 @@ void AddProcessToProcessTree(const SyntheticProcess& synthetic_process,
   process->set_uid(synthetic_process.uid());
   process->set_ppid(synthetic_process.ppid());
   process->set_pid(synthetic_process.tgid());
-  process->add_cmdline("Other-Processes");
+  process->add_cmdline(SyntheticProcess::kName);
+}
+
+void AddThreadToProcessTree(
+    int32_t tgid,
+    const SyntheticProcess::SyntheticThread& synthetic_thread,
+    protos::pbzero::ProcessTree* process_tree) {
+  auto* thread = process_tree->add_threads();
+  thread->set_tgid(tgid);
+  thread->set_tid(synthetic_thread.tid);
+  thread->set_name(synthetic_thread.name);
 }
 
 void AddThreadsToProcessTree(const SyntheticProcess& synthetic_process,
                              protos::pbzero::ProcessTree* process_tree) {
   auto tgid = synthetic_process.tgid();
-  const auto& tids = synthetic_process.tids();
+  const auto& cpu_threads = synthetic_process.cpu_threads();
+  auto process_threads = synthetic_process.ProcessThreadsSortedByTid();
 
-  PERFETTO_DCHECK(!tids.empty());
+  PERFETTO_DCHECK(!cpu_threads.empty() || !process_threads.empty());
 
-  for (auto tid : tids) {
-    auto name = std::to_string(tid);
-    name.insert(0, "cpu-");
-
-    auto* thread = process_tree->add_threads();
-    thread->set_tgid(tgid);
-    thread->set_tid(tid);
-    thread->set_name(name);
+  for (const auto& synthetic_thread : cpu_threads) {
+    AddThreadToProcessTree(tgid, synthetic_thread, process_tree);
+  }
+  for (const auto* synthetic_thread : process_threads) {
+    AddThreadToProcessTree(tgid, *synthetic_thread, process_tree);
   }
 }
 }  // namespace
@@ -70,7 +78,8 @@ base::Status AddSythThreadsToProcessTrees::Transform(
 
   const auto& synthetic_process = *context.synthetic_process;
 
-  if (synthetic_process.tids().empty()) {
+  if (synthetic_process.cpu_threads().empty() &&
+      synthetic_process.process_thread_count() == 0) {
     return base::ErrStatus(
         "AddSythThreadsToProcessTrees: no synthentic threads in synthentic "
         "process.");

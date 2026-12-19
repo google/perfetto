@@ -36,6 +36,8 @@ struct SortSpec {
   // Holds the strings of the string keys, which there can be only if it is
   // given. Must outlive the sort.
   const StringPool* pool = nullptr;
+  // The stage its errors name.
+  const char* stage = "";
 };
 
 // Stably sorts rows by their keys. Nulls sort as in SQLite: first ascending,

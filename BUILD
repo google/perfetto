@@ -2818,6 +2818,8 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/tree_order.cc",
         "src/trace_processor/core/exec/tree_order.h",
         "src/trace_processor/core/exec/variant.h",
+        "src/trace_processor/core/exec/window.cc",
+        "src/trace_processor/core/exec/window.h",
     ],
 )
 
@@ -4129,6 +4131,8 @@ perfetto_filegroup(
         "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h",
         "src/trace_processor/perfetto_sql/pipeline/operations/where.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/where.h",
+        "src/trace_processor/perfetto_sql/pipeline/operations/window.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/window.h",
     ],
 )
 
@@ -6888,8 +6892,14 @@ perfetto_filegroup(
     srcs = [
         "src/trace_redaction/add_synth_threads_to_process_trees.cc",
         "src/trace_redaction/add_synth_threads_to_process_trees.h",
+        "src/trace_redaction/binder_transaction_index.cc",
+        "src/trace_redaction/binder_transaction_index.h",
         "src/trace_redaction/broadphase_packet_filter.cc",
         "src/trace_redaction/broadphase_packet_filter.h",
+        "src/trace_redaction/build_binder_transactions.cc",
+        "src/trace_redaction/build_binder_transactions.h",
+        "src/trace_redaction/collect_binder_transactions.cc",
+        "src/trace_redaction/collect_binder_transactions.h",
         "src/trace_redaction/collect_clocks.cc",
         "src/trace_redaction/collect_clocks.h",
         "src/trace_redaction/collect_frame_cookies.cc",
@@ -6923,6 +6933,8 @@ perfetto_filegroup(
         "src/trace_redaction/package_validation.h",
         "src/trace_redaction/populate_allow_lists.cc",
         "src/trace_redaction/populate_allow_lists.h",
+        "src/trace_redaction/populate_binder_anonymization.cc",
+        "src/trace_redaction/populate_binder_anonymization.h",
         "src/trace_redaction/process_thread_timeline.cc",
         "src/trace_redaction/process_thread_timeline.h",
         "src/trace_redaction/proto_util.cc",
@@ -6937,6 +6949,8 @@ perfetto_filegroup(
         "src/trace_redaction/prune_perf_events.h",
         "src/trace_redaction/prune_shell_packets.cc",
         "src/trace_redaction/prune_shell_packets.h",
+        "src/trace_redaction/redact_binder_events.cc",
+        "src/trace_redaction/redact_binder_events.h",
         "src/trace_redaction/redact_ftrace_events.cc",
         "src/trace_redaction/redact_ftrace_events.h",
         "src/trace_redaction/redact_process_events.cc",

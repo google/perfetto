@@ -249,8 +249,8 @@ class SharedRingBuffer {
                                         uint32_t timeout_ms);
 
   // Publishes read_pos without overwriting a concurrent write_pos update, then
-  // wakes waiting writers. Called once per drain pass, so the shared read_pos
-  // can lag the reader's local value. The lag only under-reports free capacity.
+  // wakes waiting writers. The shared read_pos can lag the reader's local value
+  // between calls. The lag only under-reports free capacity.
   void PublishReadPos(uint32_t read_pos);
 
   // Ring buffer full stats.

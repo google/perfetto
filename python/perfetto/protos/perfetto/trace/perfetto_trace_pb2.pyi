@@ -16691,7 +16691,7 @@ class GpuMemTotalEvent(_message.Message):
     def __init__(self, gpu_id: _Optional[int] = ..., pid: _Optional[int] = ..., size: _Optional[int] = ...) -> None: ...
 
 class GpuRenderStageEvent(_message.Message):
-    __slots__ = ("event_id", "duration", "hw_queue_iid", "stage_iid", "gpu_id", "context", "render_target_handle", "submission_id", "extra_data", "render_pass_handle", "render_pass_instance_id", "render_subpass_index_mask", "command_buffer_handle", "name", "name_iid", "event_wait_ids", "kernel_iid", "launch", "logical_queue_id", "specifications", "hw_queue_id", "stage_id")
+    __slots__ = ("event_id", "duration", "hw_queue_iid", "stage_iid", "gpu_id", "context", "render_target_handle", "submission_id", "extra_data", "render_pass_handle", "render_pass_instance_id", "render_subpass_index_mask", "command_buffer_handle", "name", "name_iid", "event_wait_ids", "kernel_iid", "launch", "logical_queue_id", "parent_event_id", "command_instance_ids", "graph_node_iid", "specifications", "hw_queue_id", "stage_id")
     Extensions: _python_message._ExtensionDict
     class ExtraData(_message.Message):
         __slots__ = ("name", "value")
@@ -16777,6 +16777,9 @@ class GpuRenderStageEvent(_message.Message):
     KERNEL_IID_FIELD_NUMBER: _ClassVar[int]
     LAUNCH_FIELD_NUMBER: _ClassVar[int]
     LOGICAL_QUEUE_ID_FIELD_NUMBER: _ClassVar[int]
+    PARENT_EVENT_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMAND_INSTANCE_IDS_FIELD_NUMBER: _ClassVar[int]
+    GRAPH_NODE_IID_FIELD_NUMBER: _ClassVar[int]
     SPECIFICATIONS_FIELD_NUMBER: _ClassVar[int]
     HW_QUEUE_ID_FIELD_NUMBER: _ClassVar[int]
     STAGE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -16799,10 +16802,13 @@ class GpuRenderStageEvent(_message.Message):
     kernel_iid: int
     launch: GpuRenderStageEvent.ComputeKernelLaunch
     logical_queue_id: int
+    parent_event_id: int
+    command_instance_ids: _containers.RepeatedScalarFieldContainer[int]
+    graph_node_iid: int
     specifications: GpuRenderStageEvent.Specifications
     hw_queue_id: int
     stage_id: int
-    def __init__(self, event_id: _Optional[int] = ..., duration: _Optional[int] = ..., hw_queue_iid: _Optional[int] = ..., stage_iid: _Optional[int] = ..., gpu_id: _Optional[int] = ..., context: _Optional[int] = ..., render_target_handle: _Optional[int] = ..., submission_id: _Optional[int] = ..., extra_data: _Optional[_Iterable[_Union[GpuRenderStageEvent.ExtraData, _Mapping]]] = ..., render_pass_handle: _Optional[int] = ..., render_pass_instance_id: _Optional[int] = ..., render_subpass_index_mask: _Optional[_Iterable[int]] = ..., command_buffer_handle: _Optional[int] = ..., name: _Optional[str] = ..., name_iid: _Optional[int] = ..., event_wait_ids: _Optional[_Iterable[int]] = ..., kernel_iid: _Optional[int] = ..., launch: _Optional[_Union[GpuRenderStageEvent.ComputeKernelLaunch, _Mapping]] = ..., logical_queue_id: _Optional[int] = ..., specifications: _Optional[_Union[GpuRenderStageEvent.Specifications, _Mapping]] = ..., hw_queue_id: _Optional[int] = ..., stage_id: _Optional[int] = ...) -> None: ...
+    def __init__(self, event_id: _Optional[int] = ..., duration: _Optional[int] = ..., hw_queue_iid: _Optional[int] = ..., stage_iid: _Optional[int] = ..., gpu_id: _Optional[int] = ..., context: _Optional[int] = ..., render_target_handle: _Optional[int] = ..., submission_id: _Optional[int] = ..., extra_data: _Optional[_Iterable[_Union[GpuRenderStageEvent.ExtraData, _Mapping]]] = ..., render_pass_handle: _Optional[int] = ..., render_pass_instance_id: _Optional[int] = ..., render_subpass_index_mask: _Optional[_Iterable[int]] = ..., command_buffer_handle: _Optional[int] = ..., name: _Optional[str] = ..., name_iid: _Optional[int] = ..., event_wait_ids: _Optional[_Iterable[int]] = ..., kernel_iid: _Optional[int] = ..., launch: _Optional[_Union[GpuRenderStageEvent.ComputeKernelLaunch, _Mapping]] = ..., logical_queue_id: _Optional[int] = ..., parent_event_id: _Optional[int] = ..., command_instance_ids: _Optional[_Iterable[int]] = ..., graph_node_iid: _Optional[int] = ..., specifications: _Optional[_Union[GpuRenderStageEvent.Specifications, _Mapping]] = ..., hw_queue_id: _Optional[int] = ..., stage_id: _Optional[int] = ...) -> None: ...
 
 class InternedGraphicsContext(_message.Message):
     __slots__ = ("iid", "pid", "api")
@@ -16829,7 +16835,7 @@ class InternedGraphicsContext(_message.Message):
     def __init__(self, iid: _Optional[int] = ..., pid: _Optional[int] = ..., api: _Optional[_Union[InternedGraphicsContext.Api, str]] = ...) -> None: ...
 
 class InternedGpuRenderStageSpecification(_message.Message):
-    __slots__ = ("iid", "name", "description", "category", "hw_queue_id")
+    __slots__ = ("iid", "name", "description", "category", "hw_queue_id", "standard_stage")
     class RenderStageCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         OTHER: _ClassVar[InternedGpuRenderStageSpecification.RenderStageCategory]
@@ -16838,17 +16844,51 @@ class InternedGpuRenderStageSpecification(_message.Message):
     OTHER: InternedGpuRenderStageSpecification.RenderStageCategory
     GRAPHICS: InternedGpuRenderStageSpecification.RenderStageCategory
     COMPUTE: InternedGpuRenderStageSpecification.RenderStageCategory
+    class StandardStage(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        STANDARD_STAGE_UNSPECIFIED: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_BINNING: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_RENDER: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_COMPUTE: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_RAY_TRACING: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_ACCELERATION_STRUCTURE: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_NEURAL: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_TRANSFER: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_CLEAR: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_RESOLVE: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_BLIT: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_PRESENT: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_DRIVER_INTERNAL: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_OTHER: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+        STANDARD_STAGE_CUSTOM: _ClassVar[InternedGpuRenderStageSpecification.StandardStage]
+    STANDARD_STAGE_UNSPECIFIED: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_BINNING: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_RENDER: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_COMPUTE: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_RAY_TRACING: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_ACCELERATION_STRUCTURE: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_NEURAL: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_TRANSFER: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_CLEAR: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_RESOLVE: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_BLIT: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_PRESENT: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_DRIVER_INTERNAL: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_OTHER: InternedGpuRenderStageSpecification.StandardStage
+    STANDARD_STAGE_CUSTOM: InternedGpuRenderStageSpecification.StandardStage
     IID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
     CATEGORY_FIELD_NUMBER: _ClassVar[int]
     HW_QUEUE_ID_FIELD_NUMBER: _ClassVar[int]
+    STANDARD_STAGE_FIELD_NUMBER: _ClassVar[int]
     iid: int
     name: str
     description: str
     category: InternedGpuRenderStageSpecification.RenderStageCategory
     hw_queue_id: int
-    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., category: _Optional[_Union[InternedGpuRenderStageSpecification.RenderStageCategory, str]] = ..., hw_queue_id: _Optional[int] = ...) -> None: ...
+    standard_stage: InternedGpuRenderStageSpecification.StandardStage
+    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., category: _Optional[_Union[InternedGpuRenderStageSpecification.RenderStageCategory, str]] = ..., hw_queue_id: _Optional[int] = ..., standard_stage: _Optional[_Union[InternedGpuRenderStageSpecification.StandardStage, str]] = ...) -> None: ...
 
 class InternedComputeKernel(_message.Message):
     __slots__ = ("iid", "name", "demangled_name", "arch", "args")
@@ -16871,6 +16911,39 @@ class InternedComputeArgName(_message.Message):
     iid: int
     name: str
     def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ...) -> None: ...
+
+class InternedGpuGraph(_message.Message):
+    __slots__ = ("iid", "name", "args")
+    IID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    ARGS_FIELD_NUMBER: _ClassVar[int]
+    iid: int
+    name: str
+    args: _containers.RepeatedCompositeFieldContainer[GpuRenderStageEvent.ExtraComputeArg]
+    def __init__(self, iid: _Optional[int] = ..., name: _Optional[str] = ..., args: _Optional[_Iterable[_Union[GpuRenderStageEvent.ExtraComputeArg, _Mapping]]] = ...) -> None: ...
+
+class InternedGpuGraphNode(_message.Message):
+    __slots__ = ("iid", "graph_iid", "name", "dependency_edges", "subgraph_iid", "args")
+    class DependencyEdge(_message.Message):
+        __slots__ = ("node_iid", "args")
+        NODE_IID_FIELD_NUMBER: _ClassVar[int]
+        ARGS_FIELD_NUMBER: _ClassVar[int]
+        node_iid: int
+        args: _containers.RepeatedCompositeFieldContainer[GpuRenderStageEvent.ExtraComputeArg]
+        def __init__(self, node_iid: _Optional[int] = ..., args: _Optional[_Iterable[_Union[GpuRenderStageEvent.ExtraComputeArg, _Mapping]]] = ...) -> None: ...
+    IID_FIELD_NUMBER: _ClassVar[int]
+    GRAPH_IID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    DEPENDENCY_EDGES_FIELD_NUMBER: _ClassVar[int]
+    SUBGRAPH_IID_FIELD_NUMBER: _ClassVar[int]
+    ARGS_FIELD_NUMBER: _ClassVar[int]
+    iid: int
+    graph_iid: int
+    name: str
+    dependency_edges: _containers.RepeatedCompositeFieldContainer[InternedGpuGraphNode.DependencyEdge]
+    subgraph_iid: int
+    args: _containers.RepeatedCompositeFieldContainer[GpuRenderStageEvent.ExtraComputeArg]
+    def __init__(self, iid: _Optional[int] = ..., graph_iid: _Optional[int] = ..., name: _Optional[str] = ..., dependency_edges: _Optional[_Iterable[_Union[InternedGpuGraphNode.DependencyEdge, _Mapping]]] = ..., subgraph_iid: _Optional[int] = ..., args: _Optional[_Iterable[_Union[GpuRenderStageEvent.ExtraComputeArg, _Mapping]]] = ...) -> None: ...
 
 class VulkanApiEvent(_message.Message):
     __slots__ = ("vk_debug_utils_object_name", "vk_queue_submit")
