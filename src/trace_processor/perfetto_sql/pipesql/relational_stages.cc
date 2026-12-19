@@ -34,6 +34,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/distinct.h"
 #include "src/trace_processor/core/exec/join.h"
+#include "src/trace_processor/core/exec/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
@@ -424,7 +425,25 @@ base::Status TranslateLimit(Translator* t, uint32_t stage) {
   if (syntaqlite_node_is_present(n->offset)) {
     ASSIGN_OR_RETURN(offset, TranslateInt64Literal(t, n->offset));
   }
-  t->SetRoot(t->builder().Limit(t->root(), count, offset));
+  if (!syntaqlite_node_is_present(n->per)) {
+    t->SetRoot(t->builder().Limit(t->root(), count, offset));
+    return base::OkStatus();
+  }
+  const auto* per = Node<SyntaqlitePerfettoPerColumnList>(t->parser(), n->per);
+  std::vector<ColumnId> keys;
+  for (uint32_t i = 0; i < syntaqlite_list_count(per); ++i) {
+    uint32_t col_id = syntaqlite_list_child_id(per, i);
+    NameId name =
+        t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
+    ASSIGN_OR_RETURN(ColumnId key, t->Resolve(name, col_id));
+    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+      keys.push_back(key);
+    }
+  }
+  if (keys.size() > core::exec::LimitPer::kMaxColumns) {
+    return t->Unsupported(n->per, "more than 64 PER columns");
+  }
+  t->SetRoot(t->builder().LimitPer(t->root(), keys, count, offset));
   return base::OkStatus();
 }
 

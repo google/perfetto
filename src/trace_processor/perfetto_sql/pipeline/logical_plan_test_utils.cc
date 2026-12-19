@@ -36,6 +36,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
@@ -152,6 +153,7 @@ class LogicalPlanFormatter {
   static std::string OrderByString(const OrderBy&);
   static std::string DistinctString(const Distinct&);
   static std::string LimitString(const Limit&);
+  static std::string LimitPerString(const LimitPer&);
   static std::string WhereString(const Where&);
   static std::string AggregateStageString(const LogicalPlan&,
                                           const AggregateStage&);
@@ -394,6 +396,15 @@ std::string LogicalPlanFormatter::LimitString(const Limit& limit) {
          std::to_string(limit.offset_) + ")";
 }
 
+std::string LogicalPlanFormatter::LimitPerString(const LimitPer& limit) {
+  std::string out = "LimitPer(" + std::to_string(limit.count_) + ", " +
+                    std::to_string(limit.offset_) + "; ";
+  for (size_t i = 0; i < limit.columns_.size(); ++i) {
+    out += (i ? ", #" : "#") + std::to_string(limit.columns_[i]);
+  }
+  return out + ")";
+}
+
 std::string LogicalPlanFormatter::WhereString(const Where& where) {
   std::string out = "Where(";
   for (size_t i = 0; i < where.predicates_.size(); ++i) {
@@ -495,6 +506,10 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
   if (node.Is<Limit>()) {
     return SubtreeString(plan, node.children()[0]) +
            LimitString(node.Cast<Limit>()) + "\n";
+  }
+  if (node.Is<LimitPer>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           LimitPerString(node.Cast<LimitPer>()) + "\n";
   }
   PERFETTO_FATAL("Unknown plan operation");
 }
