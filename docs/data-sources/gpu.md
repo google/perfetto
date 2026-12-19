@@ -104,6 +104,7 @@ also tell tools how to read the counter:
 | `description` | Full description. Markdown is allowed |
 | `value_type` | How to aggregate samples: an incremental count, a rate per unit time, a percentage, a non-percent ratio, or an instantaneous value |
 | `standard_counter` | Cross-vendor identity of the counter. The counter keeps its own `counter_id` and `name` |
+| `weight_counter_id` | Counter in the same scope used to weight range aggregation (`sum(value_i * w_i) / sum(w_i)`) |
 
 Producers populate these fields on each `GpuCounterSpec` in the trace (embedded
 in the first `GpuCounterEvent` packet in mode 1, or in
@@ -111,6 +112,11 @@ in the first `GpuCounterEvent` packet in mode 1, or in
 counters, in `DataSourceDescriptor.gpu_counter_descriptor`. Counters that count
 clock cycles use the `MeasureUnit.CYCLE` unit (imported as `'Cycle'` in
 `gpu_counter_track.unit`).
+
+Join `gpu_counter_track.weight_counter_id` to `counter_id` on the same `ugpu`
+(and `gpu_domain` when set). The weight track is absent unless enabled;
+self-references and cycles are dropped and counted in
+`gpu_counters_invalid_spec`.
 
 To find a counter on any GPU, filter by `standard_counter` and not by name:
 

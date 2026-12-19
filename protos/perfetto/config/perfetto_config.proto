@@ -153,6 +153,13 @@ message GpuCounterDescriptor {
     // Optional cross-vendor counter identity of this spec. At most one spec
     // per scope uses a given value (see StandardCounter).
     optional StandardCounter standard_counter = 14;
+
+    // The counter_id used to weight a VALUE_TYPE_PERCENT or VALUE_TYPE_RATIO
+    // counter averaged over a time range: sum(value * weight) / sum(weight).
+    // For example, "cycles per fragment" can point to "shaded fragments".
+    // If the weight counter is VALUE_TYPE_PER_TIME_RATE, multiply each sample
+    // by its interval duration.
+    optional uint32 weight_counter_id = 15;
   }
   repeated GpuCounterSpec specs = 1;
 

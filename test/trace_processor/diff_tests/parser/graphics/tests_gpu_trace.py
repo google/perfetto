@@ -1400,20 +1400,175 @@ class GraphicsGpuTrace(TestSuite):
             unit,
             short_description,
             value_type,
-            standard_counter
+            standard_counter,
+            weight_counter_id
           FROM gpu_counter_track
           ORDER BY counter_id;
         ''',
         out=Csv('''
-          "counter_id","name","unit","short_description","value_type","standard_counter"
-          1,"GPU Active Cycles","Cycle","Active cycles","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES"
-          2,"ALU Active Cycles","Cycle","ALU cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
-          3,"ALU Utilization","%","ALU util","VALUE_TYPE_PERCENT","STANDARD_COUNTER_SHADER_ALU_UTILIZATION"
-          4,"Memory Read Bandwidth","B/s","Read bandwidth","VALUE_TYPE_PER_TIME_RATE","STANDARD_COUNTER_MEMORY_READ_BANDWIDTH"
-          5,"Shader Core Active Cycles","Cycle","Shader core cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
-          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
-          7,"Cycles per Fragment","Cycle/Fragment","Cycles/fragment","VALUE_TYPE_RATIO","[NULL]"
-          8,"GPU Temperature","C","GPU temp","VALUE_TYPE_INSTANTANEOUS","[NULL]"
+          "counter_id","name","unit","short_description","value_type","standard_counter","weight_counter_id"
+          1,"GPU Active Cycles","Cycle","Active cycles","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES","[NULL]"
+          2,"ALU Active Cycles","Cycle","ALU cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]","[NULL]"
+          3,"ALU Utilization","%","ALU util","VALUE_TYPE_PERCENT","STANDARD_COUNTER_SHADER_ALU_UTILIZATION",5
+          4,"Memory Read Bandwidth","B/s","Read bandwidth","VALUE_TYPE_PER_TIME_RATE","STANDARD_COUNTER_MEMORY_READ_BANDWIDTH","[NULL]"
+          5,"Shader Core Active Cycles","Cycle","Shader core cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]","[NULL]"
+          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+          7,"Cycles per Fragment","Cycle/Fragment","Cycles/fragment","VALUE_TYPE_RATIO","[NULL]","[NULL]"
+          8,"GPU Temperature","C","GPU temp","VALUE_TYPE_INSTANTANEOUS","[NULL]","[NULL]"
+        '''))
+
+  # weight_counter_id supports counter_id 0 and absent (unenabled) targets, and
+  # omits self-references and cycles while incrementing
+  # gpu_counters_invalid_spec once per rejected spec.
+  def test_gpu_counter_weight_counter_id(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            gpu_counter_event {
+              counter_descriptor {
+                specs { counter_id: 0 name: "zero_weight" }
+                specs {
+                  counter_id: 1
+                  name: "weighted_by_zero"
+                  weight_counter_id: 0
+                }
+                specs {
+                  counter_id: 2
+                  name: "weighted_by_absent"
+                  weight_counter_id: 99
+                }
+                specs {
+                  counter_id: 3
+                  name: "self_ref"
+                  weight_counter_id: 3
+                }
+                specs {
+                  counter_id: 4
+                  name: "cycle_a"
+                  weight_counter_id: 5
+                }
+                specs {
+                  counter_id: 5
+                  name: "cycle_b"
+                  weight_counter_id: 4
+                }
+                specs {
+                  counter_id: 6
+                  name: "points_into_cycle"
+                  weight_counter_id: 4
+                }
+              }
+            }
+          }
+        '''),
+        query='''
+          SELECT
+            t.counter_id,
+            t.name,
+            t.weight_counter_id,
+            w.name AS weight_name,
+            (
+              SELECT COUNT(*)
+              FROM args
+              WHERE args.arg_set_id = t.source_arg_set_id
+                AND args.key = 'weight_counter_id'
+            ) AS has_weight_arg,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_invalid_spec'
+            ) AS invalid_spec_stat
+          FROM gpu_counter_track AS t
+          LEFT JOIN gpu_counter_track AS w
+            ON w.ugpu = t.ugpu AND w.counter_id = t.weight_counter_id
+          ORDER BY t.counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","weight_counter_id","weight_name","has_weight_arg","invalid_spec_stat"
+          0,"zero_weight","[NULL]","[NULL]",0,3
+          1,"weighted_by_zero",0,"zero_weight",1,3
+          2,"weighted_by_absent",99,"[NULL]",1,3
+          3,"self_ref","[NULL]","[NULL]",0,3
+          4,"cycle_a","[NULL]","[NULL]",0,3
+          5,"cycle_b","[NULL]","[NULL]",0,3
+          6,"points_into_cycle",4,"cycle_a",1,3
+        '''))
+
+  # weight_counter_id cycle checks are scoped per InternedGpuCounterDescriptor
+  # (GPU and gpu_domain_id): counter 1 -> 2 on domain 7 and 2 -> 1 on domain 8
+  # do not form a cycle, while a self-reference on GPU 1 is rejected.
+  def test_gpu_counter_weight_counter_id_scoping(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            timestamp: 10
+            interned_data {
+              gpu_counter_descriptors {
+                iid: 1
+                gpu_id: 0
+                gpu_domain_id: 7
+                counter_descriptor {
+                  specs { counter_id: 1 name: "c1" weight_counter_id: 2 }
+                  specs { counter_id: 2 name: "c2" }
+                }
+              }
+              gpu_counter_descriptors {
+                iid: 2
+                gpu_id: 0
+                gpu_domain_id: 8
+                counter_descriptor {
+                  specs { counter_id: 1 name: "c1" }
+                  specs { counter_id: 2 name: "c2" weight_counter_id: 1 }
+                }
+              }
+              gpu_counter_descriptors {
+                iid: 3
+                gpu_id: 1
+                gpu_domain_id: 7
+                counter_descriptor {
+                  specs { counter_id: 0 name: "c0" weight_counter_id: 0 }
+                }
+              }
+            }
+            gpu_counter_event { counter_descriptor_iid: 1 }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 20
+            gpu_counter_event { counter_descriptor_iid: 2 }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 30
+            gpu_counter_event { counter_descriptor_iid: 3 }
+          }
+        '''),
+        query='''
+          SELECT
+            g.gpu_id,
+            extract_arg(ct.dimension_arg_set_id, 'gpu_domain') AS gpu_domain,
+            g.counter_id,
+            g.weight_counter_id,
+            (
+              SELECT value FROM stats
+              WHERE name = 'gpu_counters_invalid_spec'
+            ) AS invalid_spec_stat
+          FROM gpu_counter_track AS g
+          JOIN counter_track AS ct ON ct.id = g.id
+          ORDER BY g.gpu_id, gpu_domain, g.counter_id;
+        ''',
+        out=Csv('''
+          "gpu_id","gpu_domain","counter_id","weight_counter_id","invalid_spec_stat"
+          0,7,1,2,1
+          0,7,2,"[NULL]",1
+          0,8,1,"[NULL]",1
+          0,8,2,1,1
+          1,7,0,"[NULL]",1
         '''))
 
   # A trace whose counter specs set none of the new fields. Only counter_id,
@@ -1428,16 +1583,17 @@ class GraphicsGpuTrace(TestSuite):
             unit,
             short_description,
             value_type,
-            standard_counter
+            standard_counter,
+            weight_counter_id
           FROM gpu_counter_track
           ORDER BY counter_id;
         ''',
         out=Csv('''
-          "counter_id","name","unit","short_description","value_type","standard_counter"
-          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]"
-          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
-          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
-          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+          "counter_id","name","unit","short_description","value_type","standard_counter","weight_counter_id"
+          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]","[NULL]"
+          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]","[NULL]"
+          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]","[NULL]"
+          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]","[NULL]"
         '''))
 
   # One stage for each StandardStage value, and a last stage whose
