@@ -61,13 +61,18 @@ struct ExprStep {
     kGe,
     // `int_value` where `a` is present, else null.
     kConstantWherePresent,
-    // Whether the string `a` matches pattern `b` of the program, as 0 or 1.
-    // Null
-    // if `a` is.
+    // Whether string `a` matches the program's pattern `b`, as SQL does.
     kGlob,
+    kRegexp,
     // Whether `a` is null or not, as 0 or 1.
     kIsNull,
     kIsNotNull,
+    // SQL's three-valued logic, over integers true where not zero.
+    kAnd,
+    kOr,
+    kNot,
+    // Whether `a` is one of the program's `c` values from `b`, of `a`'s type.
+    kIn,
     // `a` unless it is null, else `b`.
     kCoalesce,
     // `b` where `a` is present and not zero, else `c`. `b` and `c` are computed
@@ -100,9 +105,14 @@ struct ExprStep {
 // the run.
 struct ExprProgram {
   std::vector<ExprStep> steps;
-  // The patterns the program's kGlob steps match.
+  // The patterns the program's kGlob and kRegexp steps match.
   std::vector<std::string> patterns;
+  // The values of the program's kIn lists.
+  std::vector<int64_t> values;
 };
+
+// The value a kIn list holds for the double `value`.
+int64_t InValueOf(double value);
 
 // Appends one column to each batch for each program.
 class Compute final : public Transform {
