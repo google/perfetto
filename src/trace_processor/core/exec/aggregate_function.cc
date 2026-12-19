@@ -411,6 +411,75 @@ class Extreme final : public AggregateFunction {
   const uint64_t mask_;
 };
 
+// ARG_MAX(arg, value): the arg of the row with a group's largest value, null
+// if no row holds a value. Rows whose value is null are skipped, and of rows
+// tied for the largest, the first to be added wins. The state is whether a
+// value was seen, the largest value, and its arg and whether that is null.
+class ArgMax final : public AggregateFunction {
+ public:
+  uint32_t state_words() const override { return 4; }
+  bool reads_input() const override { return true; }
+  bool reads_arg() const override { return true; }
+  bool tracks_seen() const override { return false; }
+  void Update(const AggregateInput& in,
+              const uint32_t* groups,
+              GroupStates states,
+              bool*) const override {
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, states.words + groups[row] * states.stride);
+    }
+  }
+  void UpdateGroup(const AggregateInput& in,
+                   uint32_t group,
+                   GroupStates states,
+                   bool*) const override {
+    int64_t* state = states.words + group * states.stride;
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, state);
+    }
+  }
+  void Combine(const GroupMerge* merges,
+               uint32_t count,
+               GroupStates states,
+               bool*) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      int64_t* into = states.words + merges[i].into * states.stride;
+      const int64_t* from = states.words + merges[i].from * states.stride;
+      if (from[kHas] && (!into[kHas] || from[kValue] > into[kValue])) {
+        std::copy(from, from + 4, into);
+      }
+    }
+  }
+  void Finalize(GroupStates states,
+                const uint32_t* groups,
+                uint32_t count,
+                int64_t* values,
+                BitVector* valid) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      const int64_t* state = states.words + groups[i] * states.stride;
+      values[i] = state[kArg];
+      valid->change(i, state[kHas] && state[kArgValid]);
+    }
+  }
+
+ private:
+  enum Word : uint32_t { kHas, kValue, kArg, kArgValid };
+
+  static bool Valid(const uint64_t* valid, uint32_t row) {
+    return !valid || ((valid[row / 64] >> (row % 64)) & 1);
+  }
+  static void Add(const AggregateInput& in, uint32_t row, int64_t* state) {
+    if (!Valid(in.valid, row) ||
+        (state[kHas] && in.values[row] <= state[kValue])) {
+      return;
+    }
+    state[kHas] = 1;
+    state[kValue] = in.values[row];
+    state[kArg] = in.args[row];
+    state[kArgValid] = Valid(in.args_valid, row);
+  }
+};
+
 }  // namespace
 
 const AggregateFunction& GetAggregateFunction(
@@ -437,6 +506,10 @@ const AggregateFunction& GetAggregateFunction(
       // Flips the sign: words order as the values do, the least being zero.
       static const Extreme kMax(uint64_t{1} << 63);
       return kMax;
+    }
+    case AggregateCall::Function::kArgMax: {
+      static const ArgMax kArgMax{};
+      return kArgMax;
     }
   }
   PERFETTO_FATAL("For GCC");

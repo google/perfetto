@@ -453,24 +453,37 @@ Translator::TranslateAggregateList(uint32_t list_id) {
         item.function = Function::kMin;
       } else if (function == "MAX") {
         item.function = Function::kMax;
+      } else if (function == "ARG_MAX") {
+        item.function = Function::kArgMax;
       } else {
         return Unsupported(agg->expr, "aggregate " + function);
       }
       if (call.flags.bits.star) {
         return Expected(agg->expr, "a column name, not *");
       }
+      // ARG_MAX(arg, value) reads the value it compares last.
+      uint32_t want = item.function == Function::kArgMax ? 2 : 1;
       const auto* args = Node<SyntaqliteExprList>(p_, call.args);
       if (!syntaqlite_node_is_present(call.args) ||
-          syntaqlite_list_count(args) != 1) {
-        return Expected(agg->expr, "exactly one argument");
+          syntaqlite_list_count(args) != want) {
+        return Expected(agg->expr, want == 2 ? "exactly two arguments"
+                                             : "exactly one argument");
       }
-      uint32_t arg_id = syntaqlite_list_child_id(args, 0);
-      ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(arg_id));
-      PlanType type = ColumnType(item.column);
-      if (type.storage() &&
-          !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
-            type.Is<core::Int64>())) {
-        return Expected(arg_id, "an integer column");
+      std::vector<ColumnId> columns;
+      for (uint32_t a = 0; a < want; ++a) {
+        uint32_t arg_id = syntaqlite_list_child_id(args, a);
+        ASSIGN_OR_RETURN(ColumnId column, ResolveColumnExpr(arg_id));
+        PlanType type = ColumnType(column);
+        if (type.storage() &&
+            !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
+              type.Is<core::Int64>())) {
+          return Expected(arg_id, "an integer column");
+        }
+        columns.push_back(column);
+      }
+      item.column = columns.back();
+      if (want == 2) {
+        item.arg = columns[0];
       }
     }
     out.items.push_back(item);

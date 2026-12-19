@@ -33,7 +33,14 @@ namespace perfetto::trace_processor::core::exec {
 
 // One aggregate an operator computes, as its spec names it.
 struct AggregateCall {
-  enum class Function : uint8_t { kCountStar, kSum, kCount, kMin, kMax };
+  enum class Function : uint8_t {
+    kCountStar,
+    kSum,
+    kCount,
+    kMin,
+    kMax,
+    kArgMax
+  };
 
   AggregateCall() = default;
   AggregateCall(Function f,
