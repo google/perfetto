@@ -137,6 +137,21 @@ base::StatusOr<ColumnId> ColumnFor(Translator* t,
   return computed.columns[0];
 }
 
+// A number literal from 0 to 1, such as a percentile's fraction.
+base::StatusOr<double> TranslateFraction(Translator* t, uint32_t expr) {
+  base::StatusOr<Literal> literal = TranslateLiteral(t, expr);
+  double fraction = -1;
+  if (literal.ok() && literal->type == Literal::Type::kInt64) {
+    fraction = static_cast<double>(literal->int_value);
+  } else if (literal.ok() && literal->type == Literal::Type::kDouble) {
+    fraction = literal->double_value;
+  }
+  if (fraction < 0 || fraction > 1) {
+    return t->Expected(expr, "a fraction which is a number from 0 to 1");
+  }
+  return fraction;
+}
+
 // Adds the Window stage computing `item` for each row, partitioned and sorted
 // as `over` says, and reads its value.
 base::Status AddWindow(Translator* t,
@@ -218,6 +233,10 @@ base::Status TranslateWindowCall(Translator* t,
     }
     return t->Expected(at, name + " with " + counts + " arguments");
   }
+  if (function->order() == ex::WindowFunction::Order::kValue &&
+      syntaqlite_node_is_present(over->orderby)) {
+    return t->Unsupported(over->orderby, "ORDER BY for " + name);
+  }
   pipeline::NameId value = t->Name(base::ToLower(name));
   ex::WindowCall item;
   item.function = function->id();
@@ -244,6 +263,10 @@ base::Status TranslateWindowCall(Translator* t,
       case ex::WindowArgument::kDefault: {
         ASSIGN_OR_RETURN(item.default_column,
                          ColumnFor(t, arg, t->Name("default"), copy));
+        break;
+      }
+      case ex::WindowArgument::kFraction: {
+        ASSIGN_OR_RETURN(item.fraction, TranslateFraction(t, arg));
         break;
       }
     }

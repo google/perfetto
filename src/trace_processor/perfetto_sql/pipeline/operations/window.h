@@ -61,6 +61,8 @@ class Window final : public PlanOperation {
   std::vector<ColumnId> partition_;
   std::vector<SortKey> order_;
   Call call_;
+  // From 0 to 1, for kPercentileDisc.
+  double fraction_ = 0;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

@@ -237,7 +237,8 @@ class Builder {
       base::Span<const ColumnId> bg_keys,
       base::Span<const FillGapsOutput> outputs);
 
-  // Every row with `call`'s value, read from the rows of its partition.
+  // Every row with `call`'s value, read from the rows of its partition, sorted
+  // by the value if the function sorts by it, then by `order`.
   base::StatusOr<RelationWithColumns> Window(
       Relation input,
       base::Span<const ColumnId> partition,

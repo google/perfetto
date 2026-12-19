@@ -480,13 +480,18 @@ base::StatusOr<Builder::RelationWithColumns> Builder::Window(
   }
   pipeline::Window window;
   window.partition_.assign(partition.begin(), partition.end());
-  window.order_.assign(order.begin(), order.end());
+  if (core::exec::GetWindowFunction(call.function).order() ==
+      core::exec::WindowFunction::Order::kValue) {
+    window.order_.push_back({call.column, false});
+  }
+  window.order_.insert(window.order_.end(), order.begin(), order.end());
   ColumnId value = plan_->AddColumn(name, ColumnType(call.column));
   window.call_ = {call.function, call.default_column.has_value()};
   window.call_.argument = call.column;
   window.call_.offset = call.offset;
   window.call_.value = value;
   window.call_.default_column = call.default_column.value_or(0);
+  window.fraction_ = call.fraction;
   PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
   return RelationWithColumns{Relation{node_id}, {value}};
 }

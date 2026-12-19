@@ -30,7 +30,7 @@ class RowStore;
 // One window function a Window operator computes, as its spec names it.
 struct WindowCall {
   // Every registered function, in the order GetWindowFunction() keeps them.
-  enum class Function : uint8_t { kLead, kLag };
+  enum class Function : uint8_t { kLead, kLag, kPercentileDisc };
   Function function = Function::kLead;
   // The value: each row's result is this column at a row of its partition.
   uint32_t column = 0;
@@ -39,6 +39,8 @@ struct WindowCall {
   // Read for WindowArgument::kDefault: of `column`'s type, read on the row
   // itself when the row it takes is out of the partition.
   std::optional<uint32_t> default_column;
+  // Read for WindowArgument::kFraction: from 0 to 1.
+  double fraction = 0;
 };
 
 // An argument of a window function after its first, the value, and the field
@@ -49,6 +51,8 @@ enum class WindowArgument : uint8_t {
   // An expression converted to a type in common with the value:
   // `default_column`.
   kDefault,
+  // A number literal from 0 to 1: `fraction`.
+  kFraction,
 };
 
 // A window function, e.g. LEAD. Each row's result is the value at one row of
@@ -57,6 +61,14 @@ enum class WindowArgument : uint8_t {
 // shared.
 class WindowFunction {
  public:
+  // How the rows of a partition are sorted.
+  enum class Order : uint8_t {
+    // By the ORDER BY in OVER, if any.
+    kOrderBy,
+    // By the value, ascending. OVER may not have an ORDER BY.
+    kValue,
+  };
+
   WindowCall::Function id() const { return id_; }
   // As written in SQL, in upper case.
   const char* name() const { return name_; }
@@ -64,6 +76,7 @@ class WindowFunction {
   // must be given.
   base::Span<const WindowArgument> arguments() const { return arguments_; }
   uint32_t required_arguments() const { return required_; }
+  Order order() const { return order_; }
 
   // Called as the partition `rows` starts to be output, returns what Rows()
   // is passed for each of its batches.
@@ -80,8 +93,13 @@ class WindowFunction {
   WindowFunction(WindowCall::Function id,
                  const char* name,
                  base::Span<const WindowArgument> arguments,
-                 uint32_t required)
-      : id_(id), name_(name), arguments_(arguments), required_(required) {}
+                 uint32_t required,
+                 Order order)
+      : id_(id),
+        name_(name),
+        arguments_(arguments),
+        required_(required),
+        order_(order) {}
   ~WindowFunction() = default;
 
  private:
@@ -89,6 +107,7 @@ class WindowFunction {
   const char* name_;
   base::Span<const WindowArgument> arguments_;
   uint32_t required_;
+  Order order_;
 };
 
 // The function `function` names.
