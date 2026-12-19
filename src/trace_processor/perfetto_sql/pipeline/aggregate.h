@@ -19,6 +19,7 @@
 
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -51,7 +52,7 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
 
 // The executor's call for `aggregate`, its column at its lowered position.
 // What `aggregates` need of the rows they read.
-void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
+void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);

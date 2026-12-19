@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
@@ -107,7 +108,7 @@ class Translator {
   }
 
   std::optional<pipeline::ColumnId> FindColumn(
-      const std::vector<pipeline::NamedColumn>& columns,
+      base::Span<const pipeline::NamedColumn> columns,
       pipeline::NameId name) const;
   const Alias* FindAlias(pipeline::NameId name) const;
   base::StatusOr<size_t> FindInRow(pipeline::NameId name, uint32_t at) const;
@@ -133,7 +134,7 @@ class Translator {
   base::Status Expected(uint32_t at, std::string_view what) const;
   base::Status Unsupported(uint32_t at, std::string_view what) const;
   std::string AmbiguousCandidates(
-      const std::vector<const RowColumn*>& matches) const;
+      base::Span<const RowColumn* const> matches) const;
 
   void SetOperation(const char* operation);
   void ReplaceRow(std::vector<RowColumn> row);
@@ -151,13 +152,13 @@ class Translator {
   // `name.column`.
   void AddAlias(pipeline::NameId name, size_t first_column);
   void ReplaceAliasColumns(
-      const std::vector<std::pair<pipeline::ColumnId, pipeline::ColumnId>>&
+      base::Span<const std::pair<pipeline::ColumnId, pipeline::ColumnId>>
           replaced);
   void RemoveAlias(pipeline::NameId name);
 
   SyntaqliteParser* parser() const { return p_; }
   const Catalog& catalog() const { return catalog_; }
-  const std::vector<RowColumn>& row() const { return scope_.row; }
+  base::Span<const RowColumn> row() const { return scope_.row; }
   const char* operation() const { return scope_.operation; }
 
  private:
