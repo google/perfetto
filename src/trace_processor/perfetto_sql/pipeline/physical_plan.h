@@ -253,6 +253,9 @@ class Lowering {
   // limited to its first rows.
   std::optional<uint32_t> QuerySortKeep() const;
 
+  // Which input the join `node` builds.
+  uint32_t QueryBuildInput(const PlanNode& node) const;
+
   // Which way the scan `node` reads its rows.
   core::exec::ReadDirection QueryScanDirection(const PlanNode& node) const;
 

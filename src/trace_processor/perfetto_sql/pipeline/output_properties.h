@@ -306,6 +306,8 @@ struct PlannedNode {
   std::vector<core::exec::ExprProgram> programs;
   // By condition, the value it tests with.
   std::vector<PlannedParam> params;
+  // For a join: which input it builds.
+  uint32_t build_input = 1;
   // The columns it added to the plan, which planning it again reuses.
   std::vector<ColumnId> new_columns;
   size_t new_columns_used = 0;

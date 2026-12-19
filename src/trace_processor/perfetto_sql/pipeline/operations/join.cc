@@ -17,6 +17,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -27,6 +28,8 @@
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/perfetto_sql/pipeline/join_planner.h"
+#include "src/trace_processor/perfetto_sql/pipeline/join_regions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -34,71 +37,155 @@ namespace perfetto::trace_processor::pipeline {
 
 namespace ex = core::exec;
 
-namespace {
-
-// Past this many times its largest domain, a composite key's cap is taken to
-// be between broad tables, not a key.
-constexpr double kCapRatioMax = 8;
-
-}  // namespace
-
 constexpr OperationRegistration Join::kRegistration{13, &MakeOperation<Join>};
 
 std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
-  outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(),
-                                [&](ColumnId c) { return !(*needed)[c]; }),
-                 outputs_.end());
-  for (ColumnId key : keys_[0]) {
+  def_.outputs.erase(std::remove_if(def_.outputs.begin(), def_.outputs.end(),
+                                    [&](ColumnId c) { return !(*needed)[c]; }),
+                     def_.outputs.end());
+  for (ColumnId key : def_.keys[0]) {
     (*needed)[key] = true;
   }
-  for (ColumnId key : keys_[1]) {
+  for (ColumnId key : def_.keys[1]) {
     (*needed)[key] = true;
   }
   return std::nullopt;
 }
 
-std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
+bool Join::IsRightColumn(ColumnId column) const {
   auto has = [column](base::Span<const ColumnId> columns) {
     return std::find(columns.begin(), columns.end(), column) != columns.end();
   };
-  if (!has(outputs_) && !has(keys_[1])) {
+  return has(def_.outputs) || has(def_.keys[1]);
+}
+
+std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
+  if (!IsRightColumn(column)) {
     return 0;
   }
-  if (kind_ == ex::JoinSpec::Kind::kInner) {
+  if (def_.kind == ex::JoinSpec::Kind::kInner) {
     return 1;
   }
   return std::nullopt;
 }
 
+std::vector<ColumnId> Join::RejectedNulls() const {
+  if (def_.kind != ex::JoinSpec::Kind::kInner) {
+    return {};
+  }
+  std::vector<ColumnId> out = def_.keys[0];
+  out.insert(out.end(), def_.keys[1].begin(), def_.keys[1].end());
+  return out;
+}
+
+void Join::RejectNulls(ColumnId column) {
+  // A left join's unmatched rows have nulls in every right column.
+  if (IsRightColumn(column)) {
+    def_.kind = ex::JoinSpec::Kind::kInner;
+  }
+}
+
 std::vector<std::vector<InputColumn>> Join::CommonTypes() const {
   // Keys are compared across the two sides, so each pair must have one type.
   std::vector<std::vector<InputColumn>> common;
-  for (size_t k = 0; k < keys_[0].size(); ++k) {
-    common.push_back({{0, keys_[0][k]}, {1, keys_[1][k]}});
+  for (size_t k = 0; k < def_.keys[0].size(); ++k) {
+    common.push_back({{0, def_.keys[0][k]}, {1, def_.keys[1][k]}});
   }
   return common;
 }
 
+std::vector<ColumnId> Join::Stored(const OutputProperties& input,
+                                   uint32_t side) const {
+  if (side == 1) {
+    return def_.outputs;
+  }
+  std::vector<ColumnId> columns;
+  for (const OutputProperties::Column& column : input.columns) {
+    columns.push_back(column.id);
+  }
+  return columns;
+}
+
+join_planner::JoinSide Join::SideOf(const OutputProperties& input,
+                                    uint32_t side) const {
+  join_planner::JoinSide out;
+  if (input.estimate) {
+    out.rows = input.estimate->estimated();
+  }
+  out.width = static_cast<double>(Stored(input, side).size());
+  const std::vector<ColumnId>& keys = def_.keys[side];
+  const OutputProperties::ColumnStats* stats = input.StatsOf(keys[0]);
+  out.sequence = keys.size() == 1 && stats && stats->sequence;
+  out.unique = std::any_of(keys.begin(), keys.end(),
+                           [&](ColumnId k) { return input.IsUnique(k); });
+  return out;
+}
+
+void Join::Rewrite(BoundPlan* bound,
+                   PlanNodeId self,
+                   const LoweringContext& context) const {
+  LogicalPlan& plan = bound->plan;
+  std::vector<const JoinDef*> joins;
+  for (const PlanNode& node : plan.nodes()) {
+    joins.push_back(node.Is<Join>() ? &node.Cast<Join>().def_ : nullptr);
+  }
+  std::vector<RebuiltJoin> rebuilt = PlanJoinRegion(*bound, self, joins);
+  if (rebuilt.empty()) {
+    ChooseBuildInput(bound, self);
+    return;
+  }
+  // The sweep plans the root itself once this returns.
+  for (RebuiltJoin& r : rebuilt) {
+    PlanNode& node = plan.nodes()[r.node];
+    node.SetOperation(plan.arena().New<Join>(std::move(r.join)));
+    node.children() = {r.children[0], r.children[1]};
+    bound->planned[r.node].build_input = r.build_input;
+    if (r.node != self) {
+      PlanNodeInputs(bound, r.node, context);
+    }
+  }
+}
+
+void Join::ChooseBuildInput(BoundPlan* bound, PlanNodeId self) const {
+  PlannedNode& planned = bound->planned[self];
+  planned.build_input = 1;
+  if (def_.kind != ex::JoinSpec::Kind::kInner) {
+    return;
+  }
+  const std::vector<PlanNodeId>& children =
+      bound->plan.nodes()[self].children();
+  const OutputProperties& left = bound->planned[children[0]].output;
+  const OutputProperties& right = bound->planned[children[1]].output;
+  if (!left.estimate || !right.estimate) {
+    return;
+  }
+  planned.build_input =
+      join_planner::ChooseBuildSide(SideOf(left, 0), SideOf(right, 1));
+}
+
 OutputProperties Join::Derive(DeriveContext& c) const {
+  uint32_t build_side = c.bound().planned[c.self()].build_input;
+  const OutputProperties& probe = c.input(1 - build_side);
+  const OutputProperties& build = c.input(build_side);
   OutputProperties out;
-  // Rounds keep the input's order and uniqueness only if each key has one row.
-  const OutputProperties& build = c.input(1);
-  bool fans_out = std::none_of(keys_[1].begin(), keys_[1].end(),
+  // Rounds keep the probe's order and uniqueness only if each key has one row.
+  const std::vector<ColumnId>& build_keys = def_.keys[build_side];
+  bool fans_out = std::none_of(build_keys.begin(), build_keys.end(),
                                [&](ColumnId k) { return build.IsUnique(k); });
-  if (kind_ == ex::JoinSpec::Kind::kLeft) {
+  if (def_.kind == ex::JoinSpec::Kind::kLeft) {
     // A left join outputs a batch's unmatched rows after its matched ones, so
     // the output has no known order.
-    out.columns = c.input(0).columns;
+    out.columns = probe.columns;
     out.full_batches = false;
   } else {
-    out = c.input(0);
+    out = probe;
     out.DropRows();
     if (fans_out) {
       out.arrangements.clear();
       out.unique.clear();
     }
   }
-  for (ColumnId column : outputs_) {
+  for (ColumnId column : Stored(build, build_side)) {
     out.columns.push_back(c.ColumnOf(column));
   }
   out.estimate = Estimate(c.input(0), c.input(1));
@@ -113,54 +200,51 @@ std::optional<core::RowModel> Join::Estimate(
   }
   const core::RowModel& l = *left.estimate;
   const core::RowModel& r = *right.estimate;
-  double fallback = std::min(l.estimated(), r.estimated());
-  double rows = l.estimated() * r.estimated();
-  double largest = 0;
-  for (size_t i = 0; i < keys_[0].size(); ++i) {
-    double distinct = std::max(left.DistinctValues(keys_[0][i]),
-                               right.DistinctValues(keys_[1][i]));
-    double domain = std::max(distinct > 0 ? distinct : fallback, 1.0);
-    rows /= domain;
-    largest = std::max(largest, domain);
+  join_planner::Graph graph;
+  graph.relations = {{l.estimated(), l.max(), 0}, {r.estimated(), r.max(), 0}};
+  std::vector<join_planner::JoinEquality> equalities;
+  for (uint32_t i = 0; i < def_.keys[0].size(); ++i) {
+    std::array<double, 2> distinct{left.DistinctValues(def_.keys[0][i]),
+                                   right.DistinctValues(def_.keys[1][i])};
+    double domain =
+        join_planner::Domain(distinct, std::min(l.estimated(), r.estimated()));
+    equalities.push_back({i, domain, {0, 1}});
   }
-  double cap = std::max(std::min(l.max(), r.max()), 1.0);
-  if (keys_[0].size() > 1 && cap <= largest * kCapRatioMax) {
-    rows = l.estimated() * r.estimated() / cap;
-  }
-  if (kind_ == ex::JoinSpec::Kind::kLeft) {
-    rows = std::max(rows, l.estimated());
-  }
+  double rows = join_planner::EstimateJoinRows(graph, def_.kind, l.estimated(),
+                                               r.estimated(), equalities);
   // A unique key on one side gives each row of the other at most one match.
   auto unique = [&](const OutputProperties& side, uint32_t input) {
-    return std::any_of(keys_[input].begin(), keys_[input].end(),
+    return std::any_of(def_.keys[input].begin(), def_.keys[input].end(),
                        [&](ColumnId k) { return side.IsUnique(k); });
   };
   double max = unique(right, 1)  ? l.max()
                : unique(left, 0) ? r.max()
                                  : l.max() * r.max();
-  if (kind_ == ex::JoinSpec::Kind::kLeft) {
+  if (def_.kind == ex::JoinSpec::Kind::kLeft) {
     max = std::max(max, l.max());
   }
   return core::RowModel(max, std::min(rows, max));
 }
 
 void Join::Lower(Lowering* c, const PlanNode& node) const {
-  c->LowerInput(node, 0);
-  // The right side runs as its own side pipeline, which ends in the join's
+  uint32_t build_side = c->QueryBuildInput(node);
+  c->LowerInput(node, 1 - build_side);
+  // The build side runs as its own side pipeline, which ends in the join's
   // build.
   Lowering& build = c->AddSidePipeline();
-  build.LowerInput(node, 1);
+  build.LowerInput(node, build_side);
   // The build side stores only the columns the join outputs.
   core::FlexVector<uint32_t> keys;
-  for (ColumnId key : keys_[1]) {
+  for (ColumnId key : def_.keys[build_side]) {
     keys.push_back(build.QueryPosition(key));
   }
+  std::vector<ColumnId> stored = Stored(build.QueryRows(), build_side);
   core::BitVector unread =
       core::BitVector::CreateWithSize(build.QueryRows().columns.size(), true);
   auto outputs =
-      core::FlexVector<ex::JoinSpec::Output>::CreateWithSize(outputs_.size());
-  for (size_t i = 0; i < outputs_.size(); ++i) {
-    uint32_t position = build.QueryPosition(outputs_[i]);
+      core::FlexVector<ex::JoinSpec::Output>::CreateWithSize(stored.size());
+  for (size_t i = 0; i < stored.size(); ++i) {
+    uint32_t position = build.QueryPosition(stored[i]);
     unread.clear(position);
     const PlanType& type = build.QueryRows().columns[position].type;
     outputs[i] = {position,
@@ -169,19 +253,19 @@ void Join::Lower(Lowering* c, const PlanNode& node) const {
   uint32_t build_pipeline = build.FinishSide(
       c->New<ex::JoinBuild>(std::move(keys), std::move(unread)));
   core::FlexVector<uint32_t> probe_keys;
-  for (ColumnId key : keys_[0]) {
+  for (ColumnId key : def_.keys[1 - build_side]) {
     probe_keys.push_back(c->QueryPosition(key));
   }
-  ex::JoinSpec spec{kind_, std::move(probe_keys), build_pipeline,
+  ex::JoinSpec spec{def_.kind, std::move(probe_keys), build_pipeline,
                     std::move(outputs)};
   c->AddOperator(c->New<ex::Join>(std::move(spec)));
 }
 
 void Join::Serialize(PlanCodec& c) {
-  c.Pod(&kind_);
-  c.Vec(&keys_[0]);
-  c.Vec(&keys_[1]);
-  c.Vec(&outputs_);
+  c.Pod(&def_.kind);
+  c.Vec(&def_.keys[0]);
+  c.Vec(&def_.keys[1]);
+  c.Vec(&def_.outputs);
 }
 
 const OperationRegistration& Join::registration() const {

@@ -57,6 +57,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/outer_join_simplification.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -300,12 +301,12 @@ base::StatusOr<Builder::Relation> Builder::Join(
   PERFETTO_CHECK(plan_ != nullptr);
   PERFETTO_CHECK(!left_keys.empty() && left_keys.size() == right_keys.size());
   RETURN_IF_ERROR(CheckKeyCount(left_keys.size()));
-  pipeline::Join join;
-  join.kind_ = kind;
-  join.keys_[0].assign(left_keys.begin(), left_keys.end());
-  join.keys_[1].assign(right_keys.begin(), right_keys.end());
-  join.outputs_.assign(outputs.begin(), outputs.end());
-  return Relation{plan_->AddNode(std::move(join), {left.id, right.id})};
+  JoinDef def{kind,
+              {{left_keys.begin(), left_keys.end()},
+               {right_keys.begin(), right_keys.end()}},
+              {outputs.begin(), outputs.end()}};
+  return Relation{
+      plan_->AddNode(pipeline::Join(std::move(def)), {left.id, right.id})};
 }
 
 Builder::Relation Builder::OrderBy(Relation input, std::vector<SortKey> keys) {
@@ -501,6 +502,7 @@ PreparedStatement Builder::Finish(Relation root,
   for (const NamedColumn& out : outputs) {
     PERFETTO_CHECK(out.id < plan_->columns().size());
   }
+  SimplifyOuterJoins(*plan_);
   PlaceFilters(*plan_);
   PruneColumns(*plan_);
   return PreparedStatement(std::move(plan_));
