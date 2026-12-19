@@ -527,6 +527,7 @@ describe('AnalyticsImpl', () => {
           report_id: expect.any(String),
           interval_ms: 5000,
           plugin: 'unattributed',
+          unattributed_hint: '/',
           // One snapshot, at 2.5 s.
           screen_samples: 1000,
           mouse_ms: 0,
@@ -591,6 +592,41 @@ describe('AnalyticsImpl', () => {
         interval_ms: 1000,
         plugin: 'org.kernel.Wattson',
         feature: 'estimates_tab',
+        screen_samples: 0,
+        mouse_ms: 0,
+        interactions: 1,
+      });
+    });
+
+    test('should send unattributed_hint with static pf-* class and strip PII', async () => {
+      const policy = policyWithAdvancedAnalytics(true);
+      const analytics = createAnalytics(() => policy);
+      await analytics.initialize();
+
+      const orphan = document.createElement('div');
+      orphan.id = 'secret-id-999';
+      orphan.className = 'arbitrary-class pf-unowned-overlay';
+      orphan.setAttribute('aria-label', 'Confidential Label');
+      orphan.textContent = 'Secret Trace Name';
+      document.body.appendChild(orphan);
+      window.location.hash =
+        '#!/viewer?local_cache_key=secret-uuid&url=https://corp/secret.pb';
+      try {
+        for (const type of ['mousedown', 'mouseup']) {
+          orphan.dispatchEvent(new MouseEvent(type, {bubbles: true}));
+        }
+        vi.advanceTimersByTime(1000);
+        window.dispatchEvent(new Event('pagehide'));
+      } finally {
+        orphan.remove();
+        window.location.hash = '';
+      }
+
+      expect(usageEvents()).toContainEqual({
+        report_id: expect.any(String),
+        interval_ms: 1000,
+        plugin: 'unattributed',
+        unattributed_hint: '/viewer .pf-unowned-overlay',
         screen_samples: 0,
         mouse_ms: 0,
         interactions: 1,

@@ -27,6 +27,12 @@ import type {PluginUsageEvent, TraceLoadId} from './analytics_impl';
 import {Clicks} from './plugin_usage/clicks';
 import {IntervalController} from './plugin_usage/interval_controller';
 import {MouseActivity} from './plugin_usage/mouse_activity';
+import {
+  extractStaticRoutePrefix,
+  formatUnattributedHint,
+  hintHasPfClass,
+  sampleUnattributedScreenHint,
+} from './plugin_usage/unattributed_hint';
 import {type UsageCounts, UsageTotals} from './plugin_usage/usage_totals';
 
 // How often the screen is measured while an interval runs.
@@ -40,6 +46,9 @@ export interface UsageReport {
   readonly traceLoadId?: TraceLoadId;
   readonly intervalDurationMs: number;
   readonly counts: ReadonlyMap<string, UsageCounts>;
+  // Static diagnostic hint (route prefix and/or `.pf-*` class) captured when
+  // unattributed usage occurred in this interval.
+  readonly unattributedHint?: string;
 }
 
 // What the next report holds so far, for the debug overlay.
@@ -63,6 +72,10 @@ export function toPluginUsageEvents(report: UsageReport): PluginUsageEvent[] {
       intervalMs: report.intervalDurationMs,
       plugin: owner,
       ...(feature !== undefined && {feature}),
+      ...(owner === UNATTRIBUTED &&
+        report.unattributedHint !== undefined && {
+          unattributedHint: report.unattributedHint,
+        }),
       screenSamples: counts.screenSamples,
       mouseMs: counts.mouseMs,
       interactions: counts.interactions,
@@ -70,10 +83,21 @@ export function toPluginUsageEvents(report: UsageReport): PluginUsageEvent[] {
   });
 }
 
-type MeasureScreen = () => ReadonlyMap<string, number>;
+export interface ScreenMeasurement {
+  readonly shares: ReadonlyMap<string, number>;
+  readonly unattributedHint?: string;
+}
 
-function defaultMeasureScreen(): ReadonlyMap<string, number> {
-  return ScreenSnapshot.take().computeShares();
+type MeasureScreen = () => ScreenMeasurement;
+
+function defaultMeasureScreen(): ScreenMeasurement {
+  const snapshot = ScreenSnapshot.take();
+  const shares = snapshot.computeShares();
+  const unattributedHint =
+    (shares.get(UNATTRIBUTED) ?? 0) > 0
+      ? sampleUnattributedScreenHint(snapshot)
+      : undefined;
+  return {shares, unattributedHint};
 }
 
 // Measures how much each owner (plugin or core) is used and delivers a
@@ -92,6 +116,8 @@ export class PluginUsageReporter implements Disposable {
   private snapshotTimer?: ReturnType<typeof setTimeout>;
   // The trace that was open when the running interval started.
   private intervalTraceLoadId?: TraceLoadId;
+  // Static hint captured for unattributed usage in the running interval.
+  private unattributedHint?: string;
 
   constructor(
     private readonly onReport: (report: UsageReport) => void,
@@ -110,12 +136,16 @@ export class PluginUsageReporter implements Disposable {
     );
     // Then start the usage trackers for each activity type.
     this.trash.use(
-      new MouseActivity((attr, ms) =>
-        this.totals.addMouseMs(attributionKey(attr), ms),
-      ),
+      new MouseActivity((attr, ms, hint) => {
+        this.totals.addMouseMs(attributionKey(attr), ms);
+        this.recordUnattributedHint(hint);
+      }),
     );
     this.trash.use(
-      new Clicks((attr) => this.totals.addInteraction(attributionKey(attr))),
+      new Clicks((attr, hint) => {
+        this.totals.addInteraction(attributionKey(attr));
+        this.recordUnattributedHint(hint);
+      }),
     );
     this.trash.defer(() => clearTimeout(this.snapshotTimer));
   }
@@ -135,6 +165,14 @@ export class PluginUsageReporter implements Disposable {
         ? {owner, feature: command.feature}
         : {owner: UNATTRIBUTED};
     this.totals.addInteraction(attributionKey(attr));
+    if (owner === undefined) {
+      this.recordUnattributedHint(
+        formatUnattributedHint(
+          undefined,
+          extractStaticRoutePrefix(window.location.hash),
+        ),
+      );
+    }
   }
 
   // What the running interval's report holds so far.
@@ -154,6 +192,7 @@ export class PluginUsageReporter implements Disposable {
   private onIntervalStart(): void {
     this.intervalTraceLoadId = this.getTraceLoadId();
     this.totals = new UsageTotals();
+    this.unattributedHint = undefined;
     // The first snapshot comes after a random part of the period, then one
     // every period. That way an interval of any length gets, on average,
     // exactly one snapshot per period. Starting with a snapshot would give
@@ -166,20 +205,35 @@ export class PluginUsageReporter implements Disposable {
     clearTimeout(this.snapshotTimer);
     this.snapshotTimer = undefined;
     const completed = this.totals;
+    const unattributedHint = this.unattributedHint;
     this.totals = new UsageTotals();
+    this.unattributedHint = undefined;
     this.onReport({
       reportId: uuidv4(),
       traceLoadId: this.intervalTraceLoadId,
       intervalDurationMs: Math.round(durationMs),
       counts: completed.counts,
+      ...(unattributedHint !== undefined && {unattributedHint}),
     });
+  }
+
+  private recordUnattributedHint(hint: string | undefined): void {
+    if (hint === undefined) return;
+    if (
+      this.unattributedHint === undefined ||
+      (!hintHasPfClass(this.unattributedHint) && hintHasPfClass(hint))
+    ) {
+      this.unattributedHint = hint;
+    }
   }
 
   private scheduleSnapshot(delayMs: number): void {
     this.snapshotTimer = setTimeout(() => {
-      for (const [owner, samples] of this.measureScreen()) {
+      const {shares, unattributedHint} = this.measureScreen();
+      for (const [owner, samples] of shares) {
         this.totals.addScreenSamples(owner, samples);
       }
+      this.recordUnattributedHint(unattributedHint);
       this.scheduleSnapshot(SNAPSHOT_PERIOD_MS);
     }, delayMs);
   }

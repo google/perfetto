@@ -156,6 +156,9 @@ export interface PluginUsageEvent {
   readonly plugin: string;
   // Optional sub-feature within the plugin, omitted when unlabeled.
   readonly feature?: FeatureName;
+  // Static diagnostic hint (route prefix and/or `.pf-*` class), only set when
+  // `plugin === 'unattributed'`.
+  readonly unattributedHint?: string;
   // Usage statistics.
   readonly screenSamples: number;
   readonly mouseMs: number;
@@ -626,6 +629,10 @@ function toGoogleAnalyticsParams(
         // Left out when no sub-feature label applies.
         ...(event.feature !== undefined && {
           feature: event.feature,
+        }),
+        // Left out unless plugin is 'unattributed' and a hint was captured.
+        ...(event.unattributedHint !== undefined && {
+          unattributed_hint: event.unattributedHint,
         }),
         screen_samples: event.screenSamples,
         mouse_ms: event.mouseMs,

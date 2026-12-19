@@ -15,7 +15,12 @@
 import {DisposableStack} from '../../../base/disposable_stack';
 import {bindEventListener} from '../../../base/dom_utils';
 import {Vector2D} from '../../../base/geom';
-import {type Attribution, findAttributionForEventTarget} from '../../ownership';
+import {
+  type Attribution,
+  findAttributionForEventTarget,
+  UNATTRIBUTED,
+} from '../../ownership';
+import {getUnattributedHint} from './unattributed_hint';
 
 // A press and release this far apart or more is a drag, not a click. It's
 // the rule the timeline uses (`minDistance: 1` in its drag handlers).
@@ -40,11 +45,15 @@ export class Clicks implements Disposable {
     readonly position: Vector2D;
     readonly button: number;
     readonly attribution: Attribution;
+    readonly unattributedHint?: string;
   };
 
   constructor(
     // Called whenever a click is recorded.
-    private readonly onClick: (attribution: Attribution) => void,
+    private readonly onClick: (
+      attribution: Attribution,
+      unattributedHint?: string,
+    ) => void,
   ) {
     // Listened for in the capture phase, so that handlers which stop
     // propagation don't hide the event.
@@ -63,10 +72,15 @@ export class Clicks implements Disposable {
 
   private onPress(e: MouseEvent): void {
     if (e.button !== LEFT_BUTTON && e.button !== RIGHT_BUTTON) return;
+    const attribution = findAttributionForEventTarget(e.target);
     this.press = {
       position: new Vector2D({x: e.clientX, y: e.clientY}),
       button: e.button,
-      attribution: findAttributionForEventTarget(e.target),
+      attribution,
+      unattributedHint:
+        attribution.owner === UNATTRIBUTED
+          ? getUnattributedHint(e.target)
+          : undefined,
     };
   }
 
@@ -78,6 +92,6 @@ export class Clicks implements Disposable {
       press.position,
     ).manhattanDistance;
     if (moved >= MIN_DRAG_DISTANCE_PX) return;
-    this.onClick(press.attribution);
+    this.onClick(press.attribution, press.unattributedHint);
   }
 }

@@ -14,7 +14,12 @@
 
 import {DisposableStack} from '../../../base/disposable_stack';
 import {bindEventListener} from '../../../base/dom_utils';
-import {type Attribution, findAttributionForEventTarget} from '../../ownership';
+import {
+  type Attribution,
+  findAttributionForEventTarget,
+  UNATTRIBUTED,
+} from '../../ownership';
+import {getUnattributedHint} from './unattributed_hint';
 
 // Mouse activity is counted in steps of this length.
 export const MOUSE_STEP_MS = 250;
@@ -37,7 +42,11 @@ export class MouseActivity implements Disposable {
 
   constructor(
     // Called whenever a step of mouse activity is recorded.
-    private readonly onActivity: (attribution: Attribution, ms: number) => void,
+    private readonly onActivity: (
+      attribution: Attribution,
+      ms: number,
+      unattributedHint?: string,
+    ) => void,
   ) {
     // Listened for in the capture phase, so that handlers which stop
     // propagation don't hide them.
@@ -57,6 +66,11 @@ export class MouseActivity implements Disposable {
     const step = Math.floor(performance.now() / MOUSE_STEP_MS);
     if (step === this.lastStep) return;
     this.lastStep = step;
-    this.onActivity(findAttributionForEventTarget(e.target), MOUSE_STEP_MS);
+    const attribution = findAttributionForEventTarget(e.target);
+    const unattributedHint =
+      attribution.owner === UNATTRIBUTED
+        ? getUnattributedHint(e.target)
+        : undefined;
+    this.onActivity(attribution, MOUSE_STEP_MS, unattributedHint);
   }
 }
