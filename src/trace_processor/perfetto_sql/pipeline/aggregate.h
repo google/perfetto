@@ -37,10 +37,13 @@ struct Aggregate {
   using Function = core::exec::AggregateCall::Function;
   // Unused by COUNT(*).
   ColumnId column = 0;
+  // The values carried with the rows, if `has_arg`.
+  ColumnId arg = 0;
   ColumnId output = 0;
   Function function = Function::kCountStar;
+  bool has_arg = false;
   // Explicit, so a plan's aggregates can be copied as bytes.
-  uint8_t pad_[3] = {};
+  uint8_t pad_[2] = {};
 
   bool reads_column() const { return function != Function::kCountStar; }
 };

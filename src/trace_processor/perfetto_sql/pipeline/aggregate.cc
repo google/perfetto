@@ -41,6 +41,9 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
     if (agg.reads_column()) {
       (*needed)[agg.column] = true;
     }
+    if (agg.has_arg) {
+      (*needed)[agg.arg] = true;
+    }
   }
 }
 
@@ -49,6 +52,9 @@ void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
   for (const Aggregate& agg : aggregates) {
     if (agg.reads_column()) {
       needs->types_then.push_back({agg.column, core::Int64{}, false});
+    }
+    if (agg.has_arg) {
+      needs->types_then.push_back({agg.arg, core::Int64{}, false});
     }
   }
 }
@@ -62,6 +68,9 @@ core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
     // may require promoting earlier Int64 values. Picking one numeric type
     // for the whole column may then need a breaker that buffers the input.
     call.column = c->QueryPosition(agg.column);
+  }
+  if (agg.has_arg) {
+    call.arg_column = c->QueryPosition(agg.arg);
   }
   return call;
 }

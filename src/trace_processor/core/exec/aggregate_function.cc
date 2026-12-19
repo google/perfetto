@@ -442,6 +442,12 @@ const AggregateFunction& GetAggregateFunction(
   PERFETTO_FATAL("For GCC");
 }
 
+const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
+  const AggregateFunction& function = GetAggregateFunction(call.function);
+  PERFETTO_CHECK(function.reads_arg() == call.arg_column.has_value());
+  return function;
+}
+
 ColumnBuffer FinalizeToBuffer(Context& context,
                               const AggregateFunction& function,
                               GroupStates states,

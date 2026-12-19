@@ -71,6 +71,8 @@ std::vector<ColumnId> AddAggregates(
     ColumnId col_id = plan->AddColumn(item.name, core::Int64{});
     Aggregate agg;
     agg.column = item.column;
+    agg.has_arg = item.arg.has_value();
+    agg.arg = item.arg.value_or(0);
     agg.output = col_id;
     agg.function = item.function;
     (*out_aggs)[i] = agg;

@@ -89,6 +89,7 @@ class HashAggregate final : public Breaker {
     // and the groups served.
     FlexVector<uint32_t>& row_groups = NewScratch<FlexVector<uint32_t>>();
     AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+    AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
     FlexVector<uint32_t>& served_rows = NewScratch<FlexVector<uint32_t>>();
   };
 
