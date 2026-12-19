@@ -16,21 +16,27 @@
 // top-classes tables, for the latest heap dump of one process. Self-contained:
 // owns its query slot and loading logic.
 
+import '../../../components/ratio.scss';
 import m from 'mithril';
 import {AsyncMemo} from '../../../../../base/async_memo';
 import {Time, type time} from '../../../../../base/time';
+import {
+  ProportionBar,
+  type ProportionBarSegment,
+} from '../../../../../components/widgets/charts/proportion_bar';
 import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
 import {Callout} from '../../../../../widgets/callout';
+import {Inset} from '../../../components/inset';
 import {Intent} from '../../../../../widgets/common';
 import {
+  deltaColor,
   deltaText,
   formatCountDelta,
   formatDelta,
   statCard,
 } from '../mem_format';
-import {Ratio} from '../../../components/ratio';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {nearestByTs} from '../selection';
 import {
@@ -73,12 +79,20 @@ interface ClassAggRow {
 interface DumpStats {
   readonly ts: time;
   readonly totalHeapSize: number;
+  readonly totalNativeSize: number;
   readonly totalObjCount: number;
   readonly reachableHeapSize: number;
   readonly reachableNativeSize: number;
   readonly reachableObjCount: number;
   // heap_graph.id, used to select the dump on the HeapProfile track.
   readonly eventId: number;
+}
+
+// Per-heap reachable byte breakdown at one dump.
+interface HeapBreakdownRow {
+  readonly heap: string;
+  readonly java: number;
+  readonly native: number;
 }
 
 // One app-side owner of a (library) class's instances: the nearest app class up
@@ -93,6 +107,8 @@ interface JavaData {
   readonly dumps: DumpStats[];
   // Top classes per dump, keyed by dump ts (raw bigint).
   readonly classesByTs: ReadonlyMap<bigint, ClassAggRow[]>;
+  // Reachable Java + native bytes per ART heap, keyed by dump ts (raw bigint).
+  readonly heapsByTs: ReadonlyMap<bigint, HeapBreakdownRow[]>;
   // App-side retainers per class (last dump): the distinct nearest app-side
   // dominators of a library class's instances, each with the bytes attributed
   // to it, largest first. A class held through several owners gets several
@@ -126,6 +142,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     SELECT
       s.graph_sample_ts AS ts,
       s.total_heap_size AS total_heap_size,
+      s.total_native_alloc_registry_size AS total_native_size,
       s.total_obj_count AS total_obj_count,
       s.reachable_heap_size AS reachable_heap_size,
       s.reachable_native_alloc_registry_size AS reachable_native_size,
@@ -138,6 +155,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     const it = statsRes.iter({
       ts: LONG,
       total_heap_size: NUM,
+      total_native_size: NUM,
       total_obj_count: NUM,
       reachable_heap_size: NUM,
       reachable_native_size: NUM,
@@ -149,6 +167,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     dumps.push({
       ts: Time.fromRaw(it.ts),
       totalHeapSize: it.total_heap_size,
+      totalNativeSize: it.total_native_size,
       totalObjCount: it.total_obj_count,
       reachableHeapSize: it.reachable_heap_size,
       reachableNativeSize: it.reachable_native_size,
@@ -157,8 +176,9 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     });
   }
   const classesByTs = new Map<bigint, ClassAggRow[]>();
+  const heapsByTs = new Map<bigint, HeapBreakdownRow[]>();
   if (dumps.length === 0) {
-    return {dumps, classesByTs, retainerOf: new Map(), artByTs: []};
+    return {dumps, classesByTs, heapsByTs, retainerOf: new Map(), artByTs: []};
   }
 
   // Top classes (per the three orderings) at every dump, so picking any
@@ -233,10 +253,35 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     });
   }
 
+  const heapRes = await trace.engine.query(`
+    SELECT
+      o.graph_sample_ts AS ts,
+      ifnull(o.heap_type, 'default') AS heap,
+      CAST(SUM(o.self_size) AS INT) AS java,
+      CAST(SUM(o.native_size) AS INT) AS native_
+    FROM heap_graph_object o
+    WHERE o.upid = ${upid} AND o.reachable != 0
+    GROUP BY o.graph_sample_ts, heap
+    ORDER BY o.graph_sample_ts ASC, java + native_ DESC
+  `);
+  for (
+    const it = heapRes.iter({ts: LONG, heap: STR, java: NUM, native_: NUM});
+    it.valid();
+    it.next()
+  ) {
+    if (it.java + it.native_ <= 0) continue;
+    let list = heapsByTs.get(it.ts);
+    if (list === undefined) {
+      list = [];
+      heapsByTs.set(it.ts, list);
+    }
+    list.push({heap: it.heap, java: it.java, native: it.native_});
+  }
+
   const retainerOf = await loadRetainers(trace, upid);
   const artByTs = await loadArtByTs(trace, upid);
 
-  return {dumps, classesByTs, retainerOf, artByTs};
+  return {dumps, classesByTs, heapsByTs, retainerOf, artByTs};
 }
 
 // For each library class at the latest dump, the app-side classes that dominate
@@ -526,11 +571,82 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
         (n) => (n === 0 ? '±0 pts' : `${n > 0 ? '+' : ''}${n.toFixed(1)} pts`),
       );
     };
-    const unreachableHeap = cur.totalHeapSize - cur.reachableHeapSize;
+    const unreachableTotal =
+      cur.totalHeapSize -
+      cur.reachableHeapSize +
+      (cur.totalNativeSize - cur.reachableNativeSize);
+    const baseUnreachableTotal = comparing
+      ? baseStats.totalHeapSize -
+        baseStats.reachableHeapSize +
+        (baseStats.totalNativeSize - baseStats.reachableNativeSize)
+      : 0;
     const reachPct =
       cur.totalHeapSize > 0
         ? (cur.reachableHeapSize / cur.totalHeapSize) * 100
         : 0;
+
+    const curHeaps = data.heapsByTs.get(cur.ts) ?? [];
+    const curHeapByName = new Map(curHeaps.map((h) => [h.heap, h] as const));
+    const baseHeapByName = new Map(
+      comparing
+        ? (data.heapsByTs.get(baseStats.ts) ?? []).map(
+            (h) => [h.heap, h] as const,
+          )
+        : [],
+    );
+    const heapNames = Array.from(
+      new Set([...curHeapByName.keys(), ...baseHeapByName.keys()]),
+    ).sort((a, b) => {
+      const aCur = curHeapByName.get(a);
+      const bCur = curHeapByName.get(b);
+      const diff =
+        (bCur !== undefined ? bCur.java + bCur.native : 0) -
+        (aCur !== undefined ? aCur.java + aCur.native : 0);
+      if (diff !== 0) return diff;
+      const aBase = baseHeapByName.get(a);
+      const bBase = baseHeapByName.get(b);
+      return (
+        (bBase !== undefined ? bBase.java + bBase.native : 0) -
+        (aBase !== undefined ? aBase.java + aBase.native : 0)
+      );
+    });
+
+    const legDelta = (d: number) =>
+      m(
+        'span.pf-memscope-ratio__legend-change',
+        {style: {color: deltaColor(d)}},
+        ` (${formatDelta(d)})`,
+      );
+
+    const heapSegments: ProportionBarSegment[] = heapNames.map((name) => {
+      const h = curHeapByName.get(name);
+      const b = baseHeapByName.get(name);
+      const java = h?.java ?? 0;
+      const native = h?.native ?? 0;
+      const total = java + native;
+      const baseTotal = b !== undefined ? b.java + b.native : 0;
+      const value: m.Children = comparing
+        ? [formatBytesIec(total), legDelta(total - baseTotal)]
+        : native > 0
+          ? `${formatBytesIec(total)} (${formatBytesIec(java)} Java + ${formatBytesIec(native)} native)`
+          : formatBytesIec(total);
+      return {
+        label: name,
+        weight: total,
+        value,
+      };
+    });
+    heapSegments.push({
+      label: 'Unreachable',
+      weight: Math.max(0, unreachableTotal),
+      color: '#c3c7cc',
+      value: comparing
+        ? [
+            formatBytesIec(unreachableTotal),
+            legDelta(unreachableTotal - baseUnreachableTotal),
+          ]
+        : formatBytesIec(unreachableTotal),
+    });
 
     // Insight: the class with the largest retained (dominated) size.
     const topRetainer = classes
@@ -773,34 +889,37 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
                 },
               ]),
           ]),
-          m(Ratio, {
-            label: 'Heap reachability',
-            tooltip:
-              'Reachable = objects a GC root still references. Unreachable ' +
-              'objects are garbage awaiting collection.',
-            pct: reachPct,
-            headline: 'of the Java heap is reachable',
-            color: '#f4b400',
-            aLabel: 'Reachable',
-            aBytes: cur.reachableHeapSize,
-            bLabel: 'Unreachable',
-            bBytes: unreachableHeap,
-            ...(comparing
-              ? {
-                  aDelta: cur.reachableHeapSize - baseStats.reachableHeapSize,
-                  bDelta:
-                    unreachableHeap -
-                    (baseStats.totalHeapSize - baseStats.reachableHeapSize),
-                  pctDelta:
-                    reachPct -
-                    (baseStats.totalHeapSize > 0
-                      ? (baseStats.reachableHeapSize /
-                          baseStats.totalHeapSize) *
-                        100
-                      : 0),
-                }
-              : {}),
-          }),
+          m(Inset, {className: 'pf-memscope-ratio'}, [
+            m(
+              '.pf-memscope-ratio__label',
+              {
+                title:
+                  'Reachable bytes retained by each ART heap (Java + ' +
+                  'registered native), plus unreachable objects awaiting GC.',
+              },
+              'Bytes retained by heap',
+            ),
+            m('.pf-memscope-ratio__headline', [
+              m('span.pf-memscope-ratio__pct', formatBytesIec(reachableTotal)),
+              m(
+                'span.pf-memscope-ratio__text',
+                `retained across ${curHeaps.length} ` +
+                  `${curHeaps.length === 1 ? 'heap' : 'heaps'} ` +
+                  `(${Math.round(reachPct)}% reachable)`,
+              ),
+              comparing &&
+                m(
+                  'span.pf-memscope-ratio__pct-delta',
+                  {
+                    style: {
+                      color: deltaColor(reachableTotal - baseReachableTotal),
+                    },
+                  },
+                  `Δ ${formatDelta(reachableTotal - baseReachableTotal)} vs baseline`,
+                ),
+            ]),
+            m(ProportionBar, {segments: heapSegments}),
+          ]),
           m('.pf-memscope-tables', [
             retainedRows.length > 0 &&
               topTable({

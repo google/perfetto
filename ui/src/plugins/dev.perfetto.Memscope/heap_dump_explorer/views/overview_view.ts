@@ -39,28 +39,6 @@ import {
 import {Anchor} from '../../../../widgets/anchor';
 import {DetailsShell} from '../../../../widgets/details_shell';
 
-const HEAP_SCHEMA: ColumnSchema = {
-  heap: {
-    title: 'Heap',
-    columnType: 'text',
-  },
-  java_size: {
-    title: 'Java Size',
-    columnType: 'quantitative',
-    cellRenderer: sizeRenderer,
-  },
-  native_size: {
-    title: 'Native Size',
-    columnType: 'quantitative',
-    cellRenderer: sizeRenderer,
-  },
-  total_size: {
-    title: 'Total Size',
-    columnType: 'quantitative',
-    cellRenderer: sizeRenderer,
-  },
-};
-
 function makeDuplicateBitmapSchema(links: HeapLinks): ColumnSchema {
   return {
     dimensions: {
@@ -250,21 +228,6 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
       if (overview === undefined) {
         return m('.pf-hde-loading', m(Spinner, {easing: true}));
       }
-      const heapIndices: number[] = [];
-      for (let i = 0; i < overview.heaps.length; i++) {
-        const h = overview.heaps[i]!;
-        if (h.java + h.native_ > 0) {
-          heapIndices.push(i);
-        }
-      }
-      const heaps = heapIndices.map((i) => overview.heaps[i]);
-
-      const heapRows: Row[] = heaps.map((h) => ({
-        heap: h!.name,
-        java_size: h!.java,
-        native_size: h!.native_,
-        total_size: h!.java + h!.native_,
-      }));
 
       const processLabel =
         (activeDump.processName ?? '<unknown>') +
@@ -323,19 +286,6 @@ export function OverviewView(): m.Component<OverviewViewAttrs> {
                     fmtSize(Number(overview.dmabufRssSize)),
                   ),
               ]),
-            }),
-          ]),
-          m('.pf-hde-card', [
-            m('h3', {class: 'pf-hde-sub-heading'}, 'Bytes Retained by Heap'),
-            m(DataGrid, {
-              schema: HEAP_SCHEMA,
-              data: heapRows,
-              initialColumns: [
-                {id: 'heap', field: 'heap'},
-                {id: 'java_size', field: 'java_size', aggregate: 'SUM'},
-                {id: 'native_size', field: 'native_size', aggregate: 'SUM'},
-                {id: 'total_size', field: 'total_size', aggregate: 'SUM'},
-              ],
             }),
           ]),
           overview.oome !== undefined
