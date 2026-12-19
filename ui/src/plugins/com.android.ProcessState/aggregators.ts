@@ -53,6 +53,12 @@ export const TAG_CAPABILITY_TRACK = 'android_process_capability';
 /** Track tag `type` of the per-process OOM score tracks. */
 export const TAG_OOM_SCORE_TRACK = 'android_oom_score';
 
+/** Track tag `type` of the per-process incoming service binding tracks. */
+export const TAG_BOUND_BY_TRACK = 'android_bound_by';
+
+/** Track tag `type` of the per-process outgoing service binding tracks. */
+export const TAG_BINDS_TO_TRACK = 'android_binds_to';
+
 /** Track URI for a single process's proc-state timeline. */
 export function processTrackUri(upid: number): string {
   return `com.android.ProcessState#process.${upid}`;
@@ -61,6 +67,28 @@ export function processTrackUri(upid: number): string {
 /** Track URI for a single process's freezer timeline. */
 export function freezerTrackUri(upid: number): string {
   return `${processTrackUri(upid)}.freezer`;
+}
+
+export function boundByTrackUri(hostUpid: number): string {
+  return `${processTrackUri(hostUpid)}.bound_by`;
+}
+
+export function boundByPeerTrackUri(
+  hostUpid: number,
+  clientUpid: number,
+): string {
+  return `${boundByTrackUri(hostUpid)}.${clientUpid}`;
+}
+
+export function bindsToTrackUri(clientUpid: number): string {
+  return `${processTrackUri(clientUpid)}.binds_to`;
+}
+
+export function bindsToPeerTrackUri(
+  clientUpid: number,
+  hostUpid: number,
+): string {
+  return `${bindsToTrackUri(clientUpid)}.${hostUpid}`;
 }
 
 // Which slice of an interval table the selection refers to. Selecting
