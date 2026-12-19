@@ -53,6 +53,27 @@ function soleRealClock(trace: TraceFile): ClockName | undefined {
   return BUILTIN_CLOCKS.find((c) => c.id === ids[0])?.name;
 }
 
+// The builtin clock a trace's timeline (and its startTs) is in; undefined for
+// a clockless trace.
+function timelineClock(trace: TraceFile): ClockName | undefined {
+  if (trace.status !== 'analyzed') return undefined;
+  const id = trace.analysis.traceTimeClockId;
+  if (id === undefined) return soleRealClock(trace);
+  return BUILTIN_CLOCKS.find((c) => c.id === id)?.name;
+}
+
+// `merge` combines traces captured during the same run on one timeline;
+// `overlay` places traces from separate runs on one timeline aligned by start.
+export type OpenMode = 'merge' | 'overlay';
+
+// perfetto_manifest_reader.cc parses offset_ns as int64_t and rejects INT64_MIN.
+const MIN_OFFSET_NS = -(1n << 63n) + 1n;
+const MAX_OFFSET_NS = (1n << 63n) - 1n;
+
+function isOffsetOutOfRange(offset: bigint): boolean {
+  return offset < MIN_OFFSET_NS || offset > MAX_OFFSET_NS;
+}
+
 // A user-defined machine in the shared registry.
 export interface MachineEntry {
   readonly id: number;
@@ -85,6 +106,9 @@ export class MultiTraceController {
   private _traceTime: TraceTimeConfig = {};
   // User-chosen baseline trace for all-private sets; undefined => first file.
   private _anchorUuid?: string;
+  private _mode: OpenMode = 'merge';
+  // User-chosen baseline in overlay mode; undefined => first file.
+  private _overlayBaselineUuid?: string;
   // The last whole-set alignment verdict; cleared whenever the config changes.
   private _verdict?: AlignmentVerdict;
   private _checking = false;
@@ -228,6 +252,41 @@ export class MultiTraceController {
       : undefined;
   }
 
+  // The offset that moves |uuid|'s first event onto the baseline's, for `start`
+  // alignment and overlay mode. Kept as bigint to preserve full nanosecond
+  // precision across large deltas (e.g. REALTIME vs BOOTTIME). Undefined for
+  // the baseline itself or if either start is unknown.
+  startOffsetNs(uuid: string): bigint | undefined {
+    const baseline = this.orderedTraces()[0];
+    const trace = this._traces.find((t) => t.uuid === uuid);
+    if (
+      baseline === undefined ||
+      trace === undefined ||
+      baseline.uuid === uuid ||
+      baseline.status !== 'analyzed' ||
+      trace.status !== 'analyzed' ||
+      baseline.analysis.startTs === undefined ||
+      trace.analysis.startTs === undefined
+    ) {
+      return undefined;
+    }
+    return baseline.analysis.startTs - trace.analysis.startTs;
+  }
+
+  // The offset (ns) a file is shifted by: typed for `manual`, derived for
+  // `start`, undefined for `auto`.
+  private effectiveOffsetNs(uuid: string): number | bigint | undefined {
+    const config = this.getConfig(uuid);
+    switch (config.alignMode) {
+      case 'manual':
+        return parseOffsetNs(config.offsetText);
+      case 'start':
+        return this.startOffsetNs(uuid);
+      case 'auto':
+        return undefined;
+    }
+  }
+
   // The {file, clock} a manual offset syncs to: the baseline's path and its sole
   // real clock (omitted when the baseline is clockless, so the importer
   // resolves it). Undefined when |uuid| is itself the baseline.
@@ -247,6 +306,9 @@ export class MultiTraceController {
   // share a machine (an offset relates two distinct clocks, so the offset file
   // must be on its own machine, else the importer rejects the self-relation).
   configError(): string | undefined {
+    if (this._mode === 'overlay') {
+      return this.overlayError();
+    }
     for (const trace of this._traces) {
       const config = this.getConfig(trace.uuid);
       const text = config.offsetText?.trim() ?? '';
@@ -260,13 +322,31 @@ export class MultiTraceController {
     }
     const baseline = this.orderedTraces()[0];
     if (baseline !== undefined) {
+      for (const trace of this._traces) {
+        if (
+          this.getConfig(trace.uuid).alignMode === 'start' &&
+          trace.uuid !== baseline.uuid
+        ) {
+          const offset = this.startOffsetNs(trace.uuid);
+          if (offset === undefined) {
+            return (
+              `Could not find when ${trace.file.name} or ` +
+              `${baseline.file.name} starts, so they can't be lined up by start.`
+            );
+          }
+          if (isOffsetOutOfRange(offset)) {
+            return (
+              `${trace.file.name} and ${baseline.file.name} start too far ` +
+              'apart to align in nanoseconds.'
+            );
+          }
+        }
+      }
       const baselineMachine = this.machineNameForTrace(baseline.uuid);
       for (const trace of this._traces) {
-        const config = this.getConfig(trace.uuid);
         if (
-          config.alignMode === 'manual' &&
           trace.uuid !== baseline.uuid &&
-          parseOffsetNs(config.offsetText) !== undefined &&
+          this.effectiveOffsetNs(trace.uuid) !== undefined &&
           // A clockless file pins a distinct private clock, so it may share a
           // machine; a real-clock file would relate its clock to itself.
           soleRealClock(trace) !== undefined &&
@@ -400,6 +480,33 @@ export class MultiTraceController {
     this.invalidate();
   }
 
+  get mode(): OpenMode {
+    return this._mode;
+  }
+
+  setMode(mode: OpenMode) {
+    if (mode !== this._mode) {
+      this._mode = mode;
+      this.invalidate();
+    }
+  }
+
+  // The trace every other one is lined up with in overlay mode.
+  overlayBaselineUuid(): string | undefined {
+    if (
+      this._overlayBaselineUuid !== undefined &&
+      this._traces.some((t) => t.uuid === this._overlayBaselineUuid)
+    ) {
+      return this._overlayBaselineUuid;
+    }
+    return this._traces[0]?.uuid;
+  }
+
+  setOverlayBaseline(uuid: string) {
+    this._overlayBaselineUuid = uuid;
+    this.invalidate();
+  }
+
   get alignmentVerdict(): AlignmentVerdict | undefined {
     return this._verdict;
   }
@@ -443,7 +550,10 @@ export class MultiTraceController {
 
   // Baseline first: TraceProcessor makes the first trace the trace-time master.
   private orderedTraces(): TraceFile[] {
-    const ref = this.referenceTraceUuid();
+    const ref =
+      this._mode === 'overlay'
+        ? this.overlayBaselineUuid()
+        : this.referenceTraceUuid();
     const idx =
       ref === undefined ? -1 : this._traces.findIndex((t) => t.uuid === ref);
     if (idx <= 0) {
@@ -455,23 +565,86 @@ export class MultiTraceController {
   }
 
   private mergeFiles(): MergeFile[] {
+    if (this._mode === 'overlay') {
+      return this.overlayFiles();
+    }
     return this.orderedTraces().map((t) => {
       const config = this.getConfig(t.uuid);
+      // `start` is serialized as a manual offset.
+      const alignMode =
+        config.alignMode === 'start' ? 'manual' : config.alignMode;
       return {
         path: t.file.name,
-        alignMode: config.alignMode,
-        offsetNs: parseOffsetNs(config.offsetText),
+        alignMode,
+        offsetNs: this.effectiveOffsetNs(t.uuid),
         // Relate this file's own clock (if it has one) to the baseline; a
         // clockless file leaves it undefined so its private clock is pinned.
         sourceClock: soleRealClock(t),
         reference:
-          config.alignMode === 'manual'
-            ? this.baselineReference(t.uuid)
-            : undefined,
+          alignMode === 'manual' ? this.baselineReference(t.uuid) : undefined,
         machineName: this.machineNameForTrace(t.uuid),
         machines: config.machines,
       };
     });
+  }
+
+  // Every trace on its own machine named after its file, so each run's tracks
+  // stay apart and are labelled by file; all but the baseline are offset so
+  // they start with it.
+  // The offset relates each file's timeline clock, the one its start was
+  // measured in, to the baseline's; other clocks follow via their snapshots.
+  private overlayFiles(): MergeFile[] {
+    const ordered = this.orderedTraces();
+    const baseline = ordered[0];
+    const baselineClock =
+      baseline === undefined ? undefined : timelineClock(baseline);
+    return ordered.map((t, i) => {
+      const isBaseline = i === 0;
+      return {
+        path: t.file.name,
+        alignMode: isBaseline ? 'auto' : 'manual',
+        offsetNs: isBaseline ? undefined : this.startOffsetNs(t.uuid),
+        sourceClock: timelineClock(t),
+        reference:
+          isBaseline || baseline === undefined
+            ? undefined
+            : baselineClock === undefined
+              ? {file: baseline.file.name}
+              : {file: baseline.file.name, clock: baselineClock},
+        machineName: t.file.name,
+      };
+    });
+  }
+
+  // Why the traces can't be overlaid, or undefined if they can.
+  overlayError(): string | undefined {
+    if (this._traces.length < 2) {
+      return 'Add at least two traces to overlay.';
+    }
+    for (const trace of this._traces) {
+      if (trace.status !== 'analyzed') continue;
+      const a = trace.analysis;
+      if (a.singleMachine === false) {
+        return (
+          `${trace.file.name} was recorded across several machines, which ` +
+          'overlaying does not support yet.'
+        );
+      }
+      if (a.privateClockOnly !== true && timelineClock(trace) === undefined) {
+        return `${trace.file.name} uses a clock that cannot be lined up by start.`;
+      }
+      if (a.startTs === undefined) {
+        return `Could not find when ${trace.file.name} starts.`;
+      }
+      const offset = this.startOffsetNs(trace.uuid);
+      if (offset !== undefined && isOffsetOutOfRange(offset)) {
+        return (
+          `${trace.file.name} starts too far from the baseline to align in ` +
+          'nanoseconds.'
+        );
+      }
+    }
+    return undefined;
   }
 
   hasManifestConfig(): boolean {
