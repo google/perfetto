@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -38,6 +39,13 @@ std::optional<uint32_t> Distinct::Prune(std::vector<bool>* needed) {
     (*needed)[column] = true;
   }
   return std::nullopt;
+}
+
+std::optional<uint32_t> Distinct::MovesCondition(ColumnId column) const {
+  if (std::find(columns_.begin(), columns_.end(), column) == columns_.end()) {
+    return std::nullopt;
+  }
+  return 0;
 }
 
 OutputProperties Distinct::Derive(DeriveContext& c) const {
