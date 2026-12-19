@@ -36,6 +36,18 @@
   }
 }
 
+.pf-memscope-profile-bar--error {
+  border-color: var(--pf-color-danger);
+  box-shadow: none;
+}
+
+.pf-memscope-profile-bar__error {
+  font-size: var(--pf-font-size-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--pf-color-danger);
+}
+
 .pf-memscope-profile-bar__zone {
   display: flex;
   flex-direction: column;

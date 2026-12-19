@@ -34,14 +34,20 @@ export function createAdbTracingSession(
   });
 }
 
-async function openAdbConsumerIpc(
+export async function openAdbConsumerIpc(
   adbDevice: AdbDevice,
 ): Promise<Result<TracingProtocol>> {
   const streamStatus = await adbDevice.createStream(
     getTracedConsumerSocketAddressForAdb(),
   );
   if (!streamStatus.ok) return streamStatus;
-  return okResult(await TracingProtocol.create(streamStatus.value));
+  try {
+    return okResult(await TracingProtocol.create(streamStatus.value));
+  } catch (e) {
+    return errResult(
+      `Failed to connect to traced ConsumerPort: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
 }
 
 export async function getAdbTracingServiceState(

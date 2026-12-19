@@ -20,7 +20,10 @@ import {AsyncWebsocket} from '../websocket/async_websocket';
 import {websocketInstructions} from '../websocket/websocket_utils';
 import {ConsumerIpcTracingSession} from '../tracing_protocol/consumer_ipc_tracing_session';
 import {WebSocketStream} from '../websocket/websocket_stream';
-import {TracingProtocol} from '../tracing_protocol/tracing_protocol';
+import {
+  TracingProtocol,
+  type RpcAllMethodName,
+} from '../tracing_protocol/tracing_protocol';
 import {exists} from '../../../base/utils';
 import {AsyncLazy} from '../../../base/async_lazy';
 
@@ -98,6 +101,12 @@ export class TracedWebsocketTarget implements RecordingTarget {
     this.mgmtConsumer.reset();
   }
 
+  async hasMethod(methodName: RpcAllMethodName): Promise<Result<boolean>> {
+    const ipcStatus = await this.connectIfNeeded();
+    if (!ipcStatus.ok) return ipcStatus;
+    return okResult(ipcStatus.value.hasMethod(methodName));
+  }
+
   async getServiceState(): Promise<Result<protos.ITracingServiceState>> {
     const ipcStatus = await this.connectIfNeeded();
     if (!ipcStatus.ok) return ipcStatus;
@@ -133,7 +142,13 @@ export class TracedWebsocketTarget implements RecordingTarget {
       );
     }
     const stream = new WebSocketStream(maybeSock.release());
-    const consumerIpc = await TracingProtocol.create(stream);
-    return okResult(consumerIpc);
+    try {
+      const consumerIpc = await TracingProtocol.create(stream);
+      return okResult(consumerIpc);
+    } catch (e) {
+      return errResult(
+        `Failed to bind traced ConsumerPort at ${this.wsUrl}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 }

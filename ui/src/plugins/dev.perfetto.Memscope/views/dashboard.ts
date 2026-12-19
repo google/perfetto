@@ -21,8 +21,10 @@ import type {
 import type {App} from '../../../public/app';
 import type {Setting} from '../../../public/settings';
 import {Button, ButtonVariant} from '../../../widgets/button';
+import {Callout} from '../../../widgets/callout';
 import {Chip} from '../../../widgets/chip';
 import {Intent} from '../../../widgets/common';
+import {EmptyState} from '../../../widgets/empty_state';
 import {MenuDivider, MenuItem, PopupMenu} from '../../../widgets/menu';
 import {PopupPosition} from '../../../widgets/popup';
 import {RadioGroup} from '../../../widgets/radio_group';
@@ -234,7 +236,59 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
 
   private renderDashboard(attrs: DashboardAttrs): m.Children {
     const {session} = attrs;
+    if (session.error !== undefined && session.data === undefined) {
+      return m(
+        '.pf-memscope-panel',
+        m(
+          EmptyState,
+          {
+            icon: 'error',
+            title: 'Unable to start live session',
+          },
+          m('p.pf-memscope-error-detail', session.error),
+          m(Button, {
+            label: 'Back to connection',
+            icon: 'arrow_back',
+            variant: ButtonVariant.Filled,
+            intent: Intent.Primary,
+            onclick: () => attrs.onStopped(),
+          }),
+        ),
+      );
+    }
+
     return [
+      session.error !== undefined &&
+        m(
+          Callout,
+          {
+            icon: 'error',
+            intent: Intent.Danger,
+            title: 'Live session stopped',
+          },
+          m('.pf-memscope-error-banner', [
+            m('span', session.error),
+            m(Button, {
+              label: 'Disconnect',
+              icon: 'usb_off',
+              variant: ButtonVariant.Outlined,
+              intent: Intent.Danger,
+              compact: true,
+              onclick: () => attrs.onStopped(),
+            }),
+          ]),
+        ),
+      session.error === undefined &&
+        session.lastError !== undefined &&
+        m(
+          Callout,
+          {
+            icon: 'warning',
+            intent: Intent.Warning,
+            title: 'Snapshot failed (retrying\u2026)',
+          },
+          session.lastError,
+        ),
       this.activeTab === 'processes' &&
         m(ProcessesTab, {
           session,
@@ -243,7 +297,9 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
       this.activeTab === 'system' && renderSystemTab(session),
       this.activeTab === 'file_cache' && renderPageCacheTab(session),
       this.activeTab === 'pressure_swap' && renderPressureSwapTab(session),
-      !session.data && m('.pf-memscope-placeholder', 'Waiting for data\u2026'),
+      !session.data &&
+        session.lastError === undefined &&
+        m('.pf-memscope-placeholder', 'Waiting for data\u2026'),
     ];
   }
 
@@ -348,7 +404,8 @@ export class Dashboard implements m.ClassComponent<DashboardAttrs> {
     }
 
     return m(ProfilePage, {
-      state: profile.state as 'recording' | 'stopping' | 'finished',
+      state: profile.state,
+      error: profile.error,
       bufferUsagePct: profile.bufferUsagePct,
       processName: profile.processName,
       pid: profile.pid,

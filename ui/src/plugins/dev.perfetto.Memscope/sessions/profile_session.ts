@@ -30,6 +30,7 @@ export type ProfileState = 'recording' | 'stopping' | 'finished' | 'error';
 
 export interface ProfileOptions {
   readonly recordVideo?: boolean;
+  readonly onUpdate?: () => void;
 }
 
 export class ProfileSession {
@@ -70,20 +71,26 @@ export class ProfileSession {
       self._error = `Failed to start profile: ${result.error}`;
       return self;
     }
-    self.inner = result.value;
+    const inner = result.value;
+    self.inner = inner;
     self.intervalHandle = setInterval(async () => {
-      self._bufferUsagePct = await self.inner!.getBufferUsagePct();
+      self._bufferUsagePct = await inner.getBufferUsagePct();
+      options.onUpdate?.();
     }, STATS_POLL_INTERVAL_MS);
-    self.inner.onSessionUpdate.addListener(() => {
-      const s = self.inner!.state;
+    inner.onSessionUpdate.addListener(() => {
+      const s = inner.state;
       if (s === 'FINISHED') {
+        clearInterval(self.intervalHandle);
         self._state = 'finished';
+        options.onUpdate?.();
       } else if (s === 'ERRORED') {
+        clearInterval(self.intervalHandle);
         self._state = 'error';
-        self._error = self
-          .inner!.logs.filter((l) => l.isError)
+        self._error = inner.logs
+          .filter((l) => l.isError)
           .map((l) => l.message)
           .join('; ');
+        options.onUpdate?.();
       }
     });
     return self;
@@ -179,6 +186,7 @@ function buildProcessProfileConfig(
       {
         config: {
           name: 'linux.process_stats',
+          targetBuffer: 0,
           targetBufferName: 'process_stats',
           processStatsConfig: {
             scanAllProcessesOnStart: true, // Necessary for track names.
@@ -190,6 +198,7 @@ function buildProcessProfileConfig(
       {
         config: {
           name: 'android.heapprofd',
+          targetBuffer: 1,
           targetBufferName: 'heapprofd',
           heapprofdConfig: {
             pid: [pid],
@@ -205,6 +214,7 @@ function buildProcessProfileConfig(
       {
         config: {
           name: 'android.java_hprof',
+          targetBuffer: 2,
           targetBufferName: 'java_hprof',
           javaHprofConfig: {
             pid: [pid],
@@ -218,6 +228,7 @@ function buildProcessProfileConfig(
       {
         config: {
           name: 'linux.ftrace',
+          targetBuffer: 3,
           targetBufferName: 'ftrace',
           ftraceConfig: {
             ftraceEvents: ['ftrace/print'],
@@ -227,7 +238,15 @@ function buildProcessProfileConfig(
         },
       },
       ...(options.recordVideo
-        ? [{config: {name: 'android.display.video', targetBufferName: 'video'}}]
+        ? [
+            {
+              config: {
+                name: 'android.display.video',
+                targetBuffer: 4,
+                targetBufferName: 'video',
+              },
+            },
+          ]
         : []),
     ],
   };
