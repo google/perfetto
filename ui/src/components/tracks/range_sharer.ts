@@ -50,6 +50,17 @@ export class RangeSharer {
     this.keyToEnabled.set(key, enabled);
   }
 
+  getRange(config: RangeSharingParams): [number, number] | undefined {
+    const key = config.yRangeSharingKey;
+    if (!key || !this.isEnabled(key)) {
+      return undefined;
+    }
+    const cachedRange = this.tagToRange.get(this.getTag(config, key));
+    return cachedRange !== undefined
+      ? [cachedRange[0], cachedRange[1]]
+      : undefined;
+  }
+
   share(
     config: RangeSharingParams,
     [min, max]: [number, number],
@@ -59,7 +70,7 @@ export class RangeSharer {
       return [min, max];
     }
 
-    const tag = `${key}-${config.yMode}-${config.yDisplay}-${config.chartHeightSize}`;
+    const tag = this.getTag(config, key);
     const cachedRange = this.tagToRange.get(tag);
     if (cachedRange === undefined) {
       this.tagToRange.set(tag, [min, max]);
@@ -70,5 +81,9 @@ export class RangeSharer {
     cachedRange[1] = Math.max(max, cachedRange[1]);
 
     return [cachedRange[0], cachedRange[1]];
+  }
+
+  private getTag(config: RangeSharingParams, key: string): string {
+    return `${key}-${config.yMode}-${config.yDisplay}-${config.chartHeightSize}`;
   }
 }
