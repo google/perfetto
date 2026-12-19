@@ -66,11 +66,15 @@ export type TraceStatus = TraceFile['status'];
 
 export type ClockName = 'REALTIME' | 'BOOTTIME' | 'MONOTONIC';
 
+export const CLOCK_REALTIME_ID = 1;
+export const CLOCK_MONOTONIC_ID = 3;
+export const CLOCK_BOOTTIME_ID = 6;
+
 // Builtin clock id<->name, in display order. Single source of truth.
 export const BUILTIN_CLOCKS: ReadonlyArray<{id: number; name: ClockName}> = [
-  {id: 1, name: 'REALTIME'},
-  {id: 3, name: 'MONOTONIC'},
-  {id: 6, name: 'BOOTTIME'},
+  {id: CLOCK_REALTIME_ID, name: 'REALTIME'},
+  {id: CLOCK_MONOTONIC_ID, name: 'MONOTONIC'},
+  {id: CLOCK_BOOTTIME_ID, name: 'BOOTTIME'},
 ];
 
 // Resolve builtin clock ids to their names, in BUILTIN_CLOCKS (display) order.
@@ -80,11 +84,11 @@ export function clockNamesForIds(
   return BUILTIN_CLOCKS.filter((c) => ids.includes(c.id)).map((c) => c.name);
 }
 
-// Two placements only: `auto` lets the importer line the file up from its own
-// clocks; `manual` shifts it by a fixed offset relative to a reference clock in
-// another file. (The old anchor/native/peg split was removed in favour of this
-// single manual knob.)
-export type AlignMode = 'auto' | 'manual';
+// `auto` lets the importer line the file up from its own clocks; `manual`
+// shifts it by a fixed offset relative to a reference clock in another file;
+// `start` is `manual` with the offset that lines its start up with the
+// baseline's, for overlaying traces recorded at different times.
+export type AlignMode = 'auto' | 'manual' | 'start';
 
 // A single embedded machine id of a multi-machine proto, paired with the name
 // to remap it to.
@@ -139,4 +143,8 @@ export interface FileAnalysis {
   singleMachine?: boolean;
   // The embedded machine raw_ids, present for multi-machine protos.
   embeddedMachineIds?: ReadonlyArray<number>;
+  // Timestamp of the earliest event, on the file's timeline clock.
+  startTs?: bigint;
+  // The clock the file's timeline (and so startTs) is in.
+  traceTimeClockId?: number;
 }
