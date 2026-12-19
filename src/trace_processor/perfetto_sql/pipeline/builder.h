@@ -95,6 +95,9 @@ class Builder {
     // Ignored for kCountStar.
     ColumnId column = 0;
     Input input = Input::kInt64;
+    // The values carried with the rows, for a function which reads them.
+    std::optional<ColumnId> arg = std::nullopt;
+    Input arg_input = Input::kInt64;
   };
 
   struct IntervalOperand {

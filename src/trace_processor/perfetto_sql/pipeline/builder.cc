@@ -75,15 +75,16 @@ std::vector<ColumnId> AddAggregates(
   out_cols.reserve(count);
   for (uint32_t i = 0; i < count; ++i) {
     const Builder::AggregateItem& item = items[i];
-    ColumnId col_id = plan->AddColumn(
-        item.name, AggregateOutputType(item.function, item.input));
     Aggregate agg;
     agg.column = item.column;
-    agg.output = col_id;
     agg.function = item.function;
     agg.input = item.input;
+    agg.has_arg = item.arg.has_value();
+    agg.arg = item.arg.value_or(0);
+    agg.arg_input = item.arg_input;
+    agg.output = plan->AddColumn(item.name, AggregateOutputType(agg));
     (*out_aggs)[i] = agg;
-    out_cols.push_back(col_id);
+    out_cols.push_back(agg.output);
   }
   return out_cols;
 }

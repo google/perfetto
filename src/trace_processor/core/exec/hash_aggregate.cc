@@ -147,6 +147,10 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
       s.input.Load(in.column(spec_.aggregates[a].column), in.selection(),
                    nullptr, rows, &input);
     }
+    if (const std::optional<uint32_t>& arg = spec_.aggregates[a].arg_column) {
+      s.arg_input.LoadArgs(in.column(*arg), in.selection(), nullptr, rows,
+                           &input);
+    }
     GroupStates states{payloads + offsets_[a], stride};
     states.pool = spec_.aggregates[a].pool;
     if (function.tracks_seen()) {
