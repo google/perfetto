@@ -289,13 +289,36 @@ class MultiTraceModalShell implements m.ClassComponent<MultiTraceModalAttrs> {
       );
     }
     if (!verdict.ok) {
-      return m(Callout, {intent: Intent.Warning, icon: Icons.Warning}, [
-        `${verdict.droppedEvents.toLocaleString()} events would be dropped: ` +
-          'they cannot be placed on the shared timeline, either because ' +
-          'their trace shares no clock with it or because an offset moves ' +
-          'them before its start. Adjust the alignment, or check the ' +
-          'manifest.',
-      ]);
+      const canSwitchToOverlay =
+        this.controller.mode === 'merge' &&
+        this.controller.overlayError() === undefined;
+      return m(
+        Callout,
+        {intent: Intent.Warning, icon: Icons.Warning},
+        m(Stack, {spacing: 'small'}, [
+          m(
+            'div',
+            `${verdict.droppedEvents.toLocaleString()} events would be ` +
+              'dropped: they cannot be placed on the shared timeline, either ' +
+              'because their trace shares no clock with it or because an ' +
+              'offset moves them before its start. Adjust the alignment, ' +
+              `check the manifest${canSwitchToOverlay ? `, or switch to "${TAB_LABELS.overlay}" if these are separate runs` : ''}.`,
+          ),
+          canSwitchToOverlay && this.renderSwitchModeButton('overlay'),
+        ]),
+      );
+    }
+    const warning = this.controller.alignmentWarning();
+    if (warning !== undefined) {
+      return m(
+        Callout,
+        {intent: Intent.Warning, icon: Icons.Warning},
+        m(Stack, {spacing: 'small'}, [
+          m('div', warning.message),
+          warning.suggestedMode !== undefined &&
+            this.renderSwitchModeButton(warning.suggestedMode),
+        ]),
+      );
     }
     return m(Callout, {intent: Intent.Success, icon: 'check_circle'}, [
       this.controller.mode === 'overlay'

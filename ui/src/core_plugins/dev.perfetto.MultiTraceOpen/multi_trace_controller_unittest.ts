@@ -503,6 +503,254 @@ describe('MultiTraceController', () => {
       });
     });
 
+    describe('alignmentWarning', () => {
+      const SEC = 1_000_000_000n;
+      const EPOCH_A = 1_700_000_000n * SEC;
+      const EPOCH_B = EPOCH_A + 3_600n * SEC;
+
+      function traceWith(
+        uuid: string,
+        name: string,
+        extra: Partial<FileAnalysis>,
+      ): TraceFileAnalyzed {
+        return {
+          uuid,
+          file: new File([], name),
+          status: 'analyzed',
+          analysis: {
+            format: 'Perfetto',
+            singleClock: true,
+            singleMachine: true,
+            builtinClockIds: [6],
+            traceTimeClockId: 6,
+            ...extra,
+          },
+        };
+      }
+
+      it('warns on different boot epochs sharing a machine when overlapping', () => {
+        // Same wall-clock window [EPOCH_A + 4000s, EPOCH_A + 4010s], different boots.
+        controller.setTracesForTesting([
+          traceWith('u1', 'phone.pftrace', {
+            startTs: 4_000n * SEC,
+            endTs: 4_010n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+            bootEpochNs: EPOCH_A,
+          }),
+          traceWith('u2', 'watch.pftrace', {
+            startTs: 400n * SEC,
+            endTs: 410n * SEC,
+            realtimeOffsetNs: EPOCH_B,
+            bootEpochNs: EPOCH_B,
+          }),
+        ]);
+        const warning = controller.alignmentWarning();
+        expect(warning?.kind).toBe('different-boot-or-device');
+        expect(warning?.suggestedMode).toBeUndefined();
+        expect(warning?.message).toContain('own machine');
+
+        // Assigning watch to its own machine clears the warning.
+        const id = controller.addMachine();
+        controller.renameMachine(id, 'watch');
+        controller.updateConfig('u2', {machineId: id});
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+
+      it('suggests overlay when different boot epochs do not overlap', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'before.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+            bootEpochNs: EPOCH_A,
+          }),
+          traceWith('u2', 'after.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_B,
+            bootEpochNs: EPOCH_B,
+          }),
+        ]);
+        const warning = controller.alignmentWarning();
+        expect(warning?.kind).toBe('different-boot-or-device');
+        expect(warning?.suggestedMode).toBe('overlay');
+      });
+
+      it('allows small NTP drift in boot epoch when overlapping', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+            bootEpochNs: EPOCH_A,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 102n * SEC,
+            endTs: 112n * SEC,
+            realtimeOffsetNs: EPOCH_A + 2n * SEC,
+            bootEpochNs: EPOCH_A + 2n * SEC,
+          }),
+        ]);
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+
+      it('warns on non-overlapping wall-clock traces in merge mode', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+            bootEpochNs: EPOCH_A,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 410n * SEC,
+            endTs: 420n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+            bootEpochNs: EPOCH_A,
+          }),
+        ]);
+        const warning = controller.alignmentWarning();
+        expect(warning?.kind).toBe('non-overlapping');
+        expect(warning?.suggestedMode).toBe('overlay');
+      });
+
+      it('does not warn when three traces overlap in a chain', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            startTs: 0n,
+            endTs: 10n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 8n * SEC,
+            endTs: 18n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+          traceWith('u3', 'c.pftrace', {
+            startTs: 16n * SEC,
+            endTs: 26n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+        ]);
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+
+      it('warns on non-overlapping BOOTTIME-only traces on the same machine only', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 400n * SEC,
+            endTs: 410n * SEC,
+          }),
+        ]);
+        expect(controller.alignmentWarning()?.kind).toBe('non-overlapping');
+
+        // Different machines without REALTIME cannot be compared directly.
+        const id = controller.addMachine();
+        controller.updateConfig('u2', {machineId: id});
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+
+      it('skips non-overlapping warning for manually shifted traces', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 400n * SEC,
+            endTs: 410n * SEC,
+          }),
+        ]);
+        const id = controller.addMachine();
+        controller.updateConfig('u2', {
+          machineId: id,
+          alignMode: 'start',
+        });
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+
+      it('omits overlay suggestion when a trace is multi-machine', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            singleMachine: false,
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 400n * SEC,
+            endTs: 410n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+        ]);
+        const warning = controller.alignmentWarning();
+        expect(warning?.kind).toBe('non-overlapping');
+        expect(warning?.suggestedMode).toBeUndefined();
+      });
+
+      it('does not warn for private-clock-only traces in either mode', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.json', {
+            privateClockOnly: true,
+            builtinClockIds: [],
+            traceTimeClockId: undefined,
+            startTs: 0n,
+            endTs: 10n * SEC,
+          }),
+          traceWith('u2', 'b.json', {
+            privateClockOnly: true,
+            builtinClockIds: [],
+            traceTimeClockId: undefined,
+            startTs: 0n,
+            endTs: 10n * SEC,
+          }),
+        ]);
+        expect(controller.alignmentWarning()).toBeUndefined();
+        controller.setMode('overlay');
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+
+      it('warns on overlapping wall-clock traces in overlay mode', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'a.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+          traceWith('u2', 'b.pftrace', {
+            startTs: 105n * SEC,
+            endTs: 115n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+        ]);
+        controller.setMode('overlay');
+        const warning = controller.alignmentWarning();
+        expect(warning?.kind).toBe('overlapping-in-overlay');
+        expect(warning?.suggestedMode).toBe('merge');
+      });
+
+      it('does not warn on non-overlapping wall-clock traces in overlay mode', () => {
+        controller.setTracesForTesting([
+          traceWith('u1', 'old.pftrace', {
+            startTs: 100n * SEC,
+            endTs: 110n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+          traceWith('u2', 'new.pftrace', {
+            startTs: 400n * SEC,
+            endTs: 410n * SEC,
+            realtimeOffsetNs: EPOCH_A,
+          }),
+        ]);
+        controller.setMode('overlay');
+        expect(controller.alignmentWarning()).toBeUndefined();
+      });
+    });
+
     it('assigns a file to a named machine', () => {
       const id = controller.addMachine();
       controller.renameMachine(id, 'phone');

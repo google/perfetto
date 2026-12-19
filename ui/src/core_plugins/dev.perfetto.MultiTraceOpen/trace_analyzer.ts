@@ -27,7 +27,12 @@ import {
   STR_NULL,
 } from '../../trace_processor/query_result';
 import type {TraceStream} from '../../public/stream';
-import {BUILTIN_CLOCKS, type FileAnalysis} from './multi_trace_types';
+import {
+  BUILTIN_CLOCKS,
+  CLOCK_BOOTTIME_ID,
+  CLOCK_REALTIME_ID,
+  type FileAnalysis,
+} from './multi_trace_types';
 
 export interface AlignmentVerdict {
   // True if there are no dropped events and no manifest validation error.
@@ -103,7 +108,10 @@ async function queryFileSignals(
     singleMachine?: boolean;
     embeddedMachineIds?: number[];
     startTs?: bigint;
+    endTs?: bigint;
     traceTimeClockId?: number;
+    realtimeOffsetNs?: bigint;
+    bootEpochNs?: bigint;
   } = {};
 
   try {
@@ -164,12 +172,47 @@ async function queryFileSignals(
     const it = res.iter({start_ts: LONG, end_ts: LONG, clock_id: LONG_NULL});
     if (it.valid() && it.end_ts > 0n) {
       out.startTs = it.start_ts;
+      out.endTs = it.end_ts;
       if (it.clock_id !== null) {
         out.traceTimeClockId = Number(it.clock_id);
       }
     }
   } catch {
     // trace_bounds unavailable on this build.
+  }
+
+  try {
+    const res = await engine.query(`
+      SELECT
+        (SELECT r.clock_value - r.ts
+           FROM clock_snapshot r
+           WHERE r.clock_id = ${CLOCK_REALTIME_ID}
+           ORDER BY r.snapshot_id
+           LIMIT 1) AS realtimeOffsetNs,
+        (SELECT r.clock_value - b.clock_value
+           FROM clock_snapshot r
+           JOIN clock_snapshot b
+             ON r.snapshot_id = b.snapshot_id
+            AND r.machine_id = b.machine_id
+           WHERE r.clock_id = ${CLOCK_REALTIME_ID}
+             AND b.clock_id = ${CLOCK_BOOTTIME_ID}
+           ORDER BY r.snapshot_id
+           LIMIT 1) AS bootEpochNs
+    `);
+    const it = res.iter({
+      realtimeOffsetNs: LONG_NULL,
+      bootEpochNs: LONG_NULL,
+    });
+    if (it.valid()) {
+      if (it.realtimeOffsetNs !== null) {
+        out.realtimeOffsetNs = it.realtimeOffsetNs;
+      }
+      if (it.bootEpochNs !== null) {
+        out.bootEpochNs = it.bootEpochNs;
+      }
+    }
+  } catch {
+    // clock_snapshot offset columns unavailable in tokenize-only on this build.
   }
 
   return out;
@@ -237,7 +280,10 @@ export class WasmTraceAnalyzer implements TraceAnalyzer {
         WHERE name IN (
           'clock_sync_unrelatable_clock_domains',
           'clock_sync_failure_no_path',
-          'trace_sorter_negative_timestamp_dropped'
+          'clock_sync_failure_unknown_source_clock',
+          'clock_sync_failure_unknown_target_clock',
+          'trace_sorter_negative_timestamp_dropped',
+          'track_event_invalid_timestamp'
         )
       `);
       const it = res.iter({dropped: NUM});
