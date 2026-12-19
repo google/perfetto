@@ -31,6 +31,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
@@ -55,6 +56,7 @@ constexpr const OperationRegistration* kOperations[] = {
     &Where::kRegistration,
     &GraphTree::kRegistration,
     &Limit::kRegistration,
+    &LimitPer::kRegistration,
     &Join::kRegistration,
     &Window::kRegistration,
 };
