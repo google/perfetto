@@ -18345,6 +18345,7 @@ filegroup {
         "src/trace_processor/core/exec/tree_number_nodes.cc",
         "src/trace_processor/core/exec/tree_order.cc",
         "src/trace_processor/core/exec/window.cc",
+        "src/trace_processor/core/exec/window_function.cc",
     ],
 }
 

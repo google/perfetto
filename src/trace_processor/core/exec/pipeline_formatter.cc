@@ -23,6 +23,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -55,6 +56,7 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -426,11 +428,21 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const auto& window = static_cast<const Window&>(op);
     std::string out = "Window(";
     for (const WindowCall& call : window.spec_.calls) {
-      out +=
-          (call.function == WindowCall::Function::kLead ? "lead " : "lag ") +
-          Column(call.column) + " by " + std::to_string(call.offset) +
-          (call.default_column ? " else " + Column(*call.default_column) : "") +
-          ", ";
+      const WindowFunction& function = GetWindowFunction(call.function);
+      out += base::ToLower(function.name()) + " " + Column(call.column);
+      for (WindowArgument argument : function.arguments()) {
+        switch (argument) {
+          case WindowArgument::kOffset:
+            out += " by " + std::to_string(call.offset);
+            break;
+          case WindowArgument::kDefault:
+            if (call.default_column) {
+              out += " else " + Column(*call.default_column);
+            }
+            break;
+        }
+      }
+      out += ", ";
     }
     out.resize(out.size() - 2);
     if (window.spec_.group_column) {

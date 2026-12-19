@@ -31,7 +31,7 @@
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/graph_tree.h"
 #include "src/trace_processor/core/exec/join.h"
-#include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
