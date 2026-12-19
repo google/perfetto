@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <optional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -115,6 +116,33 @@ RawBinderPrint RawBinderPrint::Parse(std::string_view buf, uint64_t ts) {
       break;
   }
   return result;
+}
+
+std::optional<std::string> RawBinderPrint::RewriteTgid(std::string_view buf,
+                                                       int32_t tgid,
+                                                       bool expect_begin) {
+  const Kind kind = Parse(buf).kind();
+  const bool has_newline = StripTrailingNewline(&buf);
+
+  std::string out;
+  if (expect_begin) {
+    if (kind != Kind::kAidlBegin) {
+      return std::nullopt;
+    }
+    // Validated kAidlBegin has the form "B|<tgid>|<name>".
+    size_t second_pipe = buf.find('|', 2);
+    std::string_view name = buf.substr(second_pipe + 1);
+    out = "B|" + std::to_string(tgid) + "|" + std::string(name);
+  } else {
+    if (kind != Kind::kEnd) {
+      return std::nullopt;
+    }
+    out = "E|" + std::to_string(tgid);
+  }
+  if (has_newline) {
+    out.push_back('\n');
+  }
+  return out;
 }
 
 BinderTransaction::ResolvedBinderTids BinderTransaction::ResolveTransactionTids(
