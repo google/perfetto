@@ -376,6 +376,122 @@ class PerfettoPipeline(TestSuite):
         107295,0
         """))
 
+  # COUNT(column) counts the rows where the column is not NULL, and doubles
+  # and strings aggregate, in every stage which aggregates. A group with only
+  # nulls has a null result, and -0.0 is 0.
+  def test_typed_aggregates_in_every_stage(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 0 AS id, NULL AS parent_id, 1 AS k, 10 AS v, 1.5 AS d,
+          'b' AS s, 0 AS ts, 10 AS dur
+        UNION ALL SELECT 1, 0, 1, NULL, -0.0, 'a', 5, 10
+        UNION ALL SELECT 2, 0, 2, NULL, NULL, NULL, 20, 5
+        UNION ALL SELECT 3, 1, 2, 4, -2.25, 'c', 30, 5;
+
+        CREATE PERFETTO TABLE grouped AS
+        FROM t |> AGGREGATE COUNT(v) AS n, SUM(d) AS sd, MIN(d) AS lo,
+          MAX(s) AS hi GROUP BY k;
+        CREATE PERFETTO TABLE none_kept AS
+        FROM t |> WHERE id > 9 |> AGGREGATE COUNT(v) AS n, SUM(d) AS sd,
+          MIN(d) AS lo, MAX(s) AS hi;
+        CREATE PERFETTO TABLE up AS
+        FROM t |> TREE ACCUMULATE UP COUNT(v) AS n, SUM(d) AS sd,
+          MIN(d) AS lo, MAX(s) AS hi
+        |> SELECT id, n, sd, lo, hi |> ORDER BY id;
+        CREATE PERFETTO TABLE down AS
+        FROM t |> TREE ACCUMULATE DOWN COUNT(v) AS n |> SELECT id, n;
+        CREATE PERFETTO TABLE flat AS
+        FROM t |> INTERVAL FLATTEN AGGREGATE COUNT(v) AS n, SUM(d) AS sd,
+          MIN(d) AS lo, MAX(s) AS hi;
+
+        SELECT 'grouped' AS stage, k AS key, n, sd, lo, hi FROM grouped
+        UNION ALL SELECT 'none_kept', NULL, n, sd, lo, hi FROM none_kept
+        UNION ALL SELECT 'up', id, n, sd, lo, hi FROM up
+        UNION ALL SELECT 'down', id, n, NULL, NULL, NULL FROM down
+        UNION ALL SELECT 'flat', ts, n, sd, lo, hi FROM flat;
+        """,
+        out=Csv("""
+        "stage","key","n","sd","lo","hi"
+        "grouped",1,1,1.500000,0.000000,"b"
+        "grouped",2,1,-2.250000,-2.250000,"c"
+        "none_kept","[NULL]",0,"[NULL]","[NULL]","[NULL]"
+        "up",0,2,-0.750000,-2.250000,"c"
+        "up",1,1,-2.250000,-2.250000,"c"
+        "up",2,0,"[NULL]","[NULL]","[NULL]"
+        "up",3,1,-2.250000,-2.250000,"c"
+        "down",0,1,"[NULL]","[NULL]","[NULL]"
+        "down",1,1,"[NULL]","[NULL]","[NULL]"
+        "down",2,1,"[NULL]","[NULL]","[NULL]"
+        "down",3,2,"[NULL]","[NULL]","[NULL]"
+        "flat",0,1,1.500000,1.500000,"b"
+        "flat",5,1,1.500000,0.000000,"b"
+        "flat",10,0,0.000000,0.000000,"a"
+        "flat",20,0,"[NULL]","[NULL]","[NULL]"
+        "flat",30,1,-2.250000,-2.250000,"c"
+        """))
+
+  # SUM, MIN and MAX of doubles, and MIN and MAX of strings, give what SQL's
+  # do, typed as their input.
+  def test_aggregate_doubles_and_strings_match_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('example_android_trace_30s.pb'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE c AS SELECT track_id, value FROM counter;
+        CREATE PERFETTO TABLE s AS SELECT track_id, name, dur FROM slice;
+
+        CREATE PERFETTO TABLE p_c AS
+        FROM c |> AGGREGATE SUM(value) AS total, MIN(value) AS lo,
+          MAX(value) AS hi GROUP BY track_id;
+        CREATE PERFETTO TABLE p_s AS
+        FROM s |> AGGREGATE MIN(name) AS lo, MAX(name) AS hi, COUNT(name) AS n
+          GROUP BY track_id;
+
+        CREATE PERFETTO TABLE e_c AS
+        SELECT track_id, sum(value) AS total, min(value) AS lo,
+          max(value) AS hi
+        FROM c GROUP BY track_id;
+        CREATE PERFETTO TABLE e_s AS
+        SELECT track_id, min(name) AS lo, max(name) AS hi, count(name) AS n
+        FROM s GROUP BY track_id;
+
+        SELECT
+          (SELECT count(*) FROM p_c) AS counter_tracks,
+          (SELECT count(*) FROM p_s) AS slice_tracks,
+          (
+            SELECT count(*) FROM p_c JOIN e_c USING (track_id)
+            WHERE abs(p_c.total - e_c.total) > 1e-9 * abs(e_c.total)
+              OR p_c.lo != e_c.lo OR p_c.hi != e_c.hi
+          ) + (
+            SELECT count(*) FROM (
+              SELECT * FROM p_s EXCEPT SELECT * FROM e_s
+            )
+          ) + (
+            SELECT count(*) FROM (
+              SELECT * FROM e_s EXCEPT SELECT * FROM p_s
+            )
+          ) AS mismatches,
+          (SELECT typeof(total) || typeof(lo) FROM p_c LIMIT 1) AS c_types,
+          (SELECT typeof(lo) || typeof(n) FROM p_s LIMIT 1) AS s_types;
+        """,
+        out=Csv("""
+        "counter_tracks","slice_tracks","mismatches","c_types","s_types"
+        41,466,0,"realreal","textinteger"
+        """))
+
+  def test_aggregate_refuses_to_sum_strings(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
+        FROM t |> AGGREGATE SUM(s) AS x;
+        """,
+        out=ExpectedError('expected a number to sum, not a string'))
+
   # Keys come out as the types they went in as, nulls included.
   def test_aggregate_keys_keep_their_types(self):
     return DiffTestBlueprint(
