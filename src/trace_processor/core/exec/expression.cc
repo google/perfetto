@@ -23,7 +23,6 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,15 +33,17 @@
 #include "perfetto/ext/base/string_view.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/match.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
-#include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -340,16 +341,6 @@ StorageType StorageFor(ExprType type) {
   PERFETTO_FATAL("For GCC");
 }
 
-// A kGlob step's pattern, and what it found of the strings seen so far.
-struct GlobPattern {
-  explicit GlobPattern(const std::string& pattern)
-      : matcher(util::GlobMatcher::FromPattern(base::StringView(pattern))) {}
-
-  util::GlobMatcher matcher;
-  base::FlatHashMapV2<uint32_t, bool> results;
-  bool remember = true;
-};
-
 // Runs one program over batches, keeping a register per step.
 class Evaluator {
  public:
@@ -360,7 +351,7 @@ class Evaluator {
     regs_.resize(program.steps.size());
     globs_.reserve(program.patterns.size());
     for (const std::string& pattern : program.patterns) {
-      globs_.push_back(std::make_unique<GlobPattern>(pattern));
+      globs_.push_back(std::make_unique<GlobMatch>(base::StringView(pattern)));
     }
     constants_.resize(program.steps.size());
     for (uint32_t i = 0; i < program.steps.size(); ++i) {
@@ -577,40 +568,24 @@ class Evaluator {
         o[r] = 0;
         continue;
       }
-      int order = std::string_view(pool_->Get(x[r]))
-                      .compare(std::string_view(pool_->Get(y[r])));
-      o[r] = op == Op::kLt ? order < 0 : order <= 0;
+      // In the order the dataframe's filters compare strings in.
+      NullTermStringView right = pool_->Get(y[r]);
+      o[r] =
+          op == Op::kLt
+              ? filter::comparators::StringComparator<Lt>{pool_}(x[r], right)
+              : filter::comparators::StringComparator<Le>{pool_}(x[r], right);
     }
   }
 
-  // Each string is matched once, as matching costs more than finding the
-  // earlier result, unless a batch shows that strings do not tend to repeat.
   PERFETTO_NO_INLINE void Glob(const ExprStep& step, Register& out) {
     const Register& a = regs_[step.a];
     int64_t* o = Alloc<int64_t>(out);
     Validity(a, nullptr, false, false, out);
     const StringPool::Id* x = a.Values<StringPool::Id>();
-    GlobPattern& pattern = *globs_[step.b];
-    uint32_t matched = 0;
+    GlobMatch& glob = *globs_[step.b];
+    glob.WillMatch(rows_, *pool_);
     for (uint32_t r = 0; r < rows_; ++r) {
-      if (!a.Valid(r)) {
-        o[r] = 0;
-        continue;
-      }
-      if (!pattern.remember) {
-        o[r] = pattern.matcher.Matches(pool_->Get(x[r]));
-        continue;
-      }
-      auto [result, inserted] = pattern.results.Insert(x[r].raw_id(), false);
-      if (inserted) {
-        *result = pattern.matcher.Matches(pool_->Get(x[r]));
-        ++matched;
-      }
-      o[r] = *result;
-    }
-    if (pattern.remember && matched > rows_ / 2) {
-      pattern.remember = false;
-      pattern.results.Clear();
+      o[r] = a.Valid(r) && glob.Matches(x[r], *pool_);
     }
   }
 
@@ -798,7 +773,7 @@ class Evaluator {
   Context* context_;
   const StringPool* pool_;
   // By pattern of the program. Behind pointers so nothing moves them.
-  std::vector<std::unique_ptr<GlobPattern>> globs_;
+  std::vector<std::unique_ptr<GlobMatch>> globs_;
   std::vector<Register> regs_;
   // By step, the register of each constant step, filled for every row once.
   std::vector<Register> constants_;
