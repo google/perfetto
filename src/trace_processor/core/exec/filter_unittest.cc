@@ -155,7 +155,8 @@ class FilterTest : public ::testing::Test {
   // casters it picked for each condition.
   void CastAll(const std::vector<On>& on,
                const std::vector<Value>& values,
-               std::vector<ParamValue>* cast) {
+               std::vector<ParamValue>* cast,
+               bool match_pool = false) {
     Values fetcher;
     fetcher.v = values;
     cast->resize(values.size());
@@ -169,7 +170,7 @@ class FilterTest : public ::testing::Test {
                                          &(*cast)[c.index]);
       // As a plan's literal would be.
       if (c.op.Is<Glob>()) {
-        AttachGlob(&(*cast)[c.index]);
+        AttachGlob(&(*cast)[c.index], pool_, match_pool);
       }
     }
   }
@@ -231,23 +232,23 @@ TEST_F(FilterTest, KeepsTheRowsEveryConditionHoldsFor) {
               ElementsAre(40));
 }
 
-// Once enough rows have been matched with a pattern, every string in the pool
-// is matched at once; a string interned after that is still matched.
-TEST_F(FilterTest, GlobMatchesThePoolOnceForAPattern) {
+// With every string in the pool matched before running, a string interned
+// after that is still matched.
+TEST_F(FilterTest, GlobMatchesThePoolFirst) {
   std::vector<On> on = {{1, Glob{}}};
   Filter filter(Conditions(on), &pool_);
   Context context;
   OperatorState* state = filter.MakeState(context);
   std::vector<ParamValue> cast;
-  CastAll(on, {"[ab]*"}, &cast);
+  CastAll(on, {"[ab]*"}, &cast, /*match_pool=*/true);
+  ASSERT_NE(cast[0].glob(), nullptr);
+  EXPECT_GT(cast[0].glob()->matched_below, 0u);
   context.SetParams(base::Span<const ParamValue>(cast));
-  for (uint32_t i = 0; i < 3; ++i) {
-    test::NewRun(state->context());
-    RowBatch batch;
-    batch.CopyFrom(batch_);
-    ASSERT_TRUE(filter.Process(batch, *state));
-    EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 20, 40));
-  }
+  RowBatch first;
+  first.CopyFrom(batch_);
+  ASSERT_TRUE(filter.Process(first, *state));
+  EXPECT_THAT(test::ReadColumn<int64_t>(first, 0), ElementsAre(10, 20, 40));
+
   std::vector<StringPool::Id> late;
   for (const char* s : {"bz", "c", "d", "bz", "a"}) {
     late.push_back(pool_.InternString(s));
@@ -260,27 +261,6 @@ TEST_F(FilterTest, GlobMatchesThePoolOnceForAPattern) {
   batch.SetRowCount(5);
   ASSERT_TRUE(filter.Process(batch, *state));
   EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 40, 50));
-}
-
-// Over a large pool, rows are matched one at a time until enough have been
-// to pay for matching every string in it.
-TEST_F(FilterTest, GlobMatchesRowsOneAtATimeOverALargePool) {
-  for (uint32_t i = 0; i < 1000; ++i) {
-    pool_.InternString(base::StringView(std::to_string(i)));
-  }
-  std::vector<On> on = {{1, Glob{}}};
-  Filter filter(Conditions(on), &pool_);
-  Context context;
-  OperatorState* state = filter.MakeState(context);
-  std::vector<ParamValue> cast;
-  CastAll(on, {"[ab]*"}, &cast);
-  context.SetParams(base::Span<const ParamValue>(cast));
-  for (uint32_t i = 0; i < 4; ++i) {
-    RowBatch batch;
-    batch.CopyFrom(batch_);
-    ASSERT_TRUE(filter.Process(batch, *state));
-    EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(10, 20, 40));
-  }
 }
 
 // A batch whose rows are already narrowed keeps only rows among them, and
