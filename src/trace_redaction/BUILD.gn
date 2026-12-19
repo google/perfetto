@@ -34,6 +34,8 @@ source_set("trace_redaction") {
     "binder_transaction_index.h",
     "broadphase_packet_filter.cc",
     "broadphase_packet_filter.h",
+    "build_binder_transactions.cc",
+    "build_binder_transactions.h",
     "collect_binder_transactions.cc",
     "collect_binder_transactions.h",
     "collect_clocks.cc",
@@ -174,7 +176,9 @@ if (enable_perfetto_integration_tests) {
 perfetto_unittest_source_set("unittests") {
   testonly = true
   sources = [
+    "binder_test_trace.h",
     "broadphase_packet_filter_unittest.cc",
+    "build_binder_transactions_unittest.cc",
     "collect_binder_transactions_unittest.cc",
     "collect_clocks_unittest.cc",
     "collect_frame_cookies_unittest.cc",

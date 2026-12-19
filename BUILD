@@ -6892,6 +6892,8 @@ perfetto_filegroup(
         "src/trace_redaction/binder_transaction_index.h",
         "src/trace_redaction/broadphase_packet_filter.cc",
         "src/trace_redaction/broadphase_packet_filter.h",
+        "src/trace_redaction/build_binder_transactions.cc",
+        "src/trace_redaction/build_binder_transactions.h",
         "src/trace_redaction/collect_binder_transactions.cc",
         "src/trace_redaction/collect_binder_transactions.h",
         "src/trace_redaction/collect_clocks.cc",
