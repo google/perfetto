@@ -840,6 +840,86 @@ class PerfettoPipeline(TestSuite):
         2,"[NULL]","[NULL]","[NULL]","[NULL]"
         """))
 
+  # Percentiles of two columns sit beside other aggregates, each group's
+  # computed as the window function computes it.
+  def test_percentile_disc_aggregate_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT track_id, dur, depth FROM slice)
+        |> AGGREGATE COUNT(*) AS n, PERCENTILE_DISC(dur, 0.95) AS p95,
+             PERCENTILE_DISC(depth, 0.5) AS depth50
+           GROUP BY track_id;
+
+        CREATE PERFETTO TABLE ranked AS
+        SELECT track_id, dur, depth,
+          row_number() OVER (PARTITION BY track_id ORDER BY dur) AS by_dur,
+          row_number() OVER (PARTITION BY track_id ORDER BY depth) AS by_depth,
+          count(*) OVER (PARTITION BY track_id) AS n
+        FROM slice;
+        CREATE PERFETTO TABLE expected AS
+        SELECT track_id, n,
+          max(iif(by_dur = max((95 * n + 99) / 100, 1), dur, NULL)) AS p95,
+          max(iif(by_depth = max((n + 1) / 2, 1), depth, NULL)) AS depth50
+        FROM ranked
+        GROUP BY track_id;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS tracks,
+          (
+            SELECT count(*) FROM (
+              SELECT track_id, n, p95, depth50 FROM piped
+              EXCEPT SELECT track_id, n, p95, depth50 FROM expected
+            )
+          ) + (
+            SELECT count(*) FROM (
+              SELECT track_id, n, p95, depth50 FROM expected
+              EXCEPT SELECT track_id, n, p95, depth50 FROM piped
+            )
+          ) AS mismatches;
+        """,
+        out=Csv("""
+        "tracks","mismatches"
+        67,0
+        """))
+
+  # Without GROUP BY, all rows are one group, which gives a row even when
+  # there are none.
+  def test_percentile_disc_aggregate_without_groups(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 30 AS v UNION ALL SELECT NULL UNION ALL SELECT 10
+        UNION ALL SELECT 20;
+
+        CREATE PERFETTO TABLE some AS
+        FROM t |> AGGREGATE PERCENTILE_DISC(v, 0.5) AS mid, COUNT(*) AS n;
+        CREATE PERFETTO TABLE none AS
+        FROM t |> WHERE v > 100
+        |> AGGREGATE PERCENTILE_DISC(v, 0.5) AS mid, COUNT(*) AS n;
+
+        SELECT * FROM some UNION ALL SELECT * FROM none;
+        """,
+        out=Csv("""
+        "mid","n"
+        20,4
+        "[NULL]",0
+        """))
+
+  def test_percentile_disc_is_only_an_aggregate_in_aggregate(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 0 AS ts, 10 AS dur, 5 AS v)
+        |> INTERVAL FLATTEN AGGREGATE PERCENTILE_DISC(v, 0.5) AS p;
+        """,
+        out=ExpectedError('PERCENTILE_DISC outside AGGREGATE is not supported'))
+
   def test_percentile_disc_window_refuses_order_by(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),

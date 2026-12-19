@@ -33,7 +33,9 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -416,8 +418,37 @@ base::StatusOr<ColumnId> Translator::ResolveColumnExpr(uint32_t expr) {
   return Resolve(table, Name(ref.column), expr);
 }
 
+base::StatusOr<ColumnId> Translator::TranslatePercentile(
+    uint32_t expr,
+    const SyntaqliteFunctionCall& call,
+    NameId name,
+    const std::vector<ColumnId>& groups) {
+  const auto* args = Node<SyntaqliteExprList>(p_, call.args);
+  if (call.flags.bits.star || !syntaqlite_node_is_present(call.args) ||
+      syntaqlite_list_count(args) != 2) {
+    return Expected(expr, "PERCENTILE_DISC with 2 arguments");
+  }
+  uint32_t arg_id = syntaqlite_list_child_id(args, 0);
+  ASSIGN_OR_RETURN(ColumnId column, ResolveColumnExpr(arg_id));
+  PlanType type = ColumnType(column);
+  if (type.storage() && !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
+                          type.Is<core::Int64>())) {
+    return Expected(arg_id, "an integer column");
+  }
+  core::exec::WindowCall percentile;
+  percentile.function = core::exec::WindowCall::Function::kPercentileDisc;
+  percentile.column = column;
+  ASSIGN_OR_RETURN(percentile.fraction,
+                   TranslateFraction(this, syntaqlite_list_child_id(args, 1)));
+  ASSIGN_OR_RETURN(auto window,
+                   builder().Window(root(), groups, {}, name, percentile));
+  SetRoot(window.relation);
+  return window.columns[0];
+}
+
 base::StatusOr<Translator::TranslatedAggregates>
-Translator::TranslateAggregateList(uint32_t list_id) {
+Translator::TranslateAggregateList(uint32_t list_id,
+                                   const std::vector<ColumnId>* groups) {
   using Function = Builder::AggregateItem::Function;
   const auto* list = Node<SyntaqlitePerfettoAggregateList>(p_, list_id);
   uint32_t count = syntaqlite_list_count(list);
@@ -444,6 +475,17 @@ Translator::TranslateAggregateList(uint32_t list_id) {
     }
     Builder::AggregateItem item;
     item.name = Name(agg->name);
+    if (function == "PERCENTILE_DISC") {
+      if (!groups) {
+        return Unsupported(agg->expr, "PERCENTILE_DISC outside AGGREGATE");
+      }
+      ASSIGN_OR_RETURN(item.column, TranslatePercentile(agg->expr, call,
+                                                        item.name, *groups));
+      item.function = Function::kMin;
+      out.items.push_back(item);
+      out.nodes.push_back(agg_id);
+      continue;
+    }
     if (function == "COUNT" && call.flags.bits.star) {
       item.function = Function::kCountStar;
     } else {

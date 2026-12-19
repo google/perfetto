@@ -117,7 +117,19 @@ class Translator {
                                pipeline::NameId name,
                                uint32_t at) const;
 
-  base::StatusOr<TranslatedAggregates> TranslateAggregateList(uint32_t list_id);
+  // With `groups`, the groups of an AGGREGATE, also translates PERCENTILE_DISC:
+  // as the MIN of a window adding each group's percentile to its rows.
+  // Without, refuses it.
+  base::StatusOr<TranslatedAggregates> TranslateAggregateList(
+      uint32_t list_id,
+      const std::vector<pipeline::ColumnId>* groups = nullptr);
+  // `PERCENTILE_DISC(column, fraction)` of each of `groups`: adds a window
+  // giving each row its group's percentile, and returns its column.
+  base::StatusOr<pipeline::ColumnId> TranslatePercentile(
+      uint32_t expr,
+      const SyntaqliteFunctionCall& call,
+      pipeline::NameId name,
+      const std::vector<pipeline::ColumnId>& groups);
   base::StatusOr<pipeline::ColumnId> ResolveColumnExpr(uint32_t expr);
   base::StatusOr<pipeline::ColumnId> Resolve(pipeline::NameId name,
                                              uint32_t at) const;

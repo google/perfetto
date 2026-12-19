@@ -35,6 +35,9 @@ base::StatusOr<int64_t> TranslateInt64Literal(Translator*, uint32_t expr);
 // Reads a number (optionally negated) or string literal at AST node `expr`.
 base::StatusOr<pipeline::Literal> TranslateLiteral(Translator*, uint32_t expr);
 
+// A number literal from 0 to 1, such as a percentile's fraction.
+base::StatusOr<double> TranslateFraction(Translator*, uint32_t expr);
+
 // Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
 base::StatusOr<bool> TranslateIsNull(Translator*,
                                      uint32_t expr,
