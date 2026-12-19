@@ -67,7 +67,7 @@ export class WattsonEstimateSelectionAggregator implements Aggregator {
   ): string {
     const duration = area.end - area.start;
     let query = `
-      WITH window_stats AS (
+      WITH window_stats AS MATERIALIZED (
         SELECT * FROM _wattson_base_components_avg_mw!(
           (SELECT ${area.start} AS ts, ${duration} AS dur, 0 AS period_id)
         )
