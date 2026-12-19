@@ -327,6 +327,58 @@ TEST_F(PhysicalPlanTest, ScansBackwardsToSortTheOtherWay) {
   ASSERT_TRUE(cursor.status().ok()) << cursor.status().message();
   EXPECT_THAT(values, ElementsAre(1, 3, 2, 4));
 }
+TEST_F(PhysicalPlanTest, WindowFormsOutsideLeadAndLagAreRefused) {
+  Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER)");
+  struct Case {
+    const char* expr;
+    const char* error;
+  };
+  const Case kCases[] = {
+      {"LAG(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
+      {"LAG(ts) OVER (RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
+       "a window frame"},
+      {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER on a window function"},
+      {"LAG(ts) OVER w", "a named window"},
+      {"SUM(ts) OVER ()", "window function SUM"},
+      {"ROW_NUMBER() OVER ()", "window function ROW_NUMBER"},
+      {"LAG(ts, cpu) OVER ()", "an offset which is an integer literal"},
+      {"LAG(ts, -1) OVER ()", "an offset which is an integer literal"},
+      {"LAG(ts) OVER (ORDER BY ts NULLS LAST)", "NULLS FIRST or LAST"},
+      {"LAG(ts) OVER (PARTITION BY cpu + 1)", "an expression other than"},
+      {"LAG() OVER ()", "LAG with 1 to 3 arguments"},
+  };
+  for (const Case& c : kCases) {
+    auto plan = Compile(std::string("FROM t |> EXTEND ") + c.expr + " AS x");
+    EXPECT_THAT(plan.status().message(), HasSubstr(c.error)) << c.expr;
+  }
+  auto set = Compile("FROM t |> SET ts = LAG(ts) OVER ()");
+  EXPECT_THAT(set.status().message(),
+              HasSubstr("a window function outside SELECT and EXTEND"));
+}
+
+TEST_F(PhysicalPlanTest, WindowsSortOnlyRowsNotInOrder) {
+  Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER)");
+  Exec("INSERT INTO t VALUES (5, 1), (0, 0), (7, 1), (2, 0)");
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  // A second window over the same rows reuses the first's groups.
+  EXPECT_EQ(plan("FROM t |> EXTEND LAG(ts) OVER (PARTITION BY cpu ORDER BY "
+                 "ts) AS a, LEAD(ts, 2, 0) OVER (PARTITION BY cpu ORDER BY "
+                 "ts) AS b"),
+            "main: DataframeScan | GroupedSort(#1; #0) / Served | "
+            "Window(lag #0 by 1; groups: #2) | Compute(#0) | Compute(0) | "
+            "Window(lead #4 by 2 else #5; groups: #2; drops #2) | "
+            "Compute(#3, #6)");
+  // Rows already in order are only numbered.
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> EXTEND ts - LAG(ts) OVER "
+                 "(PARTITION BY cpu ORDER BY ts) AS d"),
+            "main: DataframeScan | Sort(#1, #0) / Served | GroupedSort(#1) / "
+            "Served | Window(lag #0 by 1; groups: #2; drops #2) | "
+            "Compute((#0 - #3))");
+}
 
 // Small batches are combined only after a step that may output them, and only
 // before an operator that works best on full batches.

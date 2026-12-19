@@ -305,6 +305,37 @@ Diagram(Choice(0,
 
 Anything else, such as `AND` or calling another function, is not supported yet.
 
+### Window functions {#window-functions}
+
+`SELECT` and `EXTEND` items can read values from other rows with `LEAD` and
+`LAG`:
+
+```
+LEAD|LAG(<expr> [, <offset> [, <default>]])
+  OVER ([PARTITION BY <column>, ...] [ORDER BY <column> [ASC|DESC], ...])
+```
+
+- `LEAD` gives `<expr>` on the row `<offset>` rows after the current one in its
+  partition, and `LAG` on the row `<offset>` rows before it. `<offset>` is an
+  integer literal of 0 or more, 1 if left out.
+- Where that row is outside the partition, the call gives `<default>`,
+  computed on the current row, or `NULL` without one. `<default>` must have a
+  type in common with `<expr>`, and both are converted to it.
+- A call is an expression like any other, so `ts - LAG(ts) OVER (...)` works.
+- Without `PARTITION BY` all rows are one partition, and without `ORDER BY`
+  rows keep the order they reach the stage in. Rows which tie on `ORDER BY`
+  also keep that order, where SQLite leaves it undefined.
+- The stage outputs rows grouped by partition, in the order each partition's
+  first row arrived, and sorted by `ORDER BY` within each. A later
+  [`ORDER BY`](#order-by) can change this.
+- A `WHERE` after the stage filters its output: it never changes the rows the
+  calls read.
+
+Frames (`ROWS`, `RANGE`, `GROUPS`, `BETWEEN`, `EXCLUDE`), `FILTER`, named
+windows, other window functions, aggregates with `OVER`, `NULLS FIRST` and
+`NULLS LAST`, keys other than columns and offsets other than integer literals
+are not supported yet.
+
 ---
 
 ## Stages

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/expression.h"
+#include "src/trace_processor/core/exec/window.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -114,11 +116,119 @@ base::Status TranslateExprNode(Translator* t,
                                uint32_t depth,
                                Draft* e);
 
+// A column read, unless `copy`, else a column computed in a stage of its own.
+base::StatusOr<ColumnId> ColumnFor(Translator* t,
+                                   uint32_t expr,
+                                   pipeline::NameId name,
+                                   bool copy) {
+  if (!copy && Node<SyntaqliteNode>(t->parser(), expr)->tag ==
+                   SYNTAQLITE_NODE_COLUMN_REF) {
+    return t->ResolveColumnExpr(expr);
+  }
+  pipeline::Expr e;
+  RETURN_IF_ERROR(TranslateExpr(t, expr, &e));
+  base::StatusOr<pipeline::PlanType> type = t->builder().CheckExprType(e);
+  if (!type.ok()) {
+    return t->Expected(expr, type.status().message());
+  }
+  auto computed = t->builder().Compute(t->root(), {{name, *type, e}});
+  t->SetRoot(computed.relation);
+  return computed.columns[0];
+}
+
+// `LEAD|LAG(expr [, offset [, default]]) OVER (...)`, read from a Window stage.
+base::Status TranslateWindowCall(Translator* t,
+                                 uint32_t at,
+                                 const SyntaqliteFunctionCall& n,
+                                 Draft* e) {
+  SyntaqliteParser* p = t->parser();
+  std::string name = base::ToUpper(SpanText(p, n.func_name));
+  const auto* over = Node<SyntaqliteWindowDef>(p, n.over_clause);
+  std::string_view stage = t->operation();
+  if (stage != "SELECT" && stage != "EXTEND") {
+    return t->Unsupported(at, "a window function outside SELECT and EXTEND");
+  }
+  if (name != "LEAD" && name != "LAG") {
+    return t->Unsupported(at, "window function " + name);
+  }
+  if (syntaqlite_node_is_present(n.filter_clause)) {
+    return t->Unsupported(n.filter_clause, "FILTER on a window function");
+  }
+  if (IsSpanPresent(over->ref_window_name) ||
+      IsSpanPresent(over->base_window_name)) {
+    return t->Unsupported(n.over_clause, "a named window");
+  }
+  if (syntaqlite_node_is_present(over->frame)) {
+    return t->Unsupported(over->frame, "a window frame");
+  }
+  const auto* args = syntaqlite_node_is_present(n.args)
+                         ? Node<SyntaqliteExprList>(p, n.args)
+                         : nullptr;
+  if (n.flags.bits.distinct || !args || args->count > 3) {
+    return t->Expected(at, name + " with 1 to 3 arguments");
+  }
+  pipeline::NameId value = t->Name(base::ToLower(name));
+  ex::WindowCall item;
+  item.function = name == "LEAD" ? ex::WindowCall::Function::kLead
+                                 : ex::WindowCall::Function::kLag;
+  // A default is converted to a type in common with the value, so both copy.
+  bool copy = args->count > 2;
+  ASSIGN_OR_RETURN(item.column, ColumnFor(t, syntaqlite_list_child_id(args, 0),
+                                          value, copy));
+  if (args->count > 1) {
+    uint32_t arg = syntaqlite_list_child_id(args, 1);
+    base::StatusOr<int64_t> offset = TranslateInt64Literal(t, arg);
+    if (!offset.ok() || *offset < 0 || *offset > UINT32_MAX) {
+      return t->Expected(
+          arg, "an offset which is an integer literal from 0 to 4294967295");
+    }
+    item.offset = static_cast<uint32_t>(*offset);
+  }
+  if (args->count > 2) {
+    ASSIGN_OR_RETURN(item.default_column,
+                     ColumnFor(t, syntaqlite_list_child_id(args, 2),
+                               t->Name("default"), copy));
+  }
+  std::vector<ColumnId> partition;
+  if (syntaqlite_node_is_present(over->partition_by)) {
+    const auto* keys = Node<SyntaqliteExprList>(p, over->partition_by);
+    for (uint32_t i = 0; i < keys->count; ++i) {
+      ASSIGN_OR_RETURN(ColumnId key,
+                       t->ResolveColumnExpr(syntaqlite_list_child_id(keys, i)));
+      partition.push_back(key);
+    }
+  }
+  std::vector<pipeline::SortKey> order;
+  if (syntaqlite_node_is_present(over->orderby)) {
+    const auto* terms = Node<SyntaqliteOrderByList>(p, over->orderby);
+    for (uint32_t i = 0; i < terms->count; ++i) {
+      uint32_t id = syntaqlite_list_child_id(terms, i);
+      const auto* term = Node<SyntaqliteOrderingTerm>(p, id);
+      if (term->nulls_order != SYNTAQLITE_NULLS_ORDER_NONE) {
+        return t->Unsupported(id, "NULLS FIRST or LAST");
+      }
+      ASSIGN_OR_RETURN(ColumnId key, t->ResolveColumnExpr(term->expr));
+      order.push_back({key, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
+    }
+  }
+  ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), partition, order,
+                                                    value, item));
+  t->SetRoot(window.relation);
+  ex::ExprStep read;
+  read.op = Op::kColumn;
+  read.a = window.columns[0];
+  Push(e, read);
+  return base::OkStatus();
+}
+
 base::Status TranslateFunction(Translator* t,
                                uint32_t at,
                                const SyntaqliteFunctionCall& n,
                                uint32_t depth,
                                Draft* e) {
+  if (syntaqlite_node_is_present(n.over_clause)) {
+    return TranslateWindowCall(t, at, n, e);
+  }
   std::string name = base::ToLower(SpanText(t->parser(), n.func_name));
   bool iif = name == "iif";
   bool ifnull = name == "ifnull";
@@ -127,7 +237,6 @@ base::Status TranslateFunction(Translator* t,
   }
   if (n.flags.bits.distinct || n.flags.bits.star ||
       syntaqlite_node_is_present(n.filter_clause) ||
-      syntaqlite_node_is_present(n.over_clause) ||
       !syntaqlite_node_is_present(n.args)) {
     return t->Unsupported(at, "this form of " + name);
   }
