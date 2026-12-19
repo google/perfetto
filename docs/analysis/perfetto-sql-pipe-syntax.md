@@ -261,7 +261,10 @@ Diagram(Choice(0,
   Sequence(Terminal('COUNT'), Terminal('('), Terminal('*'), Terminal(')')),
   Sequence(
     Choice(0, Terminal('SUM'), Terminal('MIN'), Terminal('MAX')),
-    Terminal('('), NonTerminal('column'), Terminal(')'))))
+    Terminal('('), NonTerminal('column'), Terminal(')')),
+  Sequence(
+    Terminal('PERCENTILE_DISC'), Terminal('('), NonTerminal('column'),
+    Terminal(','), NonTerminal('fraction'), Terminal(')'))))
 ```
 
 - **Forms:** Each aggregate needs an `AS` name. Expressions, `DISTINCT`,
@@ -270,6 +273,10 @@ Diagram(Choice(0,
 - **`SUM`, `MIN` and `MAX`** take an integer column. They skip `NULL`s and
   return `NULL` if every value is `NULL`. A column from a SQL source whose type
   is not known in advance is checked when the query runs.
+- **`PERCENTILE_DISC(column, fraction)`**, only in [`AGGREGATE`](#aggregate),
+  gives each group's discrete percentile of an integer column, as the
+  [window function](#window-functions) of the same name does: `NULL` if the
+  group has no values. Each one sorts the rows of every group by its column.
 - **Results** are `LONG` columns. Overflow is an error.
 - **Scope:** Every aggregate reads the row from before the stage, so one
   aggregate cannot read another.

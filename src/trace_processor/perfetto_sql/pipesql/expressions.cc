@@ -137,7 +137,8 @@ base::StatusOr<ColumnId> ColumnFor(Translator* t,
   return computed.columns[0];
 }
 
-// A number literal from 0 to 1, such as a percentile's fraction.
+}  // namespace
+
 base::StatusOr<double> TranslateFraction(Translator* t, uint32_t expr) {
   base::StatusOr<Literal> literal = TranslateLiteral(t, expr);
   double fraction = -1;
@@ -151,6 +152,8 @@ base::StatusOr<double> TranslateFraction(Translator* t, uint32_t expr) {
   }
   return fraction;
 }
+
+namespace {
 
 // Adds the Window stage computing `item` for each row, partitioned and sorted
 // as `over` says, and reads its value.

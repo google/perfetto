@@ -414,6 +414,25 @@ TEST_F(PhysicalPlanTest, ReordersHoldOnlyColumnsReadAfterThem) {
   EXPECT_THAT(*rows, ElementsAre(Pair(1, 50), Pair(2, 60), Pair(3, 70)));
 }
 
+// A percentile in AGGREGATE sorts each group by its column, gives every row
+// its group's percentile, then aggregates as any AGGREGATE does.
+TEST_F(PhysicalPlanTest, APercentileAggregatesAWindowOfSortedGroups) {
+  Exec("CREATE TABLE t(g INTEGER, v INTEGER)");
+  Exec("INSERT INTO t VALUES (1, 30), (2, 5), (1, 10), (1, 20)");
+  auto plan = Plan(
+      "FROM t |> AGGREGATE PERCENTILE_DISC(v, 0.5) AS mid, COUNT(*) AS n "
+      "GROUP BY g");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "main: DataframeScan | GroupedSort(#0; #1) / Served | "
+            "Window(percentile_disc #1 at 0.500000; groups: #2; drops #2) | "
+            "AssertType(#3 to Int64) | CombineBatches | "
+            "HashAggregate(keys: #0; MIN(#3), COUNT(*)) / Served");
+  auto rows = Run(**plan, "mid");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(1, 20), Pair(2, 5)));
+}
+
 // A LIMIT straight after a sort makes the sort output only the rows the LIMIT
 // reads, so with no offset the LIMIT needs no operator of its own. Steps
 // keeping every row may come between; a WHERE may not, as rows it drops would

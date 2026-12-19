@@ -316,7 +316,7 @@ base::Status TranslateAggregate(Translator* t, uint32_t stage) {
   }
 
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
-                   t->TranslateAggregateList(n->aggregates));
+                   t->TranslateAggregateList(n->aggregates, &group_keys));
   auto built = t->builder().Aggregate(t->root(), group_keys, aggs.items);
   t->SetRoot(built.relation);
 
