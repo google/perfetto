@@ -74,6 +74,9 @@ Unreleased:
      side), and "Compare" (placeholder for future dedicated diffing). Start-time
      alignment is also available per file in "Combine same run" as "by start
      time".
+   * Added non-blocking warnings in the Open Multiple Traces dialog when
+     traces look mismatched with the selected tab or share a machine across
+     different devices/boots.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and

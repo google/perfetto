@@ -22,9 +22,11 @@ import type {
 } from './multi_trace_types';
 import {
   BUILTIN_CLOCKS,
+  CLOCK_REALTIME_ID,
   defaultFileMergeConfig,
   parseOffsetNs,
 } from './multi_trace_types';
+import {Duration} from '../../base/time';
 import {uuidv4} from '../../base/uuid';
 import {getErrorMessage as toErrorMessage} from '../../base/errors';
 import type {AlignmentVerdict, TraceAnalyzer} from './trace_analyzer';
@@ -66,12 +68,93 @@ function timelineClock(trace: TraceFile): ClockName | undefined {
 // `overlay` places traces from separate runs on one timeline aligned by start.
 export type OpenMode = 'merge' | 'overlay';
 
+// Non-blocking warning surfaced when the analyzed traces look mismatched with
+// the active tab (e.g. non-overlapping runs in `merge`, or overlapping runs in
+// `overlay`) or likely belong on different machines.
+export interface AlignmentWarning {
+  readonly kind:
+    'different-boot-or-device' | 'non-overlapping' | 'overlapping-in-overlay';
+  readonly message: string;
+  readonly suggestedMode?: OpenMode;
+}
+
+interface TimeRange {
+  readonly start: bigint;
+  readonly end: bigint;
+}
+
+// Allow generous NTP drift when comparing (REALTIME - BOOTTIME) across traces
+// assigned to the same machine.
+const BOOT_EPOCH_TOLERANCE_NS = 10_000_000_000n;
+// Ignore tiny gaps between traces when checking whether a `merge` set overlaps.
+const NON_OVERLAP_GAP_NS = 1_000_000_000n;
+
+function absBigInt(n: bigint): bigint {
+  return n < 0n ? -n : n;
+}
+
+function realtimeBounds(trace: TraceFileAnalyzed): TimeRange | undefined {
+  const {startTs, endTs, realtimeOffsetNs, traceTimeClockId} = trace.analysis;
+  if (startTs === undefined || endTs === undefined || endTs < startTs) {
+    return undefined;
+  }
+  if (realtimeOffsetNs !== undefined) {
+    return {start: startTs + realtimeOffsetNs, end: endTs + realtimeOffsetNs};
+  }
+  if (traceTimeClockId === CLOCK_REALTIME_ID) {
+    return {start: startTs, end: endTs};
+  }
+  return undefined;
+}
+
+function rangeGapNs(a: TimeRange, b: TimeRange): bigint {
+  if (a.end < b.start) return b.start - a.end;
+  if (b.end < a.start) return a.start - b.end;
+  return 0n;
+}
+
 // perfetto_manifest_reader.cc parses offset_ns as int64_t and rejects INT64_MIN.
 const MIN_OFFSET_NS = -(1n << 63n) + 1n;
 const MAX_OFFSET_NS = (1n << 63n) - 1n;
 
 function isOffsetOutOfRange(offset: bigint): boolean {
   return offset < MIN_OFFSET_NS || offset > MAX_OFFSET_NS;
+}
+
+function sortRanges(ranges: ReadonlyArray<TimeRange>): TimeRange[] {
+  return [...ranges].sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : 0,
+  );
+}
+
+// Largest gap between consecutive connected components of `ranges`, or 0n when
+// all intervals form a single overlapping span (or fewer than 2 ranges exist).
+function maxDisconnectedGapNs(ranges: ReadonlyArray<TimeRange>): bigint {
+  if (ranges.length < 2) return 0n;
+  const sorted = sortRanges(ranges);
+  let maxEnd = sorted[0]!.end;
+  let maxGap = 0n;
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    if (cur.start > maxEnd) {
+      const gap = cur.start - maxEnd;
+      if (gap > maxGap) maxGap = gap;
+    }
+    if (cur.end > maxEnd) maxEnd = cur.end;
+  }
+  return maxGap;
+}
+
+function hasOverlap(ranges: ReadonlyArray<TimeRange>): boolean {
+  if (ranges.length < 2) return false;
+  const sorted = sortRanges(ranges);
+  let maxEnd = sorted[0]!.end;
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    if (cur.start < maxEnd) return true;
+    if (cur.end > maxEnd) maxEnd = cur.end;
+  }
+  return false;
 }
 
 // A user-defined machine in the shared registry.
@@ -644,6 +727,141 @@ export class MultiTraceController {
         );
       }
     }
+    return undefined;
+  }
+
+  // Checks whether the analyzed traces look like they belong in a different
+  // tab or on separate machines. Non-blocking: the user can still open them.
+  alignmentWarning(): AlignmentWarning | undefined {
+    if (
+      this._traces.length < 2 ||
+      !this.allAnalyzed() ||
+      this.configError() !== undefined
+    ) {
+      return undefined;
+    }
+    const analyzed = this._traces as ReadonlyArray<TraceFileAnalyzed>;
+    if (this._mode === 'overlay') {
+      const rtRanges = analyzed
+        .map(realtimeBounds)
+        .filter((r): r is TimeRange => r !== undefined);
+      if (hasOverlap(rtRanges)) {
+        return {
+          kind: 'overlapping-in-overlay',
+          message:
+            'These traces overlap in wall-clock time. If they were captured ' +
+            'during the same run, switch to "Combine same run" to keep their ' +
+            'clocks aligned.',
+          suggestedMode: 'merge',
+        };
+      }
+      return undefined;
+    }
+
+    const canOverlay = this.overlayError() === undefined;
+
+    // 1. Different boot epochs on the same machine => different devices or
+    //    across a reboot.
+    for (let i = 0; i < analyzed.length; i++) {
+      const a = analyzed[i]!;
+      if (
+        a.analysis.singleMachine === false ||
+        a.analysis.bootEpochNs === undefined
+      ) {
+        continue;
+      }
+      const machineA = this.machineNameForTrace(a.uuid);
+      for (let j = i + 1; j < analyzed.length; j++) {
+        const b = analyzed[j]!;
+        if (
+          b.analysis.singleMachine === false ||
+          b.analysis.bootEpochNs === undefined
+        ) {
+          continue;
+        }
+        if (this.machineNameForTrace(b.uuid) !== machineA) {
+          continue;
+        }
+        if (
+          absBigInt(a.analysis.bootEpochNs - b.analysis.bootEpochNs) <=
+          BOOT_EPOCH_TOLERANCE_NS
+        ) {
+          continue;
+        }
+        const rtA = realtimeBounds(a);
+        const rtB = realtimeBounds(b);
+        const gap =
+          rtA !== undefined && rtB !== undefined ? rangeGapNs(rtA, rtB) : 0n;
+        if (gap > NON_OVERLAP_GAP_NS) {
+          return {
+            kind: 'different-boot-or-device',
+            message:
+              `${a.file.name} and ${b.file.name} appear to be from different ` +
+              `devices or boots and do not overlap in time ` +
+              `(${Duration.humanise(gap)} apart). Try "Overlay separate runs" ` +
+              'if they are separate runs, assign separate machines if they ' +
+              'belong together, or open them in separate browser tabs.',
+            suggestedMode: canOverlay ? 'overlay' : undefined,
+          };
+        }
+        return {
+          kind: 'different-boot-or-device',
+          message:
+            `${a.file.name} and ${b.file.name} appear to be from different ` +
+            'devices or boots, but both are assigned to the same machine. ' +
+            "Assign one to its own machine so their tracks don't collide.",
+        };
+      }
+    }
+
+    // 2. Auto-aligned traces that do not overlap in time.
+    const autoTraces = analyzed.filter(
+      (t) => this.getConfig(t.uuid).alignMode === 'auto',
+    );
+    const rtRanges = autoTraces
+      .map(realtimeBounds)
+      .filter((r): r is TimeRange => r !== undefined);
+    let maxGap = maxDisconnectedGapNs(rtRanges);
+
+    // Also check same-machine traces sharing a non-private timeline clock when
+    // REALTIME bounds aren't available.
+    if (maxGap <= NON_OVERLAP_GAP_NS) {
+      const byMachineAndClock = new Map<string, TimeRange[]>();
+      for (const t of autoTraces) {
+        if (t.analysis.singleMachine === false) continue;
+        const clock = timelineClock(t);
+        const {startTs, endTs} = t.analysis;
+        if (
+          clock === undefined ||
+          startTs === undefined ||
+          endTs === undefined ||
+          endTs < startTs
+        ) {
+          continue;
+        }
+        const machine = this.machineNameForTrace(t.uuid) ?? '';
+        const key = `${machine}\0${clock}`;
+        const list = byMachineAndClock.get(key) ?? [];
+        list.push({start: startTs, end: endTs});
+        byMachineAndClock.set(key, list);
+      }
+      for (const ranges of byMachineAndClock.values()) {
+        const gap = maxDisconnectedGapNs(ranges);
+        if (gap > maxGap) maxGap = gap;
+      }
+    }
+
+    if (maxGap > NON_OVERLAP_GAP_NS) {
+      return {
+        kind: 'non-overlapping',
+        message:
+          `These traces do not overlap in time (${Duration.humanise(maxGap)} ` +
+          'apart). If they are separate runs, use "Overlay separate runs" — ' +
+          'or open unrelated traces in separate browser tabs.',
+        suggestedMode: canOverlay ? 'overlay' : undefined,
+      };
+    }
+
     return undefined;
   }
 
