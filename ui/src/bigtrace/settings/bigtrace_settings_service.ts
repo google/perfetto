@@ -14,6 +14,7 @@
 
 import {z} from 'zod';
 import type {SettingDescriptor, SettingCategory} from './settings_types';
+import {errorDetail} from '../query/bigtrace_query_client';
 import {getBigtraceEndpoint} from './endpoint_storage';
 
 interface BackendSettingOption {
@@ -146,8 +147,11 @@ class BigTraceSettingsService {
       });
 
       if (!response.ok) {
+        // The backend's own words (e.g. why it refuses this page), if any.
+        const detail = errorDetail(await response.text().catch(() => ''));
         throw new Error(
-          `Backend returned HTTP ${response.status} for settings request.`,
+          `Backend returned HTTP ${response.status} for settings request` +
+            (detail === undefined ? '.' : `: ${detail}`),
         );
       }
 

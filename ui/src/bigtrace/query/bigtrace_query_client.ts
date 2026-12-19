@@ -201,6 +201,16 @@ export class BigtraceHttpError extends Error {
   }
 }
 
+// The human-readable `detail` of a backend's JSON error body, if it has one.
+export function errorDetail(body: string): string | undefined {
+  try {
+    const detail = JSON.parse(body)?.detail;
+    return typeof detail === 'string' ? detail : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Single funnel for the BigTrace HTTP API.
 export class BigtraceQueryClient {
   constructor(private readonly endpoint: string) {}
@@ -602,15 +612,7 @@ export class BigtraceQueryClient {
         .text()
         .catch(() => 'Failed to read response body');
       // Surface backend `detail` field; fall back to raw body.
-      let detail = errorText;
-      try {
-        const parsed = JSON.parse(errorText);
-        if (typeof parsed?.detail === 'string') {
-          detail = parsed.detail;
-        }
-      } catch {
-        // Not JSON — use the body as-is.
-      }
+      const detail = errorDetail(errorText) ?? errorText;
       if (response.status === 404) {
         const method = (init?.method ?? 'GET').toUpperCase();
         const m =
