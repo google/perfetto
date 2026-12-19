@@ -138,6 +138,45 @@ TEST(HashAggregateTest, NoKeysFoldsEachBatchAtOnce) {
   EXPECT_THAT(out[4], testing::ElementsAre(kHalf));
 }
 
+// ARG_MAX gives the arg of the row with the largest value, skipping null
+// values. Of rows tied for the largest, the first wins, also across batches.
+TEST(HashAggregateTest, ArgMaxTakesTheArgOfTheFirstLargestValue) {
+  // Two batches of (key, value, arg). Values at rows 3 and 6 and the arg at
+  // row 7 are null.
+  std::vector<int64_t> keys = {1, 2, 1, 2, 1, 2, 3, 4};
+  std::vector<int64_t> values = {5, 7, 9, 0, 9, 7, 0, 3};
+  std::vector<int64_t> args = {100, 200, 101, 201, 102, 202, 300, 400};
+  BitVector value_valid = BitVector::CreateWithSize(8, true);
+  value_valid.clear(3);
+  value_valid.clear(6);
+  BitVector arg_valid = BitVector::CreateWithSize(8, true);
+  arg_valid.clear(7);
+  RowBatch in[2];
+  for (uint32_t i = 0; i < 2; ++i) {
+    uint32_t at = i * 4;
+    in[i].AddBorrowedColumn(
+        ColumnView::Reference(StorageType{Int64{}}, keys.data(), nullptr, at));
+    in[i].AddBorrowedColumn(ColumnView::Reference(
+        StorageType{Int64{}}, values.data(), &value_valid, at));
+    in[i].AddBorrowedColumn(ColumnView::Reference(StorageType{Int64{}},
+                                                  args.data(), &arg_valid, at));
+    in[i].SetRowCount(4);
+  }
+  const StorageType columns[] = {Int64{}, Int64{}};
+  AggregateCall call;
+  call.function = FindAggregateOverload("ARG_MAX", columns);
+  call.columns = {2, 1};
+  Columns out = Aggregate(HashAggregateSpec{{0}, {call}}, {&in[0], &in[1]});
+  // Group 3 has no value, and group 4's largest value has a null arg.
+  EXPECT_THAT(out[0], testing::ElementsAre(1, 2, 3, 4));
+  EXPECT_THAT(out[1],
+              testing::ElementsAre(101, 200, std::nullopt, std::nullopt));
+
+  // Without keys, each batch folds at once.
+  out = Aggregate(HashAggregateSpec{{}, {call}}, {&in[0], &in[1]});
+  EXPECT_THAT(out[0], testing::ElementsAre(101));
+}
+
 TEST(HashAggregateTest, NoKeysSumFailsPastInt64) {
   // The least Int64 fits; one less doesn't.
   std::vector<int64_t> least = {std::numeric_limits<int64_t>::min(), 0};

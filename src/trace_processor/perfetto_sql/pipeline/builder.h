@@ -90,10 +90,8 @@ class Builder {
   struct AggregateItem {
     NameId name = 0;
     const core::exec::AggregateFunction* function = nullptr;
-    // Read if `function` reads a column.
-    ColumnId column = 0;
-    // The values carried with the rows, for a function which reads them.
-    std::optional<ColumnId> arg = std::nullopt;
+    // Those `function` reads, in its order.
+    std::vector<ColumnId> columns;
   };
 
   struct IntervalOperand {

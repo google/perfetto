@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -52,8 +53,11 @@ namespace {
 
 // An aggregate as the plan shows it, e.g. `SUM(#3)`.
 std::string AggregateString(const Aggregate& agg) {
-  return agg.function->ToString("#" + std::to_string(agg.column),
-                                "#" + std::to_string(agg.arg.value_or(0)));
+  std::vector<std::string> columns;
+  for (ColumnId column : agg.columns) {
+    columns.push_back("#" + std::to_string(column));
+  }
+  return agg.function->ToString(columns);
 }
 
 const char* TypeName(core::StorageType type) {

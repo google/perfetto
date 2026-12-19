@@ -427,14 +427,12 @@ base::Status TranslateIntervalMergeOverlapping(Translator* t, uint32_t stage) {
   keys.push_back(key);
   std::vector<AggregateItem> items = std::move(aggs.items);
   size_t count = items.size();
+  const core::StorageType type[] = {core::Int64{}};
   items.push_back(
-      {ts_name,
-       core::exec::FindAggregateOverload("MIN", std::nullopt, core::Int64{}),
-       ts});
-  items.push_back(
-      {end_name,
-       core::exec::FindAggregateOverload("MAX", std::nullopt, core::Int64{}),
-       ends.columns[0]});
+      {ts_name, core::exec::FindAggregateOverload("MIN", type), {ts}});
+  items.push_back({end_name,
+                   core::exec::FindAggregateOverload("MAX", type),
+                   {ends.columns[0]}});
   ASSIGN_OR_RETURN(auto merged, b.Aggregate(ends.relation, keys, items));
   ColumnId merged_ts = merged.columns[count];
   ColumnId merged_end = merged.columns[count + 1];
