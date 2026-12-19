@@ -59,6 +59,9 @@ Unreleased:
      compression, making them 5-12x smaller on large traces.
    * Added the `arrow_zstd_tar` export format: `arrow_tar` with every Arrow
      buffer compressed with zstd, typically 4-6x smaller.
+   * Fixed `GLOB` filters on trace processor tables matching one byte, not
+     one UTF-8 character, with `?` and `[...]`, so `'é' GLOB '??'` was true.
+     They now match SQLite.
   UI:
    * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
      `Embedder.branding.badge`. `Embedder.branding` can also replace the
