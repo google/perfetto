@@ -17,9 +17,11 @@
 #include "src/trace_processor/core/exec/interval_lanes.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -30,28 +32,27 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-using testing::HasSubstr;
 using Result = LaneBatch::Result;
 
 // A batch of ts, dur, key and group number columns. A dur of `kNull` is null.
 constexpr int64_t kNull = std::numeric_limits<int64_t>::min();
 RowBatch Batch(Context& context,
-               const std::vector<int64_t>& ts,
-               const std::vector<int64_t>& dur,
-               const std::vector<int64_t>& keys,
-               const std::vector<uint32_t>& groups) {
+               std::initializer_list<int64_t> ts,
+               std::initializer_list<int64_t> dur,
+               std::initializer_list<int64_t> keys,
+               std::initializer_list<uint32_t> groups) {
   BitVector valid = BitVector::CreateWithSize(dur.size(), true);
   for (uint32_t i = 0; i < dur.size(); ++i) {
-    if (dur[i] == kNull) {
+    if (dur.begin()[i] == kNull) {
       valid.clear(i);
     }
   }
   RowBatch batch;
-  test::AddCopy(context, ts, nullptr, &batch);
-  test::AddCopy(context, dur, &valid, &batch);
-  test::AddCopy(context, keys, nullptr, &batch);
-  test::AddCopy(context, groups, nullptr, &batch);
+  test::AddCopy<int64_t>(context, {ts.begin(), ts.end()}, nullptr, &batch);
+  test::AddCopy<int64_t>(context, {dur.begin(), dur.end()}, &valid, &batch);
+  test::AddCopy<int64_t>(context, {keys.begin(), keys.end()}, nullptr, &batch);
+  test::AddCopy<uint32_t>(context, {groups.begin(), groups.end()}, nullptr,
+                          &batch);
   batch.SetRowCount(static_cast<uint32_t>(ts.size()));
   return batch;
 }
@@ -83,10 +84,10 @@ TEST(LaneBatchTest, ReadsEachKindOfRow) {
   EXPECT_EQ(lanes.Read(2, &start, &end), Result::kSkip);
   EXPECT_EQ(lanes.Read(3, &start, &end), Result::kNegative);
   EXPECT_THAT(LaneBatch::ErrorOf(Result::kNegative, name).message(),
-              HasSubstr("OP: operand 2 has a row whose ts or dur"));
+              testing::HasSubstr("OP: operand 2 has a row whose ts or dur"));
   EXPECT_EQ(lanes.Read(4, &start, &end), Result::kOverflow);
   EXPECT_THAT(LaneBatch::ErrorOf(Result::kOverflow, name).message(),
-              HasSubstr("integer overflow"));
+              testing::HasSubstr("integer overflow"));
 }
 
 std::vector<uint32_t> Lanes(LaneReader& reader,
@@ -118,13 +119,13 @@ TEST(LaneReaderTest, NumbersLanes) {
   EXPECT_THAT(
       Lanes(a, Batch(context, {0, 0, 0}, {1, 1, 1}, {7, 7, 3}, {0, 0, 1}),
             &table),
-      ElementsAre(0, 0, 1));
+      testing::ElementsAre(0, 0, 1));
   EXPECT_THAT(Lanes(a, Batch(context, {0, 0}, {1, 1}, {3, 9}, {1, 2}), &table),
-              ElementsAre(1, 2));
+              testing::ElementsAre(1, 2));
   EXPECT_THAT(
       Lanes(b, Batch(context, {0, 0, 0}, {1, 1, 1}, {9, 4, 7}, {0, 1, 2}),
             &table),
-      ElementsAre(2, 3, 0));
+      testing::ElementsAre(2, 3, 0));
 }
 
 // A lane's keys stay readable after the next batch is held if carried.
@@ -141,7 +142,7 @@ TEST(LaneKeysTest, CarriesTheOpenLane) {
   std::vector<uint32_t> handles = {LaneKeys::kCarried, keys.Of(0)};
   RowBatch out;
   keys.Gather(&out, handles, context);
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(3, 9));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), testing::ElementsAre(3, 9));
 }
 
 }  // namespace

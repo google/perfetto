@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -34,8 +35,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-
-using std::nullopt;
 
 // An input row: ts, lane key and close value.
 struct Event {
@@ -68,7 +67,7 @@ struct Output {
 // Runs `op` over `input` in batches of `chunk` rows, each in buffers of its
 // own. If `keep_odd`, each batch keeps only its odd rows.
 Output RunOp(const IntervalsFromEvents& op,
-             const std::vector<Event>& input,
+             base::Span<const Event> input,
              uint32_t chunk,
              bool keep_odd = false) {
   Context context;
@@ -110,10 +109,10 @@ Output RunOp(const IntervalsFromEvents& op,
       group[row] = groups - 1;
     }
     in.Reset();
-    test::AddCopy(context, ts, &ts_valid, &in);
-    test::AddCopy(context, key, nullptr, &in);
-    test::AddCopy(context, close, &close_valid, &in);
-    test::AddCopy(context, group, nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(ts), &ts_valid, &in);
+    test::AddCopy(context, base::MakeSpan(key), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(close), &close_valid, &in);
+    test::AddCopy(context, base::MakeSpan(group), nullptr, &in);
     in.SetRowCount(count);
     if (keep_odd) {
       std::vector<uint32_t> odd;
@@ -156,7 +155,7 @@ TEST(IntervalsFromEventsTest, ARunStartsAfresh) {
   for (int i = 0; i < 2; ++i) {
     test::NewRun(context);
     RowBatch in, out;
-    test::AddCopy(context, ts, nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(ts), nullptr, &in);
     in.SetRowCount(2);
     // The first run ends before its batch is output.
     EXPECT_EQ(op.Execute(in, out, *state), OpResult::kNeedMoreInput);

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -107,7 +108,7 @@ struct Column {
 // then `columns`. Returns whether it succeeded.
 bool RunBatchesInto(const Breaker* breaker,
                     uint32_t rows,
-                    const std::vector<Column>& columns,
+                    base::Span<const Column> columns,
                     std::vector<uint32_t>* ids) {
   std::vector<RowBatch> batches((rows + kMaxBatchRows - 1) / kMaxBatchRows);
   std::vector<const RowBatch*> in;
@@ -134,7 +135,7 @@ bool RunBatchesInto(const Breaker* breaker,
 
 std::vector<uint32_t> RunBatches(const Breaker* breaker,
                                  uint32_t rows,
-                                 const std::vector<Column>& columns) {
+                                 base::Span<const Column> columns) {
   std::vector<uint32_t> ids;
   EXPECT_TRUE(RunBatchesInto(breaker, rows, columns, &ids));
   return ids;
@@ -239,8 +240,8 @@ TEST(TopKTest, ChecksTheKeysWhenOutputtingNoRows) {
   // Without a pool, a string key cannot be sorted by.
   auto top = arena.New<TopK>(TopKSpec{{{1, false}}, nullptr, 0});
   std::vector<uint32_t> ids;
-  EXPECT_FALSE(
-      RunBatchesInto(top, 4, {{StorageType{String{}}, strings.data()}}, &ids));
+  Column columns[] = {{StorageType{String{}}, strings.data()}};
+  EXPECT_FALSE(RunBatchesInto(top, 4, columns, &ids));
 }
 
 }  // namespace

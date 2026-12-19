@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -71,19 +72,19 @@ struct Values : ValueFetcher {
   static constexpr Type kString = base::variant_index<Value, std::string>();
 
   int64_t GetInt64Value(uint32_t i) const {
-    return std::get<int64_t>((*values)[i]);
+    return std::get<int64_t>(values[i]);
   }
   double GetDoubleValue(uint32_t i) const {
-    return std::get<double>((*values)[i]);
+    return std::get<double>(values[i]);
   }
   const char* GetStringValue(uint32_t i) const {
-    return std::get<std::string>((*values)[i]).c_str();
+    return std::get<std::string>(values[i]).c_str();
   }
-  Type GetValueType(uint32_t i) const { return (*values)[i].index(); }
+  Type GetValueType(uint32_t i) const { return values[i].index(); }
   bool IteratorInit(uint32_t) { PERFETTO_FATAL("No IN"); }
   bool IteratorNext(uint32_t) { PERFETTO_FATAL("No IN"); }
 
-  const std::vector<Value>* values = nullptr;
+  base::Span<const Value> values;
 };
 
 enum Col : uint32_t {
@@ -206,13 +207,13 @@ class SearchScansDiffTest : public ::testing::Test {
 
   // Runs `specs` with `slots` through the interpreter, returning the rows.
   std::vector<uint32_t> RunInterpreter(std::vector<dataframe::FilterSpec> specs,
-                                       const std::vector<Value>& slots) {
+                                       base::Span<const Value> slots) {
     auto plan = df_->PlanQuery(specs, {}, {}, {}, uint64_t{1} << kMaybe);
     PERFETTO_CHECK(plan.ok());
     dataframe::Cursor<Values> cursor;
     df_->PrepareCursor(*plan, cursor);
     Values fetcher;
-    fetcher.values = &slots;
+    fetcher.values = slots;
     cursor.Execute(fetcher);
     std::vector<uint32_t> rows;
     for (; !cursor.Eof(); cursor.Next()) {
@@ -231,6 +232,18 @@ class SearchScansDiffTest : public ::testing::Test {
   // Params are cast for the type a column is read as: an id is a Uint32.
   static StorageType ReadAs(StorageType type) {
     return type.Is<Id>() ? StorageType{Uint32{}} : type;
+  }
+
+  base::StatusOr<dataframe::LogicalPlan> PlanLogical(
+      std::vector<dataframe::FilterSpec>* specs) {
+    std::vector<std::shared_ptr<dataframe::Column>> columns;
+    for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
+      columns.push_back(
+          std::const_pointer_cast<dataframe::Column>(df_->shared_column(i)));
+    }
+    return dataframe::LogicalPlanner::Plan(df_->row_count(), columns,
+                                           df_->indexes(), *specs, {}, {}, {},
+                                           uint64_t{1} << kMaybe);
   }
 
   std::optional<ExecPlan> Lower(const dataframe::LogicalPlan& plan,
@@ -390,8 +403,7 @@ TEST_F(SearchScansDiffTest, FindsWhatTheInterpreterFinds) {
         shape.emplace_back(col, op);
       }
       std::vector<dataframe::FilterSpec> planned = specs;
-      auto logical = df_->PlanQueryLogicalForTesting(planned, {}, {}, {},
-                                                     uint64_t{1} << kMaybe);
+      auto logical = PlanLogical(&planned);
       ASSERT_TRUE(logical.ok());
       std::optional<ExecPlan> exec = Lower(*logical, ReadDirection::kForwards);
       if (!exec) {
@@ -421,7 +433,7 @@ TEST_F(SearchScansDiffTest, FindsWhatTheInterpreterFinds) {
         std::vector<uint32_t> expected = RunInterpreter(specs, slots);
 
         Values fetcher;
-        fetcher.values = &slots;
+        fetcher.values = slots;
         std::vector<ParamValue> cast(slots.size());
         for (uint32_t i = 0; i < slots.size(); ++i) {
           if (exec->casters[i]) {
@@ -500,7 +512,7 @@ TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
 
   std::vector<Value> slots = {std::string("t0"), int64_t{0}};
   Values fetcher;
-  fetcher.values = &slots;
+  fetcher.values = slots;
   std::vector<ParamValue> params(2);
   GetParamCaster<Values>(StorageType{String{}}, Eq{})(fetcher, 0, pool_,
                                                       &params[0]);
@@ -509,8 +521,8 @@ TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
   run.context().SetParams(base::Span<const ParamValue>(
       params.data(), params.data() + params.size()));
 
-  std::vector<uint32_t> expected =
-      RunInterpreter({{kTag, 0, Eq{}, std::nullopt}}, {slots[0]});
+  std::vector<uint32_t> expected = RunInterpreter(
+      {{kTag, 0, Eq{}, std::nullopt}}, base::MakeSpan(slots).subspan(0, 1));
   ASSERT_GT(expected.size() * sizeof(uint32_t), kRunKeptBytes);
   std::sort(expected.rbegin(), expected.rend());
   std::vector<uint32_t> actual;

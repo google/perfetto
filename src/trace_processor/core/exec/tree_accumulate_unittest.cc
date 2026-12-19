@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -41,8 +42,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-
-using ::testing::ElementsAre;
 
 AggregateCall Sum(uint32_t column) {
   return {AggregateCall::Function::kSum, column};
@@ -100,9 +99,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(s.context(), s.ids, nullptr, &out);
-    test::AddCopy(s.context(), s.parents, &s.validity, &out);
-    test::AddCopy(s.context(), s.values, nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.ids), nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.parents), &s.validity, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.values), nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -126,8 +125,8 @@ class RowSource final : public Source {
 
 // The two folds written out directly: up sums everything below a node, down
 // sums everything above it.
-std::vector<int64_t> ReferenceUp(const std::vector<int64_t>& parent,
-                                 const std::vector<int64_t>& value) {
+std::vector<int64_t> ReferenceUp(base::Span<const int64_t> parent,
+                                 base::Span<const int64_t> value) {
   std::vector<int64_t> totals(parent.size(), 0);
   for (size_t row = 0; row < parent.size(); ++row) {
     for (int64_t walk = static_cast<int64_t>(row); walk >= 0;
@@ -138,8 +137,8 @@ std::vector<int64_t> ReferenceUp(const std::vector<int64_t>& parent,
   return totals;
 }
 
-std::vector<int64_t> ReferenceDown(const std::vector<int64_t>& parent,
-                                   const std::vector<int64_t>& value) {
+std::vector<int64_t> ReferenceDown(base::Span<const int64_t> parent,
+                                   base::Span<const int64_t> value) {
   std::vector<int64_t> totals(parent.size(), 0);
   for (size_t row = 0; row < parent.size(); ++row) {
     for (int64_t walk = static_cast<int64_t>(row); walk >= 0;
@@ -157,14 +156,16 @@ struct Result {
   uint32_t batches = 0;
 };
 
-Result Accumulate(const std::vector<int64_t>& parent,
-                  const std::vector<int64_t>& value,
+Result Accumulate(std::vector<int64_t> parent,
+                  std::vector<int64_t> value,
                   uint32_t chunk_rows,
                   bool up,
                   std::vector<uint32_t> order = {},
                   bool already_ordered = false) {
   ObjectArena arena;
-  RowSource source(parent, value, chunk_rows, std::move(order));
+  size_t rows = parent.size();
+  RowSource source(std::move(parent), std::move(value), chunk_rows,
+                   std::move(order));
   // Ids become node numbers before anything else sees them.
   FlexVector<Pipeline::Step> number;
   number.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
@@ -177,7 +178,7 @@ Result Accumulate(const std::vector<int64_t>& parent,
         arena.New<TreeAccumulateDown>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   }
   Result result;
-  result.totals.assign(parent.size(), 0);
+  result.totals.assign(rows, 0);
   auto read = [&result](const RowBatch& batch) {
     ++result.batches;
     std::vector<int64_t> ids = test::ReadColumn<int64_t>(batch, 0);
@@ -223,15 +224,15 @@ TEST(TreeAccumulateTest, ChildFirstDoesNotRequireDfsPostOrder) {
                            /*up=*/true, {3, 4, 1, 2, 0},
                            /*already_ordered=*/true)
                     .totals,
-                ElementsAre(15, 6, 8, 4, 5))
+                ::testing::ElementsAre(15, 6, 8, 4, 5))
         << "chunk " << chunk;
   }
 }
 
 // One batch of node, parent and value columns; `valid` null if no value is.
-RowBatch Batch(const std::vector<uint32_t>& nodes,
-               const std::vector<uint32_t>& parents,
-               const std::vector<int64_t>& values,
+RowBatch Batch(base::Span<const uint32_t> nodes,
+               base::Span<const uint32_t> parents,
+               base::Span<const int64_t> values,
                const BitVector* valid = nullptr) {
   RowBatch in;
   in.AddBorrowedColumn(
@@ -291,8 +292,9 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   RowBatch in = Batch(up_nodes, up_parents, up_values, &up_valid);
   ASSERT_TRUE(test::ProcessCopy(up, in, out, *up_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
-              ElementsAre(-3, 4, -3));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4), ElementsAre(-3, 4, 4));
+              ::testing::ElementsAre(-3, 4, -3));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
+              ::testing::ElementsAre(-3, 4, 4));
 
   std::vector<uint32_t> down_nodes = {0, 1, 2};
   std::vector<uint32_t> down_parents = {kNoNode, 0, 0};
@@ -305,11 +307,11 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   in = Batch(down_nodes, down_parents, down_values, &down_valid);
   ASSERT_TRUE(test::ProcessCopy(down, in, out, *down_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 5),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
 }
 
 TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
@@ -329,7 +331,8 @@ TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
   ASSERT_TRUE(test::ProcessCopy(op, first, out, *state));
   RowBatch second = Batch(root, no_parent, root_value, &none);
   ASSERT_TRUE(test::ProcessCopy(op, second, out, *state));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3), ElementsAre(7));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
+              ::testing::ElementsAre(7));
 }
 
 std::vector<int64_t> RandomParents(std::mt19937& rng, uint32_t rows) {
