@@ -1,4 +1,4 @@
-#PerfettoSQL Pipe Operator Implementation Notes
+# PerfettoSQL Pipe Operator Implementation Notes
 
 This page describes how pipelines are compiled and run, and how each stage is
 implemented.
@@ -452,8 +452,7 @@ planner does (`SortedFilterStrategy`, `GetBestIndexForFilterSpecs`):
 
 A `Filter` after the scan tests the rest, and a `WHERE` left with nothing to
 test is dropped. Only conditions on columns read as the table stores them are
-searched;
-one converted first is left to the `Filter`.
+searched; one converted first is left to the `Filter`.
 
 ---
 
