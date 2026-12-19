@@ -83,6 +83,7 @@ void Window::Lower(Lowering* c, const PlanNode& node) const {
   if (call_.has_default) {
     spec.calls[0].default_column = c->QueryPosition(call_.default_column);
   }
+  spec.calls[0].fraction = fraction_;
   c->AddOperator(c->New<core::exec::Window>(std::move(spec)));
 }
 
@@ -94,6 +95,7 @@ void Window::Serialize(PlanCodec& c) {
   c.Vec(&partition_);
   c.Vec(&order_);
   c.Pod(&call_);
+  c.Pod(&fraction_);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

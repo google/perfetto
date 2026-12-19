@@ -36,7 +36,8 @@ using Value = std::optional<int64_t>;
 using Function = WindowCall::Function;
 
 // Partitions of 3000, 3 and 1997 rows, every seventh value null, so batches
-// of kMaxBatchRows rows end inside the first and last partitions.
+// of kMaxBatchRows rows end inside the first and last partitions. Values
+// ascend, so each partition is sorted as a percentile needs.
 TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
   constexpr uint32_t kRows = 5000;
   std::vector<int64_t> values(kRows);
@@ -55,6 +56,7 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
   spec.calls.push_back({Function::kLag, 0, 3, std::nullopt});
   spec.calls.push_back({Function::kLead, 0, 2500, 2});
   spec.calls.push_back({Function::kLag, 0, 0, std::nullopt});
+  spec.calls.push_back({Function::kPercentileDisc, 0, 1, std::nullopt, 0.9});
   Window op(std::move(spec));
 
   for (bool odd_only : {false, true}) {
@@ -67,9 +69,9 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
       if (out.size() == 0) {
         return;
       }
-      ASSERT_EQ(out.column_count(), 7u);
+      ASSERT_EQ(out.column_count(), 8u);
       std::vector<std::vector<Value>> columns;
-      for (uint32_t c = 0; c < 7; ++c) {
+      for (uint32_t c = 0; c < 8; ++c) {
         if (c == 1) {
           columns.emplace_back();
           for (uint32_t v : test::ReadColumn<uint32_t>(out, c)) {
@@ -141,6 +143,21 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
       uint32_t row = rows[static_cast<size_t>(p)];
       return valid.is_set(row) ? Value(values[row]) : std::nullopt;
     };
+    // Each group's 90th percentile: of its n values, the one at rank
+    // ceil(0.9 * n).
+    std::vector<Value> p90(3);
+    for (uint32_t group = 0; group < 3; ++group) {
+      std::vector<int64_t> held;
+      for (uint32_t row : rows) {
+        if (groups[row] == group && valid.is_set(row)) {
+          held.push_back(values[row]);
+        }
+      }
+      if (!held.empty()) {
+        size_t rank = (held.size() * 9 + 9) / 10;
+        p90[group] = held[std::max<size_t>(rank, 1) - 1];
+      }
+    }
     std::vector<std::vector<Value>> want;
     for (size_t p = 0; p < rows.size(); ++p) {
       uint32_t group = groups[rows[p]];
@@ -148,7 +165,8 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
       Value fallback = defaults[rows[p]];
       want.push_back({at(i, group, {}), group, fallback,
                       at(i + 1, group, fallback), at(i - 3, group, {}),
-                      at(i + 2500, group, fallback), at(i, group, {})});
+                      at(i + 2500, group, fallback), at(i, group, {}),
+                      p90[group]});
     }
     EXPECT_EQ(got, want) << "odd_only " << odd_only;
   }

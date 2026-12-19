@@ -440,6 +440,9 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
               out += " else " + Column(*call.default_column);
             }
             break;
+          case WindowArgument::kFraction:
+            out += " at " + std::to_string(call.fraction);
+            break;
         }
       }
       out += ", ";

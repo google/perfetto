@@ -331,6 +331,31 @@ LEAD|LAG(<expr> [, <offset> [, <default>]])
 - A `WHERE` after the stage filters its output: it never changes the rows the
   calls read.
 
+They can also give every row a percentile of its partition with
+`PERCENTILE_DISC`:
+
+```
+PERCENTILE_DISC(<expr>, <fraction>) OVER ([PARTITION BY <column>, ...])
+```
+
+- Of the partition's `n` non-null values of `<expr>` in ascending order, it
+  gives the first which at least `<fraction>` of them are at or below: the
+  one at rank `ceil(<fraction> * n)`, or the least for a `<fraction>` of 0.
+  This is SQL's `PERCENTILE_DISC(<fraction>) WITHIN GROUP (ORDER BY <expr>)`.
+  The `percentile_disc` of PerfettoSQL's SQL comes from SQLite and takes the
+  value at index `floor(<fraction> * (n - 1))` instead.
+- `<fraction>` is a number literal from 0 to 1.
+- It gives `NULL` where the partition has no values.
+- It reads the whole partition in the order of its values, so its `OVER`
+  takes no `ORDER BY`.
+
+For example, every slice with its track's 95th percentile duration:
+
+```sql
+FROM slice
+|> EXTEND PERCENTILE_DISC(dur, 0.95) OVER (PARTITION BY track_id) AS p95;
+```
+
 Frames (`ROWS`, `RANGE`, `GROUPS`, `BETWEEN`, `EXCLUDE`), `FILTER`, named
 windows, other window functions, aggregates with `OVER`, `NULLS FIRST` and
 `NULLS LAST`, keys other than columns and offsets other than integer literals

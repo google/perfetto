@@ -769,6 +769,88 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('INTERVALS FROM EVENTS is not supported yet'))
 
+  # Must give every slice its track's 95th percentile duration: of the n
+  # durations in order, the one at rank max(ceil(0.95 * n), 1).
+  def test_percentile_disc_window_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, track_id, dur FROM slice)
+        |> EXTEND PERCENTILE_DISC(dur, 0.95) OVER (PARTITION BY track_id)
+             AS p95
+        |> SELECT id, track_id, p95;
+
+        CREATE PERFETTO TABLE ranked AS
+        SELECT track_id, dur,
+          row_number() OVER (PARTITION BY track_id ORDER BY dur) AS rn,
+          count(*) OVER (PARTITION BY track_id) AS n
+        FROM slice;
+        CREATE PERFETTO TABLE expected AS
+        SELECT s.id, s.track_id, r.dur AS p95
+        FROM slice AS s
+        JOIN ranked AS r USING (track_id)
+        WHERE r.rn = max((95 * r.n + 99) / 100, 1);
+
+        SELECT
+          (SELECT count(*) FROM piped) = (SELECT count(*) FROM slice) AS all_rows,
+          (
+            SELECT count(*) FROM (
+              SELECT id, track_id, p95 FROM piped
+              EXCEPT SELECT id, track_id, p95 FROM expected
+            )
+          ) + (
+            SELECT count(*) FROM (
+              SELECT id, track_id, p95 FROM expected
+              EXCEPT SELECT id, track_id, p95 FROM piped
+            )
+          ) AS mismatches;
+        """,
+        out=Csv("""
+        "all_rows","mismatches"
+        1,0
+        """))
+
+  # Nulls are skipped, a partition with none gives null, and 0 and 1 give the
+  # least and the greatest value.
+  def test_percentile_disc_window_edges(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 1 AS g, 30 AS v
+          UNION ALL SELECT 1, NULL
+          UNION ALL SELECT 1, 10
+          UNION ALL SELECT 1, 20
+          UNION ALL SELECT 2, NULL)
+        |> SELECT g, v,
+             PERCENTILE_DISC(v, 0) OVER (PARTITION BY g) AS lo,
+             PERCENTILE_DISC(v, 0.5) OVER (PARTITION BY g) AS mid,
+             PERCENTILE_DISC(v, 1) OVER (PARTITION BY g) AS hi
+        |> ORDER BY g, v;
+        """,
+        out=Csv("""
+        "g","v","lo","mid","hi"
+        1,"[NULL]",10,20,30
+        1,10,10,20,30
+        1,20,10,20,30
+        1,30,10,20,30
+        2,"[NULL]","[NULL]","[NULL]","[NULL]"
+        """))
+
+  def test_percentile_disc_window_refuses_order_by(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS g, 2 AS v)
+        |> EXTEND PERCENTILE_DISC(v, 0.5) OVER (PARTITION BY g ORDER BY v)
+             AS p;
+        """,
+        out=ExpectedError('ORDER BY for PERCENTILE_DISC is not supported'))
+
   # Must match SQL's LIMIT and OFFSET after an ORDER BY, which the LIMIT
   # keeps in front of it.
   def test_limit_matches_sql(self):
