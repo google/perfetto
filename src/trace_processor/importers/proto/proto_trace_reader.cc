@@ -459,7 +459,8 @@ base::Status ProtoTraceReader::TimestampTokenizeAndPushToSorter(
       state->current_generation()->GetTracePacketDefaults();
 
   int64_t timestamp;
-  if (decoder.has_timestamp()) {
+  const bool has_timestamp = decoder.has_timestamp();
+  if (has_timestamp) {
     timestamp = static_cast<int64_t>(decoder.timestamp());
 
     // Use the packet's clock_id, falling back to sequence defaults, then
@@ -560,9 +561,13 @@ base::Status ProtoTraceReader::TimestampTokenizeAndPushToSorter(
 
   // Use parent data and length because we want to parse this again
   // later to get the exact type of the packet.
-  module_context_.trace_packet_stream->Push(
-      timestamp,
-      TracePacketData{std::move(packet), state->current_generation()});
+  TracePacketData data{std::move(packet), state->current_generation()};
+  if (has_timestamp) {
+    module_context_.trace_packet_stream->Push(timestamp, std::move(data));
+  } else {
+    module_context_.trace_packet_stream->PushWithInferredTimestamp(
+        timestamp, std::move(data));
+  }
 
   return base::OkStatus();
 }
