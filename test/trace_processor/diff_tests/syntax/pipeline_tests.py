@@ -1485,6 +1485,65 @@ class PerfettoPipeline(TestSuite):
         1,5
         """))
 
+  # Must keep the rows SQL numbers 2 to 4 within each track, by a window
+  # function, in the order they arrive.
+  def test_limit_per_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, track_id, dur FROM slice)
+        |> WHERE dur > 0
+        |> ORDER BY dur DESC, id
+        |> LIMIT 3 OFFSET 1 PER track_id
+        |> SELECT id;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT id FROM (
+          SELECT id, dur, row_number() OVER (
+            PARTITION BY track_id ORDER BY dur DESC, id) AS rn
+          FROM slice WHERE dur > 0)
+        WHERE rn BETWEEN 2 AND 4
+        ORDER BY dur DESC, id;
+
+        SELECT
+          (SELECT group_concat(id) FROM piped)
+            = (SELECT group_concat(id) FROM expected) AS same_order,
+          (SELECT count(*) FROM piped) > 0 AS some_rows;
+        """,
+        out=Csv("""
+        "same_order","some_rows"
+        1,1
+        """))
+
+  # Groups agree on every PER column, nulls are one group, and rows keep their
+  # order.
+  def test_limit_per_groups(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 1 AS a, 'x' AS b, 10 AS v
+          UNION ALL SELECT 1, 'y', 11
+          UNION ALL SELECT NULL, 'x', 12
+          UNION ALL SELECT 1, 'x', 13
+          UNION ALL SELECT NULL, 'x', 14
+          UNION ALL SELECT 1, 'x', 15
+          UNION ALL SELECT 1, 'y', 16)
+        |> LIMIT 2 PER a, b;
+        """,
+        out=Csv("""
+        "a","b","v"
+        1,"x",10
+        1,"y",11
+        "[NULL]","x",12
+        1,"x",13
+        "[NULL]","x",14
+        1,"y",16
+        """))
+
   # A string is never a number: comparing the two is a mistake to report rather
   # than a filter which keeps no rows, or every row.
   def test_where_refuses_a_string_for_a_number_column(self):

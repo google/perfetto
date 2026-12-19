@@ -3652,6 +3652,7 @@ typedef struct SyntaqlitePerfettoPipeLimit {
     SyntaqliteNodeTag tag;
     uint32_t count;
     uint32_t offset;
+    uint32_t per;
 } SyntaqlitePerfettoPipeLimit;
 
 typedef struct SyntaqlitePerfettoPipeJoin {

@@ -648,16 +648,18 @@ node PerfettoPipeWhere {
   fmt { group { "WHERE" nest { line child(condition) } } }
 }
 
-// `LIMIT count [OFFSET skipped]`: keeps `count` rows after skipping
-// `skipped`.
+// `LIMIT count [OFFSET skipped] [PER cols]`: keeps `count` rows after
+// skipping `skipped`, of all rows or of each group agreeing on `cols`.
 node PerfettoPipeLimit {
   count: index Expr
   offset: index Expr
+  per: index PerfettoPerColumnList
 
   fmt {
     group {
       "LIMIT" space child(count)
       if_set(offset) { space "OFFSET" space child(offset) }
+      if_set(per) { space "PER" space child(per) }
     }
   }
 }

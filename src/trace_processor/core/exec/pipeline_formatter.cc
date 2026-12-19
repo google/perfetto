@@ -46,6 +46,7 @@
 #include "src/trace_processor/core/exec/intervals_from_events.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/exec/limit.h"
+#include "src/trace_processor/core/exec/limit_per.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/sort.h"
@@ -344,6 +345,15 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
   if (transform.Is<Distinct>()) {
     return "Distinct(" +
            Columns(static_cast<const Distinct&>(transform).columns_) + ")";
+  }
+  if (transform.Is<LimitPer>()) {
+    const auto& limit = static_cast<const LimitPer&>(transform);
+    std::string out = "LimitPer(";
+    out += limit.limit_ ? std::to_string(*limit.limit_) : "none";
+    if (limit.offset_) {
+      out += " offset " + std::to_string(limit.offset_);
+    }
+    return out + "; " + Columns(limit.columns_) + ")";
   }
   if (transform.Is<Compute>()) {
     const auto& compute = static_cast<const Compute&>(transform);

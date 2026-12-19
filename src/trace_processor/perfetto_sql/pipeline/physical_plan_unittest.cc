@@ -498,6 +498,23 @@ TEST_F(PhysicalPlanTest, ReordersHoldOnlyColumnsReadAfterThem) {
   EXPECT_THAT(*rows, ElementsAre(Pair(1, 50), Pair(2, 60), Pair(3, 70)));
 }
 
+// A LIMIT ... PER keeps rows from every group, so the sort before it must
+// output them all.
+TEST_F(PhysicalPlanTest, ALimitPerKeepsTheFirstRowsOfEachGroupOfASort) {
+  Exec("CREATE TABLE t(id INTEGER, g INTEGER, n INTEGER)");
+  Exec(
+      "INSERT INTO t VALUES (1, 1, 5), (2, 2, 3), (3, 1, 4), (4, 2, 1), "
+      "(5, 1, 2)");
+  auto plan = Plan("FROM t |> ORDER BY n |> LIMIT 1 OFFSET 1 PER g");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "main: DataframeScan | Sort(#2) / Served | "
+            "LimitPer(1 offset 1; #1)");
+  auto rows = Run(**plan, "n");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(2, 3), Pair(3, 4)));
+}
+
 // A LIMIT straight after a sort makes the sort output only the rows the LIMIT
 // reads, so with no offset the LIMIT needs no operator of its own. Steps
 // keeping every row may come between; a WHERE left between may not, as rows it
