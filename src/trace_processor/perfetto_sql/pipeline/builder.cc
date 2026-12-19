@@ -289,17 +289,20 @@ base::StatusOr<Builder::RelationWithColumns> Builder::Aggregate(
   return RelationWithColumns{Relation{node}, std::move(out_cols)};
 }
 
-Builder::Relation Builder::Join(Relation left,
-                                Relation right,
-                                core::exec::JoinSpec::Kind kind,
-                                ColumnId probe_key,
-                                ColumnId build_key,
-                                base::Span<const ColumnId> outputs) {
+base::StatusOr<Builder::Relation> Builder::Join(
+    Relation left,
+    Relation right,
+    core::exec::JoinSpec::Kind kind,
+    base::Span<const ColumnId> left_keys,
+    base::Span<const ColumnId> right_keys,
+    base::Span<const ColumnId> outputs) {
   PERFETTO_CHECK(plan_ != nullptr);
+  PERFETTO_CHECK(!left_keys.empty() && left_keys.size() == right_keys.size());
+  RETURN_IF_ERROR(CheckKeyCount(left_keys.size()));
   pipeline::Join join;
-  join.left_ = kind == core::exec::JoinSpec::Kind::kLeft;
-  join.probe_key_ = probe_key;
-  join.build_key_ = build_key;
+  join.kind_ = kind;
+  join.keys_[0].assign(left_keys.begin(), left_keys.end());
+  join.keys_[1].assign(right_keys.begin(), right_keys.end());
   join.outputs_.assign(outputs.begin(), outputs.end());
   return Relation{plan_->AddNode(std::move(join), {left.id, right.id})};
 }

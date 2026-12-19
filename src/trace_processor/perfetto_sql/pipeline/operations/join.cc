@@ -39,22 +39,31 @@ std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
   outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(),
                                 [&](ColumnId c) { return !(*needed)[c]; }),
                  outputs_.end());
-  (*needed)[probe_key_] = true;
-  (*needed)[build_key_] = true;
+  for (ColumnId key : keys_[0]) {
+    (*needed)[key] = true;
+  }
+  for (ColumnId key : keys_[1]) {
+    (*needed)[key] = true;
+  }
   return std::nullopt;
 }
 
-InputNeeds Join::Needs(uint32_t input) const {
-  // The executor reads the probe key in whatever integer type it's stored as.
-  InputNeeds needs;
-  needs.types_first.push_back(
-      {input == 0 ? probe_key_ : build_key_, core::Int64{}, input == 0});
-  return needs;
+std::vector<std::vector<InputColumn>> Join::CommonTypes() const {
+  // Keys are compared across the two sides, so each pair must have one type.
+  std::vector<std::vector<InputColumn>> common;
+  for (size_t k = 0; k < keys_[0].size(); ++k) {
+    common.push_back({{0, keys_[0][k]}, {1, keys_[1][k]}});
+  }
+  return common;
 }
 
 OutputProperties Join::Derive(DeriveContext& c) const {
   OutputProperties out;
-  if (left_) {
+  // Rounds keep the input's order and uniqueness only if each key has one row.
+  const OutputProperties& build = c.input(1);
+  bool fans_out = std::none_of(keys_[1].begin(), keys_[1].end(),
+                               [&](ColumnId k) { return build.IsUnique(k); });
+  if (kind_ == ex::JoinSpec::Kind::kLeft) {
     // A left join outputs a batch's unmatched rows after its matched ones, so
     // the output has no known order.
     out.columns = c.input(0).columns;
@@ -62,6 +71,10 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   } else {
     out = c.input(0);
     out.DropRows();
+    if (fans_out) {
+      out.arrangements.clear();
+      out.unique.clear();
+    }
   }
   for (ColumnId column : outputs_) {
     out.columns.push_back(c.ColumnOf(column));
@@ -75,8 +88,11 @@ void Join::Lower(Lowering* c, const PlanNode& node) const {
   // build.
   Lowering& build = c->AddSidePipeline();
   build.LowerInput(node, 1);
-  uint32_t key = build.QueryPosition(build_key_);
   // The build side stores only the columns the join outputs.
+  core::FlexVector<uint32_t> keys;
+  for (ColumnId key : keys_[1]) {
+    keys.push_back(build.QueryPosition(key));
+  }
   core::BitVector unread =
       core::BitVector::CreateWithSize(build.QueryRows().columns.size(), true);
   auto outputs =
@@ -88,18 +104,21 @@ void Join::Lower(Lowering* c, const PlanNode& node) const {
     outputs[i] = {position,
                   type.storage().value_or(core::StorageType{core::Int64{}})};
   }
-  uint32_t build_pipeline =
-      build.FinishSide(c->New<ex::JoinBuild>(key, std::move(unread)));
-  ex::JoinSpec spec{
-      left_ ? ex::JoinSpec::Kind::kLeft : ex::JoinSpec::Kind::kInner,
-      c->QueryPosition(probe_key_), build_pipeline, std::move(outputs)};
+  uint32_t build_pipeline = build.FinishSide(
+      c->New<ex::JoinBuild>(std::move(keys), std::move(unread)));
+  core::FlexVector<uint32_t> probe_keys;
+  for (ColumnId key : keys_[0]) {
+    probe_keys.push_back(c->QueryPosition(key));
+  }
+  ex::JoinSpec spec{kind_, std::move(probe_keys), build_pipeline,
+                    std::move(outputs)};
   c->AddOperator(c->New<ex::Join>(std::move(spec)));
 }
 
 void Join::Serialize(PlanCodec& c) {
-  c.Pod(&left_);
-  c.Pod(&probe_key_);
-  c.Pod(&build_key_);
+  c.Pod(&kind_);
+  c.Vec(&keys_[0]);
+  c.Vec(&keys_[1]);
   c.Vec(&outputs_);
 }
 
