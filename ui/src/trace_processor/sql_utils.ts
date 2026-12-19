@@ -350,3 +350,16 @@ export async function createVirtualTable(args: {
   await engine.query(`CREATE VIRTUAL TABLE ${name} USING ${using}`);
   return createDisposableSqlEntity(engine, name, 'TABLE');
 }
+
+/**
+ * Returns true if the given SQL query produces at least one row.
+ *
+ * Wraps the query with `LIMIT 1` so execution stops as soon as the first
+ * matching row is found.
+ */
+export async function hasRows(engine: Engine, sql: string): Promise<boolean> {
+  const result = await engine.query(
+    `SELECT 1 FROM (${stripTrailingSemicolons(sql)}\n) LIMIT 1`,
+  );
+  return result.numRows() > 0;
+}

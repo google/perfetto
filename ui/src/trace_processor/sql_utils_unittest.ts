@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type {Engine} from './engine';
 import {
   constraintsToQuerySuffix,
+  hasRows,
   rowsToSelectStatement,
   stripTrailingSemicolons,
 } from './sql_utils';
@@ -160,5 +162,53 @@ describe('stripTrailingSemicolons', () => {
     expect(stripTrailingSemicolons("select ';' as name;")).toBe(
       "select ';' as name",
     );
+  });
+});
+
+describe('hasRows', () => {
+  function makeEngine(rowCount: number) {
+    const queries: string[] = [];
+    const engine = {
+      query: async (sql: string) => {
+        queries.push(sql);
+        return {numRows: () => rowCount};
+      },
+    } as unknown as Engine;
+    return {engine, queries};
+  }
+
+  test('returns true when query yields at least one row', async () => {
+    const {engine, queries} = makeEngine(1);
+    const exists = await hasRows(
+      engine,
+      "SELECT 1 FROM counter_track WHERE type = 'power_rails'",
+    );
+    expect(exists).toBe(true);
+    expect(queries).toEqual([
+      "SELECT 1 FROM (SELECT 1 FROM counter_track WHERE type = 'power_rails'\n) LIMIT 1",
+    ]);
+  });
+
+  test('returns false when query yields zero rows', async () => {
+    const {engine} = makeEngine(0);
+    const exists = await hasRows(
+      engine,
+      "SELECT 1 FROM track WHERE type = 'cpu_idle_state'",
+    );
+    expect(exists).toBe(false);
+  });
+
+  test('strips trailing semicolons and whitespace before wrapping', async () => {
+    const {engine, queries} = makeEngine(1);
+    await hasRows(engine, 'SELECT 1 FROM slice ; \n');
+    expect(queries).toEqual(['SELECT 1 FROM (SELECT 1 FROM slice\n) LIMIT 1']);
+  });
+
+  test('preserves closing paren when query ends with a line comment', async () => {
+    const {engine, queries} = makeEngine(1);
+    await hasRows(engine, 'SELECT 1 FROM slice -- filter comment');
+    expect(queries).toEqual([
+      'SELECT 1 FROM (SELECT 1 FROM slice -- filter comment\n) LIMIT 1',
+    ]);
   });
 });
