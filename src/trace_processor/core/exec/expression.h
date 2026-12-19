@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -111,8 +112,69 @@ struct ExprProgram {
   std::vector<int64_t> values;
 };
 
+// Calls `f` with each step `step` reads.
+template <typename F>
+void ForEachOperand(const ExprStep& step, F f) {
+  using Op = ExprStep::Op;
+  switch (step.op) {
+    case Op::kColumn:
+    case Op::kConstant:
+    case Op::kNull:
+      return;
+    case Op::kToDouble:
+    case Op::kConstantWherePresent:
+    case Op::kGlob:
+    case Op::kRegexp:
+    case Op::kIsNull:
+    case Op::kIsNotNull:
+    case Op::kNot:
+    case Op::kIn:
+      f(step.a);
+      return;
+    case Op::kAdd:
+    case Op::kSub:
+    case Op::kMul:
+    case Op::kDiv:
+    case Op::kMod:
+    case Op::kEq:
+    case Op::kNe:
+    case Op::kLt:
+    case Op::kLe:
+    case Op::kGt:
+    case Op::kGe:
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kCoalesce:
+      f(step.a);
+      f(step.b);
+      return;
+    case Op::kIif:
+      f(step.a);
+      f(step.b);
+      f(step.c);
+      return;
+  }
+}
+
 // The value a kIn list holds for the double `value`.
 int64_t InValueOf(double value);
+
+// Adds the batch columns `programs` read to `out`.
+void DescribeReads(base::Span<const ExprProgram> programs, StepColumns* out);
+
+// Computes a program for the rows a batch keeps.
+class ExprEvaluator;
+
+// An evaluator of `program` for the runs of `state`. `pool` holds the strings
+// the program reads.
+ExprEvaluator& NewExprEvaluator(OperatorState& state,
+                                const ExprProgram& program,
+                                Context& context,
+                                const StringPool* pool);
+
+// Narrows `batch`'s selection to the rows the integer program is true for.
+// False if it failed, after failing `state`'s run.
+bool KeepWhereTrue(ExprEvaluator&, RowBatch* batch, OperatorState* state);
 
 // Appends one column to each batch for each program.
 class Compute final : public Transform {

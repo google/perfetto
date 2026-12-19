@@ -80,13 +80,6 @@ class Builder {
     PlanType type;
   };
 
-  struct WhereCondition {
-    ColumnId column = 0;
-    core::Op op{core::Eq{}};
-    // Empty for IsNull/IsNotNull; 1 value for scalar ops; 1+ values for IN.
-    std::vector<Literal> values;
-  };
-
   struct ComputeItem {
     NameId name = 0;
     PlanType type;
@@ -129,6 +122,7 @@ class Builder {
 
   PlanType ColumnType(ColumnId column) const;
   base::StatusOr<PlanType> CheckExprType(const Expr& expr) const;
+  base::Status CheckCondition(const Expr& conjunct) const;
 
   // Allocates a string literal in the plan's arena.
   Literal StringLiteral(std::string_view text);
@@ -152,7 +146,8 @@ class Builder {
   // Scans a SQL relation hoisted into an argument by `ToSqliteSql()`.
   ScanResult ScanSql(std::string_view sql, base::Span<const SqlColumn> columns);
 
-  Relation Where(Relation input, std::vector<WhereCondition> conditions);
+  // Keeps the rows where each of `conjuncts` is true (see MakePredicate).
+  Relation Where(Relation input, std::vector<Expr> conjuncts);
   RelationWithColumns Compute(Relation input, std::vector<ComputeItem> items);
   // The keyed stages fail if they have more keys than a GroupTable holds.
   base::StatusOr<Relation> Distinct(Relation input,

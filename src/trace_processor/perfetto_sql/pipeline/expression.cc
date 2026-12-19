@@ -17,6 +17,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,6 +83,26 @@ core::Op CoreComparison(Op op) {
   }
   PERFETTO_DCHECK(op == Op::kGe);
   return core::Ge{};
+}
+
+Op ExprComparison(core::Op op) {
+  if (op.Is<core::Eq>()) {
+    return Op::kEq;
+  }
+  if (op.Is<core::Ne>()) {
+    return Op::kNe;
+  }
+  if (op.Is<core::Lt>()) {
+    return Op::kLt;
+  }
+  if (op.Is<core::Le>()) {
+    return Op::kLe;
+  }
+  if (op.Is<core::Gt>()) {
+    return Op::kGt;
+  }
+  PERFETTO_DCHECK(op.Is<core::Ge>());
+  return Op::kGe;
 }
 
 ex::ExprStep Node2(Op op, uint32_t a, uint32_t b) {
@@ -150,6 +171,24 @@ class Typer {
       regs_.push_back(reg);
     }
     return kinds_.back();
+  }
+
+  // Types `e` as a condition: its last step an integer, true unless zero.
+  base::Status RunCondition(const Expr& e) {
+    ASSIGN_OR_RETURN(Kind kind, Run(e));
+    if (kind == Kind::kString) {
+      return base::ErrStatus("a number as a condition, not a string");
+    }
+    if (!rows_) {
+      return base::OkStatus();
+    }
+    uint32_t root = AddCondition(static_cast<uint32_t>(e.nodes.size() - 1));
+    if (root != program_->steps.size() - 1) {
+      // The root is an earlier step, such as a bare column: repeat it last.
+      ex::ExprStep step = program_->steps[root];
+      program_->steps.push_back(step);
+    }
+    return base::OkStatus();
   }
 
   // The register holding node `i` as `kind`: a null of that type for a bare
@@ -523,6 +562,20 @@ base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr& e) {
   return PlanType(StorageOf(kind));
 }
 
+base::Status CheckCondition(const LogicalPlan& plan, const Expr& conjunct) {
+  std::optional<WherePredicate> p = MatchPredicate(conjunct);
+  if (!p) {
+    return Typer(plan).RunCondition(conjunct);
+  }
+  std::optional<core::StorageType> type =
+      plan.columns()[p->column].type.storage();
+  std::optional<std::string> mismatch;
+  if (type) {
+    mismatch = CheckLiteralTypes(p->op, LiteralsOf(*p, conjunct), *type);
+  }
+  return mismatch ? base::ErrStatus("%s", mismatch->c_str()) : base::OkStatus();
+}
+
 void MarkExprColumns(const Expr& e, std::vector<bool>* needed) {
   for (const ex::ExprStep& node : e.nodes) {
     if (node.op == Op::kColumn) {
@@ -551,6 +604,129 @@ base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
   }
   typed.type = StorageOf(result);
   return typed;
+}
+
+namespace {
+
+// The expression of `e`'s node `root`. The nodes it does not read become
+// NULLs, which compute nothing, so every other node keeps its place.
+Expr Subexpr(const Expr& e, uint32_t root) {
+  Expr out = e;
+  out.nodes.resize(root + 1);
+  std::vector<bool> read(root + 1, false);
+  read[root] = true;
+  for (uint32_t i = root + 1; i-- > 0;) {
+    if (read[i]) {
+      ex::ForEachOperand(e.nodes[i], [&](uint32_t k) { read[k] = true; });
+    } else {
+      out.nodes[i] = ex::ExprStep();
+      out.nodes[i].op = Op::kNull;
+    }
+  }
+  return out;
+}
+
+void AddConjuncts(const Expr& e, uint32_t root, std::vector<Expr>* out) {
+  const ex::ExprStep& node = e.nodes[root];
+  if (node.op == Op::kAnd) {
+    AddConjuncts(e, node.a, out);
+    AddConjuncts(e, node.b, out);
+    return;
+  }
+  if (node.op == Op::kOr && e.nodes[node.b].op == Op::kNull) {
+    AddConjuncts(e, node.a, out);
+    return;
+  }
+  out->push_back(root == e.nodes.size() - 1 ? e : Subexpr(e, root));
+}
+
+}  // namespace
+
+std::vector<Expr> Conjuncts(const Expr& expr) {
+  std::vector<Expr> out;
+  AddConjuncts(expr, static_cast<uint32_t>(expr.nodes.size() - 1), &out);
+  return out;
+}
+
+std::optional<WherePredicate> MatchPredicate(const Expr& conjunct) {
+  const std::vector<ex::ExprStep>& nodes = conjunct.nodes;
+  const ex::ExprStep& root = nodes.back();
+  WherePredicate p;
+  p.first_literal = root.b;
+  p.literal_count = 1;
+  if (IsComparison(root.op)) {
+    const ex::ExprStep& a = nodes[root.a];
+    const ex::ExprStep& b = nodes[root.b];
+    bool column_first = a.op == Op::kColumn && b.op == Op::kConstant;
+    if (!column_first && !(a.op == Op::kConstant && b.op == Op::kColumn)) {
+      return std::nullopt;
+    }
+    p.column = column_first ? a.a : b.a;
+    p.op = CoreComparison(column_first ? root.op : Flipped(root.op));
+    p.first_literal = column_first ? b.a : a.a;
+    return p;
+  }
+  if (root.op == Op::kIsNull || root.op == Op::kIsNotNull) {
+    p.op = root.op == Op::kIsNull ? core::Op(core::IsNull{})
+                                  : core::Op(core::IsNotNull{});
+    p.literal_count = 0;
+  } else if (root.op == Op::kGlob || root.op == Op::kRegexp) {
+    p.op =
+        root.op == Op::kGlob ? core::Op(core::Glob{}) : core::Op(core::Regex{});
+  } else if (root.op == Op::kIn) {
+    p.op = core::In{};
+    p.literal_count = root.c;
+  } else {
+    return std::nullopt;
+  }
+  if (nodes[root.a].op != Op::kColumn) {
+    return std::nullopt;
+  }
+  p.column = nodes[root.a].a;
+  return p;
+}
+
+base::Span<const Literal> LiteralsOf(const WherePredicate& p,
+                                     const Expr& conjunct) {
+  const Literal* first = conjunct.literals.data() + p.first_literal;
+  return {first, first + p.literal_count};
+}
+
+Expr MakePredicate(ColumnId column,
+                   core::Op op,
+                   std::vector<Literal> literals) {
+  Expr e;
+  ex::ExprStep read;
+  read.op = Op::kColumn;
+  read.a = column;
+  e.nodes.push_back(read);
+  ex::ExprStep test = Node2(Op::kEq, 0, 0);
+  if (op.Is<core::IsNull>() || op.Is<core::IsNotNull>()) {
+    test.op = op.Is<core::IsNull>() ? Op::kIsNull : Op::kIsNotNull;
+  } else if (op.Is<core::In>()) {
+    test.op = Op::kIn;
+    test.c = static_cast<uint32_t>(literals.size());
+  } else if (op.Is<core::Glob>() || op.Is<core::Regex>()) {
+    test.op = op.Is<core::Glob>() ? Op::kGlob : Op::kRegexp;
+  } else {
+    ex::ExprStep constant;
+    constant.op = Op::kConstant;
+    e.nodes.push_back(constant);
+    test.op = ExprComparison(op);
+    test.b = 1;
+  }
+  e.nodes.push_back(test);
+  e.literals = std::move(literals);
+  return e;
+}
+
+base::StatusOr<ex::ExprProgram> TypeCondition(const OutputProperties& rows,
+                                              const Expr& condition,
+                                              StringPool* pool) {
+  ex::ExprProgram program;
+  Typer typer(rows, &program, pool);
+  RETURN_IF_ERROR(typer.RunCondition(condition));
+  return program;
 }
 
 void SerializeExpr(PlanCodec& c, Expr* e) {

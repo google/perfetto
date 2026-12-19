@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -33,6 +35,7 @@
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -47,6 +50,8 @@ namespace {
 
 using testing::Contains;
 using testing::ElementsAre;
+using testing::ElementsAreArray;
+using testing::HasSubstr;
 using testing::IsEmpty;
 using testing::Not;
 
@@ -536,6 +541,111 @@ TEST(FilterNullTest, DenseNullDropsMatchingNullSlots) {
               ElementsAre(2, 4));
   EXPECT_THAT(run(num_col, StorageType{Int64{}}, Lt{}, int64_t{15}),
               ElementsAre(0, 2));
+}
+
+using ExprOp = ExprStep::Op;
+
+// `a` and `b`, with nullopt for null.
+constexpr std::optional<int64_t> kA[] = {1, std::nullopt, 3, std::nullopt, 5,
+                                         3};
+constexpr std::optional<int64_t> kB[] = {
+    std::nullopt, 2, std::nullopt, 4, 5, 1};
+
+class FilterProgramTest : public ::testing::Test {
+ protected:
+  FilterProgramTest() {
+    for (uint32_t i = 0; i < 6; ++i) {
+      a_[i] = kA[i].value_or(0);
+      b_[i] = kB[i].value_or(0);
+      if (kA[i]) {
+        a_valid_.set(i);
+      }
+      if (kB[i]) {
+        b_valid_.set(i);
+      }
+    }
+    batch_.AddBorrowedColumn(
+        ColumnView::Reference(StorageType{Int64{}}, a_, &a_valid_));
+    batch_.AddBorrowedColumn(
+        ColumnView::Reference(StorageType{Int64{}}, b_, &b_valid_));
+    batch_.SetRowCount(6);
+  }
+
+  // The rows of the batch `program` keeps, in order; nullopt if it failed.
+  std::optional<std::vector<uint32_t>> Run(ExprProgram program) {
+    std::vector<ExprProgram> programs;
+    programs.push_back(std::move(program));
+    Filter filter({}, &pool_, std::move(programs));
+    auto* state = filter.MakeState(context_);
+    RowBatch out;
+    if (!test::ProcessCopy(filter, batch_, out, *state)) {
+      error_ = state->context().error().message();
+      return std::nullopt;
+    }
+    std::vector<uint32_t> kept;
+    for (uint32_t i = 0; i < out.selection().size(); ++i) {
+      kept.push_back(out.selection()[i]);
+    }
+    return kept;
+  }
+
+  std::vector<uint32_t> Kept(ExprProgram program) {
+    std::optional<std::vector<uint32_t>> kept = Run(std::move(program));
+    EXPECT_TRUE(kept.has_value()) << error_;
+    return kept.value_or(std::vector<uint32_t>());
+  }
+
+  Context context_;
+  StringPool pool_;
+  int64_t a_[6] = {};
+  int64_t b_[6] = {};
+  BitVector a_valid_ = BitVector::CreateWithSize(6);
+  BitVector b_valid_ = BitVector::CreateWithSize(6);
+  RowBatch batch_;
+  std::string error_;
+};
+
+// By row, `a > 2` is false, null, true, null, true, true, and `b > 2` is
+// null, false, null, true, true, false.
+TEST_F(FilterProgramTest, KeepsWhatSqlDoesWithNulls) {
+  using B = test::ExprBuilder;
+  using Build = std::function<uint32_t(B&)>;
+  auto gt2 = [](uint32_t column) {
+    return [column](B& p) {
+      uint32_t c = p.Column(column);
+      return p.Binary(ExprOp::kGt, c, p.Int(2));
+    };
+  };
+  auto op = [](ExprOp o, Build x, Build y) {
+    return [o, x, y](B& p) {
+      uint32_t l = x(p);
+      return p.Binary(o, l, y ? y(p) : 0);
+    };
+  };
+  auto negate = [&](Build x) { return Build(op(ExprOp::kNot, x, nullptr)); };
+  Build a2 = gt2(0);
+  Build b2 = gt2(1);
+  Build a_null = [](B& p) { return p.Binary(ExprOp::kIsNull, p.Column(0), 0); };
+  Build both = op(ExprOp::kAnd, a2, b2);
+  Build either = op(ExprOp::kOr, a2, b2);
+  Build null_or_b2 = op(ExprOp::kOr, a_null, b2);
+  std::pair<Build, std::vector<uint32_t>> cases[] = {
+      {a2, {2, 4, 5}},
+      {negate(a2), {0}},
+      {both, {4}},
+      {either, {2, 3, 4, 5}},
+      {negate(both), {0, 1, 5}},
+      {negate(either), {}},
+      {null_or_b2, {1, 3, 4}},
+      {negate(null_or_b2), {5}},
+      {negate(negate(op(ExprOp::kAnd, either, negate(both)))), {5}},
+      {op(ExprOp::kAnd, a2, null_or_b2), {4}},
+  };
+  for (const auto& [build, kept] : cases) {
+    B p;
+    build(p);
+    EXPECT_THAT(Kept(p.Take()), ElementsAreArray(kept));
+  }
 }
 
 }  // namespace

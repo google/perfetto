@@ -26,6 +26,7 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
@@ -42,38 +43,13 @@ class PlanNode;
 struct BoundPlan;
 struct LoweringContext;
 
-// A test of one column: `column OP literal` for OP one of =, !=, <, <=, >, >=
-// or GLOB, `column IN (literal, ...)`, or `column IS [NOT] NULL`. A WHERE
-// condition is the AND of these. Literals are compared as SQL compares them
-// with the column's type, whatever that is.
-//
-// A predicate can compare with a bound param instead, as its only literal: each
-// run binds its value, or for IN its list. Its column's type must be known.
-struct WherePredicate {
-  using Op = core::Op;
-
-  ColumnId column = 0;
-  Op op{core::Eq{}};
-  // The literals compared with: none for IS [NOT] NULL, the list for IN and
-  // one otherwise.
-  uint32_t first_literal = 0;
-  uint32_t literal_count = 0;
-};
-static_assert(sizeof(WherePredicate) == 16);
-template <>
-inline constexpr bool kCopiedAsBytes<WherePredicate> = true;
-
-// `|> WHERE condition`. The condition must be a conjunction (AND) of
-// predicates (see WherePredicate); anything else is unsupported.
+// `|> WHERE condition`: predicates (see WherePredicate) first, then the rest.
 class Where final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
 
-  // Adds a WHERE testing `predicates`, which compare with `literals`, above
-  // the root of `plan`.
-  static void AddToPlan(LogicalPlan* plan,
-                        std::vector<WherePredicate> predicates,
-                        std::vector<Literal> literals);
+  // Adds a WHERE testing `conjuncts` above the root of `plan`.
+  static void AddToPlan(LogicalPlan* plan, std::vector<Expr> conjuncts);
 
  private:
   friend class Builder;
@@ -82,7 +58,7 @@ class Where final : public PlanOperation {
 
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
-  // Moves the conditions a scan directly below can answer into it, so it finds
+  // Moves the predicates a scan directly below can answer into it, so it finds
   // the rows by searching its dataframe instead of testing every row. A WHERE
   // left with nothing to test is dropped.
   void Rewrite(BoundPlan*,
@@ -96,8 +72,7 @@ class Where final : public PlanOperation {
 
   const OperationRegistration& registration() const override;
 
-  std::vector<WherePredicate> predicates_;
-  std::vector<Literal> literals_;
+  std::vector<Expr> conjuncts_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline
