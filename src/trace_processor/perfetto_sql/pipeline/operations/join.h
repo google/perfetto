@@ -51,6 +51,9 @@ class Join final : public PlanOperation {
   void Serialize(PlanCodec&) override;
   const OperationRegistration& registration() const override;
 
+  std::optional<core::RowModel> Estimate(const OutputProperties& left,
+                                         const OutputProperties& right) const;
+
   core::exec::JoinSpec::Kind kind_ = core::exec::JoinSpec::Kind::kInner;
   // By input, its key columns: each is compared to the other input's key at
   // the same index.
