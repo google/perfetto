@@ -3925,3 +3925,340 @@ class AndroidStdlib(TestSuite):
         "NotificationShadeWindowView#onMeasure",10000000
         "NotificationStackScrollLayout#onMeasure",10000000
         """))
+
+  def test_android_fgs_state_intervals(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_service_state.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.service_state;
+        SELECT
+          ts,
+          dur,
+          pid,
+          uid,
+          component_name,
+          fgs_type,
+          fgs_types,
+          fgs_start_ts,
+          is_initial
+        FROM _android_fgs_state_intervals
+        ORDER BY uid, component_name, ts;
+        """,
+        out=Csv("""
+          "ts","dur","pid","uid","component_name","fgs_type","fgs_types","fgs_start_ts","is_initial"
+          1000,1200,100,0,"com.example/.FgsRootZero",0,"[NULL]","[NULL]",1
+          2200,-1,100,0,"com.example/.FgsRootZero",1,"DATA_SYNC","[NULL]",0
+          2000,1000,100,10001,"com.example/.FgsNormal",1,"DATA_SYNC","[NULL]",0
+          3000,2000,100,10001,"com.example/.FgsNormal",9,"DATA_SYNC, LOCATION",2000,0
+          1200,2300,100,10001,"com.example/.FgsPreExistingStop",128,"MICROPHONE",1200,1
+          1000,1500,200,10002,"com.example/.FgsPreExistingTypeChange",2,"MEDIA_PLAYBACK",500,1
+          2500,-1,200,10002,"com.example/.FgsPreExistingTypeChange",64,"CAMERA",500,0
+          1000,-1,600,10006,"com.example/.FgsSnapshotOnly",8,"LOCATION",400,1
+          2000,2500,800,10008,"com.example/.FgsDyingHost",1,"DATA_SYNC","[NULL]",0
+        """))
+
+  def test_android_service_connection_intervals(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_service_state.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.service_state;
+        SELECT
+          ts,
+          dur,
+          bind_id,
+          bind_start_ts,
+          host_pid,
+          client_pid,
+          component_name,
+          bind_flags_32,
+          bind_flags_32_to_64,
+          bind_flags,
+          service_dead,
+          is_initial
+        FROM _android_service_connection_intervals
+        ORDER BY bind_id, ts;
+        """,
+        out=Csv("""
+          "ts","dur","bind_id","bind_start_ts","host_pid","client_pid","component_name","bind_flags_32","bind_flags_32_to_64","bind_flags","service_dead","is_initial"
+          2000,1000,1,"[NULL]",100,300,"com.example/.BoundSvc",1,0,"AUTO_CREATE",0,0
+          3000,1000,1,"[NULL]",100,300,"com.example/.BoundSvc",65,4,"AUTO_CREATE, IMPORTANT, ALLOW_FREEZE",0,0
+          4000,500,1,"[NULL]",100,300,"com.example/.BoundSvc",65,4,"AUTO_CREATE, IMPORTANT, ALLOW_FREEZE",1,0
+          4500,1500,1,"[NULL]",500,300,"com.example/.BoundSvc",65,4,"AUTO_CREATE, IMPORTANT, ALLOW_FREEZE",0,0
+          2100,1000,2,"[NULL]","[NULL]",300,"com.example/.ColdDieSvc",1,0,"AUTO_CREATE",0,0
+          3100,1000,2,"[NULL]","[NULL]",300,"com.example/.ColdDieSvc",1,0,"AUTO_CREATE",1,0
+          4100,-1,2,"[NULL]",500,300,"com.example/.ColdDieSvc",1,0,"AUTO_CREATE",0,0
+          1000,2200,3,700,200,300,"com.example/.PreExistingBoundSvc",1,0,"AUTO_CREATE",0,1
+          3200,-1,3,700,200,300,"com.example/.PreExistingBoundSvc",33,0,"AUTO_CREATE, WAIVE_PRIORITY",0,0
+          1000,1800,4,"[NULL]",200,300,"com.example/.RemovedPreExistingSvc","[NULL]","[NULL]","[NULL]",0,1
+          2800,1000,4,"[NULL]",200,300,"com.example/.RemovedPreExistingSvc","[NULL]","[NULL]","[NULL]",1,0
+          1000,-1,5,600,600,300,"com.example/.FgsSnapshotOnly",1,0,"AUTO_CREATE",1,1
+          1000,2400,6,800,100,300,"com.example/.PreExistingHostDiedSvc",1,0,"AUTO_CREATE",0,1
+          3400,-1,6,800,100,300,"com.example/.PreExistingHostDiedSvc",1,0,"AUTO_CREATE",1,0
+          2300,-1,7,"[NULL]",600,300,"com.example/.ColdSnapBackfill",1,0,"AUTO_CREATE",0,0
+          2400,200,8,"[NULL]","[NULL]",300,"com.example/.UnknownPidNoBackfill",1,0,"AUTO_CREATE",0,0
+          2600,-1,8,"[NULL]",100,300,"com.example/.UnknownPidNoBackfill",1,0,"AUTO_CREATE",0,0
+          2000,2600,9,"[NULL]",200,801,"com.example/.ClientDeathSvc",1,0,"AUTO_CREATE",0,0
+        """))
+
+  def test_android_service_group_intervals(self):
+    return DiffTestBlueprint(
+        trace=Path('../../parser/android/android_service_state.textproto'),
+        query="""
+        INCLUDE PERFETTO MODULE android.service_state;
+        SELECT
+          g.ts,
+          g.dur,
+          g.pid,
+          g.uid,
+          g.component_name,
+          g.connection_group,
+          g.connection_importance,
+          cp.pid AS caller_pid,
+          g.caller_uid,
+          g.is_initial
+        FROM _android_service_group_intervals g
+        LEFT JOIN process cp ON cp.upid = g.caller_upid
+        ORDER BY g.uid, g.component_name, g.ts;
+        """,
+        out=Csv("""
+          "ts","dur","pid","uid","component_name","connection_group","connection_importance","caller_pid","caller_uid","is_initial"
+          1000,1200,400,10004,"com.example/.IsolatedSvc",1,10,"[NULL]","[NULL]",1
+          2200,2800,400,10004,"com.example/.IsolatedSvc",2,20,300,10003,0
+          1000,-1,700,10007,"com.example/.IsolatedSvc2",3,30,"[NULL]","[NULL]",1
+          2000,2500,800,10008,"com.example/.IsolatedDyingHost",4,40,"[NULL]","[NULL]",0
+        """))
+
+  def test_android_service_connection_host_death_interval(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          process_tree {
+            processes { pid: 10 ppid: 1 cmdline: "system_server" }
+            processes { pid: 100 ppid: 1 cmdline: "com.example.host" }
+            processes { pid: 300 ppid: 1 cmdline: "com.example.client" }
+          }
+        }
+        packet {
+          timestamp: 1000
+          track_descriptor {
+            uuid: 1
+            thread { pid: 10 tid: 10 thread_name: "system_server" }
+          }
+        }
+        packet {
+          timestamp: 2000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "service_binding"
+            [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              component_name: "com.example/.HostDeathSvc"
+              bind_id: 1
+              caller_uid: 10003
+              caller_pid: 300
+              bind_flags_32: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 4500
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "binder_died"
+            [com.android.internal.FrameworksBaseTrackEvent.binder_died_event] {
+              uid: 10001
+              pid: 100
+              process_name: "com.example.host"
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.service_state;
+        SELECT ts, dur, bind_id, host_pid, client_pid, service_dead
+        FROM _android_service_connection_intervals;
+        """,
+        out=Csv("""
+          "ts","dur","bind_id","host_pid","client_pid","service_dead"
+          2000,2500,1,100,300,0
+        """))
+
+  def test_android_service_connection_flags_cleared(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          process_tree {
+            processes { pid: 10 ppid: 1 cmdline: "system_server" }
+            processes { pid: 100 ppid: 1 cmdline: "com.example.host" }
+            processes { pid: 300 ppid: 1 cmdline: "com.example.client" }
+          }
+        }
+        packet {
+          timestamp: 1000
+          track_descriptor {
+            uuid: 1
+            thread { pid: 10 tid: 10 thread_name: "system_server" }
+          }
+        }
+        packet {
+          timestamp: 2000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "service_binding"
+            [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              component_name: "com.example/.FlagClearSvc"
+              bind_id: 1
+              caller_uid: 10003
+              caller_pid: 300
+              bind_flags_32: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 3000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "service_connection_flags_changed"
+            [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              bind_id: 1
+              caller_uid: 10003
+              caller_pid: 300
+              bind_flags_32: 0
+              prev_bind_flags_32: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 4000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "service_connection_removed"
+            [com.android.internal.FrameworksBaseTrackEvent.service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              bind_id: 1
+              caller_uid: 10003
+              caller_pid: 300
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.service_state;
+        SELECT ts, dur, bind_id, component_name, bind_flags_32, bind_flags
+        FROM _android_service_connection_intervals
+        ORDER BY ts;
+        """,
+        out=Csv("""
+          "ts","dur","bind_id","component_name","bind_flags_32","bind_flags"
+          2000,1000,1,"com.example/.FlagClearSvc",1,"AUTO_CREATE"
+          3000,1000,1,"com.example/.FlagClearSvc",0,"[NULL]"
+        """))
+
+  def test_android_fgs_state_dedup(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          process_tree {
+            processes { pid: 10 ppid: 1 cmdline: "system_server" }
+            processes { pid: 100 ppid: 1 cmdline: "com.example.app" }
+          }
+        }
+        packet {
+          timestamp: 1000
+          track_descriptor {
+            uuid: 1
+            thread { pid: 10 tid: 10 thread_name: "system_server" }
+          }
+        }
+        packet {
+          timestamp: 2000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "fgs_start"
+            [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              component_name: "com.example/.DedupFgs"
+              foreground_service_type: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 3000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "fgs_type_change"
+            [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              component_name: "com.example/.DedupFgs"
+              foreground_service_type: 1
+              prev_foreground_service_type: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 4000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "fgs_stop"
+            [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              component_name: "com.example/.DedupFgs"
+              foreground_service_type: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 5000
+          trusted_packet_sequence_id: 1
+          track_event {
+            type: TYPE_INSTANT
+            track_uuid: 1
+            name: "fgs_start"
+            [com.android.internal.FrameworksBaseTrackEvent.fg_service_state_changed_event] {
+              uid: 10001
+              pid: 100
+              component_name: "com.example/.DedupFgs"
+              foreground_service_type: 1
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.service_state;
+        SELECT ts, dur, component_name, fgs_type, fgs_types
+        FROM _android_fgs_state_intervals
+        ORDER BY ts;
+        """,
+        out=Csv("""
+          "ts","dur","component_name","fgs_type","fgs_types"
+          2000,2000,"com.example/.DedupFgs",1,"DATA_SYNC"
+          5000,-1,"com.example/.DedupFgs",1,"DATA_SYNC"
+        """))
