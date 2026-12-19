@@ -34,7 +34,7 @@
 #include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
@@ -174,59 +174,14 @@ base::StatusOr<ColumnId> ColumnFor(Translator* t,
   return computed.columns[0];
 }
 
-// `LEAD|LAG(expr [, offset [, default]]) OVER (...)`, read from a Window stage.
-base::Status TranslateWindowCall(Translator* t,
-                                 uint32_t at,
-                                 const SyntaqliteFunctionCall& n,
-                                 Draft* e) {
+// Adds the Window stage computing `item` for each row, partitioned and sorted
+// as `over` says, and reads its value.
+base::Status AddWindow(Translator* t,
+                       const SyntaqliteWindowDef* over,
+                       pipeline::NameId value,
+                       const ex::WindowCall& item,
+                       Draft* e) {
   SyntaqliteParser* p = t->parser();
-  std::string name = base::ToUpper(SpanText(p, n.func_name));
-  const auto* over = Node<SyntaqliteWindowDef>(p, n.over_clause);
-  std::string_view stage = t->operation();
-  if (stage != "SELECT" && stage != "EXTEND") {
-    return t->Unsupported(at, "a window function outside SELECT and EXTEND");
-  }
-  if (name != "LEAD" && name != "LAG") {
-    return t->Unsupported(at, "window function " + name);
-  }
-  if (syntaqlite_node_is_present(n.filter_clause)) {
-    return t->Unsupported(n.filter_clause, "FILTER on a window function");
-  }
-  if (IsSpanPresent(over->ref_window_name) ||
-      IsSpanPresent(over->base_window_name)) {
-    return t->Unsupported(n.over_clause, "a named window");
-  }
-  if (syntaqlite_node_is_present(over->frame)) {
-    return t->Unsupported(over->frame, "a window frame");
-  }
-  const auto* args = syntaqlite_node_is_present(n.args)
-                         ? Node<SyntaqliteExprList>(p, n.args)
-                         : nullptr;
-  if (n.flags.bits.distinct || !args || args->count > 3) {
-    return t->Expected(at, name + " with 1 to 3 arguments");
-  }
-  pipeline::NameId value = t->Name(base::ToLower(name));
-  ex::WindowCall item;
-  item.function = name == "LEAD" ? ex::WindowCall::Function::kLead
-                                 : ex::WindowCall::Function::kLag;
-  // A default is converted to a type in common with the value, so both copy.
-  bool copy = args->count > 2;
-  ASSIGN_OR_RETURN(item.column, ColumnFor(t, syntaqlite_list_child_id(args, 0),
-                                          value, copy));
-  if (args->count > 1) {
-    uint32_t arg = syntaqlite_list_child_id(args, 1);
-    base::StatusOr<int64_t> offset = TranslateInt64Literal(t, arg);
-    if (!offset.ok() || *offset < 0 || *offset > UINT32_MAX) {
-      return t->Expected(
-          arg, "an offset which is an integer literal from 0 to 4294967295");
-    }
-    item.offset = static_cast<uint32_t>(*offset);
-  }
-  if (args->count > 2) {
-    ASSIGN_OR_RETURN(item.default_column,
-                     ColumnFor(t, syntaqlite_list_child_id(args, 2),
-                               t->Name("default"), copy));
-  }
   std::vector<ColumnId> partition;
   if (syntaqlite_node_is_present(over->partition_by)) {
     const auto* keys = Node<SyntaqliteExprList>(p, over->partition_by);
@@ -404,6 +359,80 @@ base::Status TranslateIn(Translator* t,
     PushNot(e, tested);
   }
   return base::OkStatus();
+}
+
+// `NAME(value, arguments...) OVER (...)` for a registered window function,
+// with arguments as it declares them, read from a Window stage.
+base::Status TranslateWindowCall(Translator* t,
+                                 uint32_t at,
+                                 const SyntaqliteFunctionCall& n,
+                                 Draft* e) {
+  SyntaqliteParser* p = t->parser();
+  std::string name = base::ToUpper(SpanText(p, n.func_name));
+  const auto* over = Node<SyntaqliteWindowDef>(p, n.over_clause);
+  std::string_view stage = t->operation();
+  if (stage != "SELECT" && stage != "EXTEND") {
+    return t->Unsupported(at, "a window function outside SELECT and EXTEND");
+  }
+  const ex::WindowFunction* function = ex::FindWindowFunction(name);
+  if (!function) {
+    return t->Unsupported(at, "window function " + name);
+  }
+  if (syntaqlite_node_is_present(n.filter_clause)) {
+    return t->Unsupported(n.filter_clause, "FILTER on a window function");
+  }
+  if (IsSpanPresent(over->ref_window_name) ||
+      IsSpanPresent(over->base_window_name)) {
+    return t->Unsupported(n.over_clause, "a named window");
+  }
+  if (syntaqlite_node_is_present(over->frame)) {
+    return t->Unsupported(over->frame, "a window frame");
+  }
+  const auto* args = syntaqlite_node_is_present(n.args)
+                         ? Node<SyntaqliteExprList>(p, n.args)
+                         : nullptr;
+  base::Span<const ex::WindowArgument> arguments = function->arguments();
+  uint32_t min = 1 + function->required_arguments();
+  auto max = static_cast<uint32_t>(1 + arguments.size());
+  if (n.flags.bits.distinct || !args || args->count < min ||
+      args->count > max) {
+    std::string counts = std::to_string(min);
+    if (min != max) {
+      counts += " to " + std::to_string(max);
+    }
+    return t->Expected(at, name + " with " + counts + " arguments");
+  }
+  pipeline::NameId value = t->Name(base::ToLower(name));
+  ex::WindowCall item;
+  item.function = function->id();
+  // A default is converted to a type in common with the value, so both copy.
+  bool copy = false;
+  for (uint32_t i = 1; i < args->count; ++i) {
+    copy = copy || arguments[i - 1] == ex::WindowArgument::kDefault;
+  }
+  ASSIGN_OR_RETURN(item.column, ColumnFor(t, syntaqlite_list_child_id(args, 0),
+                                          value, copy));
+  for (uint32_t i = 1; i < args->count; ++i) {
+    uint32_t arg = syntaqlite_list_child_id(args, i);
+    switch (arguments[i - 1]) {
+      case ex::WindowArgument::kOffset: {
+        base::StatusOr<int64_t> offset = TranslateInt64Literal(t, arg);
+        if (!offset.ok() || *offset < 0 || *offset > UINT32_MAX) {
+          return t->Expected(
+              arg,
+              "an offset which is an integer literal from 0 to 4294967295");
+        }
+        item.offset = static_cast<uint32_t>(*offset);
+        break;
+      }
+      case ex::WindowArgument::kDefault: {
+        ASSIGN_OR_RETURN(item.default_column,
+                         ColumnFor(t, arg, t->Name("default"), copy));
+        break;
+      }
+    }
+  }
+  return AddWindow(t, over, value, item, e);
 }
 
 base::Status TranslateFunction(Translator* t,
