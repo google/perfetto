@@ -918,6 +918,36 @@ class PerfettoPipeline(TestSuite):
         4,"[NULL]",40
         """))
 
+  # A comparison of a right side column with a left one drops the rows a LEFT
+  # JOIN adds without a match, so the join runs as an inner join. Rows whose
+  # right column is NULL in the table are still dropped, as SQL drops them.
+  def test_residual_where_after_left_join_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS k, 10 AS a UNION ALL SELECT 2, 20
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 15 AS b UNION ALL SELECT 2, NULL UNION ALL SELECT 3, 25;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM l |> LEFT JOIN r USING (k) |> WHERE b > a |> SELECT k, a, b;
+        CREATE PERFETTO TABLE plain AS
+        SELECT k, a, b FROM l LEFT JOIN r USING (k) WHERE b > a;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS rows,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+          AS mismatches;
+        """,
+        out=Csv("""
+        "rows","mismatches"
+        1,0
+        """))
+
   # An OR on one side's columns moves to that side, with the rows SQL gives.
   def test_where_or_after_join_matches_sql(self):
     return DiffTestBlueprint(
@@ -947,6 +977,94 @@ class PerfettoPipeline(TestSuite):
         out=Csv("""
         "rows","mismatches"
         2,0
+        """))
+
+  def test_join_order_keeps_the_written_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE fact AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 199)
+        SELECT i AS id, i % 20 AS mid FROM n;
+        CREATE PERFETTO TABLE mid AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 19)
+        SELECT i AS mid, i % 4 AS dim FROM n;
+        CREATE PERFETTO TABLE dim AS
+        SELECT 1 AS dim, 'a' AS name UNION ALL SELECT 2, 'b';
+        CREATE PERFETTO TABLE planned AS
+        FROM fact |> JOIN mid USING (mid) |> JOIN dim USING (dim)
+        |> WHERE name = 'b'
+        |> AGGREGATE COUNT(*) AS n, SUM(id) AS s GROUP BY name;
+        CREATE PERFETTO TABLE expected AS
+        SELECT name, COUNT(*) AS n, SUM(id) AS s
+        FROM fact JOIN mid USING (mid) JOIN dim USING (dim)
+        WHERE name = 'b' GROUP BY name;
+        SELECT p.name, p.n, p.s, e.n = p.n AND e.s = p.s AS same
+        FROM planned p JOIN expected e USING (name);
+        """,
+        out=Csv("""
+        "name","n","s","same"
+        "b",50,5000,1
+        """))
+
+  # Inner joins reordered across LEFT JOINs give SQL's rows.
+  def test_join_order_across_left_joins(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE fact AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 199)
+        SELECT i AS id, i % 20 AS mid, IIF(i % 7 = 0, NULL, i % 5) AS tag
+        FROM n;
+        CREATE PERFETTO TABLE mid AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 19)
+        SELECT i AS mid, i % 4 AS dim FROM n;
+        CREATE PERFETTO TABLE dim AS
+        SELECT 1 AS dim, 'a' AS name UNION ALL SELECT 2, 'b';
+        CREATE PERFETTO TABLE note AS
+        SELECT 1 AS tag, 10 AS w UNION ALL SELECT 1, 20 UNION ALL SELECT 3, 40;
+        CREATE PERFETTO TABLE planned AS
+        FROM fact |> LEFT JOIN note USING (tag) |> JOIN mid USING (mid)
+        |> JOIN dim USING (dim) |> WHERE name = 'b'
+        |> AGGREGATE COUNT(*) AS n, SUM(w) AS t, SUM(id) AS s;
+        CREATE PERFETTO TABLE expected AS
+        SELECT COUNT(*) AS n, SUM(w) AS t, SUM(id) AS s
+        FROM fact LEFT JOIN note USING (tag) JOIN mid USING (mid)
+        JOIN dim USING (dim) WHERE name = 'b';
+        SELECT p.n = e.n AND p.t = e.t AND p.s = e.s AS same, p.n
+        FROM planned p, expected e;
+        """,
+        out=Csv("""
+        "same","n"
+        1,59
+        """))
+
+  # An integer key equal to a double key isn't joined to other integer keys
+  # through it: 9007199254740993 has no exact double.
+  def test_join_order_keeps_integer_and_double_keys_apart(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE pa AS
+        SELECT 9007199254740993 AS ax UNION ALL SELECT 5;
+        CREATE PERFETTO TABLE pb AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 4999)
+        SELECT i AS bx FROM n;
+        CREATE PERFETTO TABLE pc AS SELECT 5.0 AS cd UNION ALL SELECT 7.0;
+        FROM pb |> JOIN pa ON ax = bx |> JOIN pc ON cd = bx
+        |> AGGREGATE COUNT(*) AS n;
+        """,
+        out=Csv("""
+        "n"
+        1
         """))
 
   def test_join_needs_on_or_using(self):

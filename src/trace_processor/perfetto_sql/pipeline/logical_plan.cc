@@ -168,6 +168,12 @@ std::optional<uint32_t> PlanOperation::MovesCondition(ColumnId) const {
   return std::nullopt;
 }
 
+std::vector<ColumnId> PlanOperation::RejectedNulls() const {
+  return {};
+}
+
+void PlanOperation::RejectNulls(ColumnId) {}
+
 void PlanOperation::Rewrite(BoundPlan*,
                             PlanNodeId,
                             const LoweringContext&) const {}

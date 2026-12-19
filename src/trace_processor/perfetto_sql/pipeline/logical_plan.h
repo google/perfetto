@@ -80,6 +80,12 @@ class PlanOperation {
 
   // Whether the node only drops rows by conditions on its input's columns.
   virtual bool FiltersRows() const { return false; }
+  // The columns whose nulls this node drops every row of.
+  virtual std::vector<ColumnId> RejectedNulls() const;
+
+  // Told that a node above drops every row where `column` is null, so this
+  // node can change to one that makes the same rows.
+  virtual void RejectNulls(ColumnId column);
 
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
@@ -182,6 +188,9 @@ class PlanNode {
 
   PlanOperation& operation() { return *operation_; }
   const PlanOperation& operation() const { return *operation_; }
+
+  // `operation` must be made in the plan's arena.
+  void SetOperation(PlanOperation* operation) { operation_ = operation; }
 
   // Swaps the operations of this node and `other`, each keeping its children.
   void SwapOperation(PlanNode* other) {

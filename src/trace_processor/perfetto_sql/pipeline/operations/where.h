@@ -71,6 +71,8 @@ class Where final : public PlanOperation {
                PlanNodeId self,
                const LoweringContext&) const override;
   InputNeeds Needs(uint32_t input) const override;
+  std::optional<uint32_t> MovesCondition(ColumnId) const override { return 0; }
+  std::vector<ColumnId> RejectedNulls() const override;
   bool IsRowWise() const override { return true; }
   bool FiltersRows() const override { return true; }
   OutputProperties Derive(DeriveContext&) const override;
