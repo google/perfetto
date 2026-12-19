@@ -33,6 +33,14 @@ namespace perfetto::trace_processor::pipeline {
 
 namespace ex = core::exec;
 
+namespace {
+
+// Past this many times its largest domain, a composite key's cap is taken to
+// be between broad tables, not a key.
+constexpr double kCapRatioMax = 8;
+
+}  // namespace
+
 constexpr OperationRegistration Join::kRegistration{13, &MakeOperation<Join>};
 
 std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
@@ -89,7 +97,47 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   for (ColumnId column : outputs_) {
     out.columns.push_back(c.ColumnOf(column));
   }
+  out.estimate = Estimate(c.input(0), c.input(1));
   return out;
+}
+
+std::optional<core::RowModel> Join::Estimate(
+    const OutputProperties& left,
+    const OutputProperties& right) const {
+  if (!left.estimate || !right.estimate) {
+    return std::nullopt;
+  }
+  const core::RowModel& l = *left.estimate;
+  const core::RowModel& r = *right.estimate;
+  double fallback = std::min(l.estimated(), r.estimated());
+  double rows = l.estimated() * r.estimated();
+  double largest = 0;
+  for (size_t i = 0; i < keys_[0].size(); ++i) {
+    double distinct = std::max(left.DistinctValues(keys_[0][i]),
+                               right.DistinctValues(keys_[1][i]));
+    double domain = std::max(distinct > 0 ? distinct : fallback, 1.0);
+    rows /= domain;
+    largest = std::max(largest, domain);
+  }
+  double cap = std::max(std::min(l.max(), r.max()), 1.0);
+  if (keys_[0].size() > 1 && cap <= largest * kCapRatioMax) {
+    rows = l.estimated() * r.estimated() / cap;
+  }
+  if (kind_ == ex::JoinSpec::Kind::kLeft) {
+    rows = std::max(rows, l.estimated());
+  }
+  // A unique key on one side gives each row of the other at most one match.
+  auto unique = [&](const OutputProperties& side, uint32_t input) {
+    return std::any_of(keys_[input].begin(), keys_[input].end(),
+                       [&](ColumnId k) { return side.IsUnique(k); });
+  };
+  double max = unique(right, 1)  ? l.max()
+               : unique(left, 0) ? r.max()
+                                 : l.max() * r.max();
+  if (kind_ == ex::JoinSpec::Kind::kLeft) {
+    max = std::max(max, l.max());
+  }
+  return core::RowModel(max, std::min(rows, max));
 }
 
 void Join::Lower(Lowering* c, const PlanNode& node) const {
