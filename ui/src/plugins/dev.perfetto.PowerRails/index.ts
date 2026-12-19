@@ -20,6 +20,7 @@ import {COUNTER_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
 import {NUM, NUM_NULL, STR_NULL} from '../../trace_processor/query_result';
+import {hasRows} from '../../trace_processor/sql_utils';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {PowerCounterSelectionAggregator} from './power_counter_selection_aggregator';
 
@@ -31,6 +32,15 @@ export default class implements PerfettoPlugin {
   static readonly dependencies = [StandardGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    if (
+      !(await hasRows(
+        ctx.engine,
+        `SELECT 1 FROM counter_track WHERE type = 'power_rails'`,
+      ))
+    ) {
+      return;
+    }
+
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(ctx, new PowerCounterSelectionAggregator(), 200),
     );
