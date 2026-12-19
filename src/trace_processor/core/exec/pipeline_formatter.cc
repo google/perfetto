@@ -150,6 +150,10 @@ std::string Aggregates(base::Span<const AggregateCall> calls) {
       case AggregateCall::Function::kMax:
         text = "MAX(" + arg + ")";
         break;
+      case AggregateCall::Function::kArgMax:
+        text =
+            "ARG_MAX(" + Column(call.arg_column.value_or(0)) + ", " + arg + ")";
+        break;
     }
     out += (out.empty() ? "" : ", ") + text;
   }

@@ -261,7 +261,10 @@ Diagram(Choice(0,
   Sequence(Terminal('COUNT'), Terminal('('), Terminal('*'), Terminal(')')),
   Sequence(
     Choice(0, Terminal('SUM'), Terminal('MIN'), Terminal('MAX')),
-    Terminal('('), NonTerminal('column'), Terminal(')'))))
+    Terminal('('), NonTerminal('column'), Terminal(')')),
+  Sequence(
+    Terminal('ARG_MAX'), Terminal('('), NonTerminal('arg'), Terminal(','),
+    NonTerminal('value'), Terminal(')'))))
 ```
 
 - **Forms:** Each aggregate needs an `AS` name. Expressions, `DISTINCT`,
@@ -270,6 +273,12 @@ Diagram(Choice(0,
 - **`SUM`, `MIN` and `MAX`** take an integer column. They skip `NULL`s and
   return `NULL` if every value is `NULL`. A column from a SQL source whose type
   is not known in advance is checked when the query runs.
+- **`ARG_MAX(arg, value)`** gives `arg` on the row with the largest `value`,
+  such as the thread a process spent most time on. Both are integer columns.
+  Rows whose `value` is `NULL` are skipped, and it returns `NULL` if every
+  `value` is. Of rows tied for the largest, the first to arrive wins in
+  `AGGREGATE`; elsewhere which one wins is not defined. ClickHouse calls it
+  `argMax`, DuckDB `arg_max`, and Trino, Spark and Snowflake `max_by`.
 - **Results** are `LONG` columns. Overflow is an error.
 - **Scope:** Every aggregate reads the row from before the stage, so one
   aggregate cannot read another.

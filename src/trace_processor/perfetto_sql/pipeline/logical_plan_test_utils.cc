@@ -58,6 +58,9 @@ std::string AggregateString(const Aggregate& agg) {
       return "MIN(#" + std::to_string(agg.column) + ")";
     case Aggregate::Function::kMax:
       return "MAX(#" + std::to_string(agg.column) + ")";
+    case Aggregate::Function::kArgMax:
+      return "ARG_MAX(#" + std::to_string(agg.arg) + ", #" +
+             std::to_string(agg.column) + ")";
   }
   return "";
 }
