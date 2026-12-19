@@ -77,7 +77,7 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
     : spec_(std::move(spec)), keyed_(!spec_.lanes.key_columns.empty()) {
   subtract_ = true;
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call));
     subtract_ &= functions_.back()->can_subtract();
     offsets_.push_back(stride_);
     stride_ += functions_.back()->state_words();
@@ -302,6 +302,11 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
     if (rows && function.reads_input()) {
       s.input.Load(in->column(spec_.aggregates[i].column), in->selection(),
                    s.rows.data(), rows, &input);
+    }
+    const std::optional<uint32_t>& arg = spec_.aggregates[i].arg_column;
+    if (rows && arg) {
+      s.arg_input.LoadArgs(in->column(*arg), in->selection(), s.rows.data(),
+                           rows, &input);
     }
     GroupStates states = States(s, i, input.valid != nullptr);
     if (states.seen) {

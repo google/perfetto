@@ -309,7 +309,7 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     std::vector<ColumnId> keys = {cols[0].id};
     std::vector<Builder::AggregateItem> aggs = {
         {b.InternName("cnt"), core::exec::AggregateCall::Function::kCountStar,
-         0}};
+         0, std::nullopt}};
     auto agg = b.Aggregate(rel, keys, aggs);
     auto sorted = b.OrderBy(agg.relation, {{cols[0].id, false}});
     std::vector<ColumnId> out_cols = {cols[0].id, agg.columns[0]};

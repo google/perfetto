@@ -99,6 +99,8 @@ class Builder {
     Function function = Function::kCountStar;
     // Ignored for kCountStar.
     ColumnId column = 0;
+    // The values carried with the rows, for a function which reads them.
+    std::optional<ColumnId> arg;
   };
 
   struct IntervalOperand {
