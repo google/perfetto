@@ -5724,7 +5724,7 @@ class TraceStats(_message.Message):
     FINAL_FLUSH_SUCCEEDED: TraceStats.FinalFlushOutcome
     FINAL_FLUSH_FAILED: TraceStats.FinalFlushOutcome
     class BufferStats(_message.Message):
-        __slots__ = ("buffer_size", "buffer_type", "bytes_written", "bytes_overwritten", "bytes_read", "padding_bytes_written", "padding_bytes_cleared", "chunks_written", "chunks_rewritten", "chunks_relocated", "chunks_overwritten", "chunks_discarded", "chunks_read", "chunks_committed_out_of_order", "write_wrap_count", "compactions", "compactions_skipped", "patches_succeeded", "patches_failed", "readaheads_succeeded", "readaheads_failed", "abi_violations", "trace_writer_packet_loss", "oversized_packets_dropped", "experimental_v3_stats")
+        __slots__ = ("buffer_size", "buffer_type", "bytes_written", "bytes_overwritten", "bytes_read", "padding_bytes_written", "padding_bytes_cleared", "chunks_written", "chunks_rewritten", "chunks_relocated", "chunks_overwritten", "chunks_discarded", "chunks_read", "chunks_committed_out_of_order", "write_wrap_count", "compactions", "compactions_skipped", "patches_succeeded", "patches_failed", "patches_discarded", "readaheads_succeeded", "readaheads_failed", "abi_violations", "trace_writer_packet_loss", "oversized_packets_dropped", "experimental_v3_stats")
         class BufferType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
             __slots__ = ()
             BUFFER_TYPE_UNSPECIFIED: _ClassVar[TraceStats.BufferStats.BufferType]
@@ -5783,6 +5783,7 @@ class TraceStats(_message.Message):
         COMPACTIONS_SKIPPED_FIELD_NUMBER: _ClassVar[int]
         PATCHES_SUCCEEDED_FIELD_NUMBER: _ClassVar[int]
         PATCHES_FAILED_FIELD_NUMBER: _ClassVar[int]
+        PATCHES_DISCARDED_FIELD_NUMBER: _ClassVar[int]
         READAHEADS_SUCCEEDED_FIELD_NUMBER: _ClassVar[int]
         READAHEADS_FAILED_FIELD_NUMBER: _ClassVar[int]
         ABI_VIOLATIONS_FIELD_NUMBER: _ClassVar[int]
@@ -5808,13 +5809,14 @@ class TraceStats(_message.Message):
         compactions_skipped: int
         patches_succeeded: int
         patches_failed: int
+        patches_discarded: int
         readaheads_succeeded: int
         readaheads_failed: int
         abi_violations: int
         trace_writer_packet_loss: int
         oversized_packets_dropped: int
         experimental_v3_stats: TraceStats.BufferStats.ExperimentalV3Stats
-        def __init__(self, buffer_size: _Optional[int] = ..., buffer_type: _Optional[_Union[TraceStats.BufferStats.BufferType, str]] = ..., bytes_written: _Optional[int] = ..., bytes_overwritten: _Optional[int] = ..., bytes_read: _Optional[int] = ..., padding_bytes_written: _Optional[int] = ..., padding_bytes_cleared: _Optional[int] = ..., chunks_written: _Optional[int] = ..., chunks_rewritten: _Optional[int] = ..., chunks_relocated: _Optional[int] = ..., chunks_overwritten: _Optional[int] = ..., chunks_discarded: _Optional[int] = ..., chunks_read: _Optional[int] = ..., chunks_committed_out_of_order: _Optional[int] = ..., write_wrap_count: _Optional[int] = ..., compactions: _Optional[int] = ..., compactions_skipped: _Optional[int] = ..., patches_succeeded: _Optional[int] = ..., patches_failed: _Optional[int] = ..., readaheads_succeeded: _Optional[int] = ..., readaheads_failed: _Optional[int] = ..., abi_violations: _Optional[int] = ..., trace_writer_packet_loss: _Optional[int] = ..., oversized_packets_dropped: _Optional[int] = ..., experimental_v3_stats: _Optional[_Union[TraceStats.BufferStats.ExperimentalV3Stats, _Mapping]] = ...) -> None: ...
+        def __init__(self, buffer_size: _Optional[int] = ..., buffer_type: _Optional[_Union[TraceStats.BufferStats.BufferType, str]] = ..., bytes_written: _Optional[int] = ..., bytes_overwritten: _Optional[int] = ..., bytes_read: _Optional[int] = ..., padding_bytes_written: _Optional[int] = ..., padding_bytes_cleared: _Optional[int] = ..., chunks_written: _Optional[int] = ..., chunks_rewritten: _Optional[int] = ..., chunks_relocated: _Optional[int] = ..., chunks_overwritten: _Optional[int] = ..., chunks_discarded: _Optional[int] = ..., chunks_read: _Optional[int] = ..., chunks_committed_out_of_order: _Optional[int] = ..., write_wrap_count: _Optional[int] = ..., compactions: _Optional[int] = ..., compactions_skipped: _Optional[int] = ..., patches_succeeded: _Optional[int] = ..., patches_failed: _Optional[int] = ..., patches_discarded: _Optional[int] = ..., readaheads_succeeded: _Optional[int] = ..., readaheads_failed: _Optional[int] = ..., abi_violations: _Optional[int] = ..., trace_writer_packet_loss: _Optional[int] = ..., oversized_packets_dropped: _Optional[int] = ..., experimental_v3_stats: _Optional[_Union[TraceStats.BufferStats.ExperimentalV3Stats, _Mapping]] = ...) -> None: ...
     class WriterStats(_message.Message):
         __slots__ = ("sequence_id", "buffer", "protocol_abi_versions", "chunk_payload_histogram_counts", "chunk_payload_histogram_sum")
         SEQUENCE_ID_FIELD_NUMBER: _ClassVar[int]
