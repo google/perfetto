@@ -661,7 +661,8 @@ class Context {
   std::optional<RawBinderRecords> raw_binder_records;
 
   // Binder transactions where a target process instance is the sender or the
-  // receiver (pass 1, BuildBinderTransactions).
+  // receiver (pass 1, BuildBinderTransactions), anonymized in-place by
+  // PopulateBinderAnonymization.
   std::optional<BinderTransactionIndex> binder_transactions;
 };
 

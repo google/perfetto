@@ -28,6 +28,9 @@
 
 namespace perfetto::trace_redaction {
 
+class ProcessThreadTimeline;
+class SyntheticProcess;
+
 // Compact in-memory record of a kernel `binder_transaction` ftrace event (the
 // sender side). Collected by CollectBinderTransactions and freed by
 // BuildBinderTransactions.
@@ -211,6 +214,27 @@ struct AtraceEventKey {
   };
 };
 
+// Rewritten identifiers for a kept BinderTransaction, populated by
+// PopulateBinderAnonymization. When absent on a BinderTransaction,
+// RedactBinderEvents drops all kernel events belonging to that transaction.
+struct AnonymizedBinderFields {
+  int32_t request_debug_id = 0;  // Densely renumbered request debug_id.
+  int32_t sender_tid = 0;        // Rewritten sender ftrace pid.
+  int32_t receiver_tid = 0;      // Rewritten receiver ftrace pid.
+  int32_t to_proc = 0;           // Rewritten request to_proc.
+  int32_t to_thread = 0;         // Rewritten request to_thread.
+
+  // Populated iff BinderTransaction::reply is present.
+  int32_t reply_debug_id = 0;      // Densely renumbered reply debug_id.
+  int32_t reply_to_proc = 0;       // Rewritten reply to_proc.
+  int32_t reply_to_thread = 0;     // Rewritten reply to_thread.
+  int32_t reply_receiver_tid = 0;  // Rewritten reply receive ftrace pid.
+
+  // Number of kept kernel binder ftrace events for this transaction, tracked
+  // for summary stats.
+  uint64_t kernel_events = 0;
+};
+
 // A binder transaction where a target process instance is the sender, the
 // receiver, or both. Joined from the kernel events by debug_id. Kernel ids
 // are kept here for matching only and are never written to the output.
@@ -269,6 +293,38 @@ struct BinderTransaction {
   };
   std::optional<ServerAidlSlice> server_aidl_slice;
 
+  // Populated by PopulateBinderAnonymization when this transaction is kept;
+  // unset if dropped (e.g. debug_id space exhausted).
+  std::optional<AnonymizedBinderFields> anonymized;
+
+  // Thread IDs resolved via SyntheticProcess before assigning debug_ids.
+  struct ResolvedBinderTids {
+    int32_t sender = 0;
+    int32_t receiver = 0;
+    int32_t to_thread = 0;
+    int32_t reply_to_thread = 0;
+    int32_t reply_receiver = 0;
+  };
+
+  // Resolves every real thread ID referenced by this transaction (and its
+  // reply, if any) to either the original target TID or a synthetic TID under
+  // `synth`.
+  ResolvedBinderTids ResolveTransactionTids(
+      const ProcessThreadTimeline& timeline,
+      uint64_t target_uid,
+      SyntheticProcess* synth) const;
+
+  // Counts the kernel binder ftrace events belonging to this transaction (for
+  // summary stats).
+  uint64_t CountKernelEvents() const;
+
+  // Populates `anonymized` in-place by resolving threads/processes via `synth`
+  // and assigning densely renumbered debug_ids from `next_debug_id`.
+  void PopulateAnonymization(const ProcessThreadTimeline& timeline,
+                             uint64_t target_uid,
+                             SyntheticProcess* synth,
+                             int32_t* next_debug_id);
+
   // Upper bound for the end of the server-side slice handling this
   // transaction:
   // - Synchronous transactions: the matched reply send timestamp
@@ -297,9 +353,15 @@ struct BinderTransaction {
 // (FindByAtraceEventKey), and iteration in (sender_tid, sent_ts) order.
 class BinderTransactionIndex {
  public:
+  // Renumbered debug ids start here. Never derived from kernel values.
+  static constexpr int32_t kDebugIdBase = 1;
+
   struct Stats {
+    uint64_t kept_transactions = 0;
+    uint64_t kept_kernel_events = 0;
     uint64_t kept_aidl_slices = 0;
     uint64_t dropped_aidl_slices = 0;
+    uint64_t debug_id_exhausted = 0;
   };
 
   BinderTransactionIndex() = default;
@@ -341,6 +403,12 @@ class BinderTransactionIndex {
   size_t size() const { return by_sender_.size(); }
 
   const std::vector<BinderTransaction>& transactions() const {
+    return by_sender_;
+  }
+
+  // Mutable access to populate `BinderTransaction::anonymized` in-place (must
+  // not reorder or resize).
+  std::vector<BinderTransaction>& GetAllBinderTransactions() {
     return by_sender_;
   }
 
