@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "src/trace_processor/core/util/simd.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -94,6 +95,62 @@ TEST(SelectionTest, KeepMatchingTheFirstRowsStaysAPrefix) {
   EXPECT_TRUE(selection.prefix());
   EXPECT_EQ(selection.size(), 18u);
 }
+
+#if PERFETTO_TP_SIMD()
+// The rows of `mask_rows` whose bit is set in `mask`.
+std::vector<uint32_t> MaskRows(const uint64_t* mask, uint32_t mask_rows) {
+  std::vector<uint32_t> rows;
+  for (uint32_t i = 0; i < mask_rows; ++i) {
+    if ((mask[i / 64] >> (i % 64)) & 1) {
+      rows.push_back(i);
+    }
+  }
+  return rows;
+}
+
+TEST(SelectionTest, KeepMaskKeepsTheMaskUntilChanged) {
+  uint64_t mask[kMaxBatchRows / 64] = {};
+  for (uint32_t i = 0; i < 100; i += 3) {
+    mask[i / 64] |= uint64_t{1} << (i % 64);
+  }
+  Selection selection;
+  selection.Reset(100);
+  selection.KeepMask(mask);
+  ASSERT_TRUE(selection.masked());
+  EXPECT_EQ(selection.mask_rows(), 100u);
+  EXPECT_EQ(MaskRows(selection.mask(), 100), Kept(selection));
+
+  // A copy keeps it.
+  Selection copy;
+  copy.CopyFrom(selection);
+  ASSERT_TRUE(copy.masked());
+  EXPECT_EQ(MaskRows(copy.mask(), copy.mask_rows()), Kept(selection));
+
+  // Every change drops it.
+  Selection changed;
+  changed.CopyFrom(selection);
+  changed.KeepRange(1, 3);
+  EXPECT_FALSE(changed.masked());
+  changed.CopyFrom(selection);
+  changed.Reverse();
+  EXPECT_FALSE(changed.masked());
+  changed.CopyFrom(selection);
+  std::vector<uint32_t> first = {0, 1};
+  changed.Keep({first.data(), first.data() + first.size()});
+  EXPECT_FALSE(changed.masked());
+  changed.CopyFrom(selection);
+  changed.Reset(10);
+  EXPECT_FALSE(changed.masked());
+
+  // Keeping every row leaves a prefix, with no mask.
+  uint64_t all[kMaxBatchRows / 64] = {~uint64_t{0}, (uint64_t{1} << 36) - 1};
+  Selection whole;
+  whole.Reset(100);
+  whole.KeepMask(all);
+  EXPECT_TRUE(whole.prefix());
+  EXPECT_FALSE(whole.masked());
+}
+#endif
 
 }  // namespace
 }  // namespace perfetto::trace_processor::core::exec

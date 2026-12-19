@@ -25,8 +25,39 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/util/avx2.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// Below one row kept in this many, LoadMasked declines.
+constexpr uint32_t kMaskedMinRatio = 4;
+
+bool AggregateInputLoader::LoadMasked(const ColumnView& column,
+                                      const Selection& selection,
+                                      AggregateInput* out) {
+  // Reading every row costs more than copying out a few.
+  if (!selection.masked() ||
+      selection.size() * kMaskedMinRatio < selection.mask_rows()) {
+    return false;
+  }
+  PERFETTO_DCHECK(IsFlat<Int64>(column));
+  uint32_t rows = selection.mask_rows();
+  out->values = static_cast<const int64_t*>(column.data()) + column.start();
+  out->rows = rows;
+  const BitVector* validity = column.validity();
+  if (!validity) {
+    out->valid = selection.mask();
+    return true;
+  }
+  valid_.resize((rows + 63) / 64);
+  for (uint32_t row = 0; row < rows; row += 64) {
+    uint32_t n = std::min(64u, rows - row);
+    valid_[row / 64] =
+        selection.mask()[row / 64] & validity->ReadBits(column.Index(row), n);
+  }
+  out->valid = valid_.data();
+  return true;
+}
 
 void AggregateInputLoader::Load(const ColumnView& column,
                                 const Selection& selection,
@@ -242,6 +273,20 @@ class Sum final : public AggregateFunction {
         low += static_cast<uint32_t>(in.values[row]);
       }
     } else {
+      // Rows not kept by a masked selection come as invalid too (see
+      // LoadMasked), so this sums many rows of few bits at once: a word of
+      // bits is expanded to lane masks, rather than each row branched on.
+#if PERFETTO_TP_AVX2()
+      int64_t batch;
+      if (avx2::SumMasked(in.values, in.valid, in.rows, &batch)) {
+        int64_t& total = states.words[group * states.stride];
+        *overflow |= !base::CheckedAdd(total, batch, &total);
+        if (states.seen) {
+          states.seen[group] |= CountValid(in) != 0;
+        }
+        return;
+      }
+#endif
       // A word of validity at a time, rather than a bit for each row.
       for (uint32_t row = 0; row < in.rows; row += 64) {
         uint32_t n = std::min(64u, in.rows - row);

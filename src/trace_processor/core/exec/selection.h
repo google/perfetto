@@ -59,9 +59,23 @@ class Selection {
     return indices_;
   }
 
+  // Whether the rows kept were picked from a prefix by KeepMask, and nothing
+  // has changed them since: then they are the bits set in mask() of the first
+  // mask_rows() rows, which a reader can use in place of the indices.
+  bool masked() const { return masked_; }
+  const uint64_t* mask() const {
+    PERFETTO_DCHECK(masked_);
+    return mask_;
+  }
+  uint32_t mask_rows() const {
+    PERFETTO_DCHECK(masked_);
+    return mask_rows_;
+  }
+
   // Keeps all of `rows` rows.
   void Reset(uint32_t rows) {
     PERFETTO_DCHECK(rows <= kMaxBatchRows);
+    masked_ = false;
     rows_ = rows;
     size_ = rows;
     prefix_ = true;
@@ -82,6 +96,11 @@ class Selection {
   // row.
   void KeepMatching(const uint32_t* values, uint32_t value, bool equal);
 
+  // Keeps the rows whose bit is set in `mask`, which has one for each of the
+  // rows kept, of which there must be a prefix. Bits past those are clear.
+  // Only with SIMD kernels (see util/simd.h).
+  void KeepMask(const uint64_t* mask);
+
   // Reverses the order of the rows kept.
   void Reverse();
 
@@ -95,9 +114,13 @@ class Selection {
   uint32_t rows_ = 0;
   uint32_t size_ = 0;
   bool prefix_ = true;
+  bool masked_ = false;
+  uint32_t mask_rows_ = 0;
   // Unless `prefix_`, the first `size_` are the rows kept; only those are
   // written.
   uint16_t indices_[kMaxBatchRows];
+  // If `masked_`, the mask KeepMask kept the rows of.
+  uint64_t mask_[kMaxBatchRows / 64];
 };
 
 }  // namespace perfetto::trace_processor::core::exec

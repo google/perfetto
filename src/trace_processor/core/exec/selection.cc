@@ -24,6 +24,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/util/simd.h"
 
 #if PERFETTO_BUILDFLAG(PERFETTO_X64_CPU_OPT)
 #include <immintrin.h>
@@ -74,6 +75,7 @@ PERFETTO_ALWAYS_INLINE void WriteEight(uint32_t bits,
 }  // namespace
 
 void Selection::Keep(base::Span<const uint32_t> positions) {
+  masked_ = false;
   auto count = static_cast<uint32_t>(positions.size());
   PERFETTO_DCHECK(count <= size_);
   if (count == size_) {
@@ -104,6 +106,7 @@ void Selection::Keep(base::Span<const uint32_t> positions) {
 }
 
 void Selection::KeepRows(base::Span<const uint32_t> rows) {
+  masked_ = false;
   auto count = static_cast<uint32_t>(rows.size());
   PERFETTO_DCHECK(count <= size_);
   if (count == size_) {
@@ -120,6 +123,7 @@ void Selection::KeepRows(base::Span<const uint32_t> rows) {
 }
 
 void Selection::Reorder(base::Span<const uint32_t> rows) {
+  masked_ = false;
   auto count = static_cast<uint32_t>(rows.size());
   PERFETTO_DCHECK(count <= size_);
   bool prefix = true;
@@ -135,6 +139,23 @@ void Selection::Reorder(base::Span<const uint32_t> rows) {
 void Selection::KeepMatching(const uint32_t* values,
                              uint32_t value,
                              bool equal) {
+  masked_ = false;
+#if PERFETTO_TP_SIMD()
+  if (prefix_) {
+    uint64_t mask[kMaxBatchRows / 64];
+    for (uint32_t i = 0; i < size_; i += 64) {
+      mask[i / 64] = simd::FirstBits(std::min(64u, size_ - i));
+    }
+    simd::AndCompare<uint32_t, simd::Cmp::kEq>(values, value, size_, mask);
+    if (!equal) {
+      for (uint32_t i = 0; i < size_; i += 64) {
+        mask[i / 64] ^= simd::FirstBits(std::min(64u, size_ - i));
+      }
+    }
+    KeepMask(mask);
+    return;
+  }
+#endif
   uint32_t n = 0;
   if (prefix_) {
     uint32_t i = 0;
@@ -165,7 +186,31 @@ void Selection::KeepMatching(const uint32_t* values,
   size_ = n;
 }
 
+#if PERFETTO_TP_SIMD()
+void Selection::KeepMask(const uint64_t* mask) {
+  PERFETTO_DCHECK(prefix_);
+  static_assert(kMaxBatchRows % 32 == 0);
+  // Keeping every row leaves the selection as it is.
+  uint32_t full = 0;
+  while (full + 64 <= size_ && mask[full / 64] == ~uint64_t{0}) {
+    full += 64;
+  }
+  if (full == size_ ||
+      (size_ - full < 64 && mask[full / 64] == simd::FirstBits(size_ - full))) {
+    return;
+  }
+  uint32_t n = simd::MaskToRows(mask, size_, indices_);
+  uint32_t words = (size_ + 63) / 64;
+  memcpy(mask_, mask, words * sizeof(mask_[0]));
+  mask_rows_ = size_;
+  masked_ = true;
+  prefix_ = n == 0 || indices_[n - 1] == n - 1;
+  size_ = n;
+}
+#endif
+
 void Selection::Reverse() {
+  masked_ = false;
   if (size_ <= 1) {
     return;
   }
@@ -180,6 +225,7 @@ void Selection::Reverse() {
 }
 
 void Selection::KeepRange(uint32_t first, uint32_t count) {
+  masked_ = false;
   PERFETTO_DCHECK(first + count <= size_);
   if (first != 0) {
     if (prefix_) {
@@ -195,6 +241,11 @@ void Selection::KeepRange(uint32_t first, uint32_t count) {
 }
 
 void Selection::CopyFrom(const Selection& other) {
+  masked_ = other.masked_;
+  if (masked_) {
+    mask_rows_ = other.mask_rows_;
+    memcpy(mask_, other.mask_, (mask_rows_ + 63) / 64 * sizeof(mask_[0]));
+  }
   rows_ = other.rows_;
   size_ = other.size_;
   prefix_ = other.prefix_;

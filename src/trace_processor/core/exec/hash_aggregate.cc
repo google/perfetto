@@ -144,8 +144,12 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     AggregateInput input;
     input.rows = rows;
     if (function.reads_input()) {
-      s.input.Load(in.column(spec_.aggregates[a].column), in.selection(),
-                   nullptr, rows, &input);
+      const ColumnView& column = in.column(spec_.aggregates[a].column);
+      // With one group, the rows kept can be read in place from the mask
+      // which picked them, not copied out one by one.
+      if (row_groups || !s.input.LoadMasked(column, in.selection(), &input)) {
+        s.input.Load(column, in.selection(), nullptr, rows, &input);
+      }
     }
     GroupStates states{payloads + offsets_[a], stride};
     if (function.tracks_seen()) {

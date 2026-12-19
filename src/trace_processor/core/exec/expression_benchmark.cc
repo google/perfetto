@@ -43,7 +43,9 @@ constexpr uint32_t kBatches = 512;
 
 // Batches of two Int64 and two Double columns, `a` and `b` of each, and
 // validity for each with one row in ten null.
-struct Columns {
+// Aligned as a dataframe column is: a 64 byte load which is not always crosses
+// a cache line, so the results would depend on where this is allocated.
+struct alignas(64) Columns {
   Columns() {
     for (uint32_t i = 0; i < kMaxBatchRows; ++i) {
       if (i % 10 != 0) {

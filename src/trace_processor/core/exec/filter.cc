@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/core/exec/filter.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +44,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/variant.h"
+#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/glob.h"
@@ -436,6 +438,147 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
   return fn(column, cast, pool, r);
 }
 
+#if PERFETTO_TP_SIMD()
+
+// The rows kept of a batch whose selection is a prefix, one bit each. While
+// conditions can be tested on whole vectors of rows, every row is, and the
+// results ANDed: nothing is read by index and nothing branches on a row.
+using RowMask = std::array<uint64_t, kMaxBatchRows / 64>;
+
+template <typename T>
+void AndCompareAs(simd::Cmp cmp,
+                  const T* data,
+                  const uint64_t* sparse_valid,
+                  T value,
+                  uint32_t rows,
+                  uint64_t* mask) {
+  auto run = [&](auto c) {
+    constexpr simd::Cmp kCmp = decltype(c)::value;
+    if (sparse_valid) {
+      simd::AndCompareSparse<T, kCmp>(data, sparse_valid, value, rows, mask);
+    } else {
+      simd::AndCompare<T, kCmp>(data, value, rows, mask);
+    }
+  };
+  using simd::Cmp;
+  switch (cmp) {
+    case Cmp::kEq:
+      return run(std::integral_constant<Cmp, Cmp::kEq>());
+    case Cmp::kNe:
+      return run(std::integral_constant<Cmp, Cmp::kNe>());
+    case Cmp::kLt:
+      return run(std::integral_constant<Cmp, Cmp::kLt>());
+    case Cmp::kLe:
+      return run(std::integral_constant<Cmp, Cmp::kLe>());
+    case Cmp::kGt:
+      return run(std::integral_constant<Cmp, Cmp::kGt>());
+    case Cmp::kGe:
+      return run(std::integral_constant<Cmp, Cmp::kGe>());
+    case Cmp::kNone:
+      break;
+  }
+  PERFETTO_FATAL("Not a comparison");
+}
+
+// Below one row kept in this many, the rows left are tested by index.
+constexpr uint32_t kSparseRatio = 16;
+
+uint32_t CountRows(const RowMask& mask, uint32_t rows) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < rows; i += 64) {
+    n += static_cast<uint32_t>(__builtin_popcountll(mask[i / 64]));
+  }
+  return n;
+}
+
+simd::Cmp CmpFor(Op op) {
+  return op.Is<Eq>()   ? simd::Cmp::kEq
+         : op.Is<Ne>() ? simd::Cmp::kNe
+         : op.Is<Lt>() ? simd::Cmp::kLt
+         : op.Is<Le>() ? simd::Cmp::kLe
+         : op.Is<Gt>() ? simd::Cmp::kGt
+         : op.Is<Ge>() ? simd::Cmp::kGe
+                       : simd::Cmp::kNone;
+}
+
+// Reads the validity of `rows` rows of `column`, which has some.
+void ReadValidity(const ColumnView& column, uint32_t rows, uint64_t* out) {
+  for (uint32_t i = 0; i < rows; i += 64) {
+    out[i / 64] = column.validity()->ReadBits(column.start() + i,
+                                              std::min(64u, rows - i));
+  }
+}
+
+// ANDs the condition into `mask`, or returns false, leaving it alone, if it is
+// not one which can be tested so. `cast` is null for IS [NOT] NULL.
+bool AndCondition(const ColumnView& column,
+                  Op op,
+                  const ParamValue* cast,
+                  uint32_t rows,
+                  RowMask& mask) {
+  bool sparse = column.kind() == ColumnView::Kind::kSparse;
+  simd::Cmp cmp = CmpFor(op);
+  if (column.kind() == ColumnView::Kind::kVariant) {
+    return false;
+  }
+  if (cast) {
+    if (cast->validity != CastFilterValueResult::kValid ||
+        cmp == simd::Cmp::kNone ||
+        column.kind() == ColumnView::Kind::kSequence ||
+        (sparse && !column.sparse_data()) ||
+        (column.type().Is<String>() && !op.Is<Eq>() && !op.Is<Ne>())) {
+      return false;
+    }
+  }
+  RowMask valid;
+  if (column.validity()) {
+    ReadValidity(column, rows, valid.data());
+  }
+  uint32_t words = (rows + 63) / 64;
+  if (!cast) {
+    bool nulls = op.Is<IsNull>();
+    for (uint32_t i = 0; i < words; ++i) {
+      uint64_t v = column.validity() ? valid[i] : ~uint64_t{0};
+      mask[i] &= nulls ? ~v : v;
+    }
+    return true;
+  }
+  uint32_t first = column.start();
+  if (sparse) {
+    first = column.popcount()[first / 64] +
+            static_cast<uint32_t>(
+                column.validity()->count_set_bits_until_in_word(first));
+  }
+  const void* base = sparse ? column.sparse_data() : column.data();
+  const uint64_t* sparse_valid = sparse ? valid.data() : nullptr;
+  auto compare = [&](auto value) {
+    using T = decltype(value);
+    AndCompareAs<T>(cmp, static_cast<const T*>(base) + first, sparse_valid,
+                    value, rows, mask.data());
+  };
+  StorageType type = column.type();
+  if (type.Is<String>()) {
+    compare(cast->string_id.raw_id());
+  } else if (type.Is<Uint32>()) {
+    compare(base::unchecked_get<uint32_t>(cast->value));
+  } else if (type.Is<Int32>()) {
+    compare(base::unchecked_get<int32_t>(cast->value));
+  } else if (type.Is<Int64>()) {
+    compare(base::unchecked_get<int64_t>(cast->value));
+  } else {
+    PERFETTO_DCHECK(type.Is<Double>());
+    compare(base::unchecked_get<double>(cast->value));
+  }
+  if (column.validity() && !sparse) {
+    for (uint32_t i = 0; i < words; ++i) {
+      mask[i] &= valid[i];
+    }
+  }
+  return true;
+}
+
+#endif  // PERFETTO_TP_SIMD()
+
 }  // namespace
 
 Filter::Filter(FlexVector<Condition> conditions, const StringPool* pool)
@@ -461,7 +604,44 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
     UnpackSelection(selection.indices(), r.count, r.rows);
   }
   const ParamValue* values = s.context().params().b;
-  for (const Condition& c : conditions_) {
+  const Condition* condition = conditions_.begin();
+#if PERFETTO_TP_SIMD()
+  if (r.contiguous) {
+    RowMask mask;
+    for (uint32_t i = 0; i < r.count; i += 64) {
+      mask[i / 64] = simd::FirstBits(std::min(64u, r.count - i));
+    }
+    for (; condition != conditions_.end(); ++condition) {
+      const ParamValue* cast =
+          condition->op.IsAnyOf<NullOp>() ? nullptr : &values[condition->param];
+      if (!AndCondition(batch.column(condition->column), condition->op, cast,
+                        r.count, mask)) {
+        break;
+      }
+      // Once few rows are left, testing only those for the conditions to come
+      // reads less than testing every row: on a large table these loops are
+      // bound by memory, not by the compares.
+      if (condition + 1 != conditions_.end() &&
+          CountRows(mask, r.count) * kSparseRatio < r.count) {
+        ++condition;
+        break;
+      }
+    }
+    if (condition == conditions_.end()) {
+      batch.mutable_selection().KeepMask(mask.data());
+      return true;
+    }
+    if (condition != conditions_.begin()) {
+      r.count = simd::MaskToRows(mask.data(), r.count, r.rows);
+      r.contiguous = false;
+      if (r.count == 0) {
+        condition = conditions_.end();
+      }
+    }
+  }
+#endif
+  for (; condition != conditions_.end(); ++condition) {
+    const Condition& c = *condition;
     const ColumnView& column = batch.column(c.column);
     if (PERFETTO_UNLIKELY(c.op.IsAnyOf<NullOp>())) {
       r = KeepNulls(column, c.op.Is<IsNull>(), r);

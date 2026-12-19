@@ -283,6 +283,11 @@ declare_args() {
       current_cpu == "x64" && is_linux && !is_wasm &&
       perfetto_build_standalone && !is_perfetto_build_generator
 
+  # Additionally builds for x64 CPUs with AVX-512 (F, BW, DQ, VL, VBMI2 and
+  # VPOPCNTDQ: Ice Lake, Zen 4 and later). Off by default: there is no runtime
+  # dispatch, so the binary needs such a CPU.
+  enable_perfetto_x64_avx512 = false
+
   # Enables complie-time thread safety analysis.
   perfetto_thread_safety_annotations =
       perfetto_build_standalone && !is_perfetto_build_generator &&
