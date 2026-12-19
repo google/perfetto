@@ -134,6 +134,16 @@ std::optional<uint32_t> Where::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+std::vector<ColumnId> Where::RejectedNulls() const {
+  std::vector<ColumnId> out;
+  for (const Expr& conjunct : conjuncts_) {
+    for (ColumnId column : NullRejectingColumns(conjunct)) {
+      out.push_back(column);
+    }
+  }
+  return out;
+}
+
 InputNeeds Where::Needs(uint32_t) const {
   // Filter reads only columns of one type, but for IS [NOT] NULL. A column of
   // no known type carries a type per row, so it is converted to the literals'
