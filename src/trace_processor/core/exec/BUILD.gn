@@ -200,6 +200,7 @@ if (enable_perfetto_benchmarks) {
       "pipeline_benchmark.cc",
       "pipeline_steps_benchmark.cc",
       "row_store_benchmark.cc",
+      "simd_filter_benchmark.cc",
       "tree_number_nodes_benchmark.cc",
       "tree_order_benchmark.cc",
     ]

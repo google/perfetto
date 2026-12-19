@@ -17,6 +17,7 @@
 #include "src/trace_processor/core/exec/expression.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -41,6 +42,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -154,6 +156,23 @@ PERFETTO_NO_INLINE void Sequence(uint32_t start, int64_t* o, uint32_t rows) {
   }
 }
 
+#if PERFETTO_TP_SIMD()
+// Runs `vector(r)`, which does rows from `r` and returns where it stopped, and
+// `scalar(r)` for the eight rows there, or those left. False if one of those
+// did not fit.
+template <typename Vector, typename Scalar>
+bool VectorOrScalar(uint32_t rows, Vector vector, Scalar scalar) {
+  bool fits = true;
+  for (uint32_t r = 0; r < rows;) {
+    r = vector(r);
+    for (uint32_t end = std::min(rows, r + 8); r < end; ++r) {
+      fits &= scalar(r);
+    }
+  }
+  return fits;
+}
+#endif
+
 bool IntArithmetic(Op op,
                    const int64_t* x,
                    const int64_t* y,
@@ -169,6 +188,16 @@ bool IntArithmetic(Op op,
         return base::CheckedSub(a, b, c);
       });
     case Op::kMul:
+#if PERFETTO_TP_SIMD()
+      if (simd::HasAvx512()) {
+        return VectorOrScalar(
+            rows,
+            [&](uint32_t r) {
+              return avx512::MultiplyPrefix(x, y, o, r, rows);
+            },
+            [&](uint32_t r) { return base::CheckedMul(x[r], y[r], &o[r]); });
+      }
+#endif
       return ScalarLoop(x, y, o, rows, [](int64_t a, int64_t b, int64_t* c) {
         return base::CheckedMul(a, b, c);
       });
@@ -176,6 +205,18 @@ bool IntArithmetic(Op op,
     case Op::kMod: {
       // A zero divisor gives null, so any value will do for its row.
       bool remainder = op == Op::kMod;
+#if PERFETTO_TP_SIMD()
+      if (simd::HasAvx512()) {
+        return VectorOrScalar(
+            rows,
+            [&](uint32_t r) {
+              return avx512::DividePrefix(x, y, o, r, rows, remainder);
+            },
+            [&](uint32_t r) {
+              return Div(x[r], y[r] == 0 ? 1 : y[r], remainder, &o[r]);
+            });
+      }
+#endif
       return ScalarLoop(x, y, o, rows,
                         [remainder](int64_t a, int64_t b, int64_t* c) {
                           return Div(a, b == 0 ? 1 : b, remainder, c);
@@ -286,6 +327,13 @@ PERFETTO_NO_INLINE void BitsToBools(const BitVector& bits,
   for (uint32_t r = 0; r < rows; r += 64) {
     uint32_t n = std::min(64u, rows - r);
     uint64_t word = bits.ReadBits(start + r, n);
+#if PERFETTO_TP_SIMD()
+    if (simd::HasAvx512()) {
+      // `o` is a register, so has room for whole vectors.
+      avx512::BitsToBools(&word, n, o + r);
+      continue;
+    }
+#endif
     for (uint32_t i = 0; i < n; ++i) {
       o[r + i] = static_cast<int64_t>((word >> i) & 1);
     }
@@ -643,6 +691,46 @@ class Evaluator {
     PERFETTO_FATAL("For GCC");
   }
 
+#if PERFETTO_TP_SIMD()
+  using RowMask = std::array<uint64_t, kMaxBatchRows / 64>;
+
+  // Sets the values of `out` from `x` where `take_x` has the row's bit, else
+  // from `y`, and its validity likewise.
+  void BlendByMask(ExprType type,
+                   const Register& x,
+                   const Register& y,
+                   const RowMask& take_x,
+                   Register& out) {
+    if (type == ExprType::kString) {
+      static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
+      avx512::Blend(
+          reinterpret_cast<const uint32_t*>(x.Values<StringPool::Id>()),
+          reinterpret_cast<const uint32_t*>(y.Values<StringPool::Id>()),
+          take_x.data(),
+          reinterpret_cast<uint32_t*>(Alloc<StringPool::Id>(out)), rows_);
+    } else {
+      // Copied as bits, so doubles are too.
+      avx512::Blend(x.Values<int64_t>(), y.Values<int64_t>(), take_x.data(),
+                    Alloc<int64_t>(out), rows_);
+    }
+    if (!x.validity && !y.validity) {
+      return;
+    }
+    BitVector* v = AllocValidity(out);
+    v->FillBits(0, rows_, false);
+    for (uint32_t r = 0; r < rows_; r += 64) {
+      uint32_t n = std::min(64u, rows_ - r);
+      uint64_t all = simd::FirstBits(n);
+      uint64_t take = take_x[r / 64];
+      uint64_t x_valid =
+          x.validity ? x.validity->ReadBits(x.start + r, n) : all;
+      uint64_t y_valid =
+          y.validity ? y.validity->ReadBits(y.start + r, n) : all;
+      v->OrBits(r, (take & x_valid) | (~take & y_valid), n);
+    }
+  }
+#endif
+
   PERFETTO_NO_INLINE void Coalesce(const ExprStep& step, Register& out) {
     const Register& a = regs_[step.a];
     const Register& b = regs_[step.b];
@@ -650,6 +738,20 @@ class Evaluator {
       out = a;
       return;
     }
+#if PERFETTO_TP_SIMD()
+    if (simd::HasAvx512()) {
+      RowMask mask;
+      for (uint32_t r = 0; r < rows_; r += 64) {
+        mask[r / 64] =
+            a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
+      }
+      // Where `a` is taken it is present, so only validity `b` has matters.
+      Register present = a;
+      present.validity = nullptr;
+      BlendByMask(step.type, present, b, mask, out);
+      return;
+    }
+#endif
     Register take_a;
     int64_t* take = Alloc<int64_t>(take_a);
     BitsToBools(*a.validity, a.start, take, rows_);
@@ -666,9 +768,23 @@ class Evaluator {
     const Register& a = regs_[step.a];
     const Register& x = regs_[step.b];
     const Register& y = regs_[step.c];
+    const int64_t* condition = a.Values<int64_t>();
+#if PERFETTO_TP_SIMD()
+    if (simd::HasAvx512()) {
+      RowMask mask;
+      avx512::NonZeroMask(condition, rows_, mask.data());
+      if (a.validity) {
+        for (uint32_t r = 0; r < rows_; r += 64) {
+          mask[r / 64] &=
+              a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
+        }
+      }
+      BlendByMask(step.type, x, y, mask, out);
+      return;
+    }
+#endif
     Register take_x;
     int64_t* take = Alloc<int64_t>(take_x);
-    const int64_t* condition = a.Values<int64_t>();
     if (a.validity) {
       BitsToBools(*a.validity, a.start, take, rows_);
       AndNonZero(condition, take, rows_);

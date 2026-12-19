@@ -16,6 +16,8 @@ import("../../../../gn/test.gni")
 
 source_set("util") {
   sources = [
+    "avx2.h",
+    "avx512.h",
     "bit_vector.h",
     "flex_vector.cc",
     "flex_vector.h",
@@ -29,6 +31,9 @@ source_set("util") {
     "row_layout_sort.cc",
     "run_arenas.cc",
     "run_arenas.h",
+    "simd.cc",
+    "simd.h",
+    "simd_common.h",
     "slab.h",
   ]
   deps = [
@@ -43,6 +48,8 @@ source_set("util") {
 perfetto_unittest_source_set("unittests") {
   testonly = true
   sources = [
+    "avx2_unittest.cc",
+    "avx512_unittest.cc",
     "bit_vector_unittest.cc",
     "flex_vector_unittest.cc",
     "heap_unittest.cc",

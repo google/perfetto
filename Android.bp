@@ -18447,6 +18447,8 @@ filegroup {
 filegroup {
     name: "perfetto_src_trace_processor_core_util_unittests",
     srcs: [
+        "src/trace_processor/core/util/avx2_unittest.cc",
+        "src/trace_processor/core/util/avx512_unittest.cc",
         "src/trace_processor/core/util/bit_vector_unittest.cc",
         "src/trace_processor/core/util/flex_vector_unittest.cc",
         "src/trace_processor/core/util/heap_unittest.cc",
@@ -18467,6 +18469,7 @@ filegroup {
         "src/trace_processor/core/util/ops.cc",
         "src/trace_processor/core/util/row_layout_sort.cc",
         "src/trace_processor/core/util/run_arenas.cc",
+        "src/trace_processor/core/util/simd.cc",
     ],
 }
 
