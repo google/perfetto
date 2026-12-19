@@ -17,6 +17,7 @@
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -27,6 +28,7 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
@@ -47,8 +49,37 @@ struct Draft {
   std::vector<Literal> literals;
 };
 
-int64_t NegateInt64(int64_t value) {
-  return static_cast<int64_t>(0ull - static_cast<uint64_t>(value));
+// Reads an integer literal's text, negated if `negate`, as SQLite does: hex is
+// the bits of a 64-bit integer and must fit them, and a decimal past the
+// int64 range is a double. Null if the text is not a number which fits.
+std::optional<Literal> IntegerLiteral(const std::string& text, bool negate) {
+  constexpr auto kMin = std::numeric_limits<int64_t>::min();
+  bool hex = text.size() > 2 &&
+             (base::StartsWith(text, "0x") || base::StartsWith(text, "0X"));
+  std::optional<uint64_t> value = base::StringViewToNumber<uint64_t>(
+      base::StringView(text).substr(hex ? 2 : 0), hex ? 16 : 10);
+  if (hex) {
+    if (!value) {
+      return std::nullopt;
+    }
+    auto bits = static_cast<int64_t>(*value);
+    if (negate && bits == kMin) {
+      return std::nullopt;
+    }
+    return Literal::Int64(negate ? -bits : bits);
+  }
+  if (value && *value <= uint64_t{std::numeric_limits<int64_t>::max()}) {
+    auto v = static_cast<int64_t>(*value);
+    return Literal::Int64(negate ? -v : v);
+  }
+  if (value && negate && *value == uint64_t{1} << 63) {
+    return Literal::Int64(kMin);
+  }
+  std::optional<double> d = base::StringToDouble(text);
+  if (!d) {
+    return std::nullopt;
+  }
+  return Literal::Double(negate ? -*d : *d);
 }
 
 std::string StringLiteralText(const std::string& source) {
@@ -195,19 +226,17 @@ base::Status TranslateExprNode(Translator* t,
           n.op != SYNTAQLITE_UNARY_OP_MINUS) {
         return t->Unsupported(at, "this operator");
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-      if (n.op == SYNTAQLITE_UNARY_OP_PLUS) {
+      const auto* operand = Node<SyntaqliteNode>(t->parser(), n.operand);
+      if (n.op == SYNTAQLITE_UNARY_OP_MINUS &&
+          operand->tag == SYNTAQLITE_NODE_LITERAL &&
+          operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_INTEGER) {
+        // Read as one literal so -9223372036854775808 is INT64_MIN.
+        ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, at));
+        PushConstant(e, literal);
         return base::OkStatus();
       }
-      ex::ExprStep& operand = e->nodes.back();
-      if (operand.op == Op::kConstant) {
-        Literal& literal = e->literals[operand.a];
-        if (literal.is_string()) {
-          return t->Unsupported(at, "a negated string");
-        }
-        // Folded so INT64_MIN can be written without overflowing positive int.
-        literal.int_value = NegateInt64(literal.int_value);
-        literal.double_value = -literal.double_value;
+      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+      if (n.op == SYNTAQLITE_UNARY_OP_PLUS) {
         return base::OkStatus();
       }
       // As in SQLite, -x is x * -1 (overflows only at INT64_MIN, -0.0 kept).
@@ -268,24 +297,11 @@ base::Status TranslateExprNode(Translator* t,
 }  // namespace
 
 base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
-  SyntaqliteParser* p = t->parser();
-  const auto* node = Node<SyntaqliteNode>(p, expr);
-  bool negate = false;
-  if (node->tag == SYNTAQLITE_NODE_UNARY_EXPR &&
-      node->unary_expr.op == SYNTAQLITE_UNARY_OP_MINUS) {
-    negate = true;
-    node = Node<SyntaqliteNode>(p, node->unary_expr.operand);
-  }
-  if (node->tag != SYNTAQLITE_NODE_LITERAL ||
-      node->literal.literal_type != SYNTAQLITE_LITERAL_TYPE_INTEGER) {
+  ASSIGN_OR_RETURN(Literal value, TranslateLiteral(t, expr));
+  if (value.type != Literal::Type::kInt64) {
     return t->Unsupported(expr, "a value other than an integer literal");
   }
-  std::optional<int64_t> value =
-      base::StringToInt64(SpanText(p, node->literal.source));
-  if (!value) {
-    return t->Unsupported(expr, "a number which does not fit an integer");
-  }
-  return negate ? NegateInt64(*value) : *value;
+  return value.int_value;
 }
 
 base::StatusOr<pipeline::Literal> TranslateLiteral(Translator* t,
@@ -305,17 +321,11 @@ base::StatusOr<pipeline::Literal> TranslateLiteral(Translator* t,
   std::string text = SpanText(p, literal.source);
   switch (static_cast<int>(literal.literal_type)) {
     case SYNTAQLITE_LITERAL_TYPE_INTEGER: {
-      std::optional<int64_t> value = base::StringToInt64(text);
-      if (!value && base::StartsWith(base::ToLower(text), "0x")) {
-        std::optional<uint64_t> bits = base::StringToUInt64(text.substr(2), 16);
-        if (bits) {
-          value = static_cast<int64_t>(*bits);
-        }
-      }
+      std::optional<Literal> value = IntegerLiteral(text, negate);
       if (!value) {
         return t->Unsupported(expr, "a number which does not fit an integer");
       }
-      return Literal::Int64(negate ? NegateInt64(*value) : *value);
+      return *value;
     }
     case SYNTAQLITE_LITERAL_TYPE_FLOAT: {
       std::optional<double> value = base::StringToDouble(text);

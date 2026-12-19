@@ -64,6 +64,7 @@ class Builder {
     std::vector<NamedColumn> columns;
   };
 
+  // A stage's relation and the columns it adds, in the order it adds them.
   struct RelationWithColumns {
     Relation relation;
     std::vector<ColumnId> columns;
@@ -115,30 +116,6 @@ class Builder {
     std::optional<ColumnId> background;
   };
 
-  struct TreeKeyPathsResult {
-    Relation relation;
-    ColumnId path = 0;
-    ColumnId parent_path = 0;
-  };
-
-  struct GraphTreeResult {
-    Relation relation;
-    ColumnId parent = 0;
-  };
-
-  struct IntervalIntersectResult {
-    Relation relation;
-    ColumnId ts = 0;
-    ColumnId dur = 0;
-  };
-
-  struct IntervalFlattenResult {
-    Relation relation;
-    ColumnId ts = 0;
-    ColumnId dur = 0;
-    std::vector<ColumnId> aggregates;
-  };
-
   Builder();
   Builder(Builder&&) noexcept;
   Builder& operator=(Builder&&) noexcept;
@@ -177,10 +154,13 @@ class Builder {
 
   Relation Where(Relation input, std::vector<WhereCondition> conditions);
   RelationWithColumns Compute(Relation input, std::vector<ComputeItem> items);
-  Relation Distinct(Relation input, base::Span<const ColumnId> keys);
-  RelationWithColumns Aggregate(Relation input,
-                                base::Span<const ColumnId> keys,
-                                base::Span<const AggregateItem> aggregates);
+  // The keyed stages fail if they have more keys than a GroupTable holds.
+  base::StatusOr<Relation> Distinct(Relation input,
+                                    base::Span<const ColumnId> keys);
+  base::StatusOr<RelationWithColumns> Aggregate(
+      Relation input,
+      base::Span<const ColumnId> keys,
+      base::Span<const AggregateItem> aggregates);
   Relation Join(Relation left,
                 Relation right,
                 core::exec::JoinSpec::Kind kind,
@@ -197,35 +177,36 @@ class Builder {
       ColumnId node,
       ColumnId parent,
       base::Span<const AggregateItem> aggregates);
-  TreeKeyPathsResult TreeKeyPaths(Relation input,
-                                  ColumnId node,
-                                  ColumnId parent,
-                                  base::Span<const ColumnId> keys,
-                                  NameId path_name,
-                                  NameId parent_path_name);
-  GraphTreeResult GraphTree(core::exec::GraphTreeSpec::Kind kind,
-                            Relation nodes,
-                            ColumnId node,
-                            base::Span<const ColumnId> carried,
-                            Relation edges,
-                            ColumnId source,
-                            ColumnId target,
-                            Relation seeds,
-                            ColumnId seed,
-                            std::string_view parent_name = "parent_id");
-  IntervalIntersectResult IntervalIntersect(
+  base::StatusOr<RelationWithColumns> TreeKeyPaths(
+      Relation input,
+      ColumnId node,
+      ColumnId parent,
+      base::Span<const ColumnId> keys,
+      NameId path_name,
+      NameId parent_path_name);
+  RelationWithColumns GraphTree(Relation nodes,
+                                ColumnId node,
+                                base::Span<const ColumnId> carried,
+                                Relation edges,
+                                ColumnId source,
+                                ColumnId target,
+                                Relation seeds,
+                                ColumnId seed,
+                                core::exec::GraphTreeSpec::Kind kind,
+                                NameId parent_name);
+  base::StatusOr<RelationWithColumns> IntervalIntersect(
       base::Span<const IntervalOperand> operands,
-      std::string_view ts_name = "ts",
-      std::string_view dur_name = "dur");
-  IntervalFlattenResult IntervalFlatten(
+      NameId ts_name,
+      NameId dur_name);
+  base::StatusOr<RelationWithColumns> IntervalFlatten(
       Relation input,
       ColumnId ts,
       ColumnId dur,
       base::Span<const ColumnId> keys,
       base::Span<const AggregateItem> aggregates,
-      std::string_view ts_name = "ts",
-      std::string_view dur_name = "dur");
-  RelationWithColumns IntervalFillGaps(
+      NameId ts_name,
+      NameId dur_name);
+  base::StatusOr<RelationWithColumns> IntervalFillGaps(
       Relation input,
       ColumnId ts,
       ColumnId dur,
