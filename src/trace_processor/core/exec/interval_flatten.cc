@@ -298,17 +298,10 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
   for (uint32_t i = 0; i < functions_.size(); ++i) {
     const AggregateFunction& function = *functions_[i];
     AggregateInput input;
-    input.rows = rows;
-    if (rows && function.input()) {
-      s.input.Load(in->column(spec_.aggregates[i].column), in->selection(),
-                   s.rows.data(), rows, &input);
+    if (rows) {
+      s.input.Load(*in, spec_.aggregates[i], s.rows.data(), rows, &input);
     }
-    const std::optional<uint32_t>& arg = spec_.aggregates[i].arg_column;
-    if (rows && arg) {
-      s.arg_input.LoadArgs(in->column(*arg), in->selection(), s.rows.data(),
-                           rows, &input);
-    }
-    GroupStates states = States(s, i, input.valid != nullptr);
+    GroupStates states = States(s, i, input.columns[0].valid != nullptr);
     if (states.seen) {
       nulls = true;
       for (uint32_t slot : s.row_slots) {

@@ -501,40 +501,40 @@ Translator::TranslateAggregateList(uint32_t list_id) {
     // Any of the functions of this name, which read as many columns.
     const core::exec::AggregateFunction* like =
         core::exec::FindAggregateFunction(
-            function, /*reads_column=*/!call.flags.bits.star);
+            function, /*reads_columns=*/!call.flags.bits.star);
     if (!like) {
-      return core::exec::FindAggregateFunction(function, /*reads_column=*/true)
+      return core::exec::FindAggregateFunction(function, /*reads_columns=*/true)
                  ? Expected(agg->expr, "a column name, not *")
                  : Unsupported(agg->expr, "aggregate " + function);
     }
+    size_t want = like->columns().size();
+    const auto* args = syntaqlite_node_is_present(call.args)
+                           ? Node<SyntaqliteExprList>(p_, call.args)
+                           : nullptr;
+    if (want != (args ? syntaqlite_list_count(args) : 0)) {
+      return Expected(agg->expr, want == 1 ? "exactly one argument"
+                                           : "exactly " + std::to_string(want) +
+                                                 " arguments");
+    }
     Builder::AggregateItem item;
     item.name = Name(agg->name);
-    item.function = like;
-    if (like->input()) {
-      // An arg comes before the column aggregated.
-      uint32_t want = like->arg() ? 2 : 1;
-      const auto* args = syntaqlite_node_is_present(call.args)
-                             ? Node<SyntaqliteExprList>(p_, call.args)
-                             : nullptr;
-      if (!args || syntaqlite_list_count(args) != want) {
-        return Expected(agg->expr, want == 1 ? "exactly one argument"
-                                             : "exactly two arguments");
-      }
-      std::optional<core::StorageType> arg_type;
-      if (like->arg()) {
-        ASSIGN_OR_RETURN(item.arg,
-                         ResolveColumnExpr(syntaqlite_list_child_id(args, 0)));
-        arg_type = AggregateInputType(ColumnType(*item.arg));
-      }
-      uint32_t column = syntaqlite_list_child_id(args, want - 1);
-      ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(column));
-      item.function = core::exec::FindAggregateOverload(
-          function, arg_type, AggregateInputType(ColumnType(item.column)));
-      if (!item.function) {
-        return Expected(column, "a number for " + function + ", not a string");
+    std::vector<core::StorageType> types;
+    uint32_t string_arg = agg->expr;
+    for (uint32_t arg = 0; arg < want; ++arg) {
+      uint32_t arg_id = syntaqlite_list_child_id(args, arg);
+      ASSIGN_OR_RETURN(ColumnId column, ResolveColumnExpr(arg_id));
+      item.columns.push_back(column);
+      types.push_back(AggregateInputType(ColumnType(column)));
+      if (types.back().Is<core::String>()) {
+        string_arg = arg_id;
       }
     }
-    out.items.push_back(item);
+    item.function = core::exec::FindAggregateOverload(function, types);
+    if (!item.function) {
+      return Expected(string_arg,
+                      "a number for " + function + ", not a string");
+    }
+    out.items.push_back(std::move(item));
     out.nodes.push_back(agg_id);
   }
   return out;

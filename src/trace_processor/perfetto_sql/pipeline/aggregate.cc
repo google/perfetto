@@ -17,9 +17,10 @@
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 
 #include <algorithm>
-#include <optional>
+#include <cstddef>
 #include <vector>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -38,11 +39,8 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
                                    }),
                     aggregates->end());
   for (const Aggregate& agg : *aggregates) {
-    if (agg.function->input()) {
-      (*needed)[agg.column] = true;
-    }
-    if (agg.arg) {
-      (*needed)[*agg.arg] = true;
+    for (ColumnId column : agg.columns) {
+      (*needed)[column] = true;
     }
   }
 }
@@ -50,11 +48,9 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs) {
   for (const Aggregate& agg : aggregates) {
-    if (agg.function->input()) {
-      needs->types_then.push_back({agg.column, *agg.function->input(), false});
-    }
-    if (agg.arg) {
-      needs->types_then.push_back({*agg.arg, *agg.function->arg(), false});
+    base::Span<const core::StorageType> types = agg.function->columns();
+    for (size_t i = 0; i < agg.columns.size(); ++i) {
+      needs->types_then.push_back({agg.columns[i], types[i], false});
     }
   }
 }
@@ -62,13 +58,12 @@ void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
   core::exec::AggregateCall call;
   call.function = agg.function;
-  std::optional<core::StorageType> input = agg.function->input();
-  if (input) {
-    call.column = c->QueryPosition(agg.column);
-    call.pool = input->Is<core::String>() ? c->context().pool : nullptr;
-  }
-  if (agg.arg) {
-    call.arg_column = c->QueryPosition(*agg.arg);
+  PERFETTO_CHECK(agg.columns.size() == agg.function->columns().size());
+  for (size_t i = 0; i < agg.columns.size(); ++i) {
+    call.columns[i] = c->QueryPosition(agg.columns[i]);
+    if (agg.function->columns()[i].Is<core::String>()) {
+      call.pool = c->context().pool;
+    }
   }
   return call;
 }
@@ -77,8 +72,7 @@ void SerializeAggregates(PlanCodec& c, std::vector<Aggregate>* aggregates) {
   aggregates->resize(c.Count(aggregates->size()));
   for (Aggregate& agg : *aggregates) {
     c.OneOf(core::exec::AggregateFunctions(), &agg.function);
-    c.Pod(&agg.column);
-    c.Opt(&agg.arg);
+    c.Vec(&agg.columns);
     c.Pod(&agg.output);
   }
 }

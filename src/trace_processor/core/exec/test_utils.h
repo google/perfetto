@@ -48,11 +48,17 @@ namespace perfetto::trace_processor::core::exec::test {
 
 // `name` of the Int64 `column`, e.g. SUM.
 inline AggregateCall IntAggregate(std::string_view name, uint32_t column) {
-  return {FindAggregateOverload(name, std::nullopt, Int64{}), column};
+  const StorageType columns[] = {Int64{}};
+  AggregateCall call;
+  call.function = FindAggregateOverload(name, columns);
+  call.columns[0] = column;
+  return call;
 }
 
 inline AggregateCall CountStar() {
-  return {FindAggregateOverload("COUNT", std::nullopt, std::nullopt)};
+  AggregateCall call;
+  call.function = FindAggregateOverload("COUNT", {});
+  return call;
 }
 
 // Builds expression programs a step at a time; each call returns the step's
