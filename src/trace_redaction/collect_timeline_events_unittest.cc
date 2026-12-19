@@ -74,9 +74,8 @@ TEST_F(CollectTimelineEventsTest, OpenEventForProcessTreeProcess) {
 
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* event = context_.timeline->GetOpeningEvent(kTimeA, kPid);
-  ASSERT_TRUE(event);
-  ASSERT_TRUE(event->valid());
+  const auto* lifecycle = context_.timeline->FindTaskLifecycle(kPid, kTimeA);
+  ASSERT_NE(lifecycle, nullptr);
 }
 
 TEST_F(CollectTimelineEventsTest, OpenEventForProcessTreeThread) {
@@ -99,9 +98,8 @@ TEST_F(CollectTimelineEventsTest, OpenEventForProcessTreeThread) {
 
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* event = context_.timeline->GetOpeningEvent(kTimeA, kPid);
-  ASSERT_TRUE(event);
-  ASSERT_TRUE(event->valid());
+  const auto* lifecycle = context_.timeline->FindTaskLifecycle(kPid, kTimeA);
+  ASSERT_NE(lifecycle, nullptr);
 }
 
 TEST_F(CollectTimelineEventsTest, OpenEventForNewTask) {
@@ -125,9 +123,8 @@ TEST_F(CollectTimelineEventsTest, OpenEventForNewTask) {
 
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* open_event = context_.timeline->GetOpeningEvent(kTimeA, kPid);
-  ASSERT_TRUE(open_event);
-  ASSERT_TRUE(open_event->valid());
+  const auto* lifecycle = context_.timeline->FindTaskLifecycle(kPid, kTimeA);
+  ASSERT_NE(lifecycle, nullptr);
 }
 
 TEST_F(CollectTimelineEventsTest, ProcFreeEndsThread) {
@@ -168,17 +165,16 @@ TEST_F(CollectTimelineEventsTest, ProcFreeEndsThread) {
 
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* start = context_.timeline->GetOpeningEvent(kTimeA, kPid);
-  ASSERT_TRUE(start);
-  ASSERT_TRUE(start->valid());
+  const auto* start = context_.timeline->FindTaskLifecycle(kPid, kTimeA);
+  ASSERT_NE(start, nullptr);
 
   // The end event was correctly set so that the free event is inclusive.
-  const auto* end = context_.timeline->GetOpeningEvent(kTimeB, kPid);
-  ASSERT_TRUE(end);
-  ASSERT_TRUE(end->valid());
+  const auto* end = context_.timeline->FindTaskLifecycle(kPid, kTimeB);
+  ASSERT_NE(end, nullptr);
+  ASSERT_EQ(start, end);
 
-  const auto* after = context_.timeline->GetOpeningEvent(kTimeC, kPid);
-  ASSERT_FALSE(after);
+  const auto* after = context_.timeline->FindTaskLifecycle(kPid, kTimeC);
+  ASSERT_EQ(after, nullptr);
 }
 
 TEST_F(CollectTimelineEventsTest, StoresFullUidWithoutReduction) {
@@ -200,11 +196,10 @@ TEST_F(CollectTimelineEventsTest, StoresFullUidWithoutReduction) {
   ASSERT_OK(collector_.Collect(decoder, &context_));
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* event =
-      context_.timeline->GetOpeningEvent(kTimeA, kWorkProfilePid);
-  ASSERT_TRUE(event);
-  ASSERT_TRUE(event->valid());
-  ASSERT_EQ(event->uid, kWorkProfileUid);
+  const auto* lifecycle =
+      context_.timeline->FindTaskLifecycle(kWorkProfilePid, kTimeA);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_EQ(lifecycle->Uid(), kWorkProfileUid);
 }
 
 TEST_F(CollectTimelineEventsTest, NormalizesUidWhenNormalizeUidIsTrue) {
@@ -228,11 +223,10 @@ TEST_F(CollectTimelineEventsTest, NormalizesUidWhenNormalizeUidIsTrue) {
   ASSERT_OK(collector_.Collect(decoder, &context_));
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* event =
-      context_.timeline->GetOpeningEvent(kTimeA, kWorkProfilePid);
-  ASSERT_TRUE(event);
-  ASSERT_TRUE(event->valid());
-  ASSERT_EQ(event->uid, NormalizeUid(kWorkProfileUid));
+  const auto* lifecycle =
+      context_.timeline->FindTaskLifecycle(kWorkProfilePid, kTimeA);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_EQ(lifecycle->Uid(), NormalizeUid(kWorkProfileUid));
 }
 
 TEST_F(CollectTimelineEventsTest, ProcessWithoutUidDefaultsToUnknownUid) {
@@ -253,11 +247,10 @@ TEST_F(CollectTimelineEventsTest, ProcessWithoutUidDefaultsToUnknownUid) {
   ASSERT_OK(collector_.Collect(decoder, &context_));
   ASSERT_OK(collector_.End(&context_));
 
-  const auto* event =
-      context_.timeline->GetOpeningEvent(kTimeA, kUnlabelledPid);
-  ASSERT_TRUE(event);
-  ASSERT_TRUE(event->valid());
-  ASSERT_EQ(event->uid, ProcessThreadTimeline::Event::kUnknownUid);
+  const auto* lifecycle =
+      context_.timeline->FindTaskLifecycle(kUnlabelledPid, kTimeA);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_FALSE(lifecycle->Uid().has_value());
 }
 
 TEST_F(CollectTimelineEventsTest, ProcessWithNegativeUidDefaultsToUnknownUid) {
@@ -291,17 +284,13 @@ TEST_F(CollectTimelineEventsTest, ProcessWithNegativeUidDefaultsToUnknownUid) {
     ASSERT_OK(collector.Collect(decoder, &context));
     ASSERT_OK(collector.End(&context));
 
-    const auto* event1 = context.timeline->GetOpeningEvent(kTimeA, kPid1);
-    ASSERT_TRUE(event1);
-    ASSERT_TRUE(event1->valid());
-    ASSERT_EQ(event1->uid, ProcessThreadTimeline::Event::kUnknownUid);
-    ASSERT_NE(event1->uid, 15u);
+    const auto* lifecycle1 = context.timeline->FindTaskLifecycle(kPid1, kTimeA);
+    ASSERT_NE(lifecycle1, nullptr);
+    ASSERT_FALSE(lifecycle1->Uid().has_value());
 
-    const auto* event2 = context.timeline->GetOpeningEvent(kTimeA, kPid2);
-    ASSERT_TRUE(event2);
-    ASSERT_TRUE(event2->valid());
-    ASSERT_EQ(event2->uid, ProcessThreadTimeline::Event::kUnknownUid);
-    ASSERT_NE(event2->uid, 15u);
+    const auto* lifecycle2 = context.timeline->FindTaskLifecycle(kPid2, kTimeA);
+    ASSERT_NE(lifecycle2, nullptr);
+    ASSERT_FALSE(lifecycle2->Uid().has_value());
   }
 }
 
@@ -346,8 +335,8 @@ TEST_F(CollectTimelineEventsBackdateTest, BackdatesToProcessStart) {
   CollectProcessTree(9999);
   ASSERT_OK(collector_.End(&context_));
 
-  ASSERT_TRUE(context_.timeline->GetOpeningEvent(kTimeB, kPid));
-  ASSERT_FALSE(context_.timeline->GetOpeningEvent(kTimeA, kPid));
+  ASSERT_NE(context_.timeline->FindTaskLifecycle(kPid, kTimeB), nullptr);
+  ASSERT_EQ(context_.timeline->FindTaskLifecycle(kPid, kTimeA), nullptr);
 }
 
 TEST_F(CollectTimelineEventsBackdateTest, BoottimeClockUsesProcessStart) {
@@ -355,8 +344,8 @@ TEST_F(CollectTimelineEventsBackdateTest, BoottimeClockUsesProcessStart) {
   CollectProcessTree(9999);
   ASSERT_OK(collector_.End(&context_));
 
-  ASSERT_TRUE(context_.timeline->GetOpeningEvent(kTimeB, kPid));
-  ASSERT_FALSE(context_.timeline->GetOpeningEvent(kTimeA, kPid));
+  ASSERT_NE(context_.timeline->FindTaskLifecycle(kPid, kTimeB), nullptr);
+  ASSERT_EQ(context_.timeline->FindTaskLifecycle(kPid, kTimeA), nullptr);
 }
 
 // Process start times are BOOTTIME; with another trace clock they cannot be
@@ -366,13 +355,24 @@ TEST_F(CollectTimelineEventsBackdateTest, OtherClockBackdatesToZero) {
   CollectProcessTree(9999);
   ASSERT_OK(collector_.End(&context_));
 
-  ASSERT_TRUE(context_.timeline->GetOpeningEvent(kTimeA, kPid));
+  ASSERT_NE(context_.timeline->FindTaskLifecycle(kPid, kTimeA), nullptr);
 }
 
 // The start time is taken from the earliest snapshot, the one whose open event
 // is back-dated, even if a later snapshot reports a reused pid.
 TEST_F(CollectTimelineEventsBackdateTest, PairsStartWithEarliestSnapshot) {
   CollectProcessTree(9999);  // ts = kTimeC, start = kTimeB.
+  // PID freed before reuse with a different uid.
+  {
+    protos::gen::TracePacket packet;
+    packet.set_trusted_uid(9999);
+    auto* event = packet.mutable_ftrace_events()->add_event();
+    event->set_timestamp(kTimeC * 2);
+    event->mutable_sched_process_free()->set_pid(kPid);
+    auto buffer = packet.SerializeAsString();
+    ASSERT_OK(collector_.Collect(protos::pbzero::TracePacket::Decoder(buffer),
+                                 &context_));
+  }
   {
     protos::gen::TracePacket packet;
     packet.set_trusted_uid(9999);
@@ -398,8 +398,8 @@ TEST_F(CollectTimelineEventsBackdateTest, IgnoresTraceClockFromApps) {
   ASSERT_OK(collector_.End(&context_));
 
   // Still back-dated to the process start, not to 0.
-  ASSERT_TRUE(context_.timeline->GetOpeningEvent(kTimeB, kPid));
-  ASSERT_FALSE(context_.timeline->GetOpeningEvent(kTimeA, kPid));
+  ASSERT_NE(context_.timeline->FindTaskLifecycle(kPid, kTimeB), nullptr);
+  ASSERT_EQ(context_.timeline->FindTaskLifecycle(kPid, kTimeA), nullptr);
 }
 
 TEST(CollectTimelineEventsAttributionTest, IgnoresOtherWriters) {
