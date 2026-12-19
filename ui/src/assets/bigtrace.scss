@@ -176,15 +176,71 @@
     color: var(--pf-color-text-muted);
     font-size: var(--pf-font-size-s);
   }
+}
 
-  &__input {
-    width: 100%;
+// The backends of the picker, one row each: whether it answers, name and
+// endpoint, actions.
+.pf-bt-server-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 480px;
+}
+
+.pf-bt-server {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible,
+  &--active {
+    background: var(--pf-color-background-secondary);
   }
 
-  &__actions {
-    display: flex;
-    gap: 6px;
-    justify-content: flex-end;
+  &--active {
+    cursor: default;
+  }
+
+  &__state {
+    flex: none;
+    font-size: 10px;
+  }
+
+  &__text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__name {
+    font-weight: 500;
+  }
+
+  &__detail {
+    color: var(--pf-color-text-muted);
+    font-size: var(--pf-font-size-s);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.pf-bt-server-form {
+  display: flex;
+  gap: 6px;
+  max-width: 480px;
+
+  &__name {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__endpoint {
+    flex: 2;
+    min-width: 0;
   }
 }
 

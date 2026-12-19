@@ -117,9 +117,7 @@ function toSettingDescriptor(
 function getEndpoint(): string {
   const endpoint = getBigtraceEndpoint();
   if (endpoint.trim() === '') {
-    throw new Error(
-      'Set the BigTrace Endpoint above to load backend settings.',
-    );
+    throw new Error('Connect a BigTrace backend to load its settings.');
   }
   return endpoint;
 }
