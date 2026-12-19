@@ -15,7 +15,8 @@
 // Styles for the Heapdump Explorer plugin.
 // The CSS reset is provided by Perfetto's global styles.
 
-.pf-hde-page {
+.pf-hde-page,
+.pf-memscope-page {
   // Domain-specific badge tokens — no --pf-* equivalent.
   --pf-hde-badge-reachability: #d97706;
   --pf-hde-badge-root: #f43f5e;
@@ -26,7 +27,9 @@
     --pf-hde-badge-root: #fb7185;
     --pf-hde-badge-string: #34d399;
   }
+}
 
+.pf-hde-page {
   height: 100%;
   display: flex;
   flex-direction: column;

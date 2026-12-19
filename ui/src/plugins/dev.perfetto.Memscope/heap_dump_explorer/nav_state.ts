@@ -15,7 +15,6 @@
 import {assertUnreachable} from '../../../base/assert';
 
 export type NavState =
-  | {view: 'overview'; params: Record<string, never>}
   | {view: 'classes'; params: {rootClass?: string}}
   | {view: 'dominators'; params: Record<string, never>}
   | {view: 'objects'; params: {cls?: string}}
@@ -31,7 +30,6 @@ export type NavState =
   | {view: 'callstack'; params: Record<string, never>};
 
 export type NavView = NavState['view'];
-export type DefaultNavView = 'overview' | 'flamegraph';
 
 export type HeapDynamicTab =
   | {readonly kind: 'object'; readonly id: number}
@@ -42,7 +40,6 @@ export type HeapDynamicTab =
     };
 
 export const HEAP_SUBROUTES = {
-  overview: 'overview',
   flamegraph: 'flamegraph',
   classes: 'classes',
   objects: 'objects',
@@ -251,8 +248,6 @@ export function readStickyParam(
 
 export function stateToSubpage(state: NavState): string {
   switch (state.view) {
-    case 'overview':
-      return HEAP_SUBROUTES.overview;
     case 'classes':
       return (
         HEAP_SUBROUTES.classes +

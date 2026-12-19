@@ -27,9 +27,13 @@ import {SMAPS_CATEGORIES, SMAPS_CATEGORY_CASE_SQL} from './smaps_categories';
 import type {SnapshotCluster, SnapshotSelection} from './snapshot_clusters';
 import {BitmapsSection} from './summary/bitmaps_section';
 import {CompositionTimeline} from './summary/composition_timeline';
+import {DuplicateArraysSection} from './summary/duplicate_arrays_section';
+import {DuplicateBitmapsSection} from './summary/duplicate_bitmaps_section';
+import {DuplicateStringsSection} from './summary/duplicate_strings_section';
 import {JavaSection} from './summary/java_section';
 import {MemoryMap} from './summary/memory_map';
 import {NativeSection} from './summary/native_section';
+import {OomeSection} from './summary/oome_section';
 import {TraceOverview} from './summary/trace_overview';
 
 // Per-source availability for a process, used to sort empty summary sections
@@ -97,6 +101,7 @@ export interface ProcessMemDetailsAttrs {
   readonly snapSelection: SnapshotSelection;
   readonly activeCluster: SnapshotCluster;
   readonly baseCluster?: SnapshotCluster;
+  readonly hasFieldValues: boolean;
   readonly onSelectTimeRange?: (selection: MemSelection) => void;
 }
 
@@ -120,6 +125,7 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
       snapSelection,
       activeCluster,
       baseCluster,
+      hasFieldValues,
       onSelectTimeRange,
     } = attrs;
     let capture: CaptureInfo | undefined;
@@ -149,6 +155,8 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
             trace,
             upid,
             snapSelection,
+            activeCluster,
+            hasFieldValues,
             selection,
             onSelectTimeRange,
             capture,
@@ -161,6 +169,8 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
     trace: Trace,
     upid: number,
     snapSelection: SnapshotSelection,
+    activeCluster: SnapshotCluster,
+    hasFieldValues: boolean,
     selection: MemSelection,
     onSelectTimeRange?: (selection: MemSelection) => void,
     capture?: CaptureInfo,
@@ -174,6 +184,7 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
     const dumpsAvailable = capture === undefined || capture.dumps > 0;
     const bitmapsAvailable = capture === undefined || capture.hasBitmaps;
     const nativeAvailable = capture === undefined || capture.nativeSamples > 0;
+    const activeDump = activeCluster.javaDump;
     const sections = [
       {
         hasData: timelineAvailable,
@@ -223,6 +234,40 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
           baseTs: selection.base,
         }),
       },
+      ...(activeDump !== undefined && hasFieldValues
+        ? [
+            {
+              hasData: bitmapsAvailable,
+              content: m(DuplicateBitmapsSection, {
+                key: 'duplicate-bitmaps',
+                trace,
+                upid,
+                snapSelection,
+                activeDump,
+              }),
+            },
+            {
+              hasData: dumpsAvailable,
+              content: m(DuplicateStringsSection, {
+                key: 'duplicate-strings',
+                trace,
+                upid,
+                snapSelection,
+                activeDump,
+              }),
+            },
+            {
+              hasData: dumpsAvailable,
+              content: m(DuplicateArraysSection, {
+                key: 'duplicate-arrays',
+                trace,
+                upid,
+                snapSelection,
+                activeDump,
+              }),
+            },
+          ]
+        : []),
       {
         hasData: nativeAvailable,
         content: m(NativeSection, {
@@ -237,6 +282,17 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
     sections.sort((a, b) => Number(b.hasData) - Number(a.hasData));
     return [
       m(TraceOverview, {key: 'trace-overview', trace, upid}),
+      ...(activeDump !== undefined
+        ? [
+            m(OomeSection, {
+              key: 'oome',
+              trace,
+              upid,
+              snapSelection,
+              activeDump,
+            }),
+          ]
+        : []),
       ...sections.map((section) => section.content),
     ];
   }
