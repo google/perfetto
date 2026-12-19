@@ -22,7 +22,7 @@ import {TrackNode} from '../../public/workspace';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
 import {getMachineCount, getTrackName} from '../../public/utils';
-import {sqlValueToSqliteString} from '../../trace_processor/sql_utils';
+import {hasRows, sqlValueToSqliteString} from '../../trace_processor/sql_utils';
 
 interface MachineInfo {
   readonly id: number;
@@ -124,12 +124,18 @@ export default class implements PerfettoPlugin {
   }
 
   async onTraceLoad(ctx: Trace): Promise<void> {
+    const e = ctx.engine;
+    if (
+      !(await hasRows(e, `SELECT 1 FROM track WHERE type = 'cpu_idle_state'`))
+    ) {
+      return;
+    }
+
     const group = new TrackNode({
       name: 'CPU Idle Time In State',
       isSummary: true,
     });
 
-    const e = ctx.engine;
     const numMachines = await getMachineCount(e);
     await e.query(`INCLUDE PERFETTO MODULE linux.cpu.idle_time_in_state;`);
     const states = await e.query(
