@@ -46,6 +46,9 @@ class UtilSubcommand : public Subcommand {
   std::string merge_manifest_;
   bool merge_no_validate_ = false;
   bool merge_strict_ = false;
+  bool merge_align_starts_ = false;
+  bool merge_compare_ = false;
+  std::string merge_baseline_;
 };
 
 }  // namespace perfetto::trace_processor::shell
