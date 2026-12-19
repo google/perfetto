@@ -74,12 +74,16 @@ struct ExprStep {
     kNot,
     // Whether `a` is one of the program's `c` values from `b`, of `a`'s type.
     kIn,
-    // `a` unless it is null, else `b`.
-    kCoalesce,
-    // `b` where `a` is present and not zero, else `c`. `b` and `c` are computed
-    // for every row, so must not be able to fail.
-    kIif,
+    // A kCase branch: condition `a`, or kPresent for `b` not null, and value
+    // `b`.
+    kWhen,
+    // For each row, the value of the first of the `b` kWhens from step `a`
+    // whose condition is not null or zero, else `c`.
+    kCase,
   };
+
+  // A kWhen's condition for the rows where its value is not null.
+  static constexpr uint32_t kPresent = 0xffffffff;
 
   Op op = Op::kColumn;
   // The type of the value computed.
@@ -103,7 +107,8 @@ struct ExprStep {
 //
 // Any null operand gives null. Division or remainder by zero gives null, as in
 // SQLite. An integer overflow, which SQLite would answer with a double, fails
-// the run.
+// the run, at a row the batch keeps, possibly in a kCase branch it does not
+// take.
 struct ExprProgram {
   std::vector<ExprStep> steps;
   // The patterns the program's kGlob and kRegexp steps match.
@@ -144,13 +149,19 @@ void ForEachOperand(const ExprStep& step, F f) {
     case Op::kGe:
     case Op::kAnd:
     case Op::kOr:
-    case Op::kCoalesce:
       f(step.a);
       f(step.b);
       return;
-    case Op::kIif:
-      f(step.a);
+    case Op::kWhen:
+      if (step.a != ExprStep::kPresent) {
+        f(step.a);
+      }
       f(step.b);
+      return;
+    case Op::kCase:
+      for (uint32_t k = 0; k < step.b; ++k) {
+        f(step.a + k);
+      }
       f(step.c);
       return;
   }
