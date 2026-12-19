@@ -30,6 +30,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/murmur_hash.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/process_track_translation_table.h"
@@ -44,6 +45,10 @@
 #include "src/trace_processor/importers/proto/track_event_sequence_state.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/tables/slice_tables_py.h"
+#include "src/trace_processor/tables/state_tables_py.h"
 #include "src/trace_processor/tables/track_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/types/variadic.h"
@@ -222,7 +227,8 @@ uint64_t TrackEventTracker::DescriptorTrackReservation::HashDimensions(
 
 bool TrackEventTracker::ReserveDescriptorTrack(
     uint64_t uuid,
-    const DescriptorTrackReservation& reservation) {
+    const DescriptorTrackReservation& reservation,
+    std::optional<uint32_t> packet_sequence_id) {
   if (uuid == kDefaultDescriptorTrackUuid && reservation.parent_uuid) {
     context_->import_logs_tracker->RecordAnalysisLog(
         stats::track_descriptor_default_track_with_parent,
@@ -236,6 +242,14 @@ bool TrackEventTracker::ReserveDescriptorTrack(
   auto [it, inserted] = descriptor_tracks_state_.Insert(uuid, {reservation});
   if (inserted) {
     has_dimensions_ |= !reservation.dimensions.empty();
+    bool has_well_known_dimension = std::any_of(
+        reservation.dimensions.begin(), reservation.dimensions.end(),
+        [](const DescriptorTrackReservation::Dimension& d) {
+          return d.arg_key == d.name;
+        });
+    if (has_well_known_dimension) {
+      well_known_dimension_tracks_.push_back({uuid, packet_sequence_id});
+    }
     return true;
   }
   if (!it->reservation.IsForSameTrack(reservation)) {
@@ -704,6 +718,118 @@ std::optional<double> TrackEventTracker::ConvertToAbsoluteCounterValue(
 
 void TrackEventTracker::OnFirstPacketOnSequence(uint32_t packet_sequence_id) {
   sequences_with_first_packet_.insert(packet_sequence_id);
+}
+
+void TrackEventTracker::OnEventsFullyExtracted() {
+  bool has_uninterned = false;
+  for (const auto& entry : well_known_dimension_tracks_) {
+    State* s = descriptor_tracks_state_.Find(entry.uuid);
+    if (s && s->resolved && !s->track_id_or_factory) {
+      has_uninterned = true;
+      break;
+    }
+  }
+  if (!has_uninterned) {
+    return;
+  }
+
+  const auto& storage = *context_->storage;
+  const auto& tracks = storage.track_table();
+  std::vector<uint32_t> candidate_tracks;
+  for (auto it = tracks.IterateRows(); it; ++it) {
+    if (!it.dimension_arg_set_id()) {
+      continue;
+    }
+    if (base::EndsWith(storage.GetString(it.type()).c_str(), "_track_event")) {
+      continue;
+    }
+    candidate_tracks.push_back(it.id().value);
+  }
+  if (candidate_tracks.empty()) {
+    return;
+  }
+
+  std::vector<bool> track_has_events(tracks.row_count(), false);
+  for (auto it = storage.slice_table().IterateRows(); it; ++it) {
+    if (it.track_id().value < track_has_events.size()) {
+      track_has_events[it.track_id().value] = true;
+    }
+  }
+  for (auto it = storage.counter_table().IterateRows(); it; ++it) {
+    if (it.track_id().value < track_has_events.size()) {
+      track_has_events[it.track_id().value] = true;
+    }
+  }
+  for (auto it = storage.state_table().IterateRows(); it; ++it) {
+    if (it.track_id().value < track_has_events.size()) {
+      track_has_events[it.track_id().value] = true;
+    }
+  }
+
+  std::unordered_set<uint32_t> seen_arg_sets;
+  std::vector<DimensionVec> active_dim_sets;
+  const auto& args = storage.arg_table();
+  for (uint32_t track_row : candidate_tracks) {
+    if (!track_has_events[track_row]) {
+      continue;
+    }
+    uint32_t arg_set_id = *tracks[track_row].dimension_arg_set_id();
+    if (!seen_arg_sets.insert(arg_set_id).second) {
+      continue;
+    }
+    DimensionVec dims;
+    for (uint32_t r = arg_set_id;
+         r < args.row_count() && args[r].arg_set_id() == arg_set_id; ++r) {
+      auto rr = args[r];
+      DescriptorTrackReservation::Dimension d;
+      d.name = rr.key();
+      d.arg_key = rr.key();
+      Variadic::Type type = *storage.GetVariadicTypeForId(rr.value_type());
+      if (type == Variadic::kInt || type == Variadic::kUint) {
+        d.int_value = rr.int_value();
+      } else if (type == Variadic::kString) {
+        d.string_value = rr.string_value();
+      } else {
+        continue;
+      }
+      dims.push_back(d);
+    }
+    active_dim_sets.push_back(std::move(dims));
+  }
+  if (active_dim_sets.empty()) {
+    return;
+  }
+
+  auto is_well_known_subset = [](const DimensionVec& required,
+                                 const DimensionVec& active) {
+    return std::all_of(required.begin(), required.end(), [&](const auto& req) {
+      if (req.arg_key != req.name) {
+        return true;
+      }
+      return std::any_of(active.begin(), active.end(), [&](const auto& act) {
+        return act.name == req.name && act.int_value == req.int_value &&
+               act.string_value == req.string_value;
+      });
+    });
+  };
+
+  for (const auto& entry : well_known_dimension_tracks_) {
+    State* s = descriptor_tracks_state_.Find(entry.uuid);
+    if (!s || !s->resolved || s->track_id_or_factory) {
+      continue;
+    }
+    const DimensionVec& resolved_dims = ResolveDimensions(entry.uuid);
+    bool matches = std::any_of(
+        active_dim_sets.begin(), active_dim_sets.end(),
+        [&](const DimensionVec& active) {
+          return is_well_known_subset(s->reservation.dimensions, active) &&
+                 is_well_known_subset(resolved_dims, active);
+        });
+    if (matches) {
+      InternDescriptorTrackForParent(entry.uuid, kNullStringId,
+                                     entry.packet_sequence_id);
+    }
+  }
 }
 
 void TrackEventTracker::AddTrackArgs(
