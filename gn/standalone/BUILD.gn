@@ -499,17 +499,6 @@ config("x64_cpu_opt") {
       "-mlzcnt",
       "-msse4.2",
     ]
-    if (enable_perfetto_x64_avx512) {
-      cflags += [
-        "-mavx512f",
-        "-mavx512bw",
-        "-mavx512dq",
-        "-mavx512vl",
-        "-mavx512vbmi2",
-        "-mavx512vpopcntdq",
-        "-mprefer-vector-width=512",
-      ]
-    }
   }
 }
 

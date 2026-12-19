@@ -28,10 +28,12 @@ source_set("util") {
     "ops.cc",
     "ops.h",
     "range.h",
-    "simd.h",
     "row_layout_sort.cc",
     "run_arenas.cc",
     "run_arenas.h",
+    "simd.cc",
+    "simd.h",
+    "simd_common.h",
     "slab.h",
   ]
   deps = [

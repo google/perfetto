@@ -17,18 +17,13 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_UTIL_AVX2_H_
 #define SRC_TRACE_PROCESSOR_CORE_UTIL_AVX2_H_
 
-// AVX2 versions of the filter loops in avx512.h, with the same interface. AVX2
-// has no mask registers nor compressing stores: comparisons are turned into
-// bitmasks with movemask, and the lanes kept are moved together by a shuffle
-// looked up from the mask.
-#if defined(__AVX2__) && defined(__BMI2__) && defined(__POPCNT__) && \
-    !defined(PERFETTO_TP_NO_SIMD_KERNELS)
-#define PERFETTO_TP_AVX2() 1
-#else
-#define PERFETTO_TP_AVX2() 0
-#endif
+// AVX2 versions of the filter loops in avx512.h, with the same interface, for
+// CPUs without AVX-512 (simd::Level::kAvx2). AVX2 has no mask registers nor
+// compressing stores: comparisons are turned into bitmasks with movemask, and
+// the lanes kept are moved together by a shuffle looked up from the mask.
+#include "src/trace_processor/core/util/simd_common.h"
 
-#if PERFETTO_TP_AVX2()
+#if PERFETTO_TP_SIMD()
 
 #include <immintrin.h>
 
@@ -41,29 +36,21 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/public/compiler.h"
 
+// Each definition below is compiled for these instructions, whatever the
+// build targets: it is called only on CPUs with them (see simd.h).
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx2,bmi,bmi2,popcnt"))), \
+                             apply_to = function)
+#else
+#pragma GCC push_options
+#pragma GCC target("avx2,bmi,bmi2,popcnt")
+#endif
+
 namespace perfetto::trace_processor::core::avx2 {
 
-enum class Cmp : uint8_t { kEq, kNe, kLt, kLe, kGt, kGe, kNone };
-
-template <typename F>
-inline constexpr Cmp kCmpOf = Cmp::kNone;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::equal_to<T>> = Cmp::kEq;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::not_equal_to<T>> = Cmp::kNe;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::less<T>> = Cmp::kLt;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::less_equal<T>> = Cmp::kLe;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::greater<T>> = Cmp::kGt;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::greater_equal<T>> = Cmp::kGe;
-
-template <typename T>
-inline constexpr bool kComparable =
-    std::is_same_v<T, uint32_t> || std::is_same_v<T, int32_t> ||
-    std::is_same_v<T, int64_t> || std::is_same_v<T, double>;
+using simd::Cmp;
+using simd::kCmpOf;
+using simd::kComparable;
 
 // Entry m holds, a byte each, the lanes whose bit is set in m, in order.
 constexpr std::array<uint64_t, 256> MakeCompressTable() {
@@ -191,11 +178,10 @@ PERFETTO_ALWAYS_INLINE inline uint32_t CompareVector(__m256i a, __m256i b) {
       r = gt(b, a);
     }
     constexpr uint32_t kAll = sizeof(T) == 4 ? 0xff : 0xf;
-    uint32_t m = sizeof(T) == 4
-                     ? static_cast<uint32_t>(
-                           _mm256_movemask_ps(_mm256_castsi256_ps(r)))
-                     : static_cast<uint32_t>(
-                           _mm256_movemask_pd(_mm256_castsi256_pd(r)));
+    uint32_t m =
+        sizeof(T) == 4
+            ? static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(r)))
+            : static_cast<uint32_t>(_mm256_movemask_pd(_mm256_castsi256_pd(r)));
     return invert ? m ^ kAll : m;
   }
 }
@@ -257,7 +243,7 @@ PERFETTO_ALWAYS_INLINE inline __m256i CompareLanes64(__m256i a, __m256i b) {
 // Compares 32 8 byte values from `data`, as Compare32.
 template <typename T, Cmp C>
 PERFETTO_ALWAYS_INLINE inline uint32_t Compare32Wide(const T* data,
-                                                    __m256i value) {
+                                                     __m256i value) {
   auto load = [](const T* p) {
     return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
   };
@@ -268,14 +254,15 @@ PERFETTO_ALWAYS_INLINE inline uint32_t Compare32Wide(const T* data,
     return _mm256_castps_si256(_mm256_shuffle_ps(
         _mm256_castsi256_ps(lo), _mm256_castsi256_ps(hi), 0x88));
   };
-  __m256i b = _mm256_packs_epi16(_mm256_packs_epi32(eight(data), eight(data + 8)),
-                                 _mm256_packs_epi32(eight(data + 16),
-                                                    eight(data + 24)));
+  __m256i b = _mm256_packs_epi16(
+      _mm256_packs_epi32(eight(data), eight(data + 8)),
+      _mm256_packs_epi32(eight(data + 16), eight(data + 24)));
   b = _mm256_permutevar8x32_epi32(b, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
   // Each 8 bytes are now rows 0, 1, 4, 5, 2, 3, 6, 7.
   b = _mm256_shuffle_epi8(
-      b, _mm256_setr_epi8(0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15,
-                          0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15));
+      b,
+      _mm256_setr_epi8(0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15, 0,
+                       1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15));
   auto m = static_cast<uint32_t>(_mm256_movemask_epi8(b));
   constexpr bool kInvert = !std::is_same_v<T, double> &&
                            (C == Cmp::kNe || C == Cmp::kLe || C == Cmp::kGe);
@@ -311,9 +298,8 @@ PERFETTO_ALWAYS_INLINE inline __m256i Iota32(uint32_t first) {
 PERFETTO_ALWAYS_INLINE inline uint32_t* Append(uint32_t* out,
                                                uint32_t keep,
                                                __m256i v) {
-  __m256i perm =
-      _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(static_cast<int64_t>(
-          kCompress[keep])));
+  __m256i perm = _mm256_cvtepu8_epi32(
+      _mm_cvtsi64_si128(static_cast<int64_t>(kCompress[keep])));
   _mm256_storeu_si256(reinterpret_cast<__m256i*>(out),
                       _mm256_permutevar8x32_epi32(v, perm));
   return out + _mm_popcnt_u32(keep);
@@ -374,11 +360,11 @@ PERFETTO_ALWAYS_INLINE inline uint64_t CompareWord(const T* data,
 
 // Rows [begin, end) whose value compares true.
 template <typename T, Cmp C>
-PERFETTO_ALWAYS_INLINE inline uint32_t* FilterRange(const T* data,
-                                                    uint32_t begin,
-                                                    uint32_t end,
-                                                    uint32_t* out,
-                                                    T value) {
+inline uint32_t* FilterRange(const T* data,
+                             uint32_t begin,
+                             uint32_t end,
+                             uint32_t* out,
+                             T value) {
   __m256i v = Splat(value);
   __m256i rows = _mm256_set1_epi32(static_cast<int32_t>(begin));
   const __m256i step = _mm256_set1_epi32(8);
@@ -403,11 +389,11 @@ PERFETTO_ALWAYS_INLINE inline bool Consecutive(__m256i idx, uint32_t* first) {
 
 // The indices are gathered as signed, so must be below 2^31.
 template <typename T, Cmp C>
-PERFETTO_ALWAYS_INLINE inline uint32_t* Filter(const T* data,
-                                               const uint32_t* begin,
-                                               const uint32_t* end,
-                                               uint32_t* output,
-                                               T value) {
+inline uint32_t* Filter(const T* data,
+                        const uint32_t* begin,
+                        const uint32_t* end,
+                        uint32_t* output,
+                        T value) {
   __m256i v = Splat(value);
   const uint32_t* read = output;
   uint32_t* out = output;
@@ -419,8 +405,8 @@ PERFETTO_ALWAYS_INLINE inline uint32_t* Filter(const T* data,
     if (Consecutive(idx, &first)) {
       keep = Compare8<T, C>(data + first, v);
     } else if constexpr (sizeof(T) == 4) {
-      __m256i x = _mm256_i32gather_epi32(reinterpret_cast<const int*>(data),
-                                         idx, 4);
+      __m256i x =
+          _mm256_i32gather_epi32(reinterpret_cast<const int*>(data), idx, 4);
       keep = CompareVector<T, C>(x, v);
     } else {
       auto* base = reinterpret_cast<const long long*>(data);
@@ -452,18 +438,18 @@ PERFETTO_ALWAYS_INLINE inline uint32_t TestBits(const uint64_t* words,
   }
   __m256i word = _mm256_i32gather_epi32(reinterpret_cast<const int*>(words),
                                         _mm256_srli_epi32(idx, 5), 4);
-  __m256i bit = _mm256_sllv_epi32(
-      _mm256_set1_epi32(1), _mm256_and_si256(idx, _mm256_set1_epi32(31)));
+  __m256i bit = _mm256_sllv_epi32(_mm256_set1_epi32(1),
+                                  _mm256_and_si256(idx, _mm256_set1_epi32(31)));
   __m256i set = _mm256_cmpeq_epi32(_mm256_and_si256(word, bit), bit);
   return static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(set)));
 }
 
 // Keeps the indices whose bit in `words` is set, or clear if `invert`.
 template <bool invert>
-PERFETTO_ALWAYS_INLINE inline uint32_t* PackLeft(const uint64_t* words,
-                                                 const uint32_t* begin,
-                                                 const uint32_t* end,
-                                                 uint32_t* target) {
+inline uint32_t* PackLeft(const uint64_t* words,
+                          const uint32_t* begin,
+                          const uint32_t* end,
+                          uint32_t* target) {
   uint32_t* out = target;
   for (; end - begin >= 8; begin += 8) {
     __m256i idx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(begin));
@@ -516,10 +502,10 @@ inline uint32_t MaskToRows(const uint64_t* words, uint32_t rows, uint16_t* o) {
     uint32_t n = rows - i < 64 ? rows - i : 64;
     __m128i base = _mm_set1_epi16(static_cast<int16_t>(i));
     if (word == ~uint64_t{0}) {
-      __m256i b = _mm256_add_epi16(
-          _mm256_set1_epi16(static_cast<int16_t>(i)),
-          _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
-                            15));
+      __m256i b =
+          _mm256_add_epi16(_mm256_set1_epi16(static_cast<int16_t>(i)),
+                           _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+                                             11, 12, 13, 14, 15));
       for (uint32_t j = 0; j < 64; j += 16) {
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + j), b);
         b = _mm256_add_epi16(b, _mm256_set1_epi16(16));
@@ -660,6 +646,12 @@ inline bool SumMasked(const int64_t* v,
 
 }  // namespace perfetto::trace_processor::core::avx2
 
-#endif  // PERFETTO_TP_AVX2()
+#if defined(__clang__)
+#pragma clang attribute pop
+#else
+#pragma GCC pop_options
+#endif
+
+#endif  // PERFETTO_TP_SIMD()
 
 #endif  // SRC_TRACE_PROCESSOR_CORE_UTIL_AVX2_H_

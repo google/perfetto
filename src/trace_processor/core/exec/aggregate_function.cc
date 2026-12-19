@@ -25,7 +25,7 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/util/avx2.h"
+#include "src/trace_processor/core/util/simd.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -268,17 +268,24 @@ class Sum final : public AggregateFunction {
     int64_t high = 0;
     uint64_t low = 0;
     if (!in.valid) {
-      for (uint32_t row = 0; row < in.rows; ++row) {
-        high += in.values[row] >> 32;
-        low += static_cast<uint32_t>(in.values[row]);
+#if PERFETTO_TP_SIMD()
+      bool summed = simd::SumSplit(in.values, in.rows, &high, &low);
+#else
+      bool summed = false;
+#endif
+      if (!summed) {
+        for (uint32_t row = 0; row < in.rows; ++row) {
+          high += in.values[row] >> 32;
+          low += static_cast<uint32_t>(in.values[row]);
+        }
       }
     } else {
       // Rows not kept by a masked selection come as invalid too (see
       // LoadMasked), so this sums many rows of few bits at once: a word of
       // bits is expanded to lane masks, rather than each row branched on.
-#if PERFETTO_TP_AVX2()
+#if PERFETTO_TP_SIMD()
       int64_t batch;
-      if (avx2::SumMasked(in.values, in.valid, in.rows, &batch)) {
+      if (simd::SumMasked(in.values, in.valid, in.rows, &batch)) {
         int64_t& total = states.words[group * states.stride];
         *overflow |= !base::CheckedAdd(total, batch, &total);
         if (states.seen) {
@@ -407,11 +414,18 @@ class Extreme final : public AggregateFunction {
     auto& state =
         reinterpret_cast<uint64_t&>(states.words[group * states.stride]);
     uint64_t best = state;
-    for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
-      uint64_t value =
-          (static_cast<uint64_t>(in.values[row]) ^ mask_) & -uint64_t{valid};
-      best = std::max(best, value);
+#if PERFETTO_TP_SIMD()
+    bool done = simd::MaxXor(in.values, in.valid, in.rows, mask_, &best);
+#else
+    bool done = false;
+#endif
+    if (!done) {
+      for (uint32_t row = 0; row < in.rows; ++row) {
+        bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+        uint64_t value =
+            (static_cast<uint64_t>(in.values[row]) ^ mask_) & -uint64_t{valid};
+        best = std::max(best, value);
+      }
     }
     state = best;
     if (states.seen) {

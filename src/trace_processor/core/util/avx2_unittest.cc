@@ -15,8 +15,9 @@
  */
 
 #include "src/trace_processor/core/util/avx2.h"
+#include "src/trace_processor/core/util/simd.h"
 
-#if PERFETTO_TP_AVX2()
+#if PERFETTO_TP_SIMD()
 
 #include <cstdint>
 #include <functional>
@@ -108,15 +109,15 @@ void TestFilters() {
       }
     }
     const uint32_t* end = indices.data() + indices.size();
-    in_step.resize(static_cast<size_t>(
-        Filter<T, kCmp>(data.data(), indices.data(), end, in_step.data(),
-                        value) -
-        in_step.data()));
+    in_step.resize(
+        static_cast<size_t>(Filter<T, kCmp>(data.data(), indices.data(), end,
+                                            in_step.data(), value) -
+                            in_step.data()));
     ASSERT_EQ(in_step, expected_in_step);
-    indices.resize(static_cast<size_t>(
-        Filter<T, kCmp>(data.data(), indices.data(), end, indices.data(),
-                        value) -
-        indices.data()));
+    indices.resize(
+        static_cast<size_t>(Filter<T, kCmp>(data.data(), indices.data(), end,
+                                            indices.data(), value) -
+                            indices.data()));
     ASSERT_EQ(indices, expected_indices);
 
     // A dense column, then a sparse one.
@@ -152,20 +153,30 @@ void TestAllFilters() {
   TestFilters<T, std::greater_equal<T>>();
 }
 
-TEST(Avx2Test, FilterUint32) {
+// Runs only on CPUs which have the instructions.
+class Avx2Test : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    if (simd::DetectLevel() < simd::Level::kAvx2) {
+      GTEST_SKIP() << "The CPU lacks the instructions";
+    }
+  }
+};
+
+TEST_F(Avx2Test, FilterUint32) {
   TestAllFilters<uint32_t>();
 }
-TEST(Avx2Test, FilterInt32) {
+TEST_F(Avx2Test, FilterInt32) {
   TestAllFilters<int32_t>();
 }
-TEST(Avx2Test, FilterInt64) {
+TEST_F(Avx2Test, FilterInt64) {
   TestAllFilters<int64_t>();
 }
-TEST(Avx2Test, FilterDouble) {
+TEST_F(Avx2Test, FilterDouble) {
   TestAllFilters<double>();
 }
 
-TEST(Avx2Test, PackLeftAndMaskToRows) {
+TEST_F(Avx2Test, PackLeftAndMaskToRows) {
   std::mt19937_64 rng(2);
   for (uint32_t rows = 0; rows < kMaxRows; ++rows) {
     std::vector<uint64_t> bits = Bits(rng, rows);
@@ -201,12 +212,13 @@ TEST(Avx2Test, PackLeftAndMaskToRows) {
   }
 }
 
-TEST(Avx2Test, SumMasked) {
+TEST_F(Avx2Test, SumMasked) {
   std::mt19937_64 rng(6);
   for (uint32_t rows = 0; rows <= 2048; rows += 1 + rng() % 97) {
     std::vector<int64_t> v(rows);
     for (int64_t& x : v) {
-      x = static_cast<int64_t>(rng() % (uint64_t{1} << 52)) - (int64_t{1} << 51);
+      x = static_cast<int64_t>(rng() % (uint64_t{1} << 52)) -
+          (int64_t{1} << 51);
     }
     std::vector<uint64_t> bits = Bits(rng, rows);
     if (rng() % 3 == 0 && !bits.empty()) {
@@ -222,7 +234,8 @@ TEST(Avx2Test, SumMasked) {
     if (rows > 0) {
       // A value out of range is refused only if its row is kept.
       uint32_t at = static_cast<uint32_t>(rng() % rows);
-      v[at] = rng() % 2 ? int64_t{1} << 51 : std::numeric_limits<int64_t>::min();
+      v[at] =
+          rng() % 2 ? int64_t{1} << 51 : std::numeric_limits<int64_t>::min();
       int64_t unchanged = 7;
       bool kept = IsSet(bits, at);
       ASSERT_EQ(SumMasked(v.data(), bits.data(), rows, &unchanged), !kept);
@@ -236,4 +249,4 @@ TEST(Avx2Test, SumMasked) {
 }  // namespace
 }  // namespace perfetto::trace_processor::core::avx2
 
-#endif  // PERFETTO_TP_AVX2()
+#endif  // PERFETTO_TP_SIMD()

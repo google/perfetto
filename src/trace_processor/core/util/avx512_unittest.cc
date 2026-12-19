@@ -15,9 +15,11 @@
  */
 
 #include "src/trace_processor/core/util/avx512.h"
+#include "src/trace_processor/core/util/simd.h"
 
-#if PERFETTO_TP_AVX512()
+#if PERFETTO_TP_SIMD()
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -109,15 +111,15 @@ void TestFilters() {
       }
     }
     const uint32_t* end = indices.data() + indices.size();
-    in_step.resize(static_cast<size_t>(
-        Filter<T, kCmp>(data.data(), indices.data(), end, in_step.data(),
-                        value) -
-        in_step.data()));
+    in_step.resize(
+        static_cast<size_t>(Filter<T, kCmp>(data.data(), indices.data(), end,
+                                            in_step.data(), value) -
+                            in_step.data()));
     ASSERT_EQ(in_step, expected_in_step);
-    indices.resize(static_cast<size_t>(
-        Filter<T, kCmp>(data.data(), indices.data(), end, indices.data(),
-                        value) -
-        indices.data()));
+    indices.resize(
+        static_cast<size_t>(Filter<T, kCmp>(data.data(), indices.data(), end,
+                                            indices.data(), value) -
+                            indices.data()));
     ASSERT_EQ(indices, expected_indices);
 
     // A dense column, then a sparse one.
@@ -153,20 +155,30 @@ void TestAllFilters() {
   TestFilters<T, std::greater_equal<T>>();
 }
 
-TEST(Avx512Test, FilterUint32) {
+// Runs only on CPUs which have the instructions.
+class Avx512Test : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    if (simd::DetectLevel() < simd::Level::kAvx512) {
+      GTEST_SKIP() << "The CPU lacks the instructions";
+    }
+  }
+};
+
+TEST_F(Avx512Test, FilterUint32) {
   TestAllFilters<uint32_t>();
 }
-TEST(Avx512Test, FilterInt32) {
+TEST_F(Avx512Test, FilterInt32) {
   TestAllFilters<int32_t>();
 }
-TEST(Avx512Test, FilterInt64) {
+TEST_F(Avx512Test, FilterInt64) {
   TestAllFilters<int64_t>();
 }
-TEST(Avx512Test, FilterDouble) {
+TEST_F(Avx512Test, FilterDouble) {
   TestAllFilters<double>();
 }
 
-TEST(Avx512Test, PackLeftAndMaskToRows) {
+TEST_F(Avx512Test, PackLeftAndMaskToRows) {
   std::mt19937_64 rng(2);
   for (uint32_t rows = 0; rows < kMaxRows; ++rows) {
     std::vector<uint64_t> bits = Bits(rng, rows);
@@ -216,12 +228,12 @@ void TestBlend() {
     }
   }
 }
-TEST(Avx512Test, Blend) {
+TEST_F(Avx512Test, Blend) {
   TestBlend<uint32_t>();
   TestBlend<int64_t>();
 }
 
-TEST(Avx512Test, MultiplyStopsBeforeOverflow) {
+TEST_F(Avx512Test, MultiplyStopsBeforeOverflow) {
   std::mt19937_64 rng(4);
   for (int i = 0; i < 200000; ++i) {
     int64_t x[8], y[8], o[8];
@@ -240,7 +252,7 @@ TEST(Avx512Test, MultiplyStopsBeforeOverflow) {
   }
 }
 
-TEST(Avx512Test, DivideIsExact) {
+TEST_F(Avx512Test, DivideIsExact) {
   constexpr int64_t kMax = (int64_t{1} << 53) - 1;
   std::mt19937_64 rng(5);
   for (int i = 0; i < 1000000; ++i) {
@@ -270,7 +282,87 @@ TEST(Avx512Test, DivideIsExact) {
   EXPECT_EQ(DividePrefix(x, y, o, 0, 8, false), 0u);
 }
 
+TEST_F(Avx512Test, SumMasked) {
+  std::mt19937_64 rng(6);
+  for (uint32_t rows = 0; rows <= 2048; rows += 1 + rng() % 97) {
+    std::vector<int64_t> v(rows);
+    for (int64_t& x : v) {
+      x = static_cast<int64_t>(rng() % (uint64_t{1} << 52)) -
+          (int64_t{1} << 51);
+    }
+    std::vector<uint64_t> bits = Bits(rng, rows);
+    if (rng() % 3 == 0 && !bits.empty()) {
+      bits[rng() % bits.size()] = 0;
+    }
+    int64_t expected = 0;
+    for (uint32_t i = 0; i < rows; ++i) {
+      expected += IsSet(bits, i) ? v[i] : 0;
+    }
+    int64_t sum = -1;
+    ASSERT_TRUE(SumMasked(v.data(), bits.data(), rows, &sum));
+    ASSERT_EQ(sum, expected);
+    if (rows > 0) {
+      // A value out of range is refused only if its row is kept.
+      uint32_t at = static_cast<uint32_t>(rng() % rows);
+      v[at] =
+          rng() % 2 ? int64_t{1} << 51 : std::numeric_limits<int64_t>::min();
+      int64_t unchanged = 7;
+      bool kept = IsSet(bits, at);
+      ASSERT_EQ(SumMasked(v.data(), bits.data(), rows, &unchanged), !kept);
+      if (kept) {
+        ASSERT_EQ(unchanged, 7);
+      }
+    }
+  }
+}
+
+TEST_F(Avx512Test, SumSplit) {
+  std::mt19937_64 rng(7);
+  for (uint32_t rows = 0; rows <= 2048; rows += 1 + rng() % 97) {
+    std::vector<int64_t> v(rows);
+    for (int64_t& x : v) {
+      x = static_cast<int64_t>(rng());
+    }
+    int64_t expected_high = 5;
+    uint64_t expected_low = 9;
+    for (int64_t x : v) {
+      expected_high += x >> 32;
+      expected_low += static_cast<uint32_t>(x);
+    }
+    int64_t high = 5;
+    uint64_t low = 9;
+    SumSplit(v.data(), rows, &high, &low);
+    ASSERT_EQ(high, expected_high);
+    ASSERT_EQ(low, expected_low);
+  }
+}
+
+TEST_F(Avx512Test, MaxXor) {
+  std::mt19937_64 rng(8);
+  for (uint32_t rows = 0; rows <= 2048; rows += 1 + rng() % 97) {
+    std::vector<int64_t> v(rows);
+    for (int64_t& x : v) {
+      x = static_cast<int64_t>(rng());
+    }
+    std::vector<uint64_t> bits = Bits(rng, rows);
+    for (uint64_t mask : {uint64_t{1} << 63, ~(uint64_t{1} << 63)}) {
+      for (bool use_valid : {false, true}) {
+        uint64_t best = rng() % 4 == 0 ? rng() : 0;
+        uint64_t expected = best;
+        for (uint32_t i = 0; i < rows; ++i) {
+          if (!use_valid || IsSet(bits, i)) {
+            expected = std::max(expected, static_cast<uint64_t>(v[i]) ^ mask);
+          }
+        }
+        ASSERT_EQ(MaxXor(v.data(), use_valid ? bits.data() : nullptr, rows,
+                         mask, best),
+                  expected);
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::core::avx512
 
-#endif  // PERFETTO_TP_AVX512()
+#endif  // PERFETTO_TP_SIMD()

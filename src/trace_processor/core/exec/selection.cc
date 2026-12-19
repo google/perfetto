@@ -141,7 +141,7 @@ void Selection::KeepMatching(const uint32_t* values,
                              bool equal) {
   masked_ = false;
 #if PERFETTO_TP_SIMD()
-  if (prefix_) {
+  if (prefix_ && simd::Enabled()) {
     uint64_t mask[kMaxBatchRows / 64];
     for (uint32_t i = 0; i < size_; i += 64) {
       mask[i / 64] = simd::FirstBits(std::min(64u, size_ - i));

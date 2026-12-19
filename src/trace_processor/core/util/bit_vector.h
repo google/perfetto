@@ -30,8 +30,8 @@
 #include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/public/compiler.h"
-#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core {
@@ -266,9 +266,11 @@ struct BitVector {
       const uint32_t* source_end,
       uint32_t* target) const {
 #if PERFETTO_TP_SIMD()
-    return simd::PackLeft<invert>(words_.data(), source_begin, source_end,
+    if (simd::Enabled()) {
+      return simd::PackLeft<invert>(words_.data(), source_begin, source_end,
                                     target);
-#else
+    }
+#endif
     uint32_t* out = target;
     for (const uint32_t* s = source_begin; s != source_end; ++s) {
       bool res = (words_[*s / 64ull] >> (*s % 64ull)) & 1ull;
@@ -279,7 +281,6 @@ struct BitVector {
       out += res;
     }
     return out;
-#endif
   }
 
   // Computes the prefix sum of set bits for each 64-bit word.

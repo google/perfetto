@@ -40,9 +40,9 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/util/avx512.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -118,7 +118,6 @@ PERFETTO_NO_INLINE bool Loop(const T* x, const T* y, T* o, uint32_t rows, F f) {
   return fits;
 }
 
-#if !PERFETTO_TP_AVX512()
 // As Loop, for an operation which vector instructions do not speed up, such as
 // a checked multiplication or a division.
 template <typename F>
@@ -134,7 +133,6 @@ PERFETTO_NO_INLINE bool ScalarLoop(const int64_t* x,
   }
   return fits;
 }
-#endif
 
 template <typename From, typename To>
 PERFETTO_NO_INLINE void Convert(const From* x, To* o, uint32_t rows) {
@@ -158,7 +156,7 @@ PERFETTO_NO_INLINE void Sequence(uint32_t start, int64_t* o, uint32_t rows) {
   }
 }
 
-#if PERFETTO_TP_AVX512()
+#if PERFETTO_TP_SIMD()
 // Runs `vector(r)`, which does rows from `r` and returns where it stopped, and
 // `scalar(r)` for the eight rows there, or those left. False if one of those
 // did not fit.
@@ -190,37 +188,39 @@ bool IntArithmetic(Op op,
         return base::CheckedSub(a, b, c);
       });
     case Op::kMul:
-#if PERFETTO_TP_AVX512()
-      return VectorOrScalar(
-          rows,
-          [&](uint32_t r) {
-            return avx512::MultiplyPrefix(x, y, o, r, rows);
-          },
-          [&](uint32_t r) { return base::CheckedMul(x[r], y[r], &o[r]); });
-#else
+#if PERFETTO_TP_SIMD()
+      if (simd::HasAvx512()) {
+        return VectorOrScalar(
+            rows,
+            [&](uint32_t r) {
+              return avx512::MultiplyPrefix(x, y, o, r, rows);
+            },
+            [&](uint32_t r) { return base::CheckedMul(x[r], y[r], &o[r]); });
+      }
+#endif
       return ScalarLoop(x, y, o, rows, [](int64_t a, int64_t b, int64_t* c) {
         return base::CheckedMul(a, b, c);
       });
-#endif
     case Op::kDiv:
     case Op::kMod: {
       // A zero divisor gives null, so any value will do for its row.
       bool remainder = op == Op::kMod;
-#if PERFETTO_TP_AVX512()
-      return VectorOrScalar(
-          rows,
-          [&](uint32_t r) {
-            return avx512::DividePrefix(x, y, o, r, rows, remainder);
-          },
-          [&](uint32_t r) {
-            return Div(x[r], y[r] == 0 ? 1 : y[r], remainder, &o[r]);
-          });
-#else
+#if PERFETTO_TP_SIMD()
+      if (simd::HasAvx512()) {
+        return VectorOrScalar(
+            rows,
+            [&](uint32_t r) {
+              return avx512::DividePrefix(x, y, o, r, rows, remainder);
+            },
+            [&](uint32_t r) {
+              return Div(x[r], y[r] == 0 ? 1 : y[r], remainder, &o[r]);
+            });
+      }
+#endif
       return ScalarLoop(x, y, o, rows,
                         [remainder](int64_t a, int64_t b, int64_t* c) {
                           return Div(a, b == 0 ? 1 : b, remainder, c);
                         });
-#endif
     }
     case Op::kColumn:
     case Op::kConstant:
@@ -327,22 +327,19 @@ PERFETTO_NO_INLINE void BitsToBools(const BitVector& bits,
   for (uint32_t r = 0; r < rows; r += 64) {
     uint32_t n = std::min(64u, rows - r);
     uint64_t word = bits.ReadBits(start + r, n);
-#if PERFETTO_TP_AVX512()
-    // `o` is a register, so has room for whole vectors.
-    for (uint32_t i = 0; i < n; i += 8) {
-      _mm512_storeu_si512(
-          o + r + i,
-          _mm512_maskz_set1_epi64(static_cast<__mmask8>(word >> i), 1));
+#if PERFETTO_TP_SIMD()
+    if (simd::HasAvx512()) {
+      // `o` is a register, so has room for whole vectors.
+      avx512::BitsToBools(&word, n, o + r);
+      continue;
     }
-#else
+#endif
     for (uint32_t i = 0; i < n; ++i) {
       o[r + i] = static_cast<int64_t>((word >> i) & 1);
     }
-#endif
   }
 }
 
-#if !PERFETTO_TP_AVX512()
 // Sets each row of `o` from `x` where `take_x` is 1, else from `y`.
 template <typename T>
 PERFETTO_NO_INLINE void Blend(const T* x,
@@ -356,17 +353,13 @@ PERFETTO_NO_INLINE void Blend(const T* x,
     o[r] = take_x[r] ? a : b;
   }
 }
-#endif
 
-#if !PERFETTO_TP_AVX512()
 PERFETTO_NO_INLINE void NonZero(const int64_t* x, int64_t* o, uint32_t rows) {
   for (uint32_t r = 0; r < rows; ++r) {
     o[r] = x[r] != 0;
   }
 }
-#endif
 
-#if !PERFETTO_TP_AVX512()
 // Clears each 1 of `o` where `x` is zero.
 PERFETTO_NO_INLINE void AndNonZero(const int64_t* x,
                                    int64_t* o,
@@ -375,7 +368,6 @@ PERFETTO_NO_INLINE void AndNonZero(const int64_t* x,
     o[r] &= x[r] != 0;
   }
 }
-#endif
 
 PERFETTO_NO_INLINE void FlipBools(int64_t* o, uint32_t rows) {
   for (uint32_t r = 0; r < rows; ++r) {
@@ -675,7 +667,6 @@ class Evaluator {
     }
   }
 
-#if !PERFETTO_TP_AVX512()
   // Sets the values of `out` from `x` where `take_x` is 1, else from `y`.
   PERFETTO_NO_INLINE void BlendValues(ExprType type,
                                       const Register& x,
@@ -699,9 +690,8 @@ class Evaluator {
     }
     PERFETTO_FATAL("For GCC");
   }
-#endif
 
-#if PERFETTO_TP_AVX512()
+#if PERFETTO_TP_SIMD()
   using RowMask = std::array<uint64_t, kMaxBatchRows / 64>;
 
   // Sets the values of `out` from `x` where `take_x` has the row's bit, else
@@ -730,7 +720,7 @@ class Evaluator {
     v->FillBits(0, rows_, false);
     for (uint32_t r = 0; r < rows_; r += 64) {
       uint32_t n = std::min(64u, rows_ - r);
-      uint64_t all = avx512::FirstBits(n);
+      uint64_t all = simd::FirstBits(n);
       uint64_t take = take_x[r / 64];
       uint64_t x_valid =
           x.validity ? x.validity->ReadBits(x.start + r, n) : all;
@@ -748,17 +738,20 @@ class Evaluator {
       out = a;
       return;
     }
-#if PERFETTO_TP_AVX512()
-    RowMask mask;
-    for (uint32_t r = 0; r < rows_; r += 64) {
-      mask[r / 64] =
-          a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
+#if PERFETTO_TP_SIMD()
+    if (simd::HasAvx512()) {
+      RowMask mask;
+      for (uint32_t r = 0; r < rows_; r += 64) {
+        mask[r / 64] =
+            a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
+      }
+      // Where `a` is taken it is present, so only validity `b` has matters.
+      Register present = a;
+      present.validity = nullptr;
+      BlendByMask(step.type, present, b, mask, out);
+      return;
     }
-    // Where `a` is taken it is present, so only validity `b` has matters.
-    Register present = a;
-    present.validity = nullptr;
-    BlendByMask(step.type, present, b, mask, out);
-#else
+#endif
     Register take_a;
     int64_t* take = Alloc<int64_t>(take_a);
     BitsToBools(*a.validity, a.start, take, rows_);
@@ -769,7 +762,6 @@ class Evaluator {
       v->OrBitsFrom(0, *a.validity, a.start, rows_);
       v->OrBitsFrom(0, *b.validity, b.start, rows_);
     }
-#endif
   }
 
   PERFETTO_NO_INLINE void Iif(const ExprStep& step, Register& out) {
@@ -777,18 +769,20 @@ class Evaluator {
     const Register& x = regs_[step.b];
     const Register& y = regs_[step.c];
     const int64_t* condition = a.Values<int64_t>();
-#if PERFETTO_TP_AVX512()
-    RowMask mask;
-    for (uint32_t r = 0; r < rows_; r += 64) {
-      uint32_t n = std::min(64u, rows_ - r);
-      mask[r / 64] = avx512::CompareWord<int64_t, avx512::Cmp::kNe>(
-          condition + r, _mm512_setzero_si512(), n);
+#if PERFETTO_TP_SIMD()
+    if (simd::HasAvx512()) {
+      RowMask mask;
+      avx512::NonZeroMask(condition, rows_, mask.data());
       if (a.validity) {
-        mask[r / 64] &= a.validity->ReadBits(a.start + r, n);
+        for (uint32_t r = 0; r < rows_; r += 64) {
+          mask[r / 64] &=
+              a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
+        }
       }
+      BlendByMask(step.type, x, y, mask, out);
+      return;
     }
-    BlendByMask(step.type, x, y, mask, out);
-#else
+#endif
     Register take_x;
     int64_t* take = Alloc<int64_t>(take_x);
     if (a.validity) {
@@ -816,7 +810,6 @@ class Evaluator {
           y.validity ? y.validity->ReadBits(y.start + r, n) : all;
       v->OrBits(r, (from_x & x_valid) | (~from_x & all & y_valid), n);
     }
-#endif
   }
 
   PERFETTO_NO_INLINE void NullTest(const ExprStep& step, Register& out) {

@@ -17,18 +17,11 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_UTIL_AVX512_H_
 #define SRC_TRACE_PROCESSOR_CORE_UTIL_AVX512_H_
 
-// AVX-512 versions of the loops which keep some rows of many. Compiled in only
-// when the whole build targets such CPUs (see enable_perfetto_x64_avx512).
-#if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512DQ__) && \
-    defined(__AVX512VL__) && defined(__AVX512VBMI2__) &&                      \
-    defined(__AVX512VPOPCNTDQ__) && !defined(PERFETTO_TP_NO_AVX512_KERNELS) && \
-    !defined(PERFETTO_TP_NO_SIMD_KERNELS)
-#define PERFETTO_TP_AVX512() 1
-#else
-#define PERFETTO_TP_AVX512() 0
-#endif
+// AVX-512 versions of the loops which keep some rows of many. Called through
+// simd.h, only on CPUs which have the instructions (simd::Level::kAvx512).
+#include "src/trace_processor/core/util/simd_common.h"
 
-#if PERFETTO_TP_AVX512()
+#if PERFETTO_TP_SIMD()
 
 #include <immintrin.h>
 
@@ -39,30 +32,25 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/public/compiler.h"
 
+// Each definition below is compiled for these instructions, whatever the
+// build targets: it is called only on CPUs with them (see simd.h).
+#if defined(__clang__)
+#pragma clang attribute push(                                               \
+    __attribute__((target("avx2,bmi,bmi2,popcnt,avx512f,avx512bw,avx512dq," \
+                          "avx512vl,avx512vbmi2,avx512vpopcntdq"))),        \
+    apply_to = function)
+#else
+#pragma GCC push_options
+#pragma GCC target(                                   \
+    "avx2,bmi,bmi2,popcnt,avx512f,avx512bw,avx512dq," \
+    "avx512vl,avx512vbmi2,avx512vpopcntdq")
+#endif
+
 namespace perfetto::trace_processor::core::avx512 {
 
-enum class Cmp : uint8_t { kEq, kNe, kLt, kLe, kGt, kGe, kNone };
-
-// Which comparison a standard functor makes, or kNone for any other functor.
-template <typename F>
-inline constexpr Cmp kCmpOf = Cmp::kNone;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::equal_to<T>> = Cmp::kEq;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::not_equal_to<T>> = Cmp::kNe;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::less<T>> = Cmp::kLt;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::less_equal<T>> = Cmp::kLe;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::greater<T>> = Cmp::kGt;
-template <typename T>
-inline constexpr Cmp kCmpOf<std::greater_equal<T>> = Cmp::kGe;
-
-template <typename T>
-inline constexpr bool kComparable =
-    std::is_same_v<T, uint32_t> || std::is_same_v<T, int32_t> ||
-    std::is_same_v<T, int64_t> || std::is_same_v<T, double>;
+using simd::Cmp;
+using simd::kCmpOf;
+using simd::kComparable;
 
 template <Cmp C>
 constexpr int IntPredicate() {
@@ -155,13 +143,12 @@ PERFETTO_ALWAYS_INLINE inline __mmask16 CompareLanes(const T* data,
     __m512i v = _mm512_maskz_loadu_epi32(lanes, data);
     return static_cast<__mmask16>(CompareVector<T, C>(v, value) & lanes);
   } else {
-    __m512i lo =
-        _mm512_maskz_loadu_epi64(static_cast<__mmask8>(lanes), data);
+    __m512i lo = _mm512_maskz_loadu_epi64(static_cast<__mmask8>(lanes), data);
     __m512i hi =
         _mm512_maskz_loadu_epi64(static_cast<__mmask8>(lanes >> 8), data + 8);
-    return static_cast<__mmask16>((CompareVector<T, C>(lo, value) |
-                                   CompareVector<T, C>(hi, value) << 8) &
-                                  lanes);
+    return static_cast<__mmask16>(
+        (CompareVector<T, C>(lo, value) | CompareVector<T, C>(hi, value) << 8) &
+        lanes);
   }
 }
 
@@ -176,13 +163,11 @@ PERFETTO_ALWAYS_INLINE inline uint64_t CompareWord(const T* data,
 #ifndef PERFETTO_TP_NO_PREFETCH
     // As in avx2.h: ask for the lines 4 KB ahead.
     for (uint32_t k = 0; k < 64 * sizeof(T); k += 64) {
-      _mm_prefetch(reinterpret_cast<const char*>(data) + 4096 + k,
-                   _MM_HINT_T0);
+      _mm_prefetch(reinterpret_cast<const char*>(data) + 4096 + k, _MM_HINT_T0);
     }
 #endif
     for (uint32_t i = 0; i < 64; i += kLanes) {
-      word |= uint64_t{CompareVector<T, C>(_mm512_loadu_si512(data + i),
-                                           value)}
+      word |= uint64_t{CompareVector<T, C>(_mm512_loadu_si512(data + i), value)}
               << i;
     }
     return word;
@@ -197,11 +182,11 @@ PERFETTO_ALWAYS_INLINE inline uint64_t CompareWord(const T* data,
 
 // Rows [begin, end) whose value compares true.
 template <typename T, Cmp C>
-PERFETTO_ALWAYS_INLINE inline uint32_t* FilterRange(const T* data,
-                                                    uint32_t begin,
-                                                    uint32_t end,
-                                                    uint32_t* out,
-                                                    T value) {
+inline uint32_t* FilterRange(const T* data,
+                             uint32_t begin,
+                             uint32_t end,
+                             uint32_t* out,
+                             T value) {
   __m512i v = Splat(value);
   __m512i rows = Iota32(begin);
   const __m512i step = _mm512_set1_epi32(16);
@@ -245,18 +230,18 @@ PERFETTO_ALWAYS_INLINE inline uint32_t* FilterIndices(const uint32_t* begin,
 // follows an iota or one which kept most rows, and loading a run of values is
 // several times faster than gathering them.
 PERFETTO_ALWAYS_INLINE inline bool Consecutive(__m512i idx, uint32_t* first) {
-  *first = static_cast<uint32_t>(
-      _mm_cvtsi128_si32(_mm512_castsi512_si128(idx)));
+  *first =
+      static_cast<uint32_t>(_mm_cvtsi128_si32(_mm512_castsi512_si128(idx)));
   return _mm512_cmpneq_epi32_mask(idx, Iota32(*first)) == 0;
 }
 
 // The indices are gathered as signed, so must be below 2^31.
 template <typename T, Cmp C>
-PERFETTO_ALWAYS_INLINE inline uint32_t* Filter(const T* data,
-                                               const uint32_t* begin,
-                                               const uint32_t* end,
-                                               uint32_t* output,
-                                               T value) {
+inline uint32_t* Filter(const T* data,
+                        const uint32_t* begin,
+                        const uint32_t* end,
+                        uint32_t* output,
+                        T value) {
   __m512i v = Splat(value);
   return FilterIndices(
       begin, end, output,
@@ -270,9 +255,9 @@ PERFETTO_ALWAYS_INLINE inline uint32_t* Filter(const T* data,
           __m512i x = _mm512_mask_i32gather_epi32(zero, lanes, idx, data, 4);
           return static_cast<__mmask16>(CompareVector<T, C>(x, v) & lanes);
         } else {
-          __m512i lo = _mm512_mask_i32gather_epi64(
-              zero, static_cast<__mmask8>(lanes), _mm512_castsi512_si256(idx),
-              data, 8);
+          __m512i lo =
+              _mm512_mask_i32gather_epi64(zero, static_cast<__mmask8>(lanes),
+                                          _mm512_castsi512_si256(idx), data, 8);
           __m512i hi = _mm512_mask_i32gather_epi64(
               zero, static_cast<__mmask8>(lanes >> 8),
               _mm512_extracti64x4_epi64(idx, 1), data, 8);
@@ -304,10 +289,10 @@ PERFETTO_ALWAYS_INLINE inline __mmask16 TestBits(const uint64_t* words,
 
 // Keeps the indices whose bit in `words` is set, or clear if `invert`.
 template <bool invert>
-PERFETTO_ALWAYS_INLINE inline uint32_t* PackLeft(const uint64_t* words,
-                                                 const uint32_t* begin,
-                                                 const uint32_t* end,
-                                                 uint32_t* target) {
+inline uint32_t* PackLeft(const uint64_t* words,
+                          const uint32_t* begin,
+                          const uint32_t* end,
+                          uint32_t* target) {
   uint32_t* out = target;
   auto keep = [words](__m512i idx, __mmask16 lanes) PERFETTO_ALWAYS_INLINE {
     __mmask16 set = TestBits(words, idx, lanes);
@@ -505,8 +490,131 @@ inline uint32_t DividePrefix(const int64_t* x,
   return r;
 }
 
+// Sets bit r of `mask` to whether row r of `x` is non-zero.
+inline void NonZeroMask(const int64_t* x, uint32_t rows, uint64_t* mask) {
+  const __m512i zero = _mm512_setzero_si512();
+  for (uint32_t i = 0; i < rows; i += 64) {
+    uint32_t n = rows - i < 64 ? rows - i : 64;
+    mask[i / 64] = CompareWord<int64_t, Cmp::kNe>(x + i, zero, n);
+  }
+}
+
+// Sets row r of `o` to bit r of `words`, as 0 or 1. `o` has room for `rows`
+// rounded up to 8.
+inline void BitsToBools(const uint64_t* words, uint32_t rows, int64_t* o) {
+  for (uint32_t r = 0; r < rows; r += 8) {
+    auto bits = static_cast<__mmask8>(words[r / 64] >> (r % 64));
+    _mm512_storeu_si512(o + r, _mm512_maskz_set1_epi64(bits, 1));
+  }
+}
+
+// Adds the high 32 bits of each of the `n` values of `v`, signed, to `high`
+// and the low 32, unsigned, to `low`, as Sum does to sum without overflowing.
+inline void SumSplit(const int64_t* v,
+                     uint32_t n,
+                     int64_t* high,
+                     uint64_t* low) {
+  const __m512i low_bits = _mm512_set1_epi64(0xffffffff);
+  // Four vectors at a time, each summed apart, so no addition waits on the
+  // one before.
+  __m512i h[4], l[4];
+  for (uint32_t k = 0; k < 4; ++k) {
+    h[k] = l[k] = _mm512_setzero_si512();
+  }
+  uint32_t i = 0;
+  for (; i + 32 <= n; i += 32) {
+    for (uint32_t k = 0; k < 4; ++k) {
+      __m512i x = _mm512_loadu_si512(v + i + 8 * k);
+      h[k] = _mm512_add_epi64(h[k], _mm512_srai_epi64(x, 32));
+      l[k] = _mm512_add_epi64(l[k], _mm512_and_si512(x, low_bits));
+    }
+  }
+  for (; i < n; i += 8) {
+    auto lanes = static_cast<__mmask8>(FirstLanes(n - i < 8 ? n - i : 8));
+    __m512i x = _mm512_maskz_loadu_epi64(lanes, v + i);
+    h[0] = _mm512_add_epi64(h[0], _mm512_srai_epi64(x, 32));
+    l[0] = _mm512_add_epi64(l[0], _mm512_and_si512(x, low_bits));
+  }
+  __m512i hs = _mm512_add_epi64(_mm512_add_epi64(h[0], h[1]),
+                                _mm512_add_epi64(h[2], h[3]));
+  __m512i ls = _mm512_add_epi64(_mm512_add_epi64(l[0], l[1]),
+                                _mm512_add_epi64(l[2], l[3]));
+  *high += _mm512_reduce_add_epi64(hs);
+  *low += static_cast<uint64_t>(_mm512_reduce_add_epi64(ls));
+}
+
+// As avx2::SumMasked: sums the values of `v` whose bit in `valid` is set, if
+// all are in [-2^51, 2^51), which `n` <= 2^11 of can't overflow.
+inline bool SumMasked(const int64_t* v,
+                      const uint64_t* valid,
+                      uint32_t n,
+                      int64_t* sum) {
+  const __m512i bias = _mm512_set1_epi64(int64_t{1} << 51);
+  __m512i acc = _mm512_setzero_si512();
+  __m512i range = _mm512_setzero_si512();
+  for (uint32_t row = 0; row < n; row += 64) {
+    uint64_t bits = valid[row / 64];
+    if (n - row < 64) {
+      bits &= FirstBits(n - row);
+    }
+    for (uint32_t j = 0; j < 64 && bits >> j; j += 8) {
+      auto keep = static_cast<__mmask8>(bits >> j);
+      __m512i x = _mm512_maskz_loadu_epi64(keep, v + row + j);
+      acc = _mm512_add_epi64(acc, x);
+      range = _mm512_or_si512(range, _mm512_add_epi64(x, bias));
+    }
+  }
+  if (static_cast<uint64_t>(_mm512_reduce_or_epi64(range)) >> 52) {
+    return false;
+  }
+  *sum = _mm512_reduce_add_epi64(acc);
+  return true;
+}
+
+// The unsigned maximum of `best` and each of the `n` values of `v` XORed with
+// `mask`, as MIN and MAX keep their states. Rows whose bit in `valid`, if not
+// null, is clear count as zero.
+inline uint64_t MaxXor(const int64_t* v,
+                       const uint64_t* valid,
+                       uint32_t n,
+                       uint64_t mask,
+                       uint64_t best) {
+  const __m512i m = _mm512_set1_epi64(static_cast<int64_t>(mask));
+  __m512i acc[4];
+  for (uint32_t k = 0; k < 4; ++k) {
+    acc[k] = _mm512_setzero_si512();
+  }
+  uint32_t i = 0;
+  for (; i + 32 <= n; i += 32) {
+    auto keep = valid ? static_cast<uint32_t>(valid[i / 64] >> (i % 64)) : ~0u;
+    for (uint32_t k = 0; k < 4; ++k) {
+      __m512i x = _mm512_maskz_xor_epi64(static_cast<__mmask8>(keep >> (8 * k)),
+                                         _mm512_loadu_si512(v + i + 8 * k), m);
+      acc[k] = _mm512_max_epu64(acc[k], x);
+    }
+  }
+  for (; i < n; i += 8) {
+    auto lanes = static_cast<__mmask8>(FirstLanes(n - i < 8 ? n - i : 8));
+    auto keep = valid ? static_cast<__mmask8>(valid[i / 64] >> (i % 64))
+                      : static_cast<__mmask8>(0xff);
+    __m512i x = _mm512_maskz_xor_epi64(
+        lanes & keep, _mm512_maskz_loadu_epi64(lanes, v + i), m);
+    acc[0] = _mm512_max_epu64(acc[0], x);
+  }
+  __m512i all = _mm512_max_epu64(_mm512_max_epu64(acc[0], acc[1]),
+                                 _mm512_max_epu64(acc[2], acc[3]));
+  uint64_t top = _mm512_reduce_max_epu64(all);
+  return top > best ? top : best;
+}
+
 }  // namespace perfetto::trace_processor::core::avx512
 
-#endif  // PERFETTO_TP_AVX512()
+#if defined(__clang__)
+#pragma clang attribute pop
+#else
+#pragma GCC pop_options
+#endif
+
+#endif  // PERFETTO_TP_SIMD()
 
 #endif  // SRC_TRACE_PROCESSOR_CORE_UTIL_AVX512_H_

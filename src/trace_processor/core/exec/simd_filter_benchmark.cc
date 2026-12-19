@@ -119,7 +119,8 @@ void Exec(benchmark::State& state, std::vector<uint32_t> columns, Op op) {
     }
   }
   Filter filter(std::move(conditions), &t.pool);
-  DataframeScan scan(std::move(scanned), t.df.row_count(), ReadDirection::kForwards);
+  DataframeScan scan(std::move(scanned), t.df.row_count(),
+                     ReadDirection::kForwards);
   Context context;
   context.SetParams({cast.data(), cast.data() + cast.size()});
   OperatorState* scan_state = scan.MakeState(context);
@@ -167,14 +168,14 @@ void Selectivities(benchmark::internal::Benchmark* b) {
   }
 }
 
-#define SIMD_FILTER_BENCHMARK(name, op, ...)                         \
-  void BM_SimdExec##name(benchmark::State& state) {                  \
-    Exec(state, {__VA_ARGS__}, op);                                  \
-  }                                                                  \
-  BENCHMARK(BM_SimdExec##name)->Apply(Selectivities);                \
-  void BM_SimdInterp##name(benchmark::State& state) {                \
-    Interpreter(state, {__VA_ARGS__}, op);                           \
-  }                                                                  \
+#define SIMD_FILTER_BENCHMARK(name, op, ...)          \
+  void BM_SimdExec##name(benchmark::State& state) {   \
+    Exec(state, {__VA_ARGS__}, op);                   \
+  }                                                   \
+  BENCHMARK(BM_SimdExec##name)->Apply(Selectivities); \
+  void BM_SimdInterp##name(benchmark::State& state) { \
+    Interpreter(state, {__VA_ARGS__}, op);            \
+  }                                                   \
   BENCHMARK(BM_SimdInterp##name)->Apply(Selectivities)
 
 SIMD_FILTER_BENCHMARK(U32, Lt{}, kU32a);

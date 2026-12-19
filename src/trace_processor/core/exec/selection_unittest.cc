@@ -109,6 +109,9 @@ std::vector<uint32_t> MaskRows(const uint64_t* mask, uint32_t mask_rows) {
 }
 
 TEST(SelectionTest, KeepMaskKeepsTheMaskUntilChanged) {
+  if (!simd::Enabled()) {
+    GTEST_SKIP() << "No vector kernels on this CPU";
+  }
   uint64_t mask[kMaxBatchRows / 64] = {};
   for (uint32_t i = 0; i < 100; i += 3) {
     mask[i / 64] |= uint64_t{1} << (i % 64);
