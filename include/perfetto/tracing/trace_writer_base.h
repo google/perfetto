@@ -93,6 +93,10 @@ class PERFETTO_EXPORT_COMPONENT TraceWriterBase {
   // dropped, as multiple such packets/chunks can be dropped on entry into a
   // drop data mode.
   virtual uint64_t drop_count() const = 0;
+
+  // Returns true if the trace writer is currently in drop mode (writes are
+  // going to the garbage/drop buffer instead of the shared buffer).
+  virtual bool is_dropping() const;
 };
 
 }  // namespace perfetto
