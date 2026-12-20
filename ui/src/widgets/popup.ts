@@ -54,9 +54,11 @@ const maxSizeModifier: Modifier<'maxSize', {}> = {
     } else if (basePlacement === 'bottom') {
       maxHeight = popperHeight - overflow.bottom;
     } else {
-      // For left/right placements, preventOverflow can shift the popper
-      // vertically across the entire available boundary height.
-      maxHeight = popperHeight - overflow.top - overflow.bottom;
+      // For left/right placements, preventOverflow has already shifted the
+      // popper vertically as far as allowed. Subtract any remaining top
+      // overflow (but don't add unused space above the popper that
+      // preventOverflow chose not to move into) and bottom overflow.
+      maxHeight = popperHeight - Math.max(0, overflow.top) - overflow.bottom;
     }
 
     const clampedPx = Math.max(0, Math.floor(maxHeight));
