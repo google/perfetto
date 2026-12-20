@@ -52,6 +52,11 @@ class InternMap {
     // was not seen before).
     bool newly_assigned;
   };
+  // Allocates a fresh non-zero iid for `type` without inserting into `map_`.
+  // Shares the same per-type counter as FindOrAssign() so pointer-keyed and
+  // content-keyed interned entries cannot collide.
+  Iid AllocateIid(int32_t type);
+
   FindOrAssignRes FindOrAssign(int32_t type,
                                const void* value,
                                size_t value_size);
