@@ -16,8 +16,11 @@
 // This method adds the length at the beginning of the message.
 // Example: 'host:track-devices' -> '0012host:track-devices'
 // go/codesearch/aosp-android11/system/core/adb/SERVICES.TXT
+import {utf8Encode} from '../../../base/string_utils';
+
 export function prefixWithHexLen(cmd: string) {
-  const hdr = cmd.length.toString(16).padStart(4, '0');
+  const byteLen = utf8Encode(cmd).byteLength;
+  const hdr = byteLen.toString(16).padStart(4, '0');
   return hdr + cmd;
 }
 
