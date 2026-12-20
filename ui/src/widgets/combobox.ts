@@ -100,14 +100,20 @@ export class Combobox implements m.ClassComponent<ComboboxAttrs> {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         this.isOpen = true;
-        this.highlightIdx = Math.min(this.highlightIdx + 1, totalItems - 1);
+        this.highlightIdx = Math.max(
+          0,
+          Math.min(this.highlightIdx + 1, totalItems - 1),
+        );
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         this.highlightIdx = Math.max(this.highlightIdx - 1, 0);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (this.isOpen) {
-          onChange(allItems[this.highlightIdx]!.value);
+          const item = allItems[this.highlightIdx];
+          if (item !== undefined) {
+            onChange(item.value);
+          }
           this.isOpen = false;
           this.highlightIdx = 0;
         } else {
