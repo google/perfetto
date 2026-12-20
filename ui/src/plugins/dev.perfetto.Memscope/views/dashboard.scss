@@ -101,3 +101,19 @@
   font-style: italic;
   padding: 4px 0;
 }
+
+.pf-memscope-error-detail {
+  margin: 0 0 12px 0;
+  max-width: 560px;
+  color: var(--pf-color-text-muted);
+  font-size: var(--pf-font-size-m);
+  line-height: 1.5;
+}
+
+.pf-memscope-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}

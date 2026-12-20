@@ -20,7 +20,7 @@ import {NUM, NUM_NULL, STR} from '../../../trace_processor/query_result';
 import {WasmEngineProxy} from '../../../trace_processor/wasm_engine_proxy';
 import type {AdbDevice} from '../../dev.perfetto.RecordTraceV2/adb/adb_device';
 import {createAdbTracingSession} from '../../dev.perfetto.RecordTraceV2/adb/adb_tracing_session';
-import type {TracingSession} from '../../dev.perfetto.RecordTraceV2/interfaces/tracing_session';
+import type {ConsumerIpcTracingSession} from '../../dev.perfetto.RecordTraceV2/tracing_protocol/consumer_ipc_tracing_session';
 import type {TracedWebsocketTarget} from '../../dev.perfetto.RecordTraceV2/traced_over_websocket/traced_websocket_target';
 import {isDebuggableAndroidBuild} from '../utils';
 import type {ConnectionResult} from '../views/connection';
@@ -35,16 +35,18 @@ export interface ProfileView {
   readonly pid: number;
   readonly processName: string;
   readonly state: ProfileState;
+  readonly error?: string;
   readonly bufferUsagePct?: number;
   /** Wall-clock timestamp (ms) at which profiling started. */
   readonly startMs: number;
   readonly recordVideo: boolean;
 }
 
-const SNAPSHOT_INTERVAL_MS = 3_000; // How over to take a snapshot of the runnign trace and extract data.
+const SNAPSHOT_INTERVAL_MS = 3_000; // How often to take a snapshot of the running trace and extract data.
 const INITIAL_SNAPSHOT_INTERVAL_MS = 1_000; // Use a shorter interval for the first snapshot to get data on screen faster.
 const POLLING_INTERVAL_MS = 1_000; // Recording config polling interval for system stats.
 const PROCESS_STATS_POLL_MS = 500; // 2x the default polling resolution for process memory counters.
+const MAX_CONSECUTIVE_SNAPSHOT_ERRORS = 3;
 
 let engineCounter = 0;
 
@@ -93,7 +95,7 @@ export interface SnapshotData {
   xMax: number;
 }
 
-export type OnSnapshotCallback = (data: SnapshotData) => void;
+export type OnUpdateCallback = () => void;
 
 /**
  * Connects to a device or Linux host, starts a memory tracing session, and
@@ -103,7 +105,8 @@ export type OnSnapshotCallback = (data: SnapshotData) => void;
  */
 export class LiveSession {
   private readonly app: App;
-  private session?: TracingSession;
+  private session?: ConsumerIpcTracingSession;
+  private sessionUpdateSub?: Disposable;
   private engine?: WasmEngineProxy;
   private readonly sessionName: string;
   private readonly device?: AdbDevice;
@@ -111,11 +114,16 @@ export class LiveSession {
   private timer?: ReturnType<typeof setTimeout>;
   private snapshotInFlight = false;
   private isDisposed = false;
-  private readonly onSnapshotCallbacks: OnSnapshotCallback[] = [];
+  private consecutiveErrors = 0;
+  private readonly onUpdateCallbacks: OnUpdateCallback[] = [];
 
   readonly deviceName: string;
   snapshotCount = 0;
   status = 'Starting tracing session...';
+  // Fatal error that stopped the session (cannot recover without reconnecting).
+  error?: string;
+  // Most recent transient snapshot error while polling is still retrying.
+  lastError?: string;
   isPaused = false;
   data?: SnapshotData;
   lastTraceBuffer?: ArrayBuffer;
@@ -147,6 +155,7 @@ export class LiveSession {
       pid: p.session.pid,
       processName: p.session.processName,
       state: p.session.state,
+      error: p.session.error,
       bufferUsagePct: p.session.bufferUsagePct,
       startMs: p.startMs,
       recordVideo: p.session.recordVideo,
@@ -162,9 +171,9 @@ export class LiveSession {
     this.startAndPoll();
   }
 
-  /** Register a callback invoked after each successful snapshot. */
-  onSnapshot(cb: OnSnapshotCallback): void {
-    this.onSnapshotCallbacks.push(cb);
+  /** Register a callback invoked on snapshot, error, or profile updates. */
+  onUpdate(cb: OnUpdateCallback): void {
+    this.onUpdateCallbacks.push(cb);
   }
 
   /** Pauses snapshot polling. */
@@ -178,7 +187,7 @@ export class LiveSession {
   resume(): void {
     if (!this.isPaused) return;
     this.isPaused = false;
-    if (this.session && !this.snapshotInFlight) {
+    if (this.session && !this.snapshotInFlight && this.error === undefined) {
       this.scheduleSnapshot();
     }
   }
@@ -199,9 +208,11 @@ export class LiveSession {
       {
         ...options,
         recordVideo: options.recordVideo && this.supportsDisplayVideo,
+        onUpdate: () => this.notifyUpdate(),
       },
     );
     this.profileImpl = {session, startMs: Date.now()};
+    this.notifyUpdate();
   }
 
   /** Stops the active profile and opens the trace in the main UI. */
@@ -254,6 +265,8 @@ export class LiveSession {
     // the engine again, and the finally block doesn't reschedule.
     this.isDisposed = true;
     clearTimeout(this.timer);
+    this.sessionUpdateSub?.[Symbol.dispose]();
+    this.sessionUpdateSub = undefined;
     if (this.engine) {
       this.engine[Symbol.dispose]();
       this.engine = undefined;
@@ -274,17 +287,78 @@ export class LiveSession {
     }
   }
 
+  private notifyUpdate(): void {
+    for (const cb of this.onUpdateCallbacks) {
+      cb();
+    }
+  }
+
+  private fail(message: string): void {
+    if (this.isDisposed) return;
+    clearTimeout(this.timer);
+    this.error = message;
+    this.lastError = undefined;
+    this.status = message;
+    this.notifyUpdate();
+  }
+
+  private recordSnapshotError(message: string): void {
+    this.consecutiveErrors++;
+    if (
+      this.session === undefined ||
+      !this.session.supportsSnapshot ||
+      this.session.state === 'ERRORED' ||
+      this.consecutiveErrors >= MAX_CONSECUTIVE_SNAPSHOT_ERRORS
+    ) {
+      this.fail(message);
+      return;
+    }
+    this.lastError = message;
+    this.status = `Snapshot failed: ${message}`;
+    this.notifyUpdate();
+  }
+
   private async startAndPoll(): Promise<void> {
     const config = createMonitoringConfig(this.sessionName);
     const result = this.linuxTarget
       ? await this.linuxTarget.startTracing(config)
       : await createAdbTracingSession(this.device!, config);
-    if (!result.ok) {
-      this.status = `Failed to start: ${result.error}`;
+    if (this.isDisposed) {
+      if (result.ok) {
+        await result.value.cancel();
+      }
       return;
     }
-    this.session = result.value;
+    if (!result.ok) {
+      this.fail(`Failed to start tracing session: ${result.error}`);
+      return;
+    }
+    const session = result.value;
+    if (!session.supportsSnapshot) {
+      await session.cancel();
+      this.fail(
+        'This device is not supported by Memscope. Live memory monitoring ' +
+          'requires a traced service with CloneSession support ' +
+          '(Android 14 / API 34+ or Perfetto v32+).',
+      );
+      return;
+    }
+    this.session = session;
+    this.sessionUpdateSub = session.onSessionUpdate.addListener(() => {
+      if (this.isDisposed || this.session !== session) return;
+      if (session.state === 'ERRORED') {
+        const errLogs = session.logs
+          .filter((l) => l.isError)
+          .map((l) => l.message);
+        this.fail(
+          errLogs.length > 0
+            ? errLogs.join('; ')
+            : 'Tracing session ended unexpectedly.',
+        );
+      }
+    });
     this.status = 'Session started. Waiting for first snapshot...';
+    this.notifyUpdate();
     this.scheduleSnapshot(INITIAL_SNAPSHOT_INTERVAL_MS); // Initial delay
   }
 
@@ -293,7 +367,9 @@ export class LiveSession {
   }
 
   private async poll(): Promise<void> {
-    if (!this.session || this.snapshotInFlight) return;
+    if (!this.session || this.snapshotInFlight || this.error !== undefined) {
+      return;
+    }
     this.snapshotInFlight = true;
 
     try {
@@ -303,8 +379,9 @@ export class LiveSession {
         this.session.snapshot(),
         this.session.getBufferUsagePct(),
       ]);
+      if (this.isDisposed || this.error !== undefined) return;
       if (!cloneResult.ok) {
-        this.status = `Snapshot failed: ${cloneResult.error}`;
+        this.recordSnapshotError(cloneResult.error);
         return;
       }
       // The snapshot is a view into a larger growable buffer: copy only the
@@ -330,11 +407,10 @@ export class LiveSession {
       const tParse = performance.now();
 
       const result = await extractSnapshotData(engine);
+      if (this.isDisposed) return;
       this.data = result.data;
-
-      for (const cb of this.onSnapshotCallbacks) {
-        cb(this.data);
-      }
+      this.consecutiveErrors = 0;
+      this.lastError = undefined;
 
       this.lastCloneMs = Math.round(tClone - t0);
       this.lastParseMs = Math.round(tParse - tClone);
@@ -345,11 +421,12 @@ export class LiveSession {
       this.lastBufferUsagePct = bufferUsagePct;
       this.snapshotCount++;
       this.status = `Snapshot #${this.snapshotCount} OK (${this.lastSnapshotMs}ms)`;
+      this.notifyUpdate();
     } catch (e) {
-      this.status = `Snapshot error: ${e}`;
+      this.recordSnapshotError(e instanceof Error ? e.message : String(e));
     } finally {
       this.snapshotInFlight = false;
-      if (!this.isPaused && !this.isDisposed) {
+      if (!this.isPaused && !this.isDisposed && this.error === undefined) {
         const nextDelay = SNAPSHOT_INTERVAL_MS - this.lastSnapshotMs;
         this.snapshotOverrun = nextDelay < 0;
         this.scheduleSnapshot(nextDelay);
@@ -391,6 +468,7 @@ function createMonitoringConfig(
       {
         config: {
           name: 'linux.process_stats',
+          targetBuffer: 0,
           targetBufferName: 'initial_stats',
           processStatsConfig: {
             scanAllProcessesOnStart: true,
@@ -401,12 +479,14 @@ function createMonitoringConfig(
       {
         config: {
           name: 'android.packages_list',
+          targetBuffer: 0,
           targetBufferName: 'initial_stats',
         },
       },
       {
         config: {
           name: 'linux.process_stats',
+          targetBuffer: 1,
           targetBufferName: 'polled_stats',
           processStatsConfig: {
             scanAllProcessesOnStart: false,
@@ -418,6 +498,7 @@ function createMonitoringConfig(
       {
         config: {
           name: 'linux.sys_stats',
+          targetBuffer: 1,
           targetBufferName: 'polled_stats',
           sysStatsConfig: {
             meminfoPeriodMs: POLLING_INTERVAL_MS,
@@ -461,6 +542,7 @@ function createMonitoringConfig(
       {
         config: {
           name: 'linux.ftrace',
+          targetBuffer: 2,
           targetBufferName: 'ftrace',
           ftraceConfig: {
             ftraceEvents: [

@@ -14,6 +14,7 @@
 
 import './profile_page.scss';
 import m from 'mithril';
+import {classNames} from '../../../base/classnames';
 import {
   LineChartSvg,
   type LineChartData,
@@ -36,9 +37,11 @@ import {
 import {formatBytesIec} from '../../../base/bytes_format';
 import {Icons} from '../../../base/semantic_icons';
 import {Stack} from '../../../widgets/stack';
+import type {ProfileState} from '../sessions/profile_session';
 
 export interface ProfilePageAttrs {
-  readonly state: 'recording' | 'stopping' | 'finished';
+  readonly state: ProfileState;
+  readonly error?: string;
   readonly bufferUsagePct?: number;
   readonly processName: string;
   readonly pid: number;
@@ -67,23 +70,31 @@ function formatElapsed(startMs: number): string {
 export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
   view({attrs}: m.Vnode<ProfilePageAttrs>): m.Children {
     const {state, bufferUsagePct} = attrs;
-    const stopped = state === 'stopping' || state === 'finished';
+    const isError = state === 'error';
+    const stopped = state === 'stopping' || state === 'finished' || isError;
     return m(Stack, {spacing: 'large'}, [
       m(
         '.pf-memscope-profile-bar',
-        {className: stopped ? 'pf-memscope-profile-bar--stopping' : undefined},
+        {
+          className: classNames(
+            isError && 'pf-memscope-profile-bar--error',
+            !isError && stopped && 'pf-memscope-profile-bar--stopping',
+          ),
+        },
         [
           m(
             '.pf-memscope-profile-bar__zone.pf-memscope-profile-bar__zone--subject',
             [
               m(
                 '.pf-memscope-profile-bar__label',
-                stopped
-                  ? m(
-                      '.pf-memscope-profile-bar__stopping',
-                      state === 'finished' ? 'Finalizing…' : 'Stopping…',
-                    )
-                  : m('.pf-memscope-profile-bar__rec-badge', 'Recording'),
+                isError
+                  ? m('.pf-memscope-profile-bar__error', 'Profiling failed')
+                  : stopped
+                    ? m(
+                        '.pf-memscope-profile-bar__stopping',
+                        state === 'finished' ? 'Finalizing…' : 'Stopping…',
+                      )
+                    : m('.pf-memscope-profile-bar__rec-badge', 'Recording'),
               ),
               m(
                 '.pf-memscope-profile-bar__field',
@@ -163,8 +174,29 @@ export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
                 onclick: () => attrs.onStop(),
               }),
             ),
+          isError &&
+            m(
+              '.pf-memscope-profile-bar__zone.pf-memscope-profile-bar__zone--actions',
+              m(Button, {
+                variant: ButtonVariant.Filled,
+                label: 'Back to Dashboard',
+                icon: 'arrow_back',
+                onclick: () => attrs.onCancel(),
+              }),
+            ),
         ],
       ),
+
+      isError &&
+        m(
+          Callout,
+          {
+            icon: 'error',
+            intent: Intent.Danger,
+            title: 'Process profiling failed',
+          },
+          attrs.error ?? 'The profiling session ended with an error.',
+        ),
 
       !stopped &&
         attrs.recordVideo &&
