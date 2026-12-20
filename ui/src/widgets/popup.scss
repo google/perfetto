@@ -95,9 +95,10 @@
     --pf-popup-enter-y: 0px;
   }
 
-  .pf-popup-content {
+  > .pf-popup-content {
     // Ensures all content is rendered above the arrow
     position: relative;
+    box-sizing: border-box;
     // Default padding set to some sensible value that works for most content
     padding: 8px;
     border-radius: $border-radius-large - 1px;
@@ -105,7 +106,14 @@
     // equal padding looks visually balanced without affecting block/flex children.
     text-box-trim: trim-both;
     text-box-edge: cap alphabetic;
-    overflow: hidden;
+    // Constrained by Popper's maxSize modifier (minus 2px for .pf-popup's
+    // top/bottom border) so tall popups scroll inside the viewport. Using a
+    // direct-child selector ensures nested popup portals inside .pf-popup are
+    // never clipped.
+    max-height: calc(var(--pf-popup-max-height, 100vh) - 2px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   &--fit-content {

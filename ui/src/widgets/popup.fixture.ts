@@ -21,6 +21,7 @@ import {Button, ButtonVariant} from './button';
 import {Intent} from './common';
 import {HelpTooltip} from './help_tooltip';
 import {Icon} from './icon';
+import {OverlayContainer} from './overlay_container';
 import {Popup, PopupPosition} from './popup';
 import {Stack} from './stack';
 import {TextInput} from './text_input';
@@ -38,6 +39,25 @@ function openPopup(): m.Children {
       position: PopupPosition.Right,
     },
     m('', {style: {maxWidth: '240px'}}, POPUP_CONTENT),
+  );
+}
+
+function renderTallContent(): m.Children {
+  return m(
+    'div',
+    {style: {width: '220px'}},
+    Array.from({length: 60}, (_, i) =>
+      m(
+        'div',
+        {
+          style: {
+            padding: '6px 8px',
+            borderBottom: '1px solid var(--pf-color-border)',
+          },
+        },
+        `Item ${i + 1}`,
+      ),
+    ),
   );
 }
 
@@ -249,6 +269,57 @@ export default {
             ' button on one baseline.',
           ]),
         ],
+      ),
+  }),
+
+  // A really tall popup whose content overflows the viewport vertically.
+  tall_overflow: () => ({
+    view: () =>
+      m(
+        '',
+        {style: {padding: '24px'}},
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'Tall popup trigger'}),
+            isOpen: true,
+            position: PopupPosition.Bottom,
+          },
+          renderTallContent(),
+        ),
+      ),
+  }),
+
+  // A bounded OverlayContainer containing a really tall popup that overflows.
+  overlay_container_overflow: () => ({
+    view: () =>
+      m(
+        'div',
+        {
+          style: {
+            width: '400px',
+            height: '300px',
+            border: '1px solid var(--pf-color-border)',
+            position: 'relative',
+          },
+        },
+        m(
+          OverlayContainer,
+          {fillHeight: true},
+          m(
+            '',
+            {style: {padding: '24px'}},
+            m(
+              Popup,
+              {
+                trigger: m(Button, {label: 'Overlay popup trigger'}),
+                isOpen: true,
+                position: PopupPosition.Bottom,
+              },
+              renderTallContent(),
+            ),
+          ),
+        ),
       ),
   }),
 } satisfies FixtureModule;
