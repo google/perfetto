@@ -18,6 +18,7 @@
 #define INCLUDE_PERFETTO_PUBLIC_ABI_TRACK_EVENT_HL_ABI_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "perfetto/public/abi/track_event_abi.h"
@@ -154,6 +155,8 @@ enum PerfettoTeHlExtraType {
   PERFETTO_TE_HL_EXTRA_TYPE_NESTED_TRACKS = 19,
   PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID = 20,
   PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR = 21,
+  PERFETTO_TE_HL_EXTRA_TYPE_EVENT_CALLBACK = 22,
+  PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING_LEN = 23,
 };
 
 // An extra event parameter. Each type of parameter should embed this as its
@@ -261,6 +264,18 @@ struct PerfettoTeHlExtraDebugArgString {
   const char* value;
 };
 
+// PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING_LEN
+struct PerfettoTeHlExtraDebugArgStringLen {
+  struct PerfettoTeHlExtra header;
+  // Pointer to the name of this debug annotation.
+  const char* name;
+  // The value of this debug annotation. Does not need to be NUL-terminated.
+  // May be NULL only when `len` is 0.
+  const char* value;
+  // Length of `value` in bytes.
+  size_t len;
+};
+
 // PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_POINTER
 struct PerfettoTeHlExtraDebugArgPointer {
   struct PerfettoTeHlExtra header;
@@ -277,6 +292,7 @@ union PerfettoTeHlExtraDebugArgUnion {
   struct PerfettoTeHlExtraDebugArgInt64 arg_int64;
   struct PerfettoTeHlExtraDebugArgDouble arg_double;
   struct PerfettoTeHlExtraDebugArgString arg_string;
+  struct PerfettoTeHlExtraDebugArgStringLen arg_string_len;
   struct PerfettoTeHlExtraDebugArgPointer arg_pointer;
 };
 
@@ -410,6 +426,34 @@ struct PerfettoTeHlExtraNestedTracks {
   // to) last pointer is the innermost track (the child track).
   struct PerfettoTeHlNestedTrack* const* tracks;
 };
+
+// Opaque event context passed to PerfettoTeHlEventCallback while writing a
+// TrackEvent.
+struct PerfettoTeHlEventContext;
+
+// Callback invoked during event emission for each active session. `ctx` is
+// valid only inside `cb`, and `cb` must not emit nested trace events.
+typedef void (*PerfettoTeHlEventCallback)(struct PerfettoTeHlEventContext* ctx,
+                                          void* user_arg);
+
+// PERFETTO_TE_HL_EXTRA_TYPE_EVENT_CALLBACK
+struct PerfettoTeHlExtraEventCallback {
+  struct PerfettoTeHlExtra header;
+  PerfettoTeHlEventCallback cb;
+  void* user_arg;
+};
+
+// Appends `extra` directly into the TrackEvent being written for `ctx`.
+// Strings and bytes are copied immediately into the trace buffer, so caller
+// buffers do not need to outlive the call.
+//
+// Supported extras are DEBUG_ARG_*, FLOW, TERMINATING_FLOW, CORRELATION_ID,
+// CORRELATION_ID_STR, COUNTER_INT64, COUNTER_DOUBLE, and PROTO_FIELDS.
+// Pre-packet extras (such as tracks, timestamps, dynamic categories, FLUSH,
+// NO_INTERN) and nested EVENT_CALLBACK fail a check.
+PERFETTO_SDK_EXPORT void PerfettoTeHlEventContextAddExtra(
+    struct PerfettoTeHlEventContext* ctx,
+    const struct PerfettoTeHlExtra* extra);
 
 // Emits an event on all active instances of the track event data source.
 // * `cat`: The registered category of the event, it knows on which data source
