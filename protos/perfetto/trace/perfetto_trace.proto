@@ -6770,7 +6770,7 @@ message SystemInfo {
 message TraceStats {
   // From TraceBuffer::Stats.
   //
-  // Next id: 27.
+  // Next id: 28.
   message BufferStats {
     // Size of the circular buffer in bytes.
     optional uint64 buffer_size = 12;
@@ -6885,6 +6885,13 @@ message TraceStats {
 
     // Num. OOB patches that failed (e.g., the chunk to patch was gone).
     optional uint64 patches_failed = 6;
+
+    // Number of OOB patches that fail after a DISCARD buffer fills. The full
+    // buffer discards new chunks, so it counts failed patches here instead of
+    // in |patches_failed|.
+    //
+    // Introduced in v61 / Android 27Q1+.
+    optional uint64 patches_discarded = 27;
 
     // Num. readaheads (for large multi-chunk packet reads) that ended up in a
     // successful packet read.
