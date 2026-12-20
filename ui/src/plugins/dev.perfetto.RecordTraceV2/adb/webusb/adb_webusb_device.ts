@@ -15,7 +15,7 @@
 import {defer, type Deferred} from '../../../../base/deferred';
 import {assertFalse, assertTrue} from '../../../../base/assert';
 import {isString} from '../../../../base/object_utils';
-import {hexEncode, utf8Decode, utf8Encode} from '../../../../base/string_utils';
+import {hexEncode, utf8Encode} from '../../../../base/string_utils';
 import {exists} from '../../../../base/utils';
 import {closeModal, showModal} from '../../../../widgets/modal';
 import type {AdbKeyManager} from './adb_key_manager';
@@ -49,6 +49,7 @@ export class AdbWebusbDevice extends AdbDevice {
   private pendingStreams = new Map<number, PendingStream>();
   private txQueue = new Array<TxQueueEntry>();
   private txPending = false;
+  private txChain: Promise<void> = Promise.resolve();
 
   /** Use {@link connect()} to obtain an instance of this class. */
   private constructor(
@@ -359,11 +360,18 @@ export class AdbWebusbDevice extends AdbDevice {
     return undefined;
   }
 
+  private static roundUpToPacketSize(len: number, pktSize: number): number {
+    const p = pktSize > 0 ? pktSize : 512;
+    const rem = len % p;
+    return rem === 0 ? len : len + (p - rem);
+  }
+
   private static async recv(
     usb: AdbUsbInterface,
     len: number,
   ): Promise<DataView> {
-    const res = await usb.dev.transferIn(usb.rx, len);
+    const reqLen = this.roundUpToPacketSize(Math.max(len, 1), usb.rxPacketSize);
+    const res = await usb.dev.transferIn(usb.rx, reqLen);
     if (!exists(res.data) || res.status !== 'ok') {
       throw new WebusbTransportError(`res: ${res.status}, data: ${!!res.data}`);
     }
@@ -371,22 +379,37 @@ export class AdbWebusbDevice extends AdbDevice {
   }
 
   private static async recvMsg(usb: AdbUsbInterface): Promise<AdbMsg> {
-    const hdrData = await this.recv(usb, ADB_MSG_SIZE);
+    let hdrData = await this.recv(usb, ADB_MSG_SIZE);
+    while (hdrData.byteLength === 0) {
+      hdrData = await this.recv(usb, ADB_MSG_SIZE);
+    }
     if (hdrData.byteLength !== ADB_MSG_SIZE) {
-      const arr = new Uint8Array(hdrData.buffer);
+      const arr = new Uint8Array(
+        hdrData.buffer,
+        hdrData.byteOffset,
+        hdrData.byteLength,
+      );
       throw new WebusbTransportError(
-        `RX spurious: ${hexEncode(arr)} ${utf8Decode(arr)}`,
+        `RX spurious (${arr.byteLength}B): ${hexEncode(arr)}`,
       );
     }
     const hdr = parseAdbMsgHdr(hdrData);
-    let payload = new Uint8Array();
-    if (hdr.dataLen > 0) {
-      const payloadData = await this.recv(usb, hdr.dataLen);
-      payload = new Uint8Array(
-        payloadData.buffer,
-        payloadData.byteOffset,
-        payloadData.byteLength,
-      ).slice();
+    const payload = new Uint8Array(hdr.dataLen);
+    let offset = 0;
+    while (offset < hdr.dataLen) {
+      const chunk = await this.recv(usb, hdr.dataLen - offset);
+      if (chunk.byteLength === 0) continue;
+      if (chunk.byteLength > hdr.dataLen - offset) {
+        throw new WebusbTransportError(
+          `RX payload overflow: got ${chunk.byteLength}B, ` +
+            `expected at most ${hdr.dataLen - offset}B`,
+        );
+      }
+      payload.set(
+        new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+        offset,
+      );
+      offset += chunk.byteLength;
     }
     return {...hdr, data: payload};
   }
@@ -399,7 +422,12 @@ export class AdbWebusbDevice extends AdbDevice {
   ): Promise<void> {
     if (!this.connected) return Promise.resolve();
     const useCksum = this.useChecksum;
-    return AdbWebusbDevice.send(this.usb, cmd, arg0, arg1, data, useCksum);
+    const next = this.txChain.then(() => {
+      if (!this.connected) return;
+      return AdbWebusbDevice.send(this.usb, cmd, arg0, arg1, data, useCksum);
+    });
+    this.txChain = next.catch(() => {});
+    return next;
   }
 
   private static async send(
@@ -413,18 +441,30 @@ export class AdbWebusbDevice extends AdbDevice {
     const payload = encodeAdbData(data);
     const header = encodeAdbMsg(cmd, arg0, arg1, payload, useChecksum);
 
-    // The header and the message data must be sent consecutively. In order to
-    // avoid interleaving ([hdr1] [hdr2] [data1] [data2]), we chain promises.
-    const sendPromises = [usb.dev.transferOut(usb.tx, header.buffer)];
-    if (payload.length > 0) {
-      sendPromises.push(usb.dev.transferOut(usb.tx, payload.buffer));
-      if (payload.length % usb.txPacketSize === 0) {
-        // if the number of bytes transferred fits exactly into packets then
-        // we need an extra zero length packet at the end.
-        sendPromises.push(usb.dev.transferOut(usb.tx, new Uint8Array(0)));
+    // Send header, payload, and ZLP sequentially using the Uint8Array views
+    // (not .buffer, so subarray chunks send only their own slice).
+    const hdrRes = await usb.dev.transferOut(usb.tx, header);
+    if (hdrRes.status !== 'ok') {
+      throw new WebusbTransportError(
+        `USB header write failed: ${hdrRes.status}`,
+      );
+    }
+    if (payload.byteLength > 0) {
+      const dataRes = await usb.dev.transferOut(usb.tx, payload);
+      if (dataRes.status !== 'ok') {
+        throw new WebusbTransportError(
+          `USB data write failed: ${dataRes.status}`,
+        );
+      }
+      if (usb.txPacketSize > 0 && payload.byteLength % usb.txPacketSize === 0) {
+        const zlpRes = await usb.dev.transferOut(usb.tx, new Uint8Array(0));
+        if (zlpRes.status !== 'ok') {
+          throw new WebusbTransportError(
+            `USB ZLP write failed: ${zlpRes.status}`,
+          );
+        }
       }
     }
-    await Promise.all(sendPromises);
   }
 }
 
