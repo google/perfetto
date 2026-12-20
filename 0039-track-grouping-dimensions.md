@@ -2,9 +2,26 @@
 
 **Authors:** @dreveman
 
-**Status:** Draft
+**Status:** Implemented
 
-**PR:** N/A
+Three PRs implemented this RFC. The main differences from the original proposal
+below are:
+
+- [#7773](https://github.com/google/perfetto/pull/7773) added
+  `TrackDescriptor.dimensions` and inheritance through `parent_uuid`. The
+  message is [`TrackDimension`][proto], not `Dimension`, and accepts both
+  inline and interned strings.
+- [#8309](https://github.com/google/perfetto/pull/8309) replaced the proposed
+  `track_dimension` table with track args. For example, read a track's rank
+  with `extract_arg(track.dimension_arg_set_id, 'custom_dimension.rank')`.
+  Optional display names use `custom_dimension_display_name.<name>` in
+  `track.source_arg_set_id`.
+- [#8095](https://github.com/google/perfetto/pull/8095) added timeline chips and
+  slice details. The `dev.perfetto.TrackDimensions` plugin loads custom
+  dimensions once per trace. Plugins attach chips when they create tracks,
+  rather than at render time. Machine suffixes and GPU grouping are unchanged.
+
+[proto]: https://github.com/google/perfetto/blob/main/protos/perfetto/trace/track_event/track_dimension.proto
 
 ## Problem
 
@@ -518,13 +535,7 @@ Con:
   surfaced (e.g. promote a label to its own subtree) and reorder dimensions at
   runtime.
 
-## Remaining implementation questions
-
-The review resolves the model-level questions: use `Dimension` / `dimensions`,
-use derived custom chips in the initial UI, reserve the well-known names,
-reject conflicting inherited values, intern string data and expose dimensions
-in SQL and details UI. Generic numbering is separate future work. Implementation still needs
-to settle:
+## Open questions at the time of the proposal
 
 - **Interned-data layout.** Use dedicated dimension-name/value/display-name IID
   namespaces or an existing generic interned-string entry; define incremental
