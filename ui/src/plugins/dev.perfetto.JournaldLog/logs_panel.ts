@@ -46,6 +46,10 @@ import type {Trace} from '../../public/trace';
 import {Icons} from '../../base/semantic_icons';
 import {MenuItem} from '../../widgets/menu';
 import {AtomicTaskQueue, AsyncMemo} from '../../base/async_memo';
+import {
+  createPerfettoTable,
+  type DisposableSqlEntity,
+} from '../../trace_processor/sql_utils';
 import {Anchor} from '../../widgets/anchor';
 import {getThreadUriPrefix} from '../../public/utils';
 import {z} from 'zod';
@@ -106,7 +110,9 @@ export const JOURNALD_PRIORITIES = [
 export class JournaldLogPanel implements m.ClassComponent<JournaldLogPanelAttrs> {
   private readonly trace: Trace;
   private readonly executor = new AtomicTaskQueue();
-  private readonly viewQuery = new AsyncMemo<AsyncDisposable>(this.executor);
+  private readonly viewQuery = new AsyncMemo<DisposableSqlEntity>(
+    this.executor,
+  );
   private readonly entriesQuery = new AsyncMemo<LogEntries>(this.executor);
   private pagination: Pagination = {
     offset: 0,
@@ -132,16 +138,18 @@ export class JournaldLogPanel implements m.ClassComponent<JournaldLogPanelAttrs>
       key: {filters},
       compute: () => updateLogView(engine, filters),
     });
+    const tableName = viewResult.data?.name;
 
     const entriesResult = this.entriesQuery.use({
       key: {
-        filters,
+        tableName,
         viewport: {start: visibleSpan.start, end: visibleSpan.end},
         pagination,
       },
       retainOn: ['pagination', 'viewport'],
-      compute: () => updateLogEntries(engine, visibleSpan, pagination),
-      enabled: !!viewResult.data,
+      compute: () =>
+        updateLogEntries(engine, tableName!, visibleSpan, pagination),
+      enabled: tableName !== undefined,
     });
 
     const entries = entriesResult.data;
@@ -462,6 +470,7 @@ class LogsFilters implements m.ClassComponent<LogsFiltersAttrs> {
 
 async function updateLogEntries(
   engine: Engine,
+  tableName: string,
   span: TimeSpan,
   pagination: Pagination,
 ): Promise<LogEntries> {
@@ -480,7 +489,7 @@ async function updateLogEntries(
           is_process_highlighted as isProcessHighlighted,
           ifnull(process_name, '') as processName,
           ifnull(systemd_unit, '') as systemdUnit
-        from filtered_linux_systemd_journald_logs
+        from ${tableName}
         where ts >= ${span.start} and ts <= ${span.end}
         order by ts
         limit ${pagination.offset}, ${pagination.count}
@@ -534,7 +543,7 @@ async function updateLogEntries(
   const queryRes = await engine.query(`
     select
       count(*) as totalEvents
-    from filtered_linux_systemd_journald_logs
+    from ${tableName}
     where ts >= ${span.start} and ts <= ${span.end}
   `);
   const {totalEvents} = queryRes.firstRow({totalEvents: NUM});
@@ -560,7 +569,7 @@ async function updateLogEntries(
 async function updateLogView(
   engine: Engine,
   filter: JournaldLogFilteringCriteria,
-): Promise<AsyncDisposable> {
+): Promise<DisposableSqlEntity> {
   const globMatch = composeGlobMatch(filter.hideNonMatching, filter.textEntry);
   let selectedRows = `select linux_systemd_journald_logs.id, prio, ts, pid, tid, tag, msg,
       process.name as process_name,
@@ -582,17 +591,12 @@ async function updateLogView(
     }
   }
 
-  await engine.query(
-    `create perfetto table filtered_linux_systemd_journald_logs as select *
+  return createPerfettoTable({
+    engine,
+    as: `select *
       from (${selectedRows})
       where is_msg_chosen is 1 or is_process_chosen is 1`,
-  );
-
-  return {
-    async [Symbol.asyncDispose]() {
-      await engine.query('drop table filtered_linux_systemd_journald_logs');
-    },
-  };
+  });
 }
 
 function serializeTags(tags: string[]) {
