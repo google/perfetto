@@ -322,4 +322,56 @@ export default {
         ),
       ),
   }),
+
+  // A really tall popup placed horizontally (Right) that overflows vertically.
+  tall_overflow_horizontal: () => ({
+    view: () =>
+      m(
+        '',
+        {style: {padding: '24px'}},
+        m(
+          Popup,
+          {
+            trigger: m(Button, {label: 'Tall popup trigger'}),
+            isOpen: true,
+            position: PopupPosition.Right,
+          },
+          renderTallContent(),
+        ),
+      ),
+  }),
+
+  // A bounded OverlayContainer containing a really tall popup placed
+  // horizontally (Right) that overflows vertically.
+  overlay_container_overflow_horizontal: () => ({
+    view: () =>
+      m(
+        'div',
+        {
+          style: {
+            width: '480px',
+            height: '300px',
+            border: '1px solid var(--pf-color-border)',
+            position: 'relative',
+          },
+        },
+        m(
+          OverlayContainer,
+          {fillHeight: true},
+          m(
+            '',
+            {style: {padding: '24px'}},
+            m(
+              Popup,
+              {
+                trigger: m(Button, {label: 'Overlay popup trigger'}),
+                isOpen: true,
+                position: PopupPosition.Right,
+              },
+              renderTallContent(),
+            ),
+          ),
+        ),
+      ),
+  }),
 } satisfies FixtureModule;
