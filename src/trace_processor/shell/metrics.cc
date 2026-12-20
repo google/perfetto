@@ -25,24 +25,43 @@
 #include <utility>
 #include <vector>
 
-#include <google/protobuf/compiler/parser.h>
-#include <google/protobuf/descriptor.pb.h>
-#include <google/protobuf/io/tokenizer.h>
-#include <google/protobuf/io/zero_copy_stream_impl.h>
-
-#include "perfetto/base/logging.h"
+#include "perfetto/base/build_config.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
-#include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/trace_processor.h"
 
+// Android-tree device builds omit libprotobuf-cpp-full so standalone
+// trace_processor_shell binaries pushed to /data/local/tmp do not depend on a
+// shared library absent from /system and /vendor. Host and standalone builds
+// retain runtime .proto metric parsing.
+#define PERFETTO_TP_RUNTIME_PROTO_PARSING()        \
+  (!(PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD) && \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)))
+
+#if PERFETTO_TP_RUNTIME_PROTO_PARSING()
+#include <google/protobuf/compiler/parser.h>
+#include <google/protobuf/descriptor.pb.h>
+#include <google/protobuf/io/tokenizer.h>
+#include <google/protobuf/io/zero_copy_stream_impl.h>
+
+#include "perfetto/base/logging.h"
+#include "perfetto/ext/base/scoped_file.h"
+#endif
+
 namespace perfetto::trace_processor {
 
 namespace {
+
+struct MetricProtoFile {
+  std::string disk_path;
+  std::string descriptor_name;
+};
+
+#if PERFETTO_TP_RUNTIME_PROTO_PARSING()
 
 class ErrorPrinter : public google::protobuf::io::ErrorCollector {
 #if GOOGLE_PROTOBUF_VERSION >= 4022000
@@ -81,6 +100,42 @@ base::Status ParseToFileDescriptorProto(
   return base::OkStatus();
 }
 
+base::Status ExtendMetricsProtos(TraceProcessor* trace_processor,
+                                 const std::vector<MetricProtoFile>& files) {
+  if (files.empty()) {
+    return base::OkStatus();
+  }
+  google::protobuf::FileDescriptorSet desc_set;
+  for (const auto& file : files) {
+    auto* file_desc = desc_set.add_file();
+    RETURN_IF_ERROR(ParseToFileDescriptorProto(file.disk_path, file_desc));
+    file_desc->set_name(file.descriptor_name);
+  }
+
+  std::vector<uint8_t> serialized;
+  serialized.resize(desc_set.ByteSizeLong());
+  desc_set.SerializeToArray(serialized.data(),
+                            static_cast<int>(serialized.size()));
+
+  return trace_processor->ExtendMetricsProto(serialized.data(),
+                                             serialized.size());
+}
+
+#else  // !PERFETTO_TP_RUNTIME_PROTO_PARSING()
+
+base::Status ExtendMetricsProtos(TraceProcessor*,
+                                 const std::vector<MetricProtoFile>& files) {
+  if (files.empty()) {
+    return base::OkStatus();
+  }
+  return base::ErrStatus(
+      "Runtime .proto parsing for metric extension '%s' is not supported on "
+      "Android device builds",
+      files.front().disk_path.c_str());
+}
+
+#endif  // PERFETTO_TP_RUNTIME_PROTO_PARSING()
+
 }  // namespace
 
 void MetricExtension::SetDiskPath(std::string path) {
@@ -117,19 +172,9 @@ base::Status RegisterMetric(TraceProcessor* trace_processor,
 
 base::Status ExtendMetricsProto(TraceProcessor* trace_processor,
                                 const std::string& extend_metrics_proto) {
-  google::protobuf::FileDescriptorSet desc_set;
-  auto* file_desc = desc_set.add_file();
-  RETURN_IF_ERROR(ParseToFileDescriptorProto(extend_metrics_proto, file_desc));
-
-  file_desc->set_name(BaseName(extend_metrics_proto));
-
-  std::vector<uint8_t> metric_proto;
-  metric_proto.resize(desc_set.ByteSizeLong());
-  desc_set.SerializeToArray(metric_proto.data(),
-                            static_cast<int>(metric_proto.size()));
-
-  return trace_processor->ExtendMetricsProto(metric_proto.data(),
-                                             metric_proto.size());
+  return ExtendMetricsProtos(
+      trace_processor,
+      {{extend_metrics_proto, BaseName(extend_metrics_proto)}});
 }
 
 base::Status RunMetrics(TraceProcessor* trace_processor,
@@ -244,26 +289,16 @@ base::Status LoadMetricExtensionProtos(TraceProcessor* trace_processor,
         "a 'sql/' and 'protos/' subdirectory.",
         proto_root.c_str());
   }
-  std::vector<std::string> proto_files;
-  RETURN_IF_ERROR(base::ListFilesRecursive(proto_root, proto_files));
+  std::vector<std::string> files;
+  RETURN_IF_ERROR(base::ListFilesRecursive(proto_root, files));
 
-  google::protobuf::FileDescriptorSet parsed_protos;
-  for (const auto& file_path : proto_files) {
+  std::vector<MetricProtoFile> proto_files;
+  for (const auto& file_path : files) {
     if (base::GetFileExtension(file_path) != ".proto")
       continue;
-    auto* file_desc = parsed_protos.add_file();
-    ParseToFileDescriptorProto(proto_root + file_path, file_desc);
-    file_desc->set_name(mount_path + file_path);
+    proto_files.push_back({proto_root + file_path, mount_path + file_path});
   }
-
-  std::vector<uint8_t> serialized_filedescset;
-  serialized_filedescset.resize(parsed_protos.ByteSizeLong());
-  parsed_protos.SerializeToArray(
-      serialized_filedescset.data(),
-      static_cast<int>(serialized_filedescset.size()));
-
-  return trace_processor->ExtendMetricsProto(serialized_filedescset.data(),
-                                             serialized_filedescset.size());
+  return ExtendMetricsProtos(trace_processor, proto_files);
 }
 
 base::Status LoadMetricExtensionSql(TraceProcessor* trace_processor,
