@@ -485,9 +485,10 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn PerfettoTracingSessionSetup(
         arg1: *mut PerfettoTracingSessionImpl,
-        cfg_begin: *mut ::std::os::raw::c_void,
+        cfg_begin: *const ::std::os::raw::c_void,
         cfg_len: usize,
-    );
+        fd: ::std::os::raw::c_int,
+    ) -> bool;
 }
 pub type PerfettoTracingSessionErrorCb = ::std::option::Option<
     unsafe extern "C" fn(

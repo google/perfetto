@@ -333,7 +333,7 @@ Session::Session(bool is_backend_in_process, void* buf, size_t len) {
                                               ? PERFETTO_BACKEND_IN_PROCESS
                                               : PERFETTO_BACKEND_SYSTEM);
 
-  PerfettoTracingSessionSetup(session_, buf, len);
+  PerfettoTracingSessionSetup(session_, buf, len, -1);
 
   PerfettoTracingSessionStartBlocking(session_);
 }
