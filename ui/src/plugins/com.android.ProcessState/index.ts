@@ -53,6 +53,8 @@ import {
   ProcessStateTransitionsAggregator,
   processTrackUri,
   ResidencyAggregator,
+  ServiceBindingEventsAggregator,
+  ServiceBindingResidencyAggregator,
   TAG_BINDS_TO_TRACK,
   TAG_BOUND_BY_TRACK,
   TAG_CAPABILITY_TRACK,
@@ -329,6 +331,14 @@ export default class ProcessState implements PerfettoPlugin {
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(ctx, new OomScoreTransitionsAggregator(ctx)),
     );
+    if (hasServiceBindings) {
+      ctx.selection.registerAreaSelectionTab(
+        createAggregationTab(ctx, new ServiceBindingResidencyAggregator(ctx)),
+      );
+      ctx.selection.registerAreaSelectionTab(
+        createAggregationTab(ctx, new ServiceBindingEventsAggregator(ctx)),
+      );
+    }
 
     const group = new TrackNode({
       name: 'Process states',
@@ -1163,6 +1173,7 @@ export default class ProcessState implements PerfettoPlugin {
         uri: childUri,
         tag: opts.tag,
         upid: opts.upid,
+        peerUpid: peer.peerUpid,
         description: opts.peerDescription(peerLabel),
         create: (trackUri, ownerUri) =>
           SliceTrack.create({
@@ -1215,18 +1226,25 @@ export default class ProcessState implements PerfettoPlugin {
       upid: number;
       // Set on the lane of a single capability.
       capability?: string;
+      // Set on the lane of a single service binding peer.
+      peerUpid?: number;
       description: string;
       create: (trackUri: string, ownerUri?: string) => TrackRenderer;
     },
   ): string {
-    const {uri, tag, upid, capability, description, create} = track;
+    const {uri, tag, upid, capability, peerUpid, description, create} = track;
     const overviewUri = processGroup !== undefined ? `${uri}.overview` : uri;
     for (const trackUri of processGroup ? [uri, overviewUri] : [uri]) {
       const isOwner = trackUri === uri;
       ctx.tracks.registerTrack({
         uri: trackUri,
         renderer: create(trackUri, isOwner ? undefined : uri),
-        tags: {type: tag, upid, ...(capability !== undefined && {capability})},
+        tags: {
+          type: tag,
+          upid,
+          ...(capability !== undefined && {capability}),
+          ...(peerUpid !== undefined && {peerUpid}),
+        },
         description,
       });
     }
