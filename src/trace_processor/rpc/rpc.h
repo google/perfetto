@@ -51,6 +51,7 @@ class DisableAndReadMetatraceResult;
 namespace trace_processor {
 
 class Iterator;
+class RpcExecutor;
 
 // This class handles the binary {,un}marshalling for the Trace Processor RPC
 // API (see protos/perfetto/trace_processor/trace_processor.proto).
@@ -105,6 +106,8 @@ class Rpc {
       kFramingError,
       // The responses to one EndRequest() are all sent (|request_done_fn|).
       kRequestDone,
+      // Only for RpcExecutor: the stream's last item (RpcExecutor::Release()).
+      kRelease,
     };
     Kind kind = Kind::kMessage;
     Stream* stream = nullptr;
@@ -112,7 +115,8 @@ class Rpc {
   };
 
   // Where a stream's items go. Rpc's own dispatcher runs each one at once, on
-  // the thread dispatching it; another may run them elsewhere, in order.
+  // the thread dispatching it; an RpcExecutor queues them for its execution
+  // thread.
   class Dispatcher {
    public:
     virtual ~Dispatcher();
@@ -184,7 +188,9 @@ class Rpc {
     //
     // |dispatcher|, if set, which must outlive this, receives the items this
     // stream cuts from its bytes, in order. Without it, they run inline, on
-    // the thread ending the request.
+    // the thread ending the request. A server's RpcExecutor runs them on its
+    // execution thread, which then sends their responses: pass |task_runner|
+    // too, unless that thread may write itself.
     Stream(Rpc& rpc,
            RpcResponseFunction response_fn,
            base::TaskRunner* task_runner = nullptr,
@@ -286,6 +292,7 @@ class Rpc {
   TraceProcessor* trace_processor() const { return trace_processor_.get(); }
 
  private:
+  friend class RpcExecutor;
   class InlineDispatcher;
 
   base::Status ExportSqlite(const ExportCallback&);
