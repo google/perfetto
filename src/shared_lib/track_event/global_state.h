@@ -42,8 +42,10 @@ class GlobalState {
     if (PERFETTO_UNLIKELY(!cat)) {
       return 0;
     }
-    // Acquire pairs with the release store in EnableInstance().
-    const uint32_t enabled = cat->instances.load(std::memory_order_acquire);
+    // Relaxed is enough because a stale or torn view of `instances` versus
+    // `raw_proto_instances_` only races session start or stop, and emit
+    // re-checks each session's TLS event format before writing.
+    const uint32_t enabled = cat->instances.load(std::memory_order_relaxed);
     if (!enabled) {
       return 0;
     }

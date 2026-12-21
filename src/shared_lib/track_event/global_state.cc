@@ -47,7 +47,8 @@ GlobalState::GlobalState() : interned_categories_(0) {
 void GlobalState::OnStart(const perfetto::protos::gen::TrackEventConfig& config,
                           uint32_t instance_id) PERFETTO_LOCKS_EXCLUDED(mu_) {
   std::lock_guard<std::mutex> lock(mu_);
-  // Update before EnableInstance() so GetEventFormats() sees the new bit.
+  // Set before EnableInstance(), though GetEventFormats() uses relaxed loads
+  // and emit re-checks each session's TLS format.
   const auto bit = static_cast<uint8_t>(1u << instance_id);
   if (config.experimental_raw_proto_events()) {
     raw_proto_instances_.fetch_or(bit, std::memory_order_relaxed);
@@ -72,9 +73,8 @@ void GlobalState::OnStop(uint32_t instance_id) PERFETTO_LOCKS_EXCLUDED(mu_) {
     cat->DisableInstance(instance_id);
   }
   perfetto_te_any_categories->DisableInstance(instance_id);
-  // Clear after DisableInstance(). A racing GetEventFormats() can still
-  // briefly report EXTRAS for a stopping RAW_PROTO session, which is harmless
-  // because emit re-checks each session's TLS format.
+  // Clear after DisableInstance(). Even with relaxed loads, emit re-checks
+  // each session's TLS format so a stopping session cannot get the wrong one.
   raw_proto_instances_.fetch_and(static_cast<uint8_t>(~(1u << instance_id)),
                                  std::memory_order_relaxed);
   active_configs_.erase(instance_id);
