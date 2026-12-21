@@ -1157,6 +1157,16 @@ TEST_F(PhysicalPlanTest, GlobMatchesThePoolIfEnoughRowsAreExpected) {
   EXPECT_FALSE(planned("FROM t |> LIMIT 10 |> EXTEND name GLOB 'n*' AS g")
                    .programs[0]
                    .match_pool);
+
+  // An expression runs after the conditions which are not, wherever it is.
+  EXPECT_TRUE(
+      planned("FROM t |> WHERE NOT name GLOB 'n*'").programs[0].match_pool);
+  EXPECT_FALSE(planned("FROM t |> WHERE k = 5 AND NOT name GLOB 'n*'")
+                   .programs[0]
+                   .match_pool);
+  EXPECT_FALSE(planned("FROM t |> WHERE NOT name GLOB 'n*' AND k = 5")
+                   .programs[0]
+                   .match_pool);
 }
 
 // A join estimates its rows from its keys' domains: a foreign key into a
