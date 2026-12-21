@@ -478,8 +478,10 @@ def enable_protobuf_full(module):
   if module.type == 'cc_binary_host':
     module.static_libs.add('libprotobuf-cpp-full')
   elif module.host_supported:
+    # Android-tree device builds omit libprotobuf-cpp-full so standalone tools
+    # (such as trace_processor_shell) pushed to /data/local/tmp do not depend
+    # on a shared library absent from /system and /vendor.
     module.host.static_libs.add('libprotobuf-cpp-full')
-    module.android.shared_libs.add('libprotobuf-cpp-full')
   else:
     module.shared_libs.add('libprotobuf-cpp-full')
 
