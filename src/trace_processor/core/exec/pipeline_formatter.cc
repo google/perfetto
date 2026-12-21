@@ -216,13 +216,18 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
       return binary(">");
     case ExprOp::kGe:
       return binary(">=");
-    case ExprOp::kCoalesce:
-      return "coalesce(" + StepString(program, step.a) + ", " +
-             StepString(program, step.b) + ")";
-    case ExprOp::kIif:
-      return "iif(" + StepString(program, step.a) + ", " +
-             StepString(program, step.b) + ", " + StepString(program, step.c) +
-             ")";
+    case ExprOp::kWhen:
+      return (step.a == ExprStep::kPresent
+                  ? "WHEN PRESENT"
+                  : "WHEN " + StepString(program, step.a)) +
+             " THEN " + StepString(program, step.b);
+    case ExprOp::kCase: {
+      std::string text = "CASE";
+      for (uint32_t k = 0; k < step.b; ++k) {
+        text += " " + StepString(program, step.a + k);
+      }
+      return text + " ELSE " + StepString(program, step.c) + " END";
+    }
     case ExprOp::kGlob:
     case ExprOp::kRegexp:
       return "(" + StepString(program, step.a) +

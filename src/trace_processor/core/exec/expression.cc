@@ -39,6 +39,7 @@
 #include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/match.h"
@@ -205,8 +206,8 @@ bool IntArithmetic(Op op,
     case Op::kOr:
     case Op::kNot:
     case Op::kIn:
-    case Op::kCoalesce:
-    case Op::kIif:
+    case Op::kWhen:
+    case Op::kCase:
       break;
   }
   PERFETTO_FATAL("Not arithmetic");
@@ -262,8 +263,8 @@ void DoubleArithmetic(Op op,
     case Op::kOr:
     case Op::kNot:
     case Op::kIn:
-    case Op::kCoalesce:
-    case Op::kIif:
+    case Op::kWhen:
+    case Op::kCase:
       break;
   }
   PERFETTO_FATAL("Not double arithmetic");
@@ -490,12 +491,10 @@ class ExprEvaluator {
 
   // The register's own validity, sized for any batch. Call after Alloc.
   static BitVector* AllocValidity(Register& out) {
-    BitVector& validity = out.buffer.chunk().validity;
-    if (validity.size() != kMaxBatchRows) {
-      validity.resize(kMaxBatchRows);
-    }
-    out.validity = &validity;
-    return &validity;
+    ColumnChunk& chunk = out.buffer.chunk();
+    chunk.SizeValidity();
+    out.validity = &chunk.validity;
+    return &chunk.validity;
   }
 
   // Sets `out` present where `a` and, if given, `b` are, and for a division
@@ -726,50 +725,52 @@ class ExprEvaluator {
     PERFETTO_FATAL("For GCC");
   }
 
-  PERFETTO_NO_INLINE void Coalesce(const ExprStep& step, Register& out) {
-    const Register& a = regs_[step.a];
-    const Register& b = regs_[step.b];
-    if (!a.validity) {
-      out = a;
-      return;
+  // Going through the branches from the last, each overwrites the rows it
+  // takes, so the first wins.
+  PERFETTO_NO_INLINE void Case(const ExprStep& step, Register& out) {
+    const ExprStep* whens = &program_->steps[step.a];
+    Register current = regs_[step.c];
+    Register take_reg;
+    int64_t* take = Alloc<int64_t>(take_reg);
+    for (uint32_t k = step.b; k-- > 0;) {
+      const ExprStep& when = whens[k];
+      const Register& value = regs_[when.b];
+      if (when.a == ExprStep::kPresent) {
+        if (!value.validity) {
+          // Every row takes it.
+          current = value;
+          continue;
+        }
+        BitsToBools(*value.validity, value.start, take, rows_);
+      } else {
+        const Register& condition = regs_[when.a];
+        if (condition.validity) {
+          BitsToBools(*condition.validity, condition.start, take, rows_);
+          AndNonZero(condition.Values<int64_t>(), take, rows_);
+        } else {
+          NonZero(condition.Values<int64_t>(), take, rows_);
+        }
+      }
+      Register next;
+      BlendValues(step.type, value, current, take, next);
+      if (value.validity || current.validity) {
+        BlendValidity(value, current, take, next);
+      }
+      current = next;
     }
-    Register take_a;
-    int64_t* take = Alloc<int64_t>(take_a);
-    BitsToBools(*a.validity, a.start, take, rows_);
-    BlendValues(step.type, a, b, take, out);
-    if (b.validity) {
-      BitVector* v = AllocValidity(out);
-      v->FillBits(0, rows_, false);
-      v->OrBitsFrom(0, *a.validity, a.start, rows_);
-      v->OrBitsFrom(0, *b.validity, b.start, rows_);
-    }
+    out = current;
   }
 
-  PERFETTO_NO_INLINE void Iif(const ExprStep& step, Register& out) {
-    const Register& a = regs_[step.a];
-    const Register& x = regs_[step.b];
-    const Register& y = regs_[step.c];
-    Register take_x;
-    int64_t* take = Alloc<int64_t>(take_x);
-    const int64_t* condition = a.Values<int64_t>();
-    if (a.validity) {
-      BitsToBools(*a.validity, a.start, take, rows_);
-      AndNonZero(condition, take, rows_);
-    } else {
-      NonZero(condition, take, rows_);
-    }
-    BlendValues(step.type, x, y, take, out);
-    if (!x.validity && !y.validity) {
-      return;
-    }
+  // Sets the validity of `out` from `x` where `take_x` is 1, else from `y`.
+  void BlendValidity(const Register& x,
+                     const Register& y,
+                     const int64_t* take_x,
+                     Register& out) {
     BitVector* v = AllocValidity(out);
     v->FillBits(0, rows_, false);
     for (uint32_t r = 0; r < rows_; r += 64) {
       uint32_t n = std::min(64u, rows_ - r);
-      uint64_t from_x = 0;
-      for (uint32_t i = 0; i < n; ++i) {
-        from_x |= static_cast<uint64_t>(take[r + i]) << i;
-      }
+      uint64_t from_x = NonZeroBits(take_x, r, n);
       v->OrBits(
           r, (from_x & ValidBits(x, r, n)) | (~from_x & ValidBits(y, r, n)), n);
     }
@@ -921,11 +922,10 @@ class ExprEvaluator {
       case Op::kRegexp:
         Regexp(step, out);
         return true;
-      case Op::kCoalesce:
-        Coalesce(step, out);
+      case Op::kWhen:
         return true;
-      case Op::kIif:
-        Iif(step, out);
+      case Op::kCase:
+        Case(step, out);
         return true;
       case Op::kIsNull:
       case Op::kIsNotNull:
