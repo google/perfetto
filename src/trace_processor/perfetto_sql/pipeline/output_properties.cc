@@ -394,6 +394,11 @@ bool OutputProperties::IsUnique(ColumnId column) const {
   return Contains(unique, column);
 }
 
+bool OutputProperties::AnyUnique(base::Span<const ColumnId> columns) const {
+  return std::any_of(columns.begin(), columns.end(),
+                     [this](ColumnId column) { return IsUnique(column); });
+}
+
 const PlanType& OutputProperties::TypeOf(ColumnId column) const {
   std::optional<uint32_t> position = PositionOf(column);
   PERFETTO_CHECK(position);
@@ -435,8 +440,7 @@ void OutputProperties::EstimateCondition(ColumnId column,
   core::DuplicateState duplicates =
       IsUnique(column) ? core::DuplicateState(core::NoDuplicates{})
                        : core::DuplicateState(core::HasDuplicates{});
-  const ColumnStats* s = StatsOf(column);
-  double distinct = s ? s->distinct : 0;
+  double distinct = DistinctValues(column);
   if (op.Is<core::Eq>()) {
     estimate->ApplyEqualityFilter(duplicates, distinct);
   } else if (op.Is<core::In>()) {
@@ -459,11 +463,11 @@ std::optional<core::RowModel> OutputProperties::EstimateGroups(
   }
   double groups = 1;
   for (ColumnId key : keys) {
-    const ColumnStats* s = StatsOf(key);
-    if (!s || s->distinct <= 0) {
+    double distinct = DistinctValues(key);
+    if (distinct <= 0) {
       return core::RowModel(estimate->max(), estimate->estimated());
     }
-    groups *= s->distinct;
+    groups *= distinct;
   }
   return core::RowModel(estimate->max(),
                         std::min(estimate->estimated(), groups));

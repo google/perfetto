@@ -227,13 +227,13 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
          !search_ && column.storage.type().Is<core::Id>()});
   }
   if (data) {
-    auto rows = static_cast<double>(data->row_count);
-    out.estimate = core::RowModel(rows);
+    out.estimate = core::RowModel(static_cast<double>(data->row_count));
   }
-  if (search_ && out.estimate) {
-    if (search_->kind == ScanSearch::Kind::kEmpty) {
+  if (search_ && search_->kind == ScanSearch::Kind::kEmpty) {
+    if (out.estimate) {
       out.estimate->ApplyZeroRows();
     }
+  } else if (search_) {
     const std::vector<PlannedParam>& values = c.params();
     for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
       const WherePredicate& p = search_->predicates[i];

@@ -79,8 +79,7 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   OutputProperties out;
   // Rounds keep the input's order and uniqueness only if each key has one row.
   const OutputProperties& build = c.input(1);
-  bool fans_out = std::none_of(keys_[1].begin(), keys_[1].end(),
-                               [&](ColumnId k) { return build.IsUnique(k); });
+  bool fans_out = !build.AnyUnique(keys_[1]);
   if (kind_ == ex::JoinSpec::Kind::kLeft) {
     // A left join outputs a batch's unmatched rows after its matched ones, so
     // the output has no known order.
@@ -110,32 +109,34 @@ std::optional<core::RowModel> Join::Estimate(
   const core::RowModel& l = *left.estimate;
   const core::RowModel& r = *right.estimate;
   double fallback = std::min(l.estimated(), r.estimated());
-  double rows = l.estimated() * r.estimated();
+  double combinations = 1;
   double largest = 0;
   for (size_t i = 0; i < keys_[0].size(); ++i) {
     double distinct = std::max(left.DistinctValues(keys_[0][i]),
                                right.DistinctValues(keys_[1][i]));
     double domain = std::max(distinct > 0 ? distinct : fallback, 1.0);
-    rows /= domain;
+    combinations *= domain;
     largest = std::max(largest, domain);
   }
   double cap = std::max(std::min(l.max(), r.max()), 1.0);
   if (keys_[0].size() > 1 && cap <= largest * kCapRatioMax) {
-    rows = l.estimated() * r.estimated() / cap;
+    combinations = std::min(combinations, cap);
   }
+  double rows = l.estimated() * r.estimated() / combinations;
   if (kind_ == ex::JoinSpec::Kind::kLeft) {
     rows = std::max(rows, l.estimated());
   }
   // A unique key on one side gives each row of the other at most one match.
-  auto unique = [&](const OutputProperties& side, uint32_t input) {
-    return std::any_of(keys_[input].begin(), keys_[input].end(),
-                       [&](ColumnId k) { return side.IsUnique(k); });
-  };
-  double max = unique(right, 1)  ? l.max()
-               : unique(left, 0) ? r.max()
-                                 : l.max() * r.max();
+  bool right_unique = right.AnyUnique(keys_[1]);
+  double max = l.max() * r.max();
+  if (right_unique) {
+    max = std::min(max, l.max());
+  }
+  if (left.AnyUnique(keys_[0])) {
+    max = std::min(max, r.max());
+  }
   if (kind_ == ex::JoinSpec::Kind::kLeft) {
-    max = std::max(max, l.max());
+    max = right_unique ? l.max() : max + l.max();
   }
   return core::RowModel(max, std::min(rows, max));
 }

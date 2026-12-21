@@ -154,9 +154,9 @@ stages keep their first input's.
 A join estimates its rows from its keys:
 its inputs' rows multiplied, divided by each key's domain, the most distinct
 values either key column has. A foreign key into a unique key thus keeps the
-share of rows a filter left of the unique key's table. Two or more keys are a
-composite key and divide once, by the smaller table's rows. A left join keeps
-at least its input's rows.
+share of rows a filter left of the unique key's table. The columns of a
+composite key depend on each other, so divide by at most the smaller table's
+rows. A left join keeps at least its input's rows.
 
 ---
 

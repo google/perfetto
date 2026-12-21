@@ -42,7 +42,7 @@ double EqualityFilterRows(double row_count, double estimated_distinct) {
 
 void RowModel::ApplyNonEqualityFilter() {
   if (estimated_ > 1) {
-    estimated_ = std::floor(estimated_ / 2);
+    estimated_ = std::max(1.0, std::floor(estimated_ / 2));
   }
 }
 

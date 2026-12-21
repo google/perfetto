@@ -1135,6 +1135,24 @@ TEST_F(PhysicalPlanTest, JoinsEstimateTheirRowsFromTheirKeys) {
   EXPECT_EQ(EstimateOf("FROM fact |> LEFT JOIN dim ON dim.id = fact.dim "
                        "|> WHERE fact.id < 10"),
             "500/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.id"), "100/100");
+  // A left join keeps the rows without a match too.
+  EXPECT_EQ(EstimateOf("FROM dim |> LEFT JOIN fact ON fact.dim = dim.id"),
+            "1000/1100");
+}
+
+// A composite key has at most as many values as its columns' multiplied.
+TEST_F(PhysicalPlanTest, JoinsOnACompositeKeyDivideByItsValues) {
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  for (int64_t i = 0; i < 1024; ++i) {
+    rows.push_back({i % 8, i % 2});
+  }
+  catalog_.AddTable("a", {"k", "flag"}, rows);
+  catalog_.AddIndex("a", {0});
+  rows.resize(40);
+  catalog_.AddTable("b", {"k", "flag"}, rows);
+  EXPECT_EQ(EstimateOf("FROM a |> JOIN b ON b.k = a.k AND b.flag = a.flag"),
+            "2560/40960");
 }
 
 // A WHERE moves below every stage it commutes with, so a condition reaching a

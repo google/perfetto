@@ -118,6 +118,7 @@ struct OutputProperties {
 
   // Whether no two rows hold the same value of `column`, other than null.
   bool IsUnique(ColumnId column) const;
+  bool AnyUnique(base::Span<const ColumnId> columns) const;
 
   const ColumnStats* StatsOf(ColumnId column) const;
 
