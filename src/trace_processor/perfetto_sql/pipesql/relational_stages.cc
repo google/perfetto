@@ -292,10 +292,8 @@ base::Status TranslateAggregate(Translator* t, uint32_t stage) {
   t->SetOperation("AGGREGATE");
   const auto* n = Node<SyntaqlitePerfettoPipeAggregate>(t->parser(), stage);
 
-  std::vector<Translator::ListedColumn> keys;
-  if (syntaqlite_node_is_present(n->group_by)) {
-    ASSIGN_OR_RETURN(keys, t->ResolveList(n->group_by));
-  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> keys,
+                   t->ResolveList(n->group_by));
   std::vector<ColumnId> group_keys = Translator::IdsOf(keys);
 
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,

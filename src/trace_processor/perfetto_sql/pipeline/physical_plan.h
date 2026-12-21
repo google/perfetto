@@ -265,6 +265,11 @@ class Lowering {
   // The batch position of a column.
   uint32_t QueryPosition(ColumnId id) const;
 
+  // The batch position of the numbers of the groups `keys` make, which the
+  // operation needs (see InputNeeds::group_numbers). None without keys.
+  std::optional<uint32_t> QueryGroupNumbers(
+      base::Span<const ColumnId> keys) const;
+
   // ---------------------------------------------------------------------------
   // Accessors
   // ---------------------------------------------------------------------------

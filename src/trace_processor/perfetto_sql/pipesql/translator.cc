@@ -79,6 +79,9 @@ base::StatusOr<ColumnId> Translator::Resolve(NameId name, uint32_t at) const {
 base::StatusOr<std::vector<Translator::ListedColumn>> Translator::ResolveList(
     uint32_t list) {
   std::vector<ListedColumn> out;
+  if (!syntaqlite_node_is_present(list)) {
+    return out;
+  }
   const void* node = syntaqlite_parser_node(parser(), list);
   for (uint32_t i = 0; i < syntaqlite_list_count(node); ++i) {
     uint32_t item = syntaqlite_list_child_id(node, i);

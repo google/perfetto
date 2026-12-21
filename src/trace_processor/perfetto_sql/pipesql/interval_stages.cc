@@ -167,10 +167,8 @@ base::Status TranslateIntervalFlatten(Translator* t, uint32_t stage) {
   ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts, stage));
   ASSIGN_OR_RETURN(ColumnId dur_col, t->Resolve(dur, stage));
 
-  std::vector<Translator::ListedColumn> keys;
-  if (syntaqlite_node_is_present(n->per)) {
-    ASSIGN_OR_RETURN(keys, t->ResolveList(n->per));
-  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> keys,
+                   t->ResolveList(n->per));
 
   std::vector<ColumnId> key_ids = Translator::IdsOf(keys);
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
@@ -205,10 +203,8 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
   };
   ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts_name, stage));
   ASSIGN_OR_RETURN(ColumnId dur_col, t->Resolve(dur_name, stage));
-  std::vector<Translator::ListedColumn> per;
-  if (syntaqlite_node_is_present(n->per)) {
-    ASSIGN_OR_RETURN(per, t->ResolveList(n->per));
-  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> per,
+                   t->ResolveList(n->per));
   std::vector<ColumnId> keys = Translator::IdsOf(per);
 
   Builder::Relation input = t->root();
@@ -310,10 +306,8 @@ base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
                   "the input to have only one 'dur' for this stage to replace",
                   t->AmbiguousCandidates(durs));
   }
-  std::vector<Translator::ListedColumn> per;
-  if (syntaqlite_node_is_present(n->per)) {
-    ASSIGN_OR_RETURN(per, t->ResolveList(n->per));
-  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> per,
+                   t->ResolveList(n->per));
   std::vector<ColumnId> keys = Translator::IdsOf(per);
 
   // The close is one constant, held in a column to be read on lanes' last rows.

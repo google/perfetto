@@ -35,8 +35,6 @@ namespace ex = core::exec;
 constexpr OperationRegistration IntervalFillGaps::kRegistration{
     6, &MakeOperation<IntervalFillGaps>};
 
-namespace {}  // namespace
-
 std::optional<uint32_t> IntervalFillGaps::Prune(std::vector<bool>* needed) {
   outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(),
                                 [&](const Output& output) {

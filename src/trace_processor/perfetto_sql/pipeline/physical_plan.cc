@@ -294,14 +294,20 @@ void Lowering::Apply(const input_step::Convert& step) {
       plan().names().text(plan().columns()[step.column].name)));
 }
 
+std::optional<uint32_t> Lowering::QueryGroupNumbers(
+    base::Span<const ColumnId> keys) const {
+  if (keys.empty()) {
+    return std::nullopt;
+  }
+  return QueryPosition(*rows_->GroupNumbersOf(keys));
+}
+
 core::exec::IntervalLaneSpec Lowering::QueryIntervalLanes(
     ColumnId ts,
     ColumnId dur,
     base::Span<const ColumnId> keys) const {
   core::exec::IntervalLaneSpec spec;
-  if (!keys.empty()) {
-    spec.group_column = QueryPosition(*rows_->GroupNumbersOf(keys));
-  }
+  spec.group_column = QueryGroupNumbers(keys).value_or(0);
   spec.ts_column = QueryPosition(ts);
   spec.dur_column = QueryPosition(dur);
   for (ColumnId key : keys) {

@@ -131,7 +131,8 @@ class Translator {
     pipeline::NamedColumn column;
     uint32_t item = 0;
   };
-  // The columns `list` names, each once however often it is listed.
+  // The columns `list` names, each once however often it is listed. None if the
+  // list was left out.
   base::StatusOr<std::vector<ListedColumn>> ResolveList(uint32_t list);
   static std::vector<pipeline::ColumnId> IdsOf(
       base::Span<const ListedColumn> listed);

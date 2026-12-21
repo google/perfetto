@@ -68,9 +68,7 @@ void IntervalsFromEvents::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
   ex::IntervalsFromEventsSpec spec;
   spec.ts_column = c->QueryPosition(ts_);
-  if (!keys_.empty()) {
-    spec.group_column = c->QueryPosition(*c->QueryRows().GroupNumbersOf(keys_));
-  }
+  spec.group_column = c->QueryGroupNumbers(keys_);
   if (close_) {
     spec.close_column = c->QueryPosition(*close_);
   }
