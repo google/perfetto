@@ -61,7 +61,7 @@ class TreeAccumulateUp final : public Transform {
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  FlexVector<const AggregateFunction*> functions_;
+  AggregateSet aggregates_;
 };
 
 // Aggregates each node's row with the rows of everything above it.
@@ -88,7 +88,7 @@ class TreeAccumulateDown final : public Transform {
   friend class PipelineFormatter;
 
   TreeAccumulateSpec spec_;
-  FlexVector<const AggregateFunction*> functions_;
+  AggregateSet aggregates_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

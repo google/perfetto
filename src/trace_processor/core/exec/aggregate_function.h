@@ -32,6 +32,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/buffer_pool.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/functions.h"
@@ -184,6 +185,8 @@ class SeenBytes {
   // Returns what to pass as GroupStates::seen for a batch with `groups`
   // groups in all, whose input holds nulls if `nulls`.
   uint8_t* For(uint32_t groups, bool nulls);
+  // Whether any input has held nulls.
+  bool tracking() const { return tracking_; }
   void Clear();
   // Clear(), keeping at most `kept` bytes for the next run.
   void EndRun(uint64_t kept);
@@ -205,7 +208,8 @@ class AggregateStorage {
                      uint64_t stride,
                      uint32_t groups,
                      bool nulls);
-  ValueLists& lists() { return lists_; }
+  // Whether the function skips nulls and has been given one.
+  bool given_nulls() const { return seen_.tracking(); }
   void Clear();
   // Ends a run (see NewForRun()).
   void EndRun(uint64_t kept);
@@ -338,31 +342,113 @@ const AggregateFunction* FindAggregateOverload(
     std::string_view name,
     base::Span<const StorageType> columns);
 
+// The aggregates an operator computes, and how each group's states are laid
+// out: a run of words holding each aggregate's in turn. Part of the plan.
+class AggregateSet {
+ public:
+  // `calls` must outlive this.
+  explicit AggregateSet(base::Span<const AggregateCall> calls);
+  AggregateSet(const AggregateSet&) = delete;
+  AggregateSet& operator=(const AggregateSet&) = delete;
+  AggregateSet(AggregateSet&&) = delete;
+  AggregateSet& operator=(AggregateSet&&) = delete;
+
+  uint32_t size() const { return static_cast<uint32_t>(calls_.size()); }
+  const AggregateCall& call(uint32_t a) const { return calls_[a]; }
+  const AggregateFunction& function(uint32_t a) const {
+    return *calls_[a].function;
+  }
+  // Where aggregate `a`'s words are in a group's.
+  uint32_t offset(uint32_t a) const { return offsets_[a]; }
+  // How many words of state each group keeps.
+  uint32_t state_words() const { return state_words_; }
+  // Whether every function can subtract.
+  bool can_subtract() const { return can_subtract_; }
+
+ private:
+  base::Span<const AggregateCall> calls_;
+  FlexVector<uint32_t> offsets_;
+  uint32_t state_words_ = 0;
+  bool can_subtract_ = true;
+};
+
+// The words an operator keeps for its groups: group g's start at
+// `words + g * stride`, zeroed when it is made.
+struct GroupWords {
+  int64_t* words;
+  uint64_t stride;
+  uint32_t groups;
+};
+
+// What a run of an operator keeps for an AggregateSet besides its groups'
+// words, held in the operator's state. Each method does every aggregate.
+class AggregateStates {
+ public:
+  AggregateStates(OperatorState& state, const AggregateSet& set);
+  AggregateStates(const AggregateStates&) = delete;
+  AggregateStates& operator=(const AggregateStates&) = delete;
+  AggregateStates(AggregateStates&&) = delete;
+  AggregateStates& operator=(AggregateStates&&) = delete;
+
+  // Adds `count` rows of those `batch` keeps: those `rows` lists, or the
+  // first if it is null. The `i`th goes in group `groups[i]`, or in group 0
+  // if `groups` is null. `reused` says those groups may have been others
+  // before, whose words were zeroed.
+  void Update(const RowBatch& batch,
+              const uint32_t* rows,
+              uint32_t count,
+              const uint32_t* groups,
+              const GroupWords& to,
+              bool reused,
+              bool* overflow);
+  // As the methods of AggregateFunction.
+  void Combine(base::Span<const GroupMerge> merges,
+               const GroupWords& to,
+               bool* overflow);
+  void Subtract(base::Span<const GroupMerge> merges,
+                const GroupWords& to,
+                bool* overflow);
+  void Prefix(uint32_t count, const GroupWords& to, bool* overflow);
+
+  // Adds a column to `batch` for each aggregate, with the result of group
+  // `groups[i]` for the `i`th row it keeps. `no_rows` says no row was ever
+  // added to the groups.
+  void AddResults(const uint32_t* groups,
+                  const GroupWords& from,
+                  bool no_rows,
+                  Context& context,
+                  RowBatch* batch);
+
+  // Aggregate `a`'s states, for its function's own methods. `nulls` says the
+  // rows about to be added to them hold nulls.
+  GroupStates Of(uint32_t a, const GroupWords& words, bool nulls);
+  // Whether any function which skips nulls has been given one.
+  bool given_nulls() const;
+
+  // Forgets every group.
+  void Clear();
+
+ private:
+  const AggregateSet* set_;
+  // By aggregate.
+  FlexVector<AggregateStorage*>& storage_;
+  AggregateInputLoader& input_;
+  // The rows kept's results, before they are written at the batch's rows.
+  FlexVector<int64_t>& values_;
+  BitVector& valid_;
+};
+
 // Writes `function`'s result for each of `groups` into a buffer from
-// `context` and returns it. Use ResultView to get a view of the buffer.
+// `context`, for AddResultColumn().
 ColumnBuffer FinalizeToBuffer(Context& context,
                               const AggregateFunction& function,
                               GroupStates states,
                               const uint32_t* groups,
                               uint32_t count);
-ColumnView ResultView(const AggregateFunction& function,
-                      const ColumnBuffer& buffer);
-
-// Adds a column to `batch` with `function`'s result for each row it keeps, row
-// i's being that of `groups[i]`. `values` and `valid` are scratch.
-void AddResults(Context& context,
-                const AggregateFunction& function,
-                GroupStates states,
-                const uint32_t* groups,
-                RowBatch* batch,
-                FlexVector<int64_t>* values,
-                BitVector* valid);
-
-// Rewrites `count` results Finalize wrote to `values` as values of the
-// function's output type, in place.
-void StoreResults(const AggregateFunction& function,
-                  int64_t* values,
-                  uint32_t count);
+// Adds the results of `function` in `buffer` to `batch` as a column.
+void AddResultColumn(const AggregateFunction& function,
+                     ColumnBuffer buffer,
+                     RowBatch* batch);
 
 }  // namespace perfetto::trace_processor::core::exec
 

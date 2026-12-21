@@ -35,7 +35,8 @@
 namespace perfetto::trace_processor::core::exec {
 
 struct Window::State : OperatorState {
-  explicit State(Context& c) : OperatorState(c) {}
+  State(Context& c, const AggregateSet& set)
+      : OperatorState(c), aggregates(*this, set) {}
 
   RowStore& rows = NewForRun<RowStore>();
   // While a partition is output: by call, its column's, its default's and null.
@@ -53,13 +54,8 @@ struct Window::State : OperatorState {
   FlexVector<uint32_t>& row_ties = NewForRun<FlexVector<uint32_t>>();
   // By tie, each aggregate's state, then once output, by tie, the running one.
   FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
-  // By aggregate.
-  FlexVector<AggregateStorage*>& storage =
-      NewForState<FlexVector<AggregateStorage*>>();
+  AggregateStates aggregates;
   FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
-  AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
-  FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
-  BitVector& valid = NewScratch<BitVector>();
   // Whether the partition held is being output.
   bool& emitting = NewValue<bool>(false);
   // The partition held, the input row to hold from next and the rows output.
@@ -68,12 +64,8 @@ struct Window::State : OperatorState {
   uint32_t& emitted = NewValue<uint32_t>();
 };
 
-Window::Window(WindowSpec spec) : spec_(std::move(spec)) {
-  for (const AggregateCall& call : spec_.aggregates) {
-    offsets_.push_back(stride_);
-    stride_ += call.function->state_words();
-  }
-}
+Window::Window(WindowSpec spec)
+    : spec_(std::move(spec)), aggregates_(spec_.aggregates) {}
 
 void Window::DescribeColumns(StepColumns* out) const {
   out->keeps = StepColumns::Keeps::kAll;
@@ -94,11 +86,8 @@ void Window::DescribeColumns(StepColumns* out) const {
 }
 
 OperatorState* Window::MakeState(Context& context) const {
-  auto* state = context.NewState<State>();
+  auto* state = context.NewState<State>(aggregates_);
   state->rows.SetUnread(&unread_);
-  for (uint32_t a = 0; a < spec_.aggregates.size(); ++a) {
-    state->storage.push_back(&state->NewForRun<AggregateStorage>());
-  }
   return state;
 }
 
@@ -159,14 +148,6 @@ OpResult Window::Finish(RowBatch& out, OperatorState& state) const {
   return Emit(out, s) ? OpResult::kHaveMoreOutput : OpResult::kNeedMoreInput;
 }
 
-GroupStates Window::States(State& s,
-                           uint32_t a,
-                           uint32_t ties,
-                           bool nulls) const {
-  return s.storage[a]->States(
-      spec_.aggregates[a], s.states.data() + offsets_[a], stride_, ties, nulls);
-}
-
 bool Window::Aggregate(const RowBatch& part, State& s) const {
   uint32_t count = part.size();
   if (spec_.aggregates.empty() || count == 0) {
@@ -185,16 +166,12 @@ bool Window::Aggregate(const RowBatch& part, State& s) const {
     }
     ties = s.ties.size();
   }
-  s.states.push_back_multiple(0, uint64_t{ties} * stride_ - s.states.size());
+  uint32_t stride = aggregates_.state_words();
+  s.states.push_back_multiple(0, uint64_t{ties} * stride - s.states.size());
   bool overflow = false;
-  for (uint32_t a = 0; a < spec_.aggregates.size(); ++a) {
-    const AggregateCall& call = spec_.aggregates[a];
-    AggregateInput input;
-    s.input.Load(part, call, nullptr, count, &input);
-    call.function->Update(input, row_ties,
-                          States(s, a, ties, input.columns[0].valid != nullptr),
-                          &overflow);
-  }
+  s.aggregates.Update(part, /*rows=*/nullptr, count, row_ties,
+                      {s.states.data(), stride, ties}, /*reused=*/false,
+                      &overflow);
   if (overflow) {
     s.Fail(base::ErrStatus("OVER: integer overflow"));
     return false;
@@ -231,13 +208,11 @@ bool Window::StartEmit(State& s) const {
     }
     s.merges.push_back(GroupMerge{ties + tie, tie});
   }
-  s.states.push_back_multiple(0, uint64_t{ties} * stride_);
+  uint32_t stride = aggregates_.state_words();
+  s.states.push_back_multiple(0, uint64_t{ties} * stride);
   bool overflow = false;
-  for (uint32_t a = 0; a < spec_.aggregates.size(); ++a) {
-    spec_.aggregates[a].function->Combine(
-        s.merges.data(), static_cast<uint32_t>(s.merges.size()),
-        States(s, a, 2 * ties, /*nulls=*/false), &overflow);
-  }
+  s.aggregates.Combine(s.merges.span(), {s.states.data(), stride, 2 * ties},
+                       &overflow);
   if (overflow) {
     s.Fail(base::ErrStatus("OVER: integer overflow"));
     return false;
@@ -287,12 +262,11 @@ bool Window::Emit(RowBatch& out, State& s) const {
     out.AddColumn(chunk.View(like, /*nullable=*/true), std::move(values));
     sources += 2 * held + 1;
   }
-  auto ties = static_cast<uint32_t>(s.states.size() / std::max(stride_, 1u));
-  for (uint32_t a = 0; a < spec_.aggregates.size(); ++a) {
-    AddResults(s.context(), *spec_.aggregates[a].function,
-               States(s, a, ties, /*nulls=*/false), s.row_ties.data() + first,
-               &out, &s.values, &s.valid);
-  }
+  uint32_t stride = aggregates_.state_words();
+  auto ties = static_cast<uint32_t>(s.states.size() / std::max(stride, 1u));
+  s.aggregates.AddResults(s.row_ties.data() + first,
+                          {s.states.data(), stride, ties}, /*no_rows=*/false,
+                          s.context(), &out);
   s.emitted += size;
   if (s.emitted < s.rows.size()) {
     return true;
@@ -302,9 +276,7 @@ bool Window::Emit(RowBatch& out, State& s) const {
   s.ties.Clear();
   s.row_ties.clear();
   s.states.clear();
-  for (AggregateStorage* storage : s.storage) {
-    storage->Clear();
-  }
+  s.aggregates.Clear();
   s.emitted = 0;
   s.emitting = false;
   return false;

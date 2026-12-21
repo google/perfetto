@@ -22,17 +22,14 @@
 #include <utility>
 
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
-#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
-#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -42,24 +39,12 @@ namespace {
 // node seen.
 class AccumulateState : public OperatorState {
  public:
-  AccumulateState(Context& c,
-                  base::Span<const AggregateFunction* const> functions)
-      : OperatorState(c) {
-    for (const auto& function : functions) {
-      storage.push_back(&NewForRun<AggregateStorage>());
-      stride += function->state_words();
-    }
-  }
-
-  // Words of state per node.
-  uint32_t stride = 0;
+  AccumulateState(Context& c, const AggregateSet& set)
+      : OperatorState(c), aggregates(*this, set) {}
 
   // The aggregates' state of every node seen.
-  // By node, `stride` words apart: each aggregate's state in turn.
   FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
-  // By aggregate.
-  FlexVector<AggregateStorage*>& storage =
-      NewForState<FlexVector<AggregateStorage*>>();
+  AggregateStates aggregates;
 
   // Scratch for one call.
   // The batch's nodes and parents, flattened.
@@ -67,10 +52,6 @@ class AccumulateState : public OperatorState {
   FlexVector<uint32_t>& parent_scratch = NewScratch<FlexVector<uint32_t>>();
   // The edges of the batch's rows with a parent, in row order.
   FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
-  AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
-  // The rows kept's results, before they're written at the batch's rows.
-  FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
-  BitVector& valid = NewScratch<BitVector>();
 };
 
 // The column's values at the rows kept, laid out flat, gathering once unless
@@ -93,21 +74,12 @@ const uint32_t* Flatten(const ColumnView& column,
   return out;
 }
 
-FlexVector<const AggregateFunction*> MakeFunctions(
-    const TreeAccumulateSpec& spec) {
-  FlexVector<const AggregateFunction*> functions;
-  for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(call.function);
-  }
-  return functions;
-}
-
 // Folds a batch of rows along the tree, appending each aggregate's column:
 // up adds each node's state into its parent's, rows child first; down adds
 // each parent's state into its node's, rows parent first. Either way every
 // row's node is complete by the time the batch is done.
 bool Accumulate(const TreeAccumulateSpec& spec,
-                base::Span<const AggregateFunction* const> functions,
+                const AggregateSet& aggregates,
                 bool up,
                 RowBatch& batch,
                 AccumulateState& s) {
@@ -123,7 +95,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
       Flatten(parent_column, selection, &s.parent_scratch);
 
   // Makes room for every node the batch names, and lists its edges.
-  uint32_t stride = s.stride;
+  uint32_t stride = aggregates.state_words();
   uint64_t nodes_needed = s.states.size() / std::max(stride, 1u);
   s.merges.clear();
   for (uint32_t row = 0; row < count; ++row) {
@@ -138,23 +110,12 @@ bool Accumulate(const TreeAccumulateSpec& spec,
   s.states.push_back_multiple(0, nodes_needed * stride - s.states.size());
 
   bool overflow = false;
-  uint32_t offset = 0;
-  for (uint32_t a = 0; a < functions.size(); ++a) {
-    const AggregateFunction& function = *functions[a];
-    AggregateInput input;
-    s.input.Load(batch, spec.aggregates[a], nullptr, count, &input);
-    GroupStates states =
-        s.storage[a]->States(spec.aggregates[a], s.states.data() + offset,
-                             stride, static_cast<uint32_t>(nodes_needed),
-                             /*nulls=*/input.columns[0].valid != nullptr);
-    offset += function.state_words();
-    function.Update(input, nodes, states, &overflow);
-    function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
-                     states, &overflow);
-
-    AddResults(s.context(), function, states, nodes, &batch, &s.values,
-               &s.valid);
-  }
+  GroupWords words{s.states.data(), stride,
+                   static_cast<uint32_t>(nodes_needed)};
+  s.aggregates.Update(batch, /*rows=*/nullptr, count, nodes, words,
+                      /*reused=*/false, &overflow);
+  s.aggregates.Combine(s.merges.span(), words, &overflow);
+  s.aggregates.AddResults(nodes, words, /*no_rows=*/false, s.context(), &batch);
   if (overflow) {
     s.Fail(base::ErrStatus("TREE ACCUMULATE: integer overflow"));
     return false;
@@ -165,25 +126,25 @@ bool Accumulate(const TreeAccumulateSpec& spec,
 }  // namespace
 
 TreeAccumulateUp::TreeAccumulateUp(TreeAccumulateSpec spec)
-    : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
+    : spec_(std::move(spec)), aggregates_(spec_.aggregates) {}
 
 TreeAccumulateDown::TreeAccumulateDown(TreeAccumulateSpec spec)
-    : spec_(std::move(spec)), functions_(MakeFunctions(spec_)) {}
+    : spec_(std::move(spec)), aggregates_(spec_.aggregates) {}
 
 OperatorState* TreeAccumulateUp::MakeState(Context& context) const {
-  return context.NewState<AccumulateState>(functions_);
+  return context.NewState<AccumulateState>(aggregates_);
 }
 OperatorState* TreeAccumulateDown::MakeState(Context& context) const {
-  return context.NewState<AccumulateState>(functions_);
+  return context.NewState<AccumulateState>(aggregates_);
 }
 
 bool TreeAccumulateUp::Process(RowBatch& batch, OperatorState& state) const {
-  return Accumulate(spec_, functions_, /*up=*/true, batch,
+  return Accumulate(spec_, aggregates_, /*up=*/true, batch,
                     state.Cast<AccumulateState>());
 }
 
 bool TreeAccumulateDown::Process(RowBatch& batch, OperatorState& state) const {
-  return Accumulate(spec_, functions_, /*up=*/false, batch,
+  return Accumulate(spec_, aggregates_, /*up=*/false, batch,
                     state.Cast<AccumulateState>());
 }
 
