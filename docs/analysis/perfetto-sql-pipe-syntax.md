@@ -272,7 +272,10 @@ Diagram(Choice(0,
     Terminal('('), NonTerminal('column'), Terminal(')')),
   Sequence(
     Terminal('ARG_MAX'), Terminal('('), NonTerminal('arg'), Terminal(','),
-    NonTerminal('value'), Terminal(')'))))
+    NonTerminal('value'), Terminal(')')),
+  Sequence(
+    Terminal('PERCENTILE_DISC'), Terminal('('), NonTerminal('column'),
+    Terminal(','), NonTerminal('fraction'), Terminal(')'))))
 ```
 
 - **Forms:** Each aggregate needs an `AS` name. Expressions, `DISTINCT`,
@@ -287,15 +290,21 @@ Diagram(Choice(0,
   largest, the first to arrive wins in `AGGREGATE`; elsewhere which one wins is
   not defined. ClickHouse calls it `argMax`, DuckDB `arg_max`, and Trino, Spark
   and Snowflake `max_by`.
-- **Types:** `COUNT`, `MIN` and `MAX` take any column, and `SUM` a numeric one.
-  `ARG_MAX` takes any `arg` and a numeric `value`. A column from a SQL source
-  whose type is not known in advance is read as integers, checked when the query
-  runs.
-- **Results:** Counts are `LONG`. `SUM`, `MIN` and `MAX` give the type of their
-  column, and `ARG_MAX` that of its `arg`. `MIN` and `MAX` compare strings by
-  their bytes, and doubles with `-0.0` equal to `0.0`. An integer `SUM` which
-  overflows is an error; a double `SUM` adds its values in the order they
-  arrive.
+- **`PERCENTILE_DISC(column, fraction)`** gives the value that `fraction` of the
+  way through the column's values in order, so 0.5 for the median and 0.99 for
+  the 99th percentile. As in SQLite it rounds down to one of the values, and
+  skips `NULL`s. `fraction` is a number from 0 to 1 written in the query. It
+  keeps every value in memory. `OVER` with `ORDER BY` reads all the values so far
+  again for each new row, so is slow for partitions of many thousands of rows.
+- **Types:** `COUNT`, `MIN` and `MAX` take any column, and `SUM` and
+  `PERCENTILE_DISC` a numeric one. `ARG_MAX` takes any `arg` and a numeric
+  `value`. A column from a SQL source whose type is not known in advance is read
+  as integers, checked when the query runs.
+- **Results:** Counts are `LONG`. `SUM`, `MIN`, `MAX` and `PERCENTILE_DISC` give
+  the type of their column, and `ARG_MAX` that of its `arg`. `MIN` and `MAX`
+  compare strings by their bytes, and doubles with `-0.0` equal to `0.0`. An
+  integer `SUM` which overflows is an error; a double `SUM` adds its values in
+  the order they arrive.
 - **Scope:** Every aggregate reads the row from before the stage, so one
   aggregate cannot read another.
 - **Names:** An aggregate can take a name another column has. That name is then

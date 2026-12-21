@@ -92,6 +92,8 @@ class Builder {
     const core::exec::AggregateFunction* function = nullptr;
     // Those `function` reads, in its order.
     std::vector<ColumnId> columns;
+    // The constant given to `function`, if it takes one.
+    std::optional<Literal> constant = std::nullopt;
   };
 
   struct IntervalOperand {

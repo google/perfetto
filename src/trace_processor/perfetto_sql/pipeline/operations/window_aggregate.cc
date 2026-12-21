@@ -56,9 +56,7 @@ InputNeeds WindowAggregate::Needs(uint32_t) const {
 
 OutputProperties WindowAggregate::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
-  for (const Aggregate& agg : aggregates_) {
-    out.columns.push_back(c.ColumnOf(agg.output));
-  }
+  AddAggregateColumns(aggregates_, c, &out);
   // Its order has been read, so it can no longer be undone.
   out.open_sort.reset();
   out.full_batches = false;

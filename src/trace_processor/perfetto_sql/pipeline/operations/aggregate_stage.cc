@@ -62,9 +62,7 @@ OutputProperties AggregateStage::Derive(DeriveContext& c) const {
   for (ColumnId key : keys_) {
     out.columns.push_back(c.ColumnOf(key));
   }
-  for (const Aggregate& agg : aggregates_) {
-    out.columns.push_back(c.ColumnOf(agg.output));
-  }
+  AddAggregateColumns(aggregates_, c, &out);
   std::vector<SortKey> sorted = c.input(0).SortedBy(keys_);
   if (!sorted.empty()) {
     out.arrangements.push_back({{}, std::move(sorted)});

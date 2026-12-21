@@ -16,7 +16,6 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 
-#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 
 #include <cstddef>
@@ -32,6 +31,10 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/core/util/object_arena.h"
+#include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/compute.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
@@ -58,7 +61,10 @@ std::string AggregateString(const Aggregate& agg) {
   for (ColumnId column : agg.columns) {
     columns.push_back("#" + std::to_string(column));
   }
-  return agg.function->ToString(columns);
+  core::ObjectArena arena;
+  auto function = BindFunction(agg.function, agg.constant, &arena);
+  PERFETTO_CHECK(function.ok());
+  return (*function)->ToString(columns);
 }
 
 const char* TypeName(core::StorageType type) {

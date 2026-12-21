@@ -90,7 +90,7 @@ Breaker::State* HashAggregate::CreateState(Context& context) const {
   auto state = context.NewState<State>();
   state->groups.set_payload_words(state_words_);
   for (size_t a = 0; a < functions_.size(); ++a) {
-    state->seen.push_back(&state->NewForRun<SeenBytes>());
+    state->storage.push_back(&state->NewForRun<AggregateStorage>());
   }
   state->total.push_back_multiple(0, state_words_);
   return state;
@@ -143,12 +143,9 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     const AggregateFunction& function = *functions_[a];
     AggregateInput input;
     s.input.Load(in, spec_.aggregates[a], nullptr, rows, &input);
-    GroupStates states{payloads + offsets_[a], stride};
-    states.pool = spec_.aggregates[a].pool;
-    if (function.tracks_seen()) {
-      states.seen =
-          s.seen[a]->For(GroupCount(s), input.columns[0].valid != nullptr);
-    }
+    GroupStates states = s.storage[a]->States(
+        spec_.aggregates[a], payloads + offsets_[a], stride, GroupCount(s),
+        /*nulls=*/input.columns[0].valid != nullptr);
     if (row_groups) {
       function.Update(input, row_groups, states, &overflow);
     } else {
@@ -187,13 +184,11 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
   uint64_t stride;
   int64_t* payloads = StateBase(s, &stride);
   for (uint32_t a = 0; a < functions_.size(); ++a) {
-    GroupStates states{payloads + offsets_[a], stride};
-    states.pool = spec_.aggregates[a].pool;
-    if (functions_[a]->tracks_seen()) {
-      // Without keys there is always one group, even with no rows. In that
-      // case it has no value.
-      states.seen = s.seen[a]->For(groups, !s.consumed);
-    }
+    // Without keys there is always one group, even with no rows. In that case
+    // it has no value.
+    GroupStates states = s.storage[a]->States(
+        spec_.aggregates[a], payloads + offsets_[a], stride, groups,
+        /*nulls=*/!s.consumed);
     ColumnBuffer buffer =
         FinalizeToBuffer(s.context(), *functions_[a], states, rows, count);
     // Take the view before moving the buffer, since argument evaluation order

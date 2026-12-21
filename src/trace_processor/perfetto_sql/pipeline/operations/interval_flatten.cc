@@ -60,9 +60,7 @@ OutputProperties IntervalFlatten::Derive(DeriveContext& c) const {
   for (ColumnId key : keys_) {
     out.columns.push_back(c.ColumnOf(key));
   }
-  for (const Aggregate& agg : aggregates_) {
-    out.columns.push_back(c.ColumnOf(agg.output));
-  }
+  AddAggregateColumns(aggregates_, c, &out);
   OutputProperties::Column groups = c.NewColumn();
   out.columns.push_back(groups);
   out.arrangements.push_back({keys_, {{out_ts_, false}}});

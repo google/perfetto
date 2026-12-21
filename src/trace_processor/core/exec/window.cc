@@ -53,8 +53,9 @@ struct Window::State : OperatorState {
   FlexVector<uint32_t>& row_ties = NewForRun<FlexVector<uint32_t>>();
   // By tie, each aggregate's state, then once output, by tie, the running one.
   FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
-  // By aggregate: see GroupStates::seen.
-  FlexVector<SeenBytes*>& seen = NewForState<FlexVector<SeenBytes*>>();
+  // By aggregate.
+  FlexVector<AggregateStorage*>& storage =
+      NewForState<FlexVector<AggregateStorage*>>();
   FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
   AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
   FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
@@ -96,7 +97,7 @@ OperatorState* Window::MakeState(Context& context) const {
   auto* state = context.NewState<State>();
   state->rows.SetUnread(&unread_);
   for (uint32_t a = 0; a < spec_.aggregates.size(); ++a) {
-    state->seen.push_back(&state->NewForRun<SeenBytes>());
+    state->storage.push_back(&state->NewForRun<AggregateStorage>());
   }
   return state;
 }
@@ -162,13 +163,8 @@ GroupStates Window::States(State& s,
                            uint32_t a,
                            uint32_t ties,
                            bool nulls) const {
-  const AggregateCall& call = spec_.aggregates[a];
-  GroupStates states{s.states.data() + offsets_[a], stride_};
-  states.pool = call.pool;
-  if (call.function->tracks_seen()) {
-    states.seen = s.seen[a]->For(ties, nulls);
-  }
-  return states;
+  return s.storage[a]->States(
+      spec_.aggregates[a], s.states.data() + offsets_[a], stride_, ties, nulls);
 }
 
 bool Window::Aggregate(const RowBatch& part, State& s) const {
@@ -306,8 +302,8 @@ bool Window::Emit(RowBatch& out, State& s) const {
   s.ties.Clear();
   s.row_ties.clear();
   s.states.clear();
-  for (SeenBytes* seen : s.seen) {
-    seen->Clear();
+  for (AggregateStorage* storage : s.storage) {
+    storage->Clear();
   }
   s.emitted = 0;
   s.emitting = false;

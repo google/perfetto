@@ -56,6 +56,15 @@ inline AggregateCall IntAggregate(std::string_view name, uint32_t column) {
   return call;
 }
 
+// PERCENTILE_DISC of the Int64 `column`, bound in `arena`.
+inline AggregateCall Percentile(uint32_t column,
+                                double fraction,
+                                ObjectArena* arena) {
+  AggregateCall call = IntAggregate("PERCENTILE_DISC", column);
+  call.function = *call.function->Bind(fraction, arena);
+  return call;
+}
+
 inline AggregateCall CountStar() {
   AggregateCall call;
   call.function = FindAggregateOverload("COUNT", {});

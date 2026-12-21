@@ -87,7 +87,7 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
 OperatorState* IntervalFlatten::MakeState(Context& context) const {
   auto state = context.NewState<State>(spec_.lanes);
   for (size_t i = 0; i < functions_.size(); ++i) {
-    state->seen_bytes.push_back(&state->NewForRun<SeenBytes>());
+    state->storage.push_back(&state->NewForRun<AggregateStorage>());
     state->outputs.push_back(&state->NewForRun<ColumnBuffer>());
   }
   state->stride = stride_;
@@ -338,12 +338,9 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
 // Function i's states, with its `seen` bytes if its input has held nulls, as
 // it has if `nulls`.
 GroupStates IntervalFlatten::States(State& s, uint32_t i, bool nulls) const {
-  GroupStates states{s.states.data() + offsets_[i], stride_};
-  states.pool = spec_.aggregates[i].pool;
-  if (functions_[i]->tracks_seen()) {
-    states.seen = s.seen_bytes[i]->For(kFirstSlot + s.slots, nulls);
-  }
-  return states;
+  return s.storage[i]->States(spec_.aggregates[i],
+                              s.states.data() + offsets_[i], stride_,
+                              kFirstSlot + s.slots, nulls);
 }
 
 // For functions which can subtract, while no input has held nulls (so every
@@ -424,11 +421,14 @@ void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
     if (states.seen) {
       memset(states.seen, 0, 2 * leaves);
     }
+    uint64_t lists = states.lists->size();
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, overflow);
     function.Combine(s.pushes.data(), 2 * leaves - 2, states, overflow);
     *s.outputs[i] =
         FinalizeToBuffer(s.context(), function, states, leaf_groups, count);
+    // The next batch reads only the slots, whose lists are older.
+    states.lists->Truncate(lists);
   }
 }
 

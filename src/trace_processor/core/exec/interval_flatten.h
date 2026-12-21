@@ -136,7 +136,8 @@ class IntervalFlatten final : public Operator {
     FlexVector<GroupMerge>& merges = NewForRun<FlexVector<GroupMerge>>();
     FlexVector<GroupMerge>& subtracts = NewForRun<FlexVector<GroupMerge>>();
     // By aggregate.
-    FlexVector<SeenBytes*>& seen_bytes = NewForState<FlexVector<SeenBytes*>>();
+    FlexVector<AggregateStorage*>& storage =
+        NewForState<FlexVector<AggregateStorage*>>();
 
     // The output segments.
     // At most kMaxBatchRows completed segments, reused after each yield.

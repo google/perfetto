@@ -21,6 +21,7 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +29,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -38,6 +40,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -49,6 +52,7 @@ inline constexpr uint32_t kMaxAggregateColumns = 2;
 
 // One aggregate an operator computes, as its spec names it.
 struct AggregateCall {
+  // Bound, if it takes a constant (see AggregateFunction::Bind).
   const AggregateFunction* function = nullptr;
   // The columns read, as many as `function` has.
   std::array<uint32_t, kMaxAggregateColumns> columns = {};
@@ -112,6 +116,51 @@ class AggregateInputLoader {
   std::array<Copy, kMaxAggregateColumns> copies_;
 };
 
+// Lists of values, for a function which keeps every value of a group. A list is
+// an id, 0 being the empty one, and never changes: adding to it makes another.
+// So groups can share lists, however their states are merged.
+class ValueLists {
+ public:
+  // `list` and `value`.
+  uint32_t Append(uint32_t list, int64_t value) {
+    return Add(Node{value, list, 0});
+  }
+  // The values of both lists.
+  uint32_t Join(uint32_t a, uint32_t b) {
+    return a && b ? Add(Node{0, a, b}) : a | b;
+  }
+  // The values of `list` in no given order, for the caller to reorder. Valid
+  // until the next call.
+  base::Span<int64_t> Read(uint32_t list);
+
+  // Drops the lists made since size() was `size`.
+  uint64_t size() const { return nodes_.size(); }
+  void Truncate(uint64_t size) { nodes_.resize(size); }
+  void Clear() { nodes_.clear(); }
+  // Ends a run (see NewForRun()).
+  void EndRun(uint64_t kept);
+
+ private:
+  // List i + 1 is node i: list `rest` and the values of list `joined`, or if
+  // that is empty, `value`.
+  struct Node {
+    int64_t value;
+    uint32_t rest;
+    uint32_t joined;
+  };
+
+  uint32_t Add(Node node) {
+    PERFETTO_CHECK(nodes_.size() < std::numeric_limits<uint32_t>::max());
+    nodes_.push_back(node);
+    return static_cast<uint32_t>(nodes_.size());
+  }
+
+  FlexVector<Node> nodes_;
+  // Scratch for Read.
+  FlexVector<int64_t> values_;
+  FlexVector<uint32_t> pending_;
+};
+
 // Where each group's state for one aggregate is: group g's words start at
 // `words + g * stride`. For a function which skips nulls, `seen[g]` is 1 once
 // group g has added a value, or `seen` is null if every group has (see
@@ -122,6 +171,8 @@ struct GroupStates {
   uint8_t* seen = nullptr;
   // The strings of a function of strings.
   const StringPool* pool = nullptr;
+  // Where a function which keeps every value keeps them.
+  ValueLists* lists = nullptr;
 };
 
 // Keeps GroupStates::seen for one aggregate. A group exists only because a
@@ -144,6 +195,26 @@ class SeenBytes {
   uint32_t groups_ = 0;
 };
 
+// What an operator keeps for one aggregate besides its groups' states.
+class AggregateStorage {
+ public:
+  // The states of `call` at `words`, given the number of groups in all and
+  // whether the input since the last call holds nulls.
+  GroupStates States(const AggregateCall& call,
+                     int64_t* words,
+                     uint64_t stride,
+                     uint32_t groups,
+                     bool nulls);
+  ValueLists& lists() { return lists_; }
+  void Clear();
+  // Ends a run (see NewForRun()).
+  void EndRun(uint64_t kept);
+
+ private:
+  SeenBytes seen_;
+  ValueLists lists_;
+};
+
 // A merge of one group's state into another's.
 struct GroupMerge {
   uint32_t into;
@@ -151,10 +222,11 @@ struct GroupMerge {
 };
 
 // An aggregate function, e.g. SUM of doubles: one SQL name has a function for
-// each type it reads. Functions hold nothing, so each is shared. Each operator
-// keeps a state for each of its groups, starting zeroed, and the function says
-// how many words it needs and how to update, merge and read it. Every method
-// takes a whole batch, so a call costs once a batch rather than once a row.
+// each type it reads. Functions hold nothing but the constant they are bound
+// to, so each is shared. Each operator keeps a state for each of its groups,
+// starting zeroed, and the function says how many words it needs and how to
+// update, merge and read it. Every method takes a whole batch, so a call costs
+// once a batch rather than once a row.
 class AggregateFunction {
  public:
   AggregateFunction(const AggregateFunction&) = delete;
@@ -170,12 +242,22 @@ class AggregateFunction {
     return {columns_.data(), columns_.data() + column_count_};
   }
   FunctionArguments arguments() const {
+    if (takes_constant()) {
+      return {column_count_ + 1, column_count_ + 1, column_count_};
+    }
     return {column_count_, column_count_, std::nullopt};
   }
   // The type of its results.
   StorageType output() const { return output_; }
   // A call reading `columns`, as written in SQL.
   std::string ToString(base::Span<const std::string> columns) const;
+
+  // Whether a call ends with a constant, after the columns it reads.
+  virtual bool takes_constant() const { return false; }
+  // As WindowFunction::Bind.
+  virtual base::StatusOr<const AggregateFunction*> Bind(
+      const FunctionConstant& constant,
+      ObjectArena* arena) const;
 
   // How many words of state each group keeps.
   virtual uint32_t state_words() const = 0;
@@ -232,6 +314,9 @@ class AggregateFunction {
   ~AggregateFunction() = default;
 
  private:
+  // The constant it holds, for ToString.
+  virtual std::string ConstantToString() const;
+
   std::string_view name_;
   std::array<StorageType, kMaxAggregateColumns> columns_;
   uint32_t column_count_;

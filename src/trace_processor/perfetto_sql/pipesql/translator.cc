@@ -491,11 +491,17 @@ base::StatusOr<Builder::AggregateItem> Translator::TranslateAggregateCall(
   ASSIGN_OR_RETURN(
       base::Span<const uint32_t> args,
       CallArguments(this, expr, call, function, like->arguments()));
+  std::optional<uint32_t> constant = like->arguments().constant;
   Builder::AggregateItem item;
   item.name = name;
   std::vector<core::StorageType> types;
   uint32_t string_arg = expr;
-  for (uint32_t arg : args) {
+  for (uint32_t i = 0; i < args.size(); ++i) {
+    uint32_t arg = args[i];
+    if (i == constant) {
+      ASSIGN_OR_RETURN(item.constant, TranslateLiteral(this, arg));
+      continue;
+    }
     ASSIGN_OR_RETURN(ColumnId column, ResolveColumnExpr(arg));
     item.columns.push_back(column);
     types.push_back(AggregateInputType(ColumnType(column)));

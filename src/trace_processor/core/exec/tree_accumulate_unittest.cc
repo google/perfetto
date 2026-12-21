@@ -274,6 +274,26 @@ TEST(TreeAccumulateTest, IntegerOverflowIsReported) {
   EXPECT_TRUE(up_state->context().error().ok());
 }
 
+TEST(TreeAccumulateTest, SiblingsKeepTheirOwnValues) {
+  // Down, both children of the root add its values to their own.
+  ObjectArena arena;
+  AggregateCall least = test::Percentile(2, 0, &arena);
+  AggregateCall most = test::Percentile(2, 1, &arena);
+  std::vector<uint32_t> nodes = {0, 1, 2, 3};
+  std::vector<uint32_t> parents = {kNoNode, 0, 0, 1};
+  std::vector<int64_t> values = {5, 9, 2, 7};
+  Context context;
+  TreeAccumulateDown down({0, 1, {least, most}});
+  OperatorState* state = down.MakeState(context);
+  RowBatch out;
+  RowBatch in = Batch(nodes, parents, values, nullptr);
+  ASSERT_TRUE(test::ProcessCopy(down, in, out, *state));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
+              ::testing::ElementsAre(5, 5, 2, 5));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
+              ::testing::ElementsAre(5, 9, 5, 9));
+}
+
 TEST(TreeAccumulateTest, NullsAreSkipped) {
   // A root with no value and two children, in both directions. An aggregate
   // over only nulls is null.

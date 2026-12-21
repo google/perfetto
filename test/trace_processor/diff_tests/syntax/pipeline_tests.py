@@ -686,6 +686,120 @@ class PerfettoPipeline(TestSuite):
         15,2,3
         """))
 
+  def test_percentile_disc_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE s AS
+        SELECT id, track_id, depth, dur, IIF(id % 5 = 0, NULL, dur / 3.0) AS d
+        FROM slice;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM s
+        |> AGGREGATE COUNT(*) AS n, PERCENTILE_DISC(dur, 0.5) AS p50,
+             PERCENTILE_DISC(dur, 0.99) AS p99, PERCENTILE_DISC(d, 0.9) AS p90,
+             PERCENTILE_DISC(d, 0) AS lo, PERCENTILE_DISC(d, 1) AS hi
+           GROUP BY track_id;
+        CREATE PERFETTO TABLE plain AS
+        SELECT track_id, count(*) AS n, percentile_disc(dur, 0.5) AS p50,
+          percentile_disc(dur, 0.99) AS p99, percentile_disc(d, 0.9) AS p90,
+          percentile_disc(d, 0) AS lo, percentile_disc(d, 1) AS hi
+        FROM s GROUP BY track_id;
+
+        CREATE PERFETTO TABLE piped_over AS
+        FROM s
+        |> SELECT id,
+             PERCENTILE_DISC(dur, 0.9) OVER (PARTITION BY track_id) AS part,
+             PERCENTILE_DISC(d, 0.5)
+               OVER (PARTITION BY track_id ORDER BY depth) AS running;
+        CREATE PERFETTO TABLE plain_over AS
+        SELECT id, percentile_disc(dur, 0.9) OVER (PARTITION BY track_id) AS part,
+          percentile_disc(d, 0.5)
+            OVER (PARTITION BY track_id ORDER BY depth) AS running
+        FROM s;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS tracks,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches,
+          (SELECT count(*) FROM (
+            SELECT * FROM piped_over EXCEPT SELECT * FROM plain_over))
+          + (SELECT count(*) FROM (
+            SELECT * FROM plain_over EXCEPT SELECT * FROM piped_over))
+            AS over_mismatches;
+        """,
+        out=Csv("""
+        "tracks","mismatches","over_mismatches"
+        67,0,0
+        """))
+
+  # Each segment gives the percentile of the rows covering it.
+  def test_percentile_disc_in_interval_flatten(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 0 AS ts, 10 AS dur, 5 AS v
+          UNION ALL SELECT 5, 10, 8
+          UNION ALL SELECT 7, 2, 1)
+        |> INTERVAL FLATTEN AGGREGATE PERCENTILE_DISC(v, 0.5) AS p
+        |> SELECT ts, dur, p;
+        """,
+        out=Csv("""
+        "ts","dur","p"
+        0,5,5
+        5,2,5
+        7,2,5
+        9,1,5
+        10,5,8
+        """))
+
+  # Each node gives the percentile of its subtree.
+  def test_percentile_disc_in_tree_accumulate(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE o AS
+        FROM (
+          SELECT 1 AS id, NULL AS parent_id, 4 AS v
+          UNION ALL SELECT 2, 1, 9
+          UNION ALL SELECT 3, 1, 1
+          UNION ALL SELECT 4, 2, 6)
+        |> TREE ACCUMULATE UP PERCENTILE_DISC(v, 0.5) AS p;
+        SELECT id, p FROM o ORDER BY id;
+        """,
+        out=Csv("""
+        "id","p"
+        1,4
+        2,6
+        3,1
+        4,6
+        """))
+
+  def test_percentile_disc_refuses_a_fraction_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n;
+        FROM t |> AGGREGATE PERCENTILE_DISC(n, 90) AS x;
+        """,
+        out=ExpectedError('expected a fraction from 0 to 1'))
+
+  def test_percentile_disc_refuses_a_column_fraction(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n, 0.5 AS f;
+        FROM t |> AGGREGATE PERCENTILE_DISC(n, f) AS x;
+        """,
+        out=ExpectedError('a value other than a literal'))
+
   def test_aggregate_matches_group_by(self):
     return DiffTestBlueprint(
         trace=DataPath('chrome_input_with_frame_view.pftrace'),
