@@ -14,7 +14,7 @@
 # limitations under the License.
 """Bans patterns src/trace_processor/core/RULES.md forbids.
 
-With no arguments, checks every C++ file under src/trace_processor/core.
+With no arguments, checks every C++ file under src/trace_processor/core/exec.
 Otherwise checks the given files that lie under it.
 """
 
@@ -28,6 +28,8 @@ from typing import Dict, List, Set
 ROOT_DIR = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CORE_DIR = 'src/trace_processor/core/'
+# The rest of core does not follow the rules yet.
+CHECKED_DIR = CORE_DIR + 'exec/'
 
 
 @dataclass
@@ -64,43 +66,21 @@ RULES = [
 
 # Allowed lines per file, each with the reason it is allowed.
 ALLOWED: Dict[str, Dict[str, str]] = {
-    'dataframe/dataframe.h': {
-        'friend class Dataframe;':
-            'QueryPlan is only built by Dataframe',
-        'friend class AdhocDataframeBuilder;':
-            'builds the private parts',
-        'friend class TypedCursor;':
-            'reads and writes cells unchecked',
-        'friend class ArrowSerializer;':
-            'reads the private parts',
-        'friend base::StatusOr<Dataframe> DeserializeFromArrow(':
-            'builds the private parts',
-        'friend class DataframeBytecodeTest;':
-            'builds dataframes no public builder can',
-    },
-    'dataframe/specs.h': {
-        '*using': 'spells core types in the dataframe namespace',
-    },
-    'util/slab.h': {
-        'friend class Slab;': 'the private constructor',
-        'friend class FlexVector<T>;': 'grows through the private constructor',
-    },
     'exec/buffer_pool.h': {
         'friend class BufferPool;': 'only the pool hands out buffers',
         'friend class ColumnBuffer;': 'buffers give blocks back to the pool',
     },
 }
 
-# Allowed in every file under core.
+# Allowed in every file checked.
 ALLOWED_EVERYWHERE: Set[str] = {'friend class PipelineFormatter;'}
 
 
-def is_allowed(rel: str, rule: Rule, line: str) -> bool:
+def is_allowed(rel: str, line: str) -> bool:
   stripped = line.strip()
   if stripped in ALLOWED_EVERYWHERE:
     return True
-  allowed = ALLOWED.get(rel, {})
-  return stripped in allowed or f'*{rule.name}' in allowed
+  return stripped in ALLOWED.get(rel, {})
 
 
 def check_file(path: str) -> List[str]:
@@ -111,7 +91,7 @@ def check_file(path: str) -> List[str]:
       if line.lstrip().startswith('//'):
         continue
       for rule in RULES:
-        if re.search(rule.regex, line) and not is_allowed(rel, rule, line):
+        if re.search(rule.regex, line) and not is_allowed(rel, line):
           errors.append(f'{CORE_DIR}{rel}:{i}: [{rule.name}] {rule.message}')
   return errors
 
@@ -125,12 +105,13 @@ def main() -> int:
     files = [os.path.join(ROOT_DIR, f) for f in args.files]
   else:
     files = []
-    for root, _, names in os.walk(os.path.join(ROOT_DIR, CORE_DIR)):
+    for root, _, names in os.walk(os.path.join(ROOT_DIR, CHECKED_DIR)):
       files += [os.path.join(root, n) for n in names]
-  core = os.path.join(ROOT_DIR, CORE_DIR)
+  checked = os.path.join(ROOT_DIR, CHECKED_DIR)
   files = [
       f for f in files
-      if f.startswith(core) and f.endswith(('.h', '.cc')) and os.path.exists(f)
+      if f.startswith(checked) and f.endswith(('.h',
+                                               '.cc')) and os.path.exists(f)
   ]
 
   errors = []

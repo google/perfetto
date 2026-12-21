@@ -3,7 +3,8 @@
 Rules for changing the dataframe, executor, interpreter and utilities under
 this directory. They come from code review of this code. Rules marked
 **[checked]** are enforced by `tools/check_core_rules`, which presubmit runs on
-every changed file here; run it with no arguments to check the whole tree.
+every changed file under `exec/`; run it with no arguments to check all of
+`exec/`. The other directories do not follow them all yet, but new code should.
 
 ## Memory and ownership
 
@@ -28,6 +29,7 @@ every changed file here; run it with no arguments to check the whole tree.
   not a `const` reference to a `std::vector`, `FlexVector` or `Slab`. A
   function that keeps the list takes it by value.
 - Out-params are pointers.
+- No default arguments: each call says what it passes.
 - No bare `bool` arguments: use an enum or tag, or name it at the call site
   with `/*name=*/`.
 - `const` only when nothing is mutated, including through pointers.

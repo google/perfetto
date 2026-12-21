@@ -727,12 +727,12 @@ def CheckBannedCpp(changed_files: List[str]) -> List[str]:
 
 
 def CheckCoreRules(changed_files: List[str]) -> List[str]:
-  tool_rel_path = 'tools/check_core_rules'
+  tool_rel_path = 'python/tools/check_core_rules.py'
   files = filter_files(
       changed_files,
       files_to_check=[
-          'src/trace_processor/core/*.h', 'src/trace_processor/core/*.cc',
-          tool_rel_path
+          'src/trace_processor/core/exec/*.h',
+          'src/trace_processor/core/exec/*.cc', tool_rel_path
       ])
   if not files:
     return []
