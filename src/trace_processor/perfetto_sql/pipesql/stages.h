@@ -131,7 +131,8 @@ class Translator {
     pipeline::NamedColumn column;
     uint32_t item = 0;
   };
-  // The columns `list` names, each once however often it is listed.
+  // The columns `list` names, each once however often it is listed. None if the
+  // list was left out.
   base::StatusOr<std::vector<ListedColumn>> ResolveList(uint32_t list);
   static std::vector<pipeline::ColumnId> IdsOf(
       base::Span<const ListedColumn> listed);
@@ -226,6 +227,7 @@ base::Status TranslateGraphTree(Translator*, uint32_t node);
 base::Status TranslateIntervalIntersect(Translator*, uint32_t node);
 base::Status TranslateIntervalFlatten(Translator*, uint32_t stage);
 base::Status TranslateIntervalFillGaps(Translator*, uint32_t stage);
+base::Status TranslateIntervalsFromEvents(Translator*, uint32_t stage);
 
 }  // namespace perfetto::trace_processor::pipesql
 

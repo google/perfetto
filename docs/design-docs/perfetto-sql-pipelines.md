@@ -93,6 +93,8 @@ sources and marks the columns that are read:
   FLATTEN` and `AGGREGATE`. If no `TREE ACCUMULATE` output is read, the whole
   stage goes.
 - `INTERVAL FILL GAPS` drops outputs nobody reads.
+- `INTERVALS FROM EVENTS` goes if nothing reads its `dur`, since it passes
+  every row through unchanged.
 - `WHERE`, `ORDER BY` and `DISTINCT` keep the columns they compare, and
   `AGGREGATE` keeps its keys.
 
@@ -235,8 +237,8 @@ still decides the rows.
 Code: `/src/trace_processor/core/exec/interval_fill_gaps.cc`
 
 The background is a side pipeline, read whole before the input. Both are
-grouped by the `PER` keys and sorted by `ts`,
-and columns shared by the two are converted to one type.
+grouped by the `PER` keys and sorted by `ts`, and columns shared by the two are
+converted to one type.
 
 `IntervalFillGaps` streams through the input, outputs every row unchanged, and
 adds a filler for each part of the background that no input row in the same
@@ -248,8 +250,30 @@ lane covers. It runs in one of two ways:
   is filled against the whole background.
 
 A filler takes each column from the background column of the same name, else
-the lane's `PER` value, else `NULL`. An input `dur` of `-1` lasts forever.
-Fillers never have zero duration, and output rows are in no particular order.
+the lane's `PER` value, else `NULL`. Fillers never have zero duration, and
+output rows are in no particular order.
+
+---
+
+## `INTERVALS FROM EVENTS`
+
+Code: `/src/trace_processor/core/exec/intervals_from_events.cc`
+
+Input is grouped by the `PER` keys and sorted by `ts` within each group, with a
+sort added only if needed. `CLOSING LAST AT` takes a constant expression, and
+one which reads a column is refused. Its value is held in a hidden column.
+
+`IntervalsFromEvents` passes every row through in order, and adds a `dur`
+column laid out like the batch's other columns. Each event's `dur` is written
+when the row after it is read: the next event's `ts` if it is in the same lane,
+else the close read from the event's own row. Rows without a `ts` sort before
+or after a lane's events, so they also end a lane.
+
+The batch's last event only gets its `dur` once the next batch arrives, so
+each batch is held until then and output one call late. Holding a batch shares
+its buffers and copies nothing. Output batches are the input's, so they stay
+full, and the output keeps the input's grouping and group numbers: a later
+interval stage with the same `PER` sorts nothing again.
 
 ---
 
@@ -525,7 +549,8 @@ when it was set.
   lists, including those from `<alias>.*`, can then be found by bare name.
 
 `AGGREGATE`, `INTERVAL FLATTEN` and `INTERVAL FILL GAPS` also rebuild the row
-and aliases.
+and aliases. `INTERVALS FROM EVENTS` points the row's `dur` at its own, or adds
+one, and leaves aliases alone.
 
 When compiling ends, the columns of the row that are not `qualified_only`
 become the pipeline's output. Pruning starts from those, and lowering maps each

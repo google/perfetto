@@ -35,6 +35,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
@@ -147,6 +148,8 @@ class LogicalPlanFormatter {
   static std::string IntervalIntersectString(const LogicalPlan&,
                                              const PlanNode&);
   static std::string GraphTreeString(const LogicalPlan&, const PlanNode&);
+  static std::string IntervalsFromEventsString(const LogicalPlan&,
+                                               const IntervalsFromEvents&);
   static std::string IntervalFillGapsString(const LogicalPlan&,
                                             const PlanNode&);
   static std::string OrderByString(const OrderBy&);
@@ -346,6 +349,18 @@ std::string LogicalPlanFormatter::GraphTreeString(const LogicalPlan& plan,
   return out;
 }
 
+std::string LogicalPlanFormatter::IntervalsFromEventsString(
+    const LogicalPlan& plan,
+    const IntervalsFromEvents& events) {
+  std::string out = "IntervalsFromEvents(ts=#" + std::to_string(events.ts_);
+  for (ColumnId key : events.keys_) {
+    out += ", key=#" + std::to_string(key);
+  }
+  out += events.close_ ? ", close=#" + std::to_string(*events.close_)
+                       : std::string(", open");
+  return out + ") -> " + ColumnString(plan, events.dur_);
+}
+
 std::string LogicalPlanFormatter::IntervalFillGapsString(
     const LogicalPlan& plan,
     const PlanNode& node) {
@@ -458,6 +473,11 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
   if (node.Is<IntervalFillGaps>()) {
     return SubtreeString(plan, node.children()[0]) +
            IntervalFillGapsString(plan, node) + "\n";
+  }
+  if (node.Is<IntervalsFromEvents>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           IntervalsFromEventsString(plan, node.Cast<IntervalsFromEvents>()) +
+           "\n";
   }
   if (node.Is<IntervalFlatten>()) {
     return SubtreeString(plan, node.children()[0]) +

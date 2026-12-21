@@ -79,6 +79,9 @@ base::StatusOr<ColumnId> Translator::Resolve(NameId name, uint32_t at) const {
 base::StatusOr<std::vector<Translator::ListedColumn>> Translator::ResolveList(
     uint32_t list) {
   std::vector<ListedColumn> out;
+  if (!syntaqlite_node_is_present(list)) {
+    return out;
+  }
   const void* node = syntaqlite_parser_node(parser(), list);
   for (uint32_t i = 0; i < syntaqlite_list_count(node); ++i) {
     uint32_t item = syntaqlite_list_child_id(node, i);
@@ -248,12 +251,11 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       return TranslateIntervalFlatten(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:
       return TranslateIntervalFillGaps(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
+      return TranslateIntervalsFromEvents(this, stage);
     // Grammar-accepted stages that do not yet have execution support.
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE:
       unsupported = "INTERVAL MERGE";
-      break;
-    case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
-      unsupported = "INTERVALS FROM EVENTS";
       break;
     case SYNTAQLITE_NODE_PERFETTO_TREE_FIND: {
       const auto* find = Node<SyntaqlitePerfettoTreeFind>(p_, stage);

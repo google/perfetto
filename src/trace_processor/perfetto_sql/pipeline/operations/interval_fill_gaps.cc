@@ -35,8 +35,6 @@ namespace ex = core::exec;
 constexpr OperationRegistration IntervalFillGaps::kRegistration{
     6, &MakeOperation<IntervalFillGaps>};
 
-namespace {}  // namespace
-
 std::optional<uint32_t> IntervalFillGaps::Prune(std::vector<bool>* needed) {
   outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(),
                                 [&](const Output& output) {
@@ -104,7 +102,6 @@ void IntervalFillGaps::Lower(Lowering* c, const PlanNode& node) const {
 
   ex::IntervalFillGapsSpec spec;
   spec.input = c->QueryIntervalLanes(fill.ts_, fill.dur_, fill.keys_);
-  spec.input.forever = true;
   spec.background.lanes = background.QueryIntervalLanes(
       fill.background_ts_, fill.background_dur_, fill.background_keys_);
   for (const Output& output : fill.outputs_) {
@@ -143,13 +140,7 @@ void IntervalFillGaps::Serialize(PlanCodec& c) {
   for (Output& output : outputs_) {
     c.Pod(&output.column);
     c.Pod(&output.input);
-    bool from_background = output.background.has_value();
-    c.Pod(&from_background);
-    ColumnId background = output.background.value_or(0);
-    c.Pod(&background);
-    if (from_background) {
-      output.background = background;
-    }
+    c.Opt(&output.background);
   }
 }
 

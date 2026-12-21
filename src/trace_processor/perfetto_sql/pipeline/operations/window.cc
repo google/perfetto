@@ -74,10 +74,7 @@ OutputProperties Window::Derive(DeriveContext& c) const {
 void Window::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
   core::exec::WindowSpec spec;
-  if (!partition_.empty()) {
-    spec.group_column =
-        c->QueryPosition(*c->QueryRows().GroupNumbersOf(partition_));
-  }
+  spec.group_column = c->QueryGroupNumbers(partition_);
   spec.calls.push_back({call_.function, c->QueryPosition(call_.argument),
                         call_.offset, std::nullopt});
   if (call_.has_default) {
