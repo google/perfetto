@@ -276,9 +276,16 @@ The same crate also defines GPU TrackEvent extensions (such as `gpu_api`) that
 you can attach through `set_proto_fields`:
 
 ```rust
+use perfetto_sdk::{track_event::*, track_event_categories, track_event_instant};
 use perfetto_sdk_protos_gpu::protos::trace::gpu::gpu_track_event::{
     GpuApi, TrackEventExtFieldNumber,
 };
+
+track_event_categories! {
+    pub mod perfetto_te_ns {
+        ("rendering", "Frame rendering events", []),
+    }
+}
 
 track_event_instant!("rendering", "cuLaunchKernel", |ctx: &mut EventContext| {
     ctx.set_proto_fields(&TrackEventProtoFields {

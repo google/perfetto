@@ -83,6 +83,7 @@ pb_enum!(BufferConfigExperimentalMode {
 
 pb_msg!(TraceConfig {
     buffers: TraceConfigBufferConfig, msg, 1,
+    experimental_trace_buffer_v2_compaction: bool, primitive, 50,
     data_sources: TraceConfigDataSource, msg, 2,
     builtin_data_sources: TraceConfigBuiltinDataSource, msg, 20,
     duration_ms: u32, primitive, 3,
@@ -124,6 +125,7 @@ pb_msg!(TraceConfig {
     fflush_post_write: TraceConfigFFlushMode, enum, 45,
     trace_all_machines: bool, primitive, 43,
     trace_attributes: TraceAttributes, msg, 48,
+    persist_trace_across_reboots: bool, primitive, 49,
 });
 
 pb_msg!(TraceConfigSessionSemaphore {
@@ -217,6 +219,7 @@ pb_msg!(TraceConfigProducerConfig {
     producer_name: String, primitive, 1,
     shm_size_kb: u32, primitive, 2,
     page_size_kb: u32, primitive, 3,
+    experimental_shared_ring_buffer_size_kb: u32, primitive, 4,
 });
 
 pb_msg!(TraceConfigBuiltinDataSource {
@@ -246,4 +249,19 @@ pb_msg!(TraceConfigBufferConfig {
     clear_before_clone: bool, primitive, 6,
     name: String, primitive, 7,
     experimental_mode: BufferConfigExperimentalMode, enum, 8,
+    buffer_type: TraceConfigBufferConfigBufferTypeConfig, msg, 9,
 });
+
+pb_msg!(TraceConfigBufferConfigBufferTypeConfig {
+    v1: TraceConfigBufferConfigBufferTypeConfigV1, msg, 1,
+    v2: TraceConfigBufferConfigBufferTypeConfigV2, msg, 2,
+    v3: TraceConfigBufferConfigBufferTypeConfigV3, msg, 3,
+});
+
+pb_msg!(TraceConfigBufferConfigBufferTypeConfigV3 {
+    max_retention_ms: u32, primitive, 1,
+});
+
+pb_msg!(TraceConfigBufferConfigBufferTypeConfigV2 {});
+
+pb_msg!(TraceConfigBufferConfigBufferTypeConfigV1 {});

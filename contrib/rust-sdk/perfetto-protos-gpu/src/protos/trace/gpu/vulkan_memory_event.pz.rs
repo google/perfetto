@@ -51,6 +51,7 @@ pb_msg!(VulkanMemoryEvent {
     operation: VulkanMemoryEventOperation, enum, 2,
     timestamp: i64, primitive, 3,
     pid: u32, primitive, 4,
+    tid: u32, primitive, 10,
     memory_address: u64, primitive, 5,
     memory_size: u64, primitive, 6,
     caller_iid: u64, primitive, 7,
@@ -60,7 +61,10 @@ pb_msg!(VulkanMemoryEvent {
     device_memory: u64, primitive, 17,
     memory_type: u32, primitive, 18,
     heap: u32, primitive, 19,
+    memory_property_flags: u32, primitive, 22,
     object_handle: u64, primitive, 20,
+    offset: u64, primitive, 21,
+    usage_flags: u64, primitive, 23,
 });
 
 pb_msg!(VulkanMemoryEventAnnotation {

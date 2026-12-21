@@ -33,4 +33,5 @@ pb_msg!(InternedData {
     log_message_body: LogMessageBody, msg, 20,
     histogram_names: HistogramName, msg, 25,
     debug_annotation_string_values: InternedString, msg, 29,
+    track_dimension_strings: InternedString, msg, 52,
 });
