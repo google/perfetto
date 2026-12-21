@@ -31,22 +31,6 @@
     z-index: 10;
   }
 
-  &__header {
-    position: relative;
-    display: grid;
-    grid-template-columns: 1fr auto;
-    z-index: 2;
-    border-bottom: solid 1px var(--pf-color-border);
-
-    &:after {
-      content: "";
-      scrollbar-gutter: stable;
-      overflow-y: scroll;
-      visibility: hidden;
-      flex: 0 0 auto;
-    }
-  }
-
   &__pinned {
     isolation: isolate; // Keeps any internally high z-indexes contained
     flex: 0 0 auto;

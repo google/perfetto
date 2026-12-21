@@ -161,12 +161,6 @@
     }
   }
 
-  &__buttons {
-    // Make the track buttons a little larger so they're easier to see & click
-    font-size: var(--pf-font-size-l);
-    margin-left: 2px;
-  }
-
   &__canvas {
     grid-area: canvas;
     overflow: hidden; // Keeps subtitle width contained
@@ -186,77 +180,5 @@
         $background-col $pattern-density * 4
       );
     }
-  }
-
-  &__menubar {
-    display: grid;
-    grid-template-columns: auto 1fr auto auto;
-    grid-template-rows: auto auto;
-    grid-template-areas:
-      "icon title chips buttons"
-      "none subtitle subtitle subtitle";
-    padding-inline: 1px;
-    padding-top: 1px;
-    position: sticky;
-    top: calc(var(--sticky-top) * 1px);
-  }
-
-  &__title-spacer {
-    grid-area: icon;
-    width: 2px;
-  }
-
-  &__collapse-button {
-    grid-area: icon;
-  }
-
-  &__title {
-    grid-area: title;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-
-    &-popup {
-      position: absolute;
-      border-radius: 2px;
-      background: transparent;
-      color: transparent;
-      text-overflow: unset;
-      pointer-events: none;
-      white-space: nowrap;
-      user-select: none;
-      width: max-content;
-      z-index: 10; /* Ensures it appears above other elements */
-    }
-
-    &:hover &-popup--visible {
-      box-shadow: 1px 1px 2px 2px var(--pf-color-box-shadow);
-      background: var(--pf-color-background);
-      color: var(--pf-color-text);
-    }
-  }
-
-  &__chips {
-    grid-area: chips;
-    margin-left: 2px;
-  }
-
-  &__subtitle {
-    grid-area: subtitle;
-    font-size: 11px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  &__buttons {
-    grid-area: buttons;
-  }
-
-  &__crash-popup {
-    max-width: 300px;
-    display: flex;
-    flex-direction: column;
-    row-gap: 6px;
   }
 }

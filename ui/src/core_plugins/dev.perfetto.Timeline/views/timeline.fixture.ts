@@ -27,13 +27,30 @@ import {
   record,
 } from '../../../component_harness/registry';
 import {Button} from '../../../widgets/button';
+import {Chip} from '../../../widgets/chip';
 import {EmptyState} from '../../../widgets/empty_state';
+import {Timeline} from './timeline';
+import {TimelineController} from './timeline_controller';
 import {
-  Timeline,
-  type TimelineAreaSelection,
+  createNotesStrip,
+  createTickmarkStrip,
+  createTimeAxisStrip,
+  createTimeSelectionStrip,
+  defaultFormatDuration,
+  defaultFormatHoverTimestamp,
+  TimelineHeader,
   type TimelineNote,
-} from './timeline';
-import type {TrackTreeItem, TrackTreeVirtualization} from './track_tree';
+  type TimelineSpan,
+} from './timeline_header';
+import {TrackCrashButton} from './track_crash_button';
+import {TrackMenubar} from './track_menubar';
+import {
+  TrackTree,
+  type TrackTreeItem,
+  type TrackTreeRowProps,
+  type TrackTreeRowState,
+  type TrackTreeVirtualization,
+} from './track_tree';
 
 const MS = 1_000_000n;
 const PALETTE = [
@@ -51,6 +68,68 @@ interface SyntheticSlice {
   readonly dur: duration;
   readonly label: string;
   readonly color: string;
+}
+
+interface DemoTrackMeta {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly summary?: boolean;
+  readonly chips?: ReadonlyArray<string>;
+  readonly selected?: boolean;
+  readonly error?: Error;
+  readonly renderTrailing?: () => m.Children;
+}
+
+function renderDemoShell(
+  meta: DemoTrackMeta | undefined,
+  state: TrackTreeRowState,
+): m.Children {
+  if (!meta) return null;
+  const subtitleInContent = Boolean(meta.summary) && !state.collapsed;
+  return m(
+    TrackMenubar,
+    {
+      leading: state.hasChildren
+        ? m(Button, {
+            className: 'pf-track__collapse-button',
+            icon: state.collapsed ? Icons.ExpandDown : Icons.ExpandUp,
+          })
+        : undefined,
+      subtitle: subtitleInContent ? undefined : meta.subtitle,
+      trailing: [
+        meta.renderTrailing?.(),
+        meta.error && m(TrackCrashButton, {error: meta.error}),
+      ],
+    },
+    m('.pf-track__title', meta.title),
+    meta.chips?.map((chip) => m(Chip, {label: chip, rounded: true})),
+  );
+}
+
+function renderDemoContent(
+  meta: DemoTrackMeta | undefined,
+  state: TrackTreeRowState,
+): m.Children {
+  if (
+    meta?.summary &&
+    !state.collapsed &&
+    meta.subtitle !== undefined &&
+    meta.subtitle !== ''
+  ) {
+    return m('.pf-track__subtitle', {title: meta.subtitle}, meta.subtitle);
+  }
+  return null;
+}
+
+function getDemoRowProps(
+  meta: DemoTrackMeta | undefined,
+): TrackTreeRowProps | undefined {
+  if (!meta) return undefined;
+  return {
+    summary: meta.summary,
+    selected: meta.selected,
+    error: meta.error !== undefined,
+  };
 }
 
 function makeSlices(seed: number, count: number): SyntheticSlice[] {
@@ -268,7 +347,6 @@ function applyCollapsed(
     const isCollapsed = hasChildren && collapsedIds.has(item.id);
     return {
       ...item,
-      collapsible: hasChildren,
       collapsed: isCollapsed,
       children: hasChildren
         ? applyCollapsed(item.children!, collapsedIds)
@@ -279,47 +357,51 @@ function applyCollapsed(
 
 function buildHugeTimelineSpec(processCount: number) {
   const tracks: TrackTreeItem[] = [];
+  const metaById = new Map<string, DemoTrackMeta>();
   const initialCollapsed = new Set<string>();
   const allGroupIds: string[] = [];
   const rawById = new Map<string, TrackTreeItem>();
   let totalTracks = 0;
 
-  const reg = (item: TrackTreeItem): TrackTreeItem => {
+  const reg = (item: TrackTreeItem, meta: DemoTrackMeta): TrackTreeItem => {
     totalTracks++;
-    rawById.set(item.id, item);
-    if (item.children && item.children.length > 0) {
+    const full: TrackTreeItem = {
+      ...item,
+      liteLabel: meta.title,
+      sticky: meta.summary,
+    };
+    rawById.set(item.id, full);
+    metaById.set(item.id, meta);
+    if (full.children && full.children.length > 0) {
       allGroupIds.push(item.id);
     }
-    return item;
+    return full;
   };
 
   for (let cpu = 0; cpu < 8; cpu++) {
     tracks.push(
-      reg({
-        id: `cpu-${cpu}`,
-        title: `CPU ${cpu}`,
-        heightPx: 24,
-        chips: cpu >= 6 ? ['big'] : undefined,
-      }),
+      reg(
+        {id: `cpu-${cpu}`, heightPx: 24},
+        {title: `CPU ${cpu}`, chips: cpu >= 6 ? ['big'] : undefined},
+      ),
     );
   }
 
   tracks.push(
-    reg({
-      id: 'headless-global',
-      title: 'Global Counters (headless)',
-      headless: true,
-      summary: true,
-      children: ['MemAvailable', 'SwapCached', 'IonHeap', 'GpuMemory'].map(
-        (name) =>
-          reg({
-            id: `counter-global-${name}`,
-            title: name,
-            subtitle: 'Global counter',
-            heightPx: 30,
-          }),
-      ),
-    }),
+    reg(
+      {
+        id: 'headless-global',
+        headless: true,
+        children: ['MemAvailable', 'SwapCached', 'IonHeap', 'GpuMemory'].map(
+          (name) =>
+            reg(
+              {id: `counter-global-${name}`, heightPx: 30},
+              {title: name, subtitle: 'Global counter'},
+            ),
+        ),
+      },
+      {title: 'Global Counters (headless)', summary: true},
+    ),
   );
 
   for (let p = 0; p < processCount; p++) {
@@ -329,79 +411,82 @@ function buildHugeTimelineSpec(processCount: number) {
     const children: TrackTreeItem[] = [];
 
     if (variant === 0) {
-      // Deep 6-level nesting: summary -> summary -> non-summary -> non-summary -> leaf.
       children.push(
-        reg({
-          id: `${procId}-sub-summary`,
-          title: 'Nested summary group',
-          subtitle: 'Stacked sticky header',
-          summary: true,
-          heightPx: 20,
-          children: [
-            reg({
-              id: `${procId}-deep-3`,
-              title: 'Level 3 parent track',
-              heightPx: 22,
-              children: [
-                reg({
-                  id: `${procId}-deep-4`,
-                  title: 'Level 4 parent track',
+        reg(
+          {
+            id: `${procId}-sub-summary`,
+            heightPx: 20,
+            children: [
+              reg(
+                {
+                  id: `${procId}-deep-3`,
                   heightPx: 22,
                   children: [
-                    reg({
-                      id: `${procId}-deep-5`,
-                      title: 'Level 5 leaf',
-                      heightPx: 20,
-                    }),
+                    reg(
+                      {
+                        id: `${procId}-deep-4`,
+                        heightPx: 22,
+                        children: [
+                          reg(
+                            {id: `${procId}-deep-5`, heightPx: 20},
+                            {title: 'Level 5 leaf'},
+                          ),
+                        ],
+                      },
+                      {title: 'Level 4 parent track'},
+                    ),
                   ],
-                }),
-              ],
-            }),
-          ],
-        }),
+                },
+                {title: 'Level 3 parent track'},
+              ),
+            ],
+          },
+          {
+            title: 'Nested summary group',
+            subtitle: 'Stacked sticky header',
+            summary: true,
+          },
+        ),
       );
     } else if (variant === 1) {
-      // Mixed nesting: non-summary counter parent containing a summary subgroup.
       children.push(
-        reg({
-          id: `counter-${procId}-mixed-parent`,
-          title: 'Non-summary parent track',
-          heightPx: 28,
-          children: [
-            reg({
-              id: `${procId}-mixed-summary`,
-              title: 'Sub-summary inside track',
-              summary: true,
-              heightPx: 20,
-              children: [0, 1, 2].map((k) =>
-                reg({
-                  id: `${procId}-mixed-leaf-${k}`,
-                  title: `Worker slice ${k}`,
-                  heightPx: 18 + (k % 2) * 10,
-                }),
+        reg(
+          {
+            id: `counter-${procId}-mixed-parent`,
+            heightPx: 28,
+            children: [
+              reg(
+                {
+                  id: `${procId}-mixed-summary`,
+                  heightPx: 20,
+                  children: [0, 1, 2].map((k) =>
+                    reg(
+                      {
+                        id: `${procId}-mixed-leaf-${k}`,
+                        heightPx: 18 + (k % 2) * 10,
+                      },
+                      {title: `Worker slice ${k}`},
+                    ),
+                  ),
+                },
+                {title: 'Sub-summary inside track', summary: true},
               ),
-            }),
-          ],
-        }),
+            ],
+          },
+          {title: 'Non-summary parent track'},
+        ),
       );
     } else if (variant === 2) {
       children.push(
-        reg({
-          id: `${procId}-empty-sub`,
-          title: 'Empty subgroup',
-          summary: true,
-          heightPx: 20,
-          children: [],
-        }),
+        reg(
+          {id: `${procId}-empty-sub`, heightPx: 20, children: []},
+          {title: 'Empty subgroup', summary: true},
+        ),
       );
     }
 
     children.push(
-      reg({
-        id: `counter-${procId}-rss`,
-        title: 'mem.rss',
-        heightPx: 30,
-      }),
+      reg({id: `counter-${procId}-rss`, heightPx: 30}, {title: 'mem.rss'}),
     );
 
     const threadCount = 18;
@@ -412,37 +497,40 @@ function buildHugeTimelineSpec(processCount: number) {
       const sliceId = `${procId}-t${t}-slices`;
       const stateId = `state-${procId}-t${t}`;
 
-      const stateTrack = reg({
-        id: stateId,
-        title: `Thread state ${tid}`,
-        heightPx: 18,
-      });
-      const sliceTrack = reg({
-        id: sliceId,
-        title: isMain ? `main ${tid}` : `Thread-${t} ${tid}`,
-        chips: isMain ? ['main thread'] : undefined,
-        heightPx: isMain ? 44 : 20 + (t % 3) * 8,
-        selected: p === 0 && (t === 1 || t === 2),
-        error: isErrored ? new Error('Simulated track crash') : undefined,
-        buttons: () => [
-          m(Button, {
-            className: 'pf-visible-on-hover',
-            icon: Icons.Pin,
-            title: 'Pin track',
-            onclick: () => record({type: 'pin', id: sliceId}),
-          }),
-        ],
-      });
+      const stateTrack = reg(
+        {id: stateId, heightPx: 18},
+        {title: `Thread state ${tid}`},
+      );
+      const sliceTrack = reg(
+        {id: sliceId, heightPx: isMain ? 44 : 20 + (t % 3) * 8},
+        {
+          title: isMain ? `main ${tid}` : `Thread-${t} ${tid}`,
+          chips: isMain ? ['main thread'] : undefined,
+          selected: p === 0 && (t === 1 || t === 2),
+          error: isErrored ? new Error('Simulated track crash') : undefined,
+          renderTrailing: () =>
+            m(Button, {
+              className: 'pf-visible-on-hover',
+              icon: Icons.Pin,
+              title: 'Pin track',
+              onclick: () => record({type: 'pin', id: sliceId}),
+            }),
+        },
+      );
 
       if (t % 6 === 0) {
         children.push(
-          reg({
-            id: `${procId}-tg-${t}`,
-            title: isMain ? `Main thread (${tid})` : `Thread group ${t}`,
-            summary: true,
-            heightPx: 18,
-            children: [stateTrack, sliceTrack],
-          }),
+          reg(
+            {
+              id: `${procId}-tg-${t}`,
+              heightPx: 18,
+              children: [stateTrack, sliceTrack],
+            },
+            {
+              title: isMain ? `Main thread (${tid})` : `Thread group ${t}`,
+              summary: true,
+            },
+          ),
         );
       } else {
         children.push(stateTrack, sliceTrack);
@@ -454,20 +542,27 @@ function buildHugeTimelineSpec(processCount: number) {
     }
 
     tracks.push(
-      reg({
-        id: procId,
-        title: `com.example.service_${p} (${pid})`,
-        subtitle: `${threadCount} threads`,
-        summary: true,
-        heightPx: 24,
-        chips:
-          p === 0 ? ['foreground'] : p % 10 === 0 ? ['browser'] : undefined,
-        children,
-      }),
+      reg(
+        {id: procId, heightPx: 24, children},
+        {
+          title: `com.example.service_${p} (${pid})`,
+          subtitle: `${threadCount} threads`,
+          summary: true,
+          chips:
+            p === 0 ? ['foreground'] : p % 10 === 0 ? ['browser'] : undefined,
+        },
+      ),
     );
   }
 
-  return {tracks, initialCollapsed, allGroupIds, rawById, totalTracks};
+  return {
+    tracks,
+    metaById,
+    initialCollapsed,
+    allGroupIds,
+    rawById,
+    totalTracks,
+  };
 }
 
 function frameStyle(
@@ -481,6 +576,83 @@ function frameStyle(
     border: '1px solid var(--pf-color-border)',
     background: 'var(--pf-color-background)',
   };
+}
+
+function makeToolbar(label: string, onResetZoom: () => void): m.Children {
+  return m(
+    '',
+    {
+      style: {
+        width: 'var(--track-shell-width)',
+        display: 'flex',
+        alignItems: 'center',
+        paddingInline: '4px',
+        gap: '4px',
+      },
+    },
+    m(Button, {
+      icon: 'refresh',
+      title: 'Reset zoom',
+      onclick: onResetZoom,
+    }),
+    m(
+      'span',
+      {
+        style: {
+          fontSize: '11px',
+          color: 'var(--pf-color-text-muted)',
+        },
+      },
+      label,
+    ),
+  );
+}
+
+function makeStandardHeader(
+  controller: TimelineController,
+  bounds: TimeSpan,
+  opts: {
+    readonly toolbar?: m.Children;
+    readonly getNotes: () => Iterable<TimelineNote>;
+    readonly getSelectedNoteId?: () => string | undefined;
+    readonly onSelectNote?: (id: string) => void;
+    readonly onAddNote?: (ts: time) => void;
+    readonly onRenderTickmarks?: (
+      ctx: CanvasRenderingContext2D,
+      size: {readonly width: number; readonly height: number},
+    ) => void;
+  },
+): m.Children {
+  return m(TimelineHeader, {
+    ...controller.headerBindings(),
+    strips: [
+      createTimeAxisStrip({
+        timeAxisOrigin: bounds.start,
+        startLabel: defaultFormatHoverTimestamp(bounds.start),
+        durationLabel: defaultFormatDuration(bounds.duration),
+      }),
+      createTimeSelectionStrip({
+        timeAxisOrigin: bounds.start,
+        getSelectedSpan: controller.getSelectedSpan,
+        getHeaderHighlight: controller.getHeaderHighlight,
+      }),
+      createNotesStrip({
+        timeAxisOrigin: bounds.start,
+        state: controller.notesStripState,
+        toolbar: opts.toolbar,
+        getNotes: opts.getNotes,
+        getSelectedNoteId: opts.getSelectedNoteId,
+        onScheduleCanvasRedraw: controller.scheduleRedraw,
+        onHoveredNoteTimestampChange: controller.setHoveredNoteTimestamp,
+        onSelectNote: opts.onSelectNote,
+        onAddNote: opts.onAddNote,
+      }),
+      createTickmarkStrip({
+        timeAxisOrigin: bounds.start,
+        onRenderTickmarks: opts.onRenderTickmarks,
+      }),
+    ],
+  });
 }
 
 function makeLargeTimelineFixture(
@@ -498,6 +670,7 @@ function makeLargeTimelineFixture(
   const slicePool = Array.from({length: 16}, (_, i) => makeSlices(i + 1, 24));
   const spec = buildHugeTimelineSpec(processCount);
   const collapsedIds = new Set<string>(spec.initialCollapsed);
+  const controller = new TimelineController();
   let showHeadless = args.showHeadless === 'true';
   let virtualization: TrackTreeVirtualization =
     args.virtualization === 'none' ? 'none' : 'lite';
@@ -506,7 +679,7 @@ function makeLargeTimelineFixture(
     HighPrecisionTime.ZERO,
     1_000_000_000,
   );
-  let areaSelection: TimelineAreaSelection | undefined;
+  let areaSelection: TimelineSpan | undefined;
   let selectedNoteId: string | undefined;
   let nextNoteNum = 3;
   const notes: TimelineNote[] = [
@@ -526,9 +699,13 @@ function makeLargeTimelineFixture(
       text: 'Heavy GC',
     },
   ];
+  const pinnedMetaById = new Map<string, DemoTrackMeta>([
+    ['pin-cpu-0', {title: 'CPU 0 (pinned)'}],
+    ['pin-main', {title: 'main 1001 (pinned)'}],
+  ]);
   const pinnedTracks: ReadonlyArray<TrackTreeItem> = [
-    {id: 'pin-cpu-0', title: 'CPU 0 (pinned)', heightPx: 24},
-    {id: 'pin-main', title: 'main 1001 (pinned)', heightPx: 28},
+    {id: 'pin-cpu-0', liteLabel: 'CPU 0 (pinned)', heightPx: 24},
+    {id: 'pin-main', liteLabel: 'main 1001 (pinned)', heightPx: 28},
   ];
 
   const rebuild = () => {
@@ -542,9 +719,74 @@ function makeLargeTimelineFixture(
     return slicePool[hashString(id) % slicePool.length];
   };
 
+  const renderTrack = ({
+    ctx,
+    size,
+    timescale,
+    track,
+  }: {
+    ctx: CanvasRenderingContext2D;
+    size: {width: number; height: number};
+    timescale: TimeScale;
+    track: TrackTreeItem;
+  }) => {
+    const seed = hashString(track.id);
+    if (track.id.startsWith('counter-')) {
+      drawCounter(
+        ctx,
+        size.width,
+        size.height,
+        timescale,
+        PALETTE[seed % PALETTE.length]!,
+      );
+    } else if (track.id.startsWith('state-')) {
+      drawThreadStates(ctx, size.width, size.height, timescale, seed);
+    } else {
+      const slices = getSlicesForTrack(track.id);
+      if (slices) {
+        drawSlices(ctx, size.width, size.height, timescale, slices);
+      }
+    }
+  };
+
   return {
-    view: () =>
-      m(
+    view: () => {
+      controller.update({
+        bounds,
+        getVisibleWindow: () => visibleWindow,
+        getAreaSelection: () => areaSelection,
+        getNotes: () => notes,
+        getSelectedNoteId: () => selectedNoteId,
+        onPan: (delta) => {
+          visibleWindow = panWindow(visibleWindow, bounds, delta);
+        },
+        onZoom: (ratio, center) => {
+          visibleWindow = zoomWindow(visibleWindow, bounds, ratio, center);
+        },
+        onSelectArea: (ev) => {
+          areaSelection = {start: ev.start, end: ev.end};
+          record({
+            type: 'selectArea',
+            pane: ev.pane,
+            count: ev.trackIds.length,
+          });
+        },
+        onResizeArea: (start, end) => {
+          areaSelection = {start, end};
+        },
+        onClearSelection: () => {
+          areaSelection = undefined;
+          selectedNoteId = undefined;
+        },
+        getSnapPoint: (_pane, track, targetTime, thresholdPx, timescale) => {
+          const slices = getSlicesForTrack(track.id);
+          return slices
+            ? snapToSlices(slices, targetTime, thresholdPx, timescale)
+            : undefined;
+        },
+      });
+
+      return m(
         '',
         {
           style: {
@@ -602,179 +844,139 @@ function makeLargeTimelineFixture(
         m(
           '',
           {style: {flex: '1 1 auto', minHeight: '0'}},
-          m(Timeline, {
-            bounds,
-            getVisibleWindow: () => visibleWindow,
-            pinnedTracks,
-            tracks: cachedTracks,
-            showHeadless,
-            virtualization,
-            toolbar: m(
-              '',
-              {
-                style: {
-                  width: 'var(--track-shell-width)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  paddingInline: '4px',
-                  gap: '4px',
-                },
-              },
-              m(Button, {
-                icon: 'refresh',
-                title: 'Reset zoom',
-                onclick: () => {
+          m(
+            Timeline,
+            {
+              header: makeStandardHeader(controller, bounds, {
+                toolbar: makeToolbar(label, () => {
                   visibleWindow = new HighPrecisionTimeSpan(
                     HighPrecisionTime.ZERO,
                     1_000_000_000,
                   );
+                }),
+                getNotes: () => notes,
+                getSelectedNoteId: () => selectedNoteId,
+                onSelectNote: (id) => {
+                  selectedNoteId = id;
+                },
+                onAddNote: (timestamp) => {
+                  const id = `note-${nextNoteNum++}`;
+                  notes.push({
+                    id,
+                    kind: 'point',
+                    timestamp,
+                    color: NOTE_COLORS[notes.length % NOTE_COLORS.length]!,
+                  });
+                  selectedNoteId = id;
+                },
+                onRenderTickmarks: (ctx, size) => {
+                  ctx.fillStyle = '#fadb14';
+                  for (let i = 1; i <= 12; i++) {
+                    const frac = ((i * 37) % 100) / 100;
+                    ctx.fillRect(size.width * frac, 0, 2, size.height);
+                  }
                 },
               }),
-              m(
-                'span',
-                {
-                  style: {
-                    fontSize: '11px',
-                    color: 'var(--pf-color-text-muted)',
-                  },
-                },
-                label,
-              ),
-            ),
-            getAreaSelection: () => areaSelection,
-            getNotes: () => notes,
-            getSelectedNoteId: () => selectedNoteId,
-            onPan: (delta) => {
-              visibleWindow = panWindow(visibleWindow, bounds, delta);
+              pinned: m(TrackTree, {
+                ...controller.paneBindings('pinned', {
+                  onRenderTrack: renderTrack,
+                }),
+                tracks: pinnedTracks,
+                renderShell: (item, state) =>
+                  renderDemoShell(pinnedMetaById.get(item.id), state),
+              }),
             },
-            onZoom: (ratio, center) => {
-              visibleWindow = zoomWindow(visibleWindow, bounds, ratio, center);
-            },
-            onSelectArea: (ev) => {
-              areaSelection = {start: ev.start, end: ev.end};
-              record({
-                type: 'selectArea',
-                pane: ev.pane,
-                count: ev.trackIds.length,
-              });
-            },
-            onResizeArea: (start, end) => {
-              areaSelection = {start, end};
-            },
-            onClearSelection: () => {
-              areaSelection = undefined;
-              selectedNoteId = undefined;
-            },
-            onSelectNote: (id) => {
-              selectedNoteId = id;
-            },
-            onAddNote: (timestamp) => {
-              const id = `note-${nextNoteNum++}`;
-              notes.push({
-                id,
-                kind: 'point',
-                timestamp,
-                color: NOTE_COLORS[notes.length % NOTE_COLORS.length]!,
-              });
-              selectedNoteId = id;
-            },
-            getSnapPoint: (
-              _pane,
-              track,
-              targetTime,
-              thresholdPx,
-              timescale,
-            ) => {
-              const slices = getSlicesForTrack(track.id);
-              return slices
-                ? snapToSlices(slices, targetTime, thresholdPx, timescale)
-                : undefined;
-            },
-            onCollapsedChanged: (_pane, track, nextCollapsed, shiftKey) => {
-              const raw = spec.rawById.get(track.id) ?? track;
-              const ids: string[] = [];
-              if (shiftKey) {
-                collectSubtreeIds(raw, ids);
-              } else {
-                ids.push(track.id);
-              }
-              for (const id of ids) {
-                if (nextCollapsed) {
-                  collapsedIds.add(id);
+            m(TrackTree, {
+              ...controller.paneBindings('main', {
+                onRenderTrack: renderTrack,
+              }),
+              className: 'pf-timeline__scrolling',
+              tracks: cachedTracks,
+              showHeadless,
+              virtualization,
+              getRowProps: (item) =>
+                getDemoRowProps(spec.metaById.get(item.id)),
+              renderShell: (item, state) =>
+                renderDemoShell(spec.metaById.get(item.id), state),
+              renderContent: (item, state) =>
+                renderDemoContent(spec.metaById.get(item.id), state),
+              onShellClick: (track, state, e) => {
+                const nextCollapsed = !state.collapsed;
+                const raw = spec.rawById.get(track.id) ?? track;
+                const ids: string[] = [];
+                if (e.shiftKey) {
+                  collectSubtreeIds(raw, ids);
                 } else {
-                  collapsedIds.delete(id);
+                  ids.push(track.id);
                 }
-              }
-              rebuild();
-            },
-            onRenderTrack: ({ctx, size, timescale, track}) => {
-              const seed = hashString(track.id);
-              if (track.id.startsWith('counter-')) {
-                drawCounter(
-                  ctx,
-                  size.width,
-                  size.height,
-                  timescale,
-                  PALETTE[seed % PALETTE.length]!,
-                );
-              } else if (track.id.startsWith('state-')) {
-                drawThreadStates(ctx, size.width, size.height, timescale, seed);
-              } else {
-                const slices = getSlicesForTrack(track.id);
-                if (slices) {
-                  drawSlices(ctx, size.width, size.height, timescale, slices);
+                for (const id of ids) {
+                  if (nextCollapsed) {
+                    collapsedIds.add(id);
+                  } else {
+                    collapsedIds.delete(id);
+                  }
                 }
-              }
-            },
-            onRenderTickmarks: (ctx, size) => {
-              ctx.fillStyle = '#fadb14';
-              for (let i = 1; i <= 12; i++) {
-                const frac = ((i * 37) % 100) / 100;
-                ctx.fillRect(size.width * frac, 0, 2, size.height);
-              }
-            },
-          }),
+                rebuild();
+              },
+            }),
+          ),
         ),
-      ),
+      );
+    },
+    oncreate: ({dom}) => controller.syncInteractions(dom),
+    onupdate: ({dom}) => controller.syncInteractions(dom),
+    onremove: () => controller[Symbol.dispose](),
   };
 }
 
 export default {
-  // Empty timeline with header ruler and empty state.
   empty: (args) => {
     const bounds = new TimeSpan(Time.ZERO, Time.fromRaw(1_000n * MS));
     const visibleWindow = new HighPrecisionTimeSpan(
       HighPrecisionTime.ZERO,
       1_000_000_000,
     );
+    const controller = new TimelineController();
     return {
-      view: () =>
-        m(
+      view: () => {
+        controller.update({bounds, getVisibleWindow: () => visibleWindow});
+        return m(
           '',
           {style: frameStyle(args, '860px', '320px')},
-          m(Timeline, {
-            bounds,
-            getVisibleWindow: () => visibleWindow,
-            tracks: [],
-            emptyState: m(EmptyState, {
-              icon: 'inbox',
-              title: 'Empty timeline',
+          m(
+            Timeline,
+            {
+              header: makeStandardHeader(controller, bounds, {
+                getNotes: () => [],
+              }),
+            },
+            m(TrackTree, {
+              ...controller.paneBindings('main'),
+              className: 'pf-timeline__scrolling',
+              tracks: [],
+              renderShell: () => null,
+              emptyState: m(EmptyState, {
+                icon: 'inbox',
+                title: 'Empty timeline',
+              }),
             }),
-          }),
-        ),
+          ),
+        );
+      },
+      oncreate: ({dom}) => controller.syncInteractions(dom),
+      onupdate: ({dom}) => controller.syncInteractions(dom),
+      onremove: () => controller[Symbol.dispose](),
     };
   },
 
-  // Full interactive pure timeline with header ruler, notes, pinned tracks,
-  // nested scrolling tracks, pan/zoom, drag area selection, handle resize,
-  // and slice-edge snapping — no TraceImpl or WASM.
   interactive: (args) => {
     const bounds = new TimeSpan(Time.ZERO, Time.fromRaw(2_000n * MS));
+    const controller = new TimelineController();
     let visibleWindow = new HighPrecisionTimeSpan(
       HighPrecisionTime.ZERO,
       1_000_000_000,
     );
-    let areaSelection: TimelineAreaSelection | undefined = {
+    let areaSelection: TimelineSpan | undefined = {
       start: Time.fromRaw(220n * MS),
       end: Time.fromRaw(520n * MS),
     };
@@ -807,208 +1009,178 @@ export default {
       ['gpu-q0', makeSlices(5, 18)],
       ['worker-0', makeSlices(6, 18)],
     ]);
-
-    const pan = (delta: number) => {
-      const nextStart = Math.max(
-        0,
-        Math.min(
-          Number(bounds.duration) - visibleWindow.duration,
-          visibleWindow.start.toNumber() + delta,
-        ),
-      );
-      visibleWindow = new HighPrecisionTimeSpan(
-        new HighPrecisionTime(Time.fromRaw(BigInt(Math.round(nextStart)))),
-        visibleWindow.duration,
-      );
-    };
-
-    const zoom = (ratio: number, centerPoint: number) => {
-      const nextDur = Math.max(
-        1_000_000,
-        Math.min(Number(bounds.duration), visibleWindow.duration * ratio),
-      );
-      const center =
-        visibleWindow.start.toNumber() + visibleWindow.duration * centerPoint;
-      const nextStart = Math.max(
-        0,
-        Math.min(
-          Number(bounds.duration) - nextDur,
-          center - nextDur * centerPoint,
-        ),
-      );
-      visibleWindow = new HighPrecisionTimeSpan(
-        new HighPrecisionTime(Time.fromRaw(BigInt(Math.round(nextStart)))),
-        nextDur,
-      );
-    };
+    const metaById = new Map<string, DemoTrackMeta>([
+      ['pin-cpu-0', {title: 'CPU 0 (pinned)'}],
+      ['cpu-0', {title: 'CPU 0', chips: ['big']}],
+      ['cpu-1', {title: 'CPU 1'}],
+      [
+        'app',
+        {title: 'com.example.app (2048)', subtitle: '3 tracks', summary: true},
+      ],
+      ['main-thread', {title: 'main (2048)', chips: ['main thread']}],
+      ['render-thread', {title: 'RenderThread (2061)'}],
+      ['mem-rss', {title: 'mem.rss'}],
+      ['gpu', {title: 'GPU', summary: true}],
+      ['gpu-q0', {title: 'Queue 0'}],
+      ['worker-0', {title: 'Async worker'}],
+    ]);
 
     const buildTracks = (): TrackTreeItem[] => [
-      {id: 'cpu-0', title: 'CPU 0', heightPx: 24, chips: ['big']},
-      {id: 'cpu-1', title: 'CPU 1', heightPx: 24},
+      {id: 'cpu-0', liteLabel: 'CPU 0', heightPx: 24},
+      {id: 'cpu-1', liteLabel: 'CPU 1', heightPx: 24},
       {
         id: 'app',
-        title: 'com.example.app (2048)',
-        subtitle: '3 tracks',
-        summary: true,
+        liteLabel: 'com.example.app (2048)',
+        sticky: true,
         heightPx: collapsed.has('app') ? 26 : 18,
         collapsed: collapsed.has('app'),
         children: [
-          {
-            id: 'main-thread',
-            title: 'main (2048)',
-            heightPx: 32,
-            chips: ['main thread'],
-          },
-          {
-            id: 'render-thread',
-            title: 'RenderThread (2061)',
-            heightPx: 28,
-          },
-          {id: 'mem-rss', title: 'mem.rss', heightPx: 34},
+          {id: 'main-thread', liteLabel: 'main (2048)', heightPx: 32},
+          {id: 'render-thread', liteLabel: 'RenderThread (2061)', heightPx: 28},
+          {id: 'mem-rss', liteLabel: 'mem.rss', heightPx: 34},
         ],
       },
       {
         id: 'gpu',
-        title: 'GPU',
-        summary: true,
+        liteLabel: 'GPU',
+        sticky: true,
         heightPx: 24,
         collapsed: collapsed.has('gpu'),
-        children: [{id: 'gpu-q0', title: 'Queue 0', heightPx: 24}],
+        children: [{id: 'gpu-q0', liteLabel: 'Queue 0', heightPx: 24}],
       },
-      {id: 'worker-0', title: 'Async worker', heightPx: 24},
+      {id: 'worker-0', liteLabel: 'Async worker', heightPx: 24},
     ];
 
+    const renderTrack = ({
+      ctx,
+      size,
+      timescale,
+      track,
+    }: {
+      ctx: CanvasRenderingContext2D;
+      size: {width: number; height: number};
+      timescale: TimeScale;
+      track: TrackTreeItem;
+    }) => {
+      if (track.id === 'mem-rss') {
+        drawCounter(ctx, size.width, size.height, timescale, '#59a14f');
+        return;
+      }
+      const slices = slicesByTrack.get(track.id);
+      if (slices) {
+        drawSlices(ctx, size.width, size.height, timescale, slices);
+      }
+    };
+
     return {
-      view: () =>
-        m(
+      view: () => {
+        controller.update({
+          bounds,
+          getVisibleWindow: () => visibleWindow,
+          getAreaSelection: () => areaSelection,
+          getNotes: () => notes,
+          getSelectedNoteId: () => selectedNoteId,
+          onPan: (delta) => {
+            visibleWindow = panWindow(visibleWindow, bounds, delta);
+          },
+          onZoom: (ratio, center) => {
+            visibleWindow = zoomWindow(visibleWindow, bounds, ratio, center);
+          },
+          onSelectArea: (ev) => {
+            areaSelection = {start: ev.start, end: ev.end};
+            record({type: 'selectArea', pane: ev.pane, ids: ev.trackIds});
+          },
+          onResizeArea: (start, end) => {
+            areaSelection = {start, end};
+          },
+          onClearSelection: () => {
+            areaSelection = undefined;
+            selectedNoteId = undefined;
+          },
+          getSnapPoint: (_pane, track, targetTime, thresholdPx, timescale) => {
+            const slices = slicesByTrack.get(track.id);
+            return slices
+              ? snapToSlices(slices, targetTime, thresholdPx, timescale)
+              : undefined;
+          },
+        });
+
+        return m(
           '',
           {style: frameStyle(args)},
-          m(Timeline, {
-            bounds,
-            getVisibleWindow: () => visibleWindow,
-            pinnedTracks: [
-              {id: 'pin-cpu-0', title: 'CPU 0 (pinned)', heightPx: 24},
-            ],
-            tracks: buildTracks(),
-            toolbar: m(
-              '',
-              {
-                style: {
-                  width: 'var(--track-shell-width)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  paddingInline: '4px',
-                  gap: '4px',
-                },
-              },
-              m(Button, {
-                icon: 'refresh',
-                title: 'Reset zoom',
-                onclick: () => {
+          m(
+            Timeline,
+            {
+              header: makeStandardHeader(controller, bounds, {
+                toolbar: makeToolbar('Pure Timeline', () => {
                   visibleWindow = new HighPrecisionTimeSpan(
                     HighPrecisionTime.ZERO,
                     1_000_000_000,
                   );
+                }),
+                getNotes: () => notes,
+                getSelectedNoteId: () => selectedNoteId,
+                onSelectNote: (id) => {
+                  selectedNoteId = id;
+                  record({type: 'selectNote', id});
+                },
+                onAddNote: (timestamp) => {
+                  const id = `note-${nextNoteNum++}`;
+                  notes.push({
+                    id,
+                    kind: 'point',
+                    timestamp,
+                    color: NOTE_COLORS[notes.length % NOTE_COLORS.length]!,
+                  });
+                  selectedNoteId = id;
+                  record({type: 'addNote', id});
+                },
+                onRenderTickmarks: (ctx, size) => {
+                  ctx.fillStyle = '#fadb14';
+                  ctx.fillRect(size.width * 0.25, 0, 3, size.height);
+                  ctx.fillRect(size.width * 0.68, 0, 3, size.height);
                 },
               }),
-              m(
-                'span',
-                {
-                  style: {
-                    fontSize: '11px',
-                    color: 'var(--pf-color-text-muted)',
-                  },
-                },
-                'Pure Timeline',
-              ),
-            ),
-            getAreaSelection: () => areaSelection,
-            getNotes: () => notes,
-            getSelectedNoteId: () => selectedNoteId,
-            onPan: pan,
-            onZoom: zoom,
-            onSelectArea: (ev) => {
-              areaSelection = {start: ev.start, end: ev.end};
-              record({type: 'selectArea', pane: ev.pane, ids: ev.trackIds});
+              pinned: m(TrackTree, {
+                ...controller.paneBindings('pinned', {
+                  onRenderTrack: renderTrack,
+                }),
+                tracks: [
+                  {id: 'pin-cpu-0', liteLabel: 'CPU 0 (pinned)', heightPx: 24},
+                ],
+                renderShell: (item, state) =>
+                  renderDemoShell(metaById.get(item.id), state),
+              }),
             },
-            onResizeArea: (start, end) => {
-              areaSelection = {start, end};
-            },
-            onClearSelection: () => {
-              areaSelection = undefined;
-              selectedNoteId = undefined;
-            },
-            onSelectNote: (id) => {
-              selectedNoteId = id;
-              record({type: 'selectNote', id});
-            },
-            onAddNote: (timestamp) => {
-              const id = `note-${nextNoteNum++}`;
-              notes.push({
-                id,
-                kind: 'point',
-                timestamp,
-                color: NOTE_COLORS[notes.length % NOTE_COLORS.length]!,
-              });
-              selectedNoteId = id;
-              record({type: 'addNote', id});
-            },
-            getSnapPoint: (
-              _pane,
-              track,
-              targetTime,
-              thresholdPx,
-              timescale,
-            ) => {
-              const slices = slicesByTrack.get(track.id);
-              if (!slices) return undefined;
-              const targetPx = timescale.timeToPx(targetTime);
-              let best: time | undefined;
-              let bestDist = thresholdPx;
-              for (const s of slices) {
-                for (const edge of [s.start, Time.add(s.start, s.dur)]) {
-                  const dist = Math.abs(timescale.timeToPx(edge) - targetPx);
-                  if (dist < bestDist) {
-                    bestDist = dist;
-                    best = edge;
-                  }
+            m(TrackTree, {
+              ...controller.paneBindings('main', {
+                onRenderTrack: renderTrack,
+              }),
+              className: 'pf-timeline__scrolling',
+              tracks: buildTracks(),
+              getRowProps: (item) => getDemoRowProps(metaById.get(item.id)),
+              renderShell: (item, state) =>
+                renderDemoShell(metaById.get(item.id), state),
+              renderContent: (item, state) =>
+                renderDemoContent(metaById.get(item.id), state),
+              onShellClick: (track, state) => {
+                if (!state.collapsed) {
+                  collapsed.add(track.id);
+                } else {
+                  collapsed.delete(track.id);
                 }
-              }
-              return best !== undefined ? {time: best} : undefined;
-            },
-            onCollapsedChanged: (_pane, track, nextCollapsed) => {
-              if (nextCollapsed) {
-                collapsed.add(track.id);
-              } else {
-                collapsed.delete(track.id);
-              }
-            },
-            onRenderTrack: ({ctx, size, timescale, track}) => {
-              if (track.id === 'mem-rss') {
-                drawCounter(ctx, size.width, size.height, timescale, '#59a14f');
-                return;
-              }
-              const slices = slicesByTrack.get(track.id);
-              if (slices) {
-                drawSlices(ctx, size.width, size.height, timescale, slices);
-              }
-            },
-            onRenderTickmarks: (ctx, size) => {
-              ctx.fillStyle = '#fadb14';
-              ctx.fillRect(size.width * 0.25, 0, 3, size.height);
-              ctx.fillRect(size.width * 0.68, 0, 3, size.height);
-            },
-          }),
-        ),
+              },
+            }),
+          ),
+        );
+      },
+      oncreate: ({dom}) => controller.syncInteractions(dom),
+      onupdate: ({dom}) => controller.syncInteractions(dom),
+      onremove: () => controller[Symbol.dispose](),
     };
   },
 
-  // Massive interactive timeline (~5,173 tracks by default via ?processes=120)
-  // with pinned tracks, notes, stacked sticky summary groups, 6-level nesting,
-  // mixed summary/non-summary nesting, headless wrappers, empty groups, lite
-  // virtualization toggle, pan/zoom, area selection, and snapping.
   huge_nested: (args) => makeLargeTimelineFixture(args, 120, 'Huge Timeline'),
 
-  // Stress fixture with ~100,033 tracks by default (?processes=2326).
   massive_100k: (args) => makeLargeTimelineFixture(args, 2326, '100k Timeline'),
 } satisfies FixtureModule;

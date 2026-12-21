@@ -15,6 +15,7 @@
 import './timeline_page.scss';
 import m from 'mithril';
 import {assertUnreachable} from '../../base/assert';
+import {classNames} from '../../base/classnames';
 import {DisposableStack} from '../../base/disposable_stack';
 import {toHTMLElement} from '../../base/dom_utils';
 import type {Rect2D} from '../../base/geom';
@@ -50,26 +51,47 @@ import {TimestampFormat} from '../../public/timeline';
 import type {TrackBounds} from '../../public/track';
 import type {TrackNode} from '../../public/workspace';
 import {Button, ButtonVariant} from '../../widgets/button';
+import {Chip} from '../../widgets/chip';
 import {Intent} from '../../widgets/common';
 import {EmptyState} from '../../widgets/empty_state';
+import {Stack} from '../../widgets/stack';
 import {Minimap} from './minimap';
 import {SearchOverviewTrack} from './search_overview_track';
 import {TabPanel} from './tab_panel';
 import {TimelineToolbar} from './timeline_toolbar';
 import {
   getTrackMinHeightPx,
+  isTrackHighlighted,
+  isTrackSelected,
   mapTrackNodes,
   moveTrackNode,
+  renderTrackButtons,
   renderTrackCanvas,
   type TrackEntry,
 } from './track_view';
+import {Timeline} from './views/timeline';
 import {
-  Timeline,
+  TimelineController,
+  type TimelinePane,
+} from './views/timeline_controller';
+import {
+  createNotesStrip,
+  createTickmarkStrip,
+  createTimeAxisStrip,
+  createTimeSelectionStrip,
+  TimelineHeader,
   type TimelineHeaderHighlight,
   type TimelineNote,
-  type TimelinePane,
   type TimelineTheme,
-} from './views/timeline';
+} from './views/timeline_header';
+import {TrackCrashButton} from './views/track_crash_button';
+import {TrackMenubar} from './views/track_menubar';
+import {
+  TrackTree,
+  type TrackTreeItem,
+  type TrackTreeRowProps,
+  type TrackTreeRowState,
+} from './views/track_tree';
 import {KeyboardNavigationHandler} from './wasd_navigation_handler';
 
 const MIN_TRACK_SHELL_WIDTH = 100;
@@ -288,6 +310,7 @@ interface TimelinePageAttrs {
 
 export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private readonly trash = new DisposableStack();
+  private readonly controller = new TimelineController();
   private timelineBounds?: Rect2D;
   private perfStatsEnabled = false;
   private readonly trackPerfStats = new WeakMap<TrackNode, PerfStats>();
@@ -317,18 +340,20 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private renderTimeline(trace: TraceImpl): m.Children {
     const {start, end} = trace.traceInfo;
     const bounds = new TimeSpan(start, end);
+    const timeAxisOrigin = trace.timeline.getTimeAxisOrigin();
     const isLoading = AppImpl.instance.isLoadingTrace;
     const showHeadlessTracks = SHOW_HEADLESS_TRACKS.get();
     const minTrackHeightPx = getTrackMinHeightPx();
     const workspace = trace.currentWorkspace;
     const filtersApplied = false;
+    const virtualization = VIRTUAL_TRACK_SCROLLING.get() ? 'lite' : 'none';
+    const enableWebGL = WEBGL_RENDERING.get();
 
     const pinned = isLoading
       ? {tracks: [], entriesById: new Map<string, TrackEntry>()}
       : mapTrackNodes(trace, workspace.pinnedTracksNode, {
           showHeadlessTracks,
           minTrackHeightPx,
-          canRemoveNodes: false,
           scrollToNewTracks: true,
           filtersApplied: false,
         });
@@ -338,7 +363,6 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
       : mapTrackNodes(trace, workspace.tracks, {
           showHeadlessTracks,
           minTrackHeightPx,
-          canRemoveNodes: workspace.userEditable,
           scrollToNewTracks: false,
           trackFilter: (track) => trackMatchesFilter(trace, track),
           filtersApplied,
@@ -349,49 +373,17 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     const getPerf = (pane: TimelinePane) =>
       pane === 'pinned' ? this.pinnedPerf : this.mainPerf;
 
-    const searchOverview = getOrCreate(
-      searchOverviewByTrace,
-      trace,
-      () => new SearchOverviewTrack(trace),
-    );
+    const getNotes = () => iterTraceNotes(trace);
+    const getSelectedNoteId = () => {
+      const sel = trace.selection.selection;
+      return sel.kind === 'note' ? sel.id : undefined;
+    };
 
-    const emptyState = isLoading
-      ? null
-      : this.renderEmptyState(trace, filtersApplied);
-
-    return m(Timeline, {
-      className: 'pf-timeline-page__timeline',
-      headerClassName: 'pf-timeline-page__header',
-      pinnedClassName: 'pf-timeline-page__pinned-track-tree',
-      scrollingClassName: 'pf-timeline-page__scrolling-track-tree',
+    this.controller.update({
       bounds,
       getVisibleWindow: () => trace.timeline.visibleWindow,
-      timeAxisOrigin: trace.timeline.getTimeAxisOrigin(),
-      startLabel: formatTraceStart(trace),
-      durationLabel: formatDuration(trace, Time.diff(end, start)),
-      formatTickTimestamp: (t) => formatTraceTick(trace, t),
-      formatHoverTimestamp: (t) => formatTraceHover(trace, t),
-      formatDuration: (d) => formatDuration(trace, d),
+      timeAxisOrigin,
       theme: readTheme(),
-      tracks: main.tracks,
-      pinnedTracks: pinned.tracks,
-      toolbar: m(TimelineToolbar, {trace}),
-      emptyState,
-      shellWidthPx: TRACK_SHELL_WIDTH,
-      minShellWidthPx: MIN_TRACK_SHELL_WIDTH,
-      maxShellWidthPx: MAX_TRACK_SHELL_WIDTH,
-      resizeHandleOwner: CORE_OWNER,
-      onShellWidthChange: (widthPx) => {
-        setTrackShellWidth(widthPx);
-        raf.scheduleFullRedraw();
-      },
-      minTrackHeightPx,
-      reorderable: workspace.userEditable,
-      reorderablePinned: true,
-      scrollToNewPinnedTracks: true,
-      showHeadless: showHeadlessTracks,
-      virtualization: VIRTUAL_TRACK_SCROLLING.get() ? 'lite' : 'none',
-      enableWebGL: WEBGL_RENDERING.get(),
       disableCanvasRedrawOnMithrilUpdates: true,
       getAreaSelection: () => {
         const sel = trace.selection.selection;
@@ -399,7 +391,6 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           ? {start: sel.start, end: sel.end}
           : undefined;
       },
-      getHeaderHighlight: () => getHeaderHighlight(trace),
       getSelectedSpan: () => trace.timeline.selectedSpan,
       onSelectedSpanChange: (span) => {
         trace.timeline.selectedSpan = span;
@@ -409,17 +400,8 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
       onHoveredNoteTimestampChange: (ts) => {
         trace.timeline.hoveredNoteTimestamp = ts;
       },
-      getNotes: () => iterTraceNotes(trace),
-      getSelectedNoteId: () => {
-        const sel = trace.selection.selection;
-        return sel.kind === 'note' ? sel.id : undefined;
-      },
-      onSelectNote: (id) => trace.selection.selectNote({id}),
-      onAddNote: (timestamp) => {
-        const color = randomColor();
-        const id = trace.notes.addNote({timestamp, color});
-        trace.selection.selectNote({id});
-      },
+      getNotes,
+      getSelectedNoteId,
       onPan: (delta) => trace.timeline.pan(delta),
       onZoom: (ratio, center) => trace.timeline.zoom(ratio, center),
       onSelectArea: ({start: s, end: e, pane, trackIds}) => {
@@ -456,108 +438,308 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           timescale,
         );
       },
-      onMount: ({redrawCanvas}) =>
-        trace.raf.addCanvasRedrawCallback(redrawCanvas),
       onScheduleCanvasRedraw: () => trace.raf.scheduleCanvasRedraw(),
       onTimelineBoundsChange: (rect) => {
         this.timelineBounds = rect;
       },
-      onRenderTickmarks: (ctx, size) => searchOverview.render(ctx, size),
-      onBeforeRenderTracks: ({pane}) => {
-        const perf = getPerf(pane);
-        perf.start = performance.now();
-        perf.tracksOnCanvas = 0;
-      },
-      onRenderTrack: ({pane, ctx, renderer, size, visibleWindow, track}) => {
-        const entry = getEntry(pane, track.id);
-        if (!entry) return;
-        if (entry.node.isSummary && entry.node.expanded) return;
-        if (entry.renderer?.getError()) return;
-
-        renderTrackCanvas(
-          trace,
-          entry.node,
-          entry.renderer,
-          ctx,
-          size,
-          visibleWindow,
-          this.perfStatsEnabled,
-          this.trackPerfStats,
-          readCanvasColors(),
-          renderer,
-        );
-        getPerf(pane).tracksOnCanvas++;
-      },
-      onRenderOverlay: ({pane, ctx, timescale, size, tracks: layoutTracks}) => {
-        const trackBounds: TrackBounds[] = [];
-        for (const item of layoutTracks) {
-          const entry = getEntry(pane, item.track.id);
-          if (entry) {
-            trackBounds.push({
-              node: entry.node,
-              verticalBounds: item.verticalBounds,
-            });
-          }
-        }
-        const rootNode =
-          pane === 'pinned' ? workspace.pinnedTracksNode : workspace.tracks;
-        const colors = readCanvasColors();
-        for (const overlay of trace.tracks.overlays) {
-          overlay.render(ctx, timescale, size, trackBounds, colors, rootNode);
-        }
-
-        if (this.perfStatsEnabled) {
-          const perf = getPerf(pane);
-          perf.renderStats.addValue(performance.now() - perf.start);
-          perf.totalTracks = trackBounds.length;
-          perf.lastTracksOnCanvas = perf.tracksOnCanvas;
-        }
-      },
-      onCollapsedChanged: (pane, item, _collapsed, shiftKey) => {
-        const node = getEntry(pane, item.id)?.node;
-        if (!node || !node.hasChildren) return;
-        if (shiftKey) {
-          node.collapsed ? node.expandAll() : node.collapseAll();
-        } else {
-          node.toggleCollapsed();
-        }
-      },
-      onMove: (pane, draggedId, targetItem, position) => {
-        const targetNode = getEntry(pane, targetItem.id)?.node;
-        if (targetNode) {
-          moveTrackNode(draggedId, targetNode, position);
-        }
-      },
-      onContentMouseMove: (pane, item, pos, _bounds, timescale) => {
-        getEntry(pane, item.id)?.renderer?.track.onMouseMove?.({
-          ...pos,
-          timescale,
-        });
-        raf.scheduleCanvasRedraw();
-      },
-      onContentMouseOut: (pane, item) => {
-        getEntry(pane, item.id)?.renderer?.track.onMouseOut?.();
-        raf.scheduleCanvasRedraw();
-      },
-      onContentClick: (pane, item, pos, _bounds, timescale) => {
-        raf.scheduleCanvasRedraw();
-        return (
-          getEntry(pane, item.id)?.renderer?.track.onMouseClick?.({
-            ...pos,
-            timescale,
-          }) ?? false
-        );
-      },
-      onContentDoubleClick: (pane, item, pos, _bounds, timescale) => {
-        raf.scheduleCanvasRedraw();
-        return (
-          getEntry(pane, item.id)?.renderer?.track.onMouseDoubleClick?.({
-            ...pos,
-            timescale,
-          }) ?? false
-        );
-      },
     });
+
+    const searchOverview = getOrCreate(
+      searchOverviewByTrace,
+      trace,
+      () => new SearchOverviewTrack(trace),
+    );
+
+    const renderPane = (
+      pane: TimelinePane,
+      tracks: ReadonlyArray<TrackTreeItem>,
+      opts: {
+        readonly className?: string;
+        readonly reorderable: boolean;
+        readonly canRemoveNodes: boolean;
+        readonly scrollToNewTracks: boolean;
+        readonly emptyState?: m.Children;
+      },
+    ) =>
+      m(TrackTree, {
+        ...this.controller.paneBindings(pane, {
+          onBeforeRenderTracks: () => {
+            const perf = getPerf(pane);
+            perf.start = performance.now();
+            perf.tracksOnCanvas = 0;
+          },
+          onRenderTrack: ({ctx, renderer, size, visibleWindow, track}) => {
+            const entry = getEntry(pane, track.id);
+            if (!entry) return;
+            if (entry.node.isSummary && entry.node.expanded) return;
+            if (entry.renderer?.getError()) return;
+
+            renderTrackCanvas(
+              trace,
+              entry.node,
+              entry.renderer,
+              ctx,
+              size,
+              visibleWindow,
+              this.perfStatsEnabled,
+              this.trackPerfStats,
+              readCanvasColors(),
+              renderer,
+            );
+            getPerf(pane).tracksOnCanvas++;
+          },
+          onRenderOverlay: ({ctx, timescale, size, tracks: layoutTracks}) => {
+            const trackBounds: TrackBounds[] = [];
+            for (const item of layoutTracks) {
+              const entry = getEntry(pane, item.track.id);
+              if (entry) {
+                trackBounds.push({
+                  node: entry.node,
+                  verticalBounds: item.verticalBounds,
+                });
+              }
+            }
+            const rootNode =
+              pane === 'pinned' ? workspace.pinnedTracksNode : workspace.tracks;
+            const colors = readCanvasColors();
+            for (const overlay of trace.tracks.overlays) {
+              overlay.render(
+                ctx,
+                timescale,
+                size,
+                trackBounds,
+                colors,
+                rootNode,
+              );
+            }
+
+            if (this.perfStatsEnabled) {
+              const perf = getPerf(pane);
+              perf.renderStats.addValue(performance.now() - perf.start);
+              perf.totalTracks = trackBounds.length;
+              perf.lastTracksOnCanvas = perf.tracksOnCanvas;
+            }
+          },
+        }),
+        tracks,
+        className: opts.className,
+        minTrackHeightPx,
+        shellWidthPx: TRACK_SHELL_WIDTH,
+        reorderable: opts.reorderable,
+        scrollToNewTracks: opts.scrollToNewTracks,
+        showHeadless: showHeadlessTracks,
+        virtualization,
+        enableWebGL,
+        emptyState: opts.emptyState,
+        getRowProps: (item): TrackTreeRowProps | undefined => {
+          const entry = getEntry(pane, item.id);
+          if (!entry) return undefined;
+          const {node, descriptor, renderer} = entry;
+          return {
+            summary: node.isSummary,
+            clickable: !filtersApplied && node.hasChildren,
+            highlight: isTrackHighlighted(trace, node),
+            selected: isTrackSelected(trace, node),
+            error: renderer?.getError() !== undefined,
+            pluginId: renderer?.desc.pluginId,
+            feature: renderer?.desc.feature,
+            hasTooltip: descriptor?.renderer.renderTooltip !== undefined,
+          };
+        },
+        renderShell: (item, state: TrackTreeRowState) => {
+          const entry = getEntry(pane, item.id);
+          if (!entry) return null;
+          const {node, descriptor, renderer} = entry;
+          const collapsible = !filtersApplied && node.hasChildren;
+          const subtitleInContent = node.isSummary && !state.collapsed;
+          const error = renderer?.getError();
+          return m(
+            TrackMenubar,
+            {
+              leading: collapsible
+                ? m(Button, {
+                    className: 'pf-track__collapse-button',
+                    compact: true,
+                    icon: state.collapsed ? Icons.ExpandDown : Icons.ExpandUp,
+                  })
+                : undefined,
+              subtitle: subtitleInContent ? undefined : node.subtitle,
+              trailing: [
+                renderTrackButtons(
+                  trace,
+                  node,
+                  renderer,
+                  descriptor,
+                  opts.canRemoveNodes,
+                ),
+                error &&
+                  m(TrackCrashButton, {
+                    error,
+                    pluginId: renderer?.desc.pluginId,
+                  }),
+              ],
+            },
+            m('.pf-track__title', node.name),
+            node.chips &&
+              node.chips.length > 0 &&
+              m(
+                Stack,
+                {
+                  className: 'pf-track__chips',
+                  spacing: 'small',
+                  orientation: 'horizontal',
+                },
+                node.chips.map((chip) =>
+                  m(Chip, {label: chip, compact: true, rounded: true}),
+                ),
+              ),
+          );
+        },
+        renderContent: (item, state: TrackTreeRowState) => {
+          const entry = getEntry(pane, item.id);
+          if (!entry) return null;
+          const {node} = entry;
+          if (
+            node.isSummary &&
+            !state.collapsed &&
+            node.subtitle !== undefined &&
+            node.subtitle !== ''
+          ) {
+            return m(
+              '.pf-track__subtitle',
+              {title: node.subtitle},
+              node.subtitle,
+            );
+          }
+          return null;
+        },
+        renderTooltip: (item) =>
+          getEntry(pane, item.id)?.descriptor?.renderer.renderTooltip?.(),
+        onShellClick: (item, _state, e) => {
+          const node = getEntry(pane, item.id)?.node;
+          if (!node || !node.hasChildren) return;
+          if (e.shiftKey) {
+            node.collapsed ? node.expandAll() : node.collapseAll();
+          } else {
+            node.toggleCollapsed();
+          }
+        },
+        onMove: (draggedId, targetItem, position) => {
+          const targetNode = getEntry(pane, targetItem.id)?.node;
+          if (targetNode) {
+            moveTrackNode(draggedId, targetNode, position);
+          }
+        },
+        onContentMouseMove: (item, pos, contentBounds) => {
+          getEntry(pane, item.id)?.renderer?.track.onMouseMove?.({
+            ...pos,
+            timescale: this.controller.makeTimescale(contentBounds),
+          });
+          raf.scheduleCanvasRedraw();
+        },
+        onContentMouseOut: (item) => {
+          getEntry(pane, item.id)?.renderer?.track.onMouseOut?.();
+          raf.scheduleCanvasRedraw();
+        },
+        onContentClick: (item, pos, contentBounds) => {
+          raf.scheduleCanvasRedraw();
+          return (
+            getEntry(pane, item.id)?.renderer?.track.onMouseClick?.({
+              ...pos,
+              timescale: this.controller.makeTimescale(contentBounds),
+            }) ?? false
+          );
+        },
+        onContentDoubleClick: (item, pos, contentBounds) => {
+          raf.scheduleCanvasRedraw();
+          return (
+            getEntry(pane, item.id)?.renderer?.track.onMouseDoubleClick?.({
+              ...pos,
+              timescale: this.controller.makeTimescale(contentBounds),
+            }) ?? false
+          );
+        },
+      });
+
+    const header = m(TimelineHeader, {
+      ...this.controller.headerBindings(),
+      className: 'pf-timeline-page__header',
+      shellWidthPx: TRACK_SHELL_WIDTH,
+      strips: [
+        createTimeAxisStrip({
+          timeAxisOrigin,
+          startLabel: formatTraceStart(trace),
+          durationLabel: formatDuration(trace, Time.diff(end, start)),
+          formatTickTimestamp: (t) => formatTraceTick(trace, t),
+        }),
+        createTimeSelectionStrip({
+          timeAxisOrigin,
+          getSelectedSpan: this.controller.getSelectedSpan,
+          getHeaderHighlight: () => getHeaderHighlight(trace),
+          getHoverCursorTimestamp: () => trace.timeline.hoverCursorTimestamp,
+          formatHoverTimestamp: (t) => formatTraceHover(trace, t),
+          formatDuration: (d) => formatDuration(trace, d),
+        }),
+        createNotesStrip({
+          timeAxisOrigin,
+          state: this.controller.notesStripState,
+          getNotes,
+          getSelectedNoteId,
+          toolbar: m(TimelineToolbar, {trace}),
+          onScheduleCanvasRedraw: this.controller.scheduleRedraw,
+          onHoveredNoteTimestampChange: this.controller.setHoveredNoteTimestamp,
+          onSelectNote: (id) => trace.selection.selectNote({id}),
+          onAddNote: (timestamp) => {
+            const color = randomColor();
+            const id = trace.notes.addNote({timestamp, color});
+            trace.selection.selectNote({id});
+          },
+        }),
+        createTickmarkStrip({
+          timeAxisOrigin,
+          onRenderTickmarks: (ctx, size) => searchOverview.render(ctx, size),
+        }),
+      ],
+    });
+
+    const emptyState = isLoading
+      ? null
+      : this.renderEmptyState(trace, filtersApplied);
+
+    return m(
+      Timeline,
+      {
+        className: 'pf-timeline-page__timeline',
+        pinnedClassName: 'pf-timeline-page__pinned-track-tree',
+        shellWidthPx: TRACK_SHELL_WIDTH,
+        minShellWidthPx: MIN_TRACK_SHELL_WIDTH,
+        maxShellWidthPx: MAX_TRACK_SHELL_WIDTH,
+        resizeHandleOwner: CORE_OWNER,
+        onShellWidthChange: (widthPx) => {
+          setTrackShellWidth(widthPx);
+          raf.scheduleFullRedraw();
+        },
+        header,
+        pinned:
+          pinned.tracks.length > 0
+            ? renderPane('pinned', pinned.tracks, {
+                reorderable: true,
+                canRemoveNodes: false,
+                scrollToNewTracks: true,
+              })
+            : undefined,
+      },
+      renderPane('main', main.tracks, {
+        className: classNames(
+          'pf-timeline__scrolling',
+          'pf-timeline-page__scrolling-track-tree',
+        ),
+        reorderable: workspace.userEditable,
+        canRemoveNodes: workspace.userEditable,
+        scrollToNewTracks: false,
+        emptyState,
+      }),
+    );
   }
 
   private renderEmptyState(
@@ -590,6 +772,11 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   }
 
   oncreate({attrs, dom}: m.VnodeDOM<TimelinePageAttrs>) {
+    this.controller.syncInteractions(dom);
+    this.trash.use(this.controller);
+    this.trash.use(
+      attrs.trace.raf.addCanvasRedrawCallback(this.controller.redrawCanvas),
+    );
     this.trash.use(
       attrs.trace.perfDebugging.addContainer({
         setPerfStatsEnabled: (enable: boolean) => {
@@ -631,6 +818,10 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
       },
     });
     this.trash.use(panZoomHandler);
+  }
+
+  onupdate({dom}: m.VnodeDOM<TimelinePageAttrs>) {
+    this.controller.syncInteractions(dom);
   }
 
   onremove() {

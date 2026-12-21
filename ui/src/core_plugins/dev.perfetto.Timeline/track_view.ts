@@ -52,7 +52,6 @@ export function mapTrackNodes(
   opts: {
     readonly showHeadlessTracks: boolean;
     readonly minTrackHeightPx: number;
-    readonly canRemoveNodes: boolean;
     readonly scrollToNewTracks: boolean;
     readonly trackFilter?: (track: TrackNode) => boolean;
     readonly filtersApplied: boolean;
@@ -64,7 +63,6 @@ export function mapTrackNodes(
   const {
     showHeadlessTracks,
     minTrackHeightPx,
-    canRemoveNodes,
     scrollToNewTracks,
     trackFilter,
     filtersApplied,
@@ -88,7 +86,6 @@ export function mapTrackNodes(
       }
       return {
         id: node.id,
-        title: node.name,
         headless: true,
         children,
       };
@@ -118,12 +115,8 @@ export function mapTrackNodes(
       scrollIntoView = true;
     }
 
-    const hasTooltip = descriptor?.renderer.renderTooltip !== undefined;
-
     return {
       id: node.id,
-      title: node.name,
-      subtitle: node.subtitle,
       ref: node.fullPath.join('/'),
       heightPx: getTrackHeight(
         node,
@@ -132,22 +125,11 @@ export function mapTrackNodes(
         minTrackHeightPx,
       ),
       children,
-      collapsible: !filtersApplied && node.hasChildren,
       collapsed: !filtersApplied && node.collapsed,
       headless: node.headless,
-      summary: node.isSummary,
-      chips: node.chips,
-      buttons: () =>
-        renderTrackButtons(trace, node, renderer, descriptor, canRemoveNodes),
-      error: renderer?.getError(),
-      highlight: isTrackHighlighted(trace, node),
-      selected: isTrackSelected(trace, node),
+      sticky: node.isSummary,
+      liteLabel: node.name,
       scrollToOnCreate: scrollToNewTracks || scrollIntoView,
-      pluginId: renderer?.desc.pluginId,
-      feature: renderer?.desc.feature,
-      renderTooltip: hasTooltip
-        ? () => descriptor?.renderer.renderTooltip?.()
-        : undefined,
     };
   };
 

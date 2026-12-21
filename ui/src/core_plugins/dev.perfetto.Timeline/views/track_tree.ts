@@ -22,21 +22,16 @@
  *
  * ┌───────────────────────────────────────────────────────────────────────────┐
  * │ pf-track                                                                  │
- * |┌─────────────────────────────────────────────────────────────────────────┐|
- * || pf-track__header                                                        ||
- * │|┌─────────┐┌─────────────────────────────────────────┐┌─────────────────┐│|
- * │|│::before ||pf-track__shell                          ││pf-track__canvas ││|
- * │|│(Indent) ||┌───────────────────────────────────────┐││                 ││|
- * │|│         ||│pf-track__menubar (sticky)             │││                 ││|
- * │|│         ||│┌───────────────┐┌────────────────────┐│││                 ││|
- * │|│         ||││pf-track__title││pf-track__buttons   ││││                 ││|
- * │|│         ||│└───────────────┘└────────────────────┘│││                 ││|
- * │|│         ||└───────────────────────────────────────┘││                 ││|
- * │|└─────────┘└─────────────────────────────────────────┘└─────────────────┘│|
- * |└─────────────────────────────────────────────────────────────────────────┘|
- * |┌─────────────────────────────────────────────────────────────────────────┐|
- * || pf-track__children (if expanded with children)                          ||
- * |└─────────────────────────────────────────────────────────────────────────┘|
+ * │┌─────────────────────────────────────────────────────────────────────────┐│
+ * ││ pf-track__header                                                        ││
+ * ││┌─────────┐┌─────────────────────────────────────────┐┌─────────────────┐││
+ * │││::before ││pf-track__shell                          ││pf-track__canvas │││
+ * │││(Indent) ││  (renderShell slot, lazy when !lite)    ││(renderContent)  │││
+ * ││└─────────┘└─────────────────────────────────────────┘└─────────────────┘││
+ * │└─────────────────────────────────────────────────────────────────────────┘│
+ * │┌─────────────────────────────────────────────────────────────────────────┐│
+ * ││ pf-track__children (if expanded with children)                          ││
+ * │└─────────────────────────────────────────────────────────────────────────┘│
  * └───────────────────────────────────────────────────────────────────────────┘
  */
 
@@ -57,13 +52,7 @@ import {clamp} from '../../../base/math_utils';
 import type {MithrilEvent} from '../../../base/mithril_utils';
 import {OWNER_ATTRIBUTE, withOwner} from '../../../base/owner_attribute';
 import type {Renderer} from '../../../base/renderer';
-import {Icons} from '../../../base/semantic_icons';
-import {Button, ButtonBar, ButtonVariant} from '../../../widgets/button';
-import {Chip} from '../../../widgets/chip';
-import {Intent} from '../../../widgets/common';
 import {CursorTooltip} from '../../../widgets/cursor_tooltip';
-import {Popup} from '../../../widgets/popup';
-import {Stack} from '../../../widgets/stack';
 import {
   VirtualOverlayCanvas,
   type VirtualOverlayCanvasApi,
@@ -79,6 +68,62 @@ const DRAG_AFTER_CLASS = 'pf-track__shell--drag-after';
 
 export type TrackTreeMovePosition = 'before' | 'inside' | 'after';
 export type TrackTreeVirtualization = 'none' | 'lite';
+
+export interface TrackTreeItem {
+  // Unique identifier used as Mithril key, DOM id, and drag/drop payload.
+  readonly id: string;
+
+  // Optional DOM `ref` attribute applied to the `.pf-track` element.
+  readonly ref?: string;
+
+  // Height of this track row in CSS pixels. Clamped to `minTrackHeightPx` and
+  // rounded up to an integer. Defaults to `minTrackHeightPx`.
+  readonly heightPx?: number;
+
+  // Nested child tracks rendered when this track is expanded.
+  readonly children?: ReadonlyArray<TrackTreeItem>;
+
+  // Whether child tracks are hidden. Defaults to false (expanded).
+  readonly collapsed?: boolean;
+
+  // When true (and `TrackTreeAttrs.showHeadless` is false), this track is
+  // not rendered and its children are hoisted to the same depth and stickyTop.
+  readonly headless?: boolean;
+
+  // When true and expanded with children, this track's header stays sticky and
+  // offsets its descendants' `--sticky-top` (and skips `onRenderTrack`).
+  readonly sticky?: boolean;
+
+  // Plain text placed inside off-screen `lite` shells (rendered transparent so
+  // native browser Find-on-Page still matches).
+  readonly liteLabel?: string;
+
+  // Scroll this track into view when its DOM element is created.
+  readonly scrollToOnCreate?: boolean;
+}
+
+export interface TrackTreeRowState {
+  readonly depth: number;
+  readonly stickyTop: number;
+  readonly heightPx: number;
+  readonly hasChildren: boolean;
+  readonly collapsed: boolean;
+  readonly expanded: boolean;
+  readonly lite: boolean;
+}
+
+export interface TrackTreeRowProps {
+  readonly summary?: boolean;
+  readonly clickable?: boolean;
+  readonly highlight?: boolean;
+  readonly selected?: boolean;
+  readonly error?: boolean;
+  readonly reorderable?: boolean;
+  readonly allowDropInside?: boolean;
+  readonly pluginId?: string;
+  readonly feature?: FeatureName;
+  readonly hasTooltip?: boolean;
+}
 
 export interface TrackTreeLayoutItem {
   readonly track: TrackTreeItem;
@@ -135,98 +180,33 @@ export interface TrackTreeOverlayDrawContext {
   readonly tracks: ReadonlyArray<TrackTreeLayoutItem>;
 }
 
-export interface TrackTreeItem {
-  // Unique identifier used as Mithril key, DOM id, and drag/drop payload.
-  readonly id: string;
-
-  // Title rendered inside the track shell.
-  readonly title: string;
-
-  // Optional subtitle rendered underneath the title (or in the content area for
-  // expanded summary tracks).
-  readonly subtitle?: string;
-
-  // Optional DOM `ref` attribute applied to the `.pf-track` element.
-  readonly ref?: string;
-
-  // Height of this track row in CSS pixels. Clamped to `minTrackHeightPx` and
-  // rounded up to an integer. Defaults to `minTrackHeightPx`.
-  readonly heightPx?: number;
-
-  // Nested child tracks rendered when this track is expanded.
-  readonly children?: ReadonlyArray<TrackTreeItem>;
-
-  // Whether child tracks are hidden. Defaults to false (expanded).
-  readonly collapsed?: boolean;
-
-  // Whether to show the collapse chevron and toggle on shell click. Defaults to
-  // `true` when `children` is non-empty, `false` otherwise.
-  readonly collapsible?: boolean;
-
-  // When true (and `TrackTreeAttrs.showHeadless` is false), this track is
-  // not rendered and its children are hoisted to the same depth and stickyTop.
-  readonly headless?: boolean;
-
-  // Style this track as a summary/group track (sticky header when expanded).
-  readonly summary?: boolean;
-
-  // Optional chip labels rendered after the title.
-  readonly chips?: ReadonlyArray<string>;
-
-  // Optional buttons rendered on the right side of the track shell. May be a
-  // factory function so off-screen lite tracks avoid building button vnodes.
-  readonly buttons?: m.Children | (() => m.Children);
-
-  // Render this track in error state (skips `onRender`).
-  readonly error?: Error;
-
-  // Highlight the track shell (e.g. active search match).
-  readonly highlight?: boolean;
-
-  // Tint the track shell to indicate it is part of the current selection.
-  readonly selected?: boolean;
-
-  // Override `TrackTreeAttrs.reorderable` for this track.
-  readonly reorderable?: boolean;
-
-  // Scroll this track into view when its DOM element is created.
-  readonly scrollToOnCreate?: boolean;
-
-  // Optional owning plugin ID and sub-feature name for attribution attributes.
-  readonly pluginId?: string;
-  readonly feature?: FeatureName;
-
-  // Draws this track's content onto the shared overlay canvas when visible.
-  // Skipped when `error` is set or when an expanded `summary` track has
-  // children (whose header is sticky and displays its subtitle in the content
-  // area).
-  readonly onRender?: (ctx: TrackTreeCanvasDrawContext) => void;
-
-  // Returns tooltip content rendered inside a CursorTooltip while this track's
-  // content area is hovered.
-  readonly renderTooltip?: () => m.Children;
-
-  // Called when the track's shell is clicked to toggle collapse state.
-  readonly onCollapsedChanged?: (collapsed: boolean, shiftKey: boolean) => void;
-
-  // Mouse events within this track's content area.
-  readonly onContentMouseMove?: (pos: Point2D, contentBounds: Bounds2D) => void;
-  readonly onContentMouseOut?: () => void;
-  readonly onContentClick?: (pos: Point2D, contentBounds: Bounds2D) => boolean;
-  readonly onContentDoubleClick?: (
-    pos: Point2D,
-    contentBounds: Bounds2D,
-  ) => boolean;
-
-  // Drag-and-drop reorder callbacks when reorderable.
-  readonly onMoveBefore?: (draggedTrackId: string) => void;
-  readonly onMoveInside?: (draggedTrackId: string) => void;
-  readonly onMoveAfter?: (draggedTrackId: string) => void;
-}
-
 export interface TrackTreeAttrs {
   // Top-level tracks to display in the scrolling stack.
   readonly tracks: ReadonlyArray<TrackTreeItem>;
+
+  // Lazy slot for the left shell column of each track. Invoked only when
+  // `!state.lite` so off-screen rows avoid constructing vnodes.
+  readonly renderShell: (
+    item: TrackTreeItem,
+    state: TrackTreeRowState,
+  ) => m.Children;
+
+  // Optional lazy slot for DOM inside `.pf-track__canvas` (e.g. an expanded
+  // summary subtitle). Invoked only when `!state.lite`.
+  readonly renderContent?: (
+    item: TrackTreeItem,
+    state: TrackTreeRowState,
+  ) => m.Children;
+
+  // Optional lazy presentation/behavior flags for visible (`!state.lite`) rows.
+  readonly getRowProps?: (
+    item: TrackTreeItem,
+    state: TrackTreeRowState,
+  ) => TrackTreeRowProps | undefined;
+
+  // Optional tooltip content rendered inside a CursorTooltip while a track's
+  // content area is hovered.
+  readonly renderTooltip?: (item: TrackTreeItem) => m.Children;
 
   // Additional class names applied to the scrolling root element.
   readonly className?: string;
@@ -245,7 +225,7 @@ export interface TrackTreeAttrs {
   // the CSS custom property `--track-shell-width` (defaulting to 250).
   readonly shellWidthPx?: number;
 
-  // Default `reorderable` setting for tracks that don't specify one.
+  // Default `reorderable` setting for rows that don't specify one.
   readonly reorderable?: boolean;
 
   // Scroll newly created tracks into view. Defaults to false.
@@ -256,9 +236,9 @@ export interface TrackTreeAttrs {
 
   // Controls how off-screen tracks are rendered:
   // - 'none': all tracks render in full.
-  // - 'lite': off-screen tracks render as bare transparent-title shells (keeps
-  //   native Find on Page working while omitting buttons, content, and
-  //   `data-owner`).
+  // - 'lite': off-screen tracks render as bare transparent-label shells (keeps
+  //   native Find on Page working while skipping `renderShell`, `renderContent`,
+  //   `getRowProps`, event handlers, and `data-owner`).
   // Defaults to 'lite'.
   readonly virtualization?: TrackTreeVirtualization;
 
@@ -279,27 +259,28 @@ export interface TrackTreeAttrs {
   // Called before visible tracks are drawn (e.g. for vertical gridlines).
   readonly onRenderBackground?: (ctx: TrackTreeOverlayDrawContext) => void;
 
+  // Called for each visible, non-errored track (skipped for expanded sticky
+  // rows).
+  readonly onRenderTrack?: (ctx: TrackTreeCanvasDrawContext) => void;
+
   // Called after visible tracks are drawn (e.g. for selections or overlays).
   readonly onRenderForeground?: (ctx: TrackTreeOverlayDrawContext) => void;
 
-  // Optional tree-level callback invoked for each visible, non-errored track
-  // (in addition to `track.onRender`) so large trees can share one renderer
-  // instead of allocating a closure per track.
-  readonly onRenderTrack?: (ctx: TrackTreeCanvasDrawContext) => void;
-
-  // Optional tree-level callbacks (invoked in addition to per-track callbacks)
-  // so large trees can share a single handler instead of allocating closures
-  // per track.
-  readonly onCollapsedChanged?: (
-    track: TrackTreeItem,
-    collapsed: boolean,
-    shiftKey: boolean,
+  // Called when a clickable track shell is clicked.
+  readonly onShellClick?: (
+    item: TrackTreeItem,
+    state: TrackTreeRowState,
+    event: MouseEvent,
   ) => void;
+
+  // Called when a reorderable track is dropped before/inside/after a target.
   readonly onMove?: (
     draggedTrackId: string,
     targetTrack: TrackTreeItem,
     position: TrackTreeMovePosition,
   ) => void;
+
+  // Mouse events within a track's content area.
   readonly onContentMouseMove?: (
     track: TrackTreeItem,
     pos: Point2D,
@@ -316,7 +297,6 @@ export interface TrackTreeAttrs {
     pos: Point2D,
     contentBounds: Bounds2D,
   ) => boolean;
-  readonly renderTrackTooltip?: (track: TrackTreeItem) => m.Children;
   readonly onTrackHoverChanged?: (track: TrackTreeItem | undefined) => void;
 }
 
@@ -384,32 +364,6 @@ function getTargetContainerSize(event: MouseEvent): Bounds2D {
   return (event.target as HTMLElement).getBoundingClientRect();
 }
 
-function renderCrashButton(error: Error, pluginId: string | undefined) {
-  return m(
-    Popup,
-    {
-      trigger: m(Button, {
-        icon: Icons.Crashed,
-        compact: true,
-      }),
-    },
-    m(
-      '.pf-track__crash-popup',
-      m('span', 'This track has crashed.'),
-      pluginId && m('span', `Owning plugin: ${pluginId}`),
-      m(Button, {
-        label: 'View & Report Crash',
-        intent: Intent.Primary,
-        variant: ButtonVariant.Filled,
-        className: Popup.DISMISS_POPUP_GROUP_CLASS,
-        onclick: () => {
-          throw error;
-        },
-      }),
-    ),
-  );
-}
-
 export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
   private canvasRect?: Rect2D;
   private hoveredTrackId?: string;
@@ -439,6 +393,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
     const layoutItems: LaidOutTrack[] = [];
     let top = 0;
     let hoveredTrack: TrackTreeItem | undefined;
+    let hoveredRowProps: TrackTreeRowProps | undefined;
 
     const layoutTrack = (
       track: TrackTreeItem,
@@ -461,9 +416,9 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         return anyChildVisible;
       }
 
-      const collapsible = track.collapsible ?? hasChildren;
-      const collapsed = collapsible ? (track.collapsed ?? false) : false;
+      const collapsed = track.collapsed ?? false;
       const expanded = hasChildren && !collapsed;
+      const sticky = Boolean(track.sticky);
       const heightPx = resolveTrackHeight(track.heightPx, minTrackHeightPx);
       const trackTop = top;
       const verticalBounds: VerticalBounds = {
@@ -483,25 +438,22 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           : true;
 
       const layoutIndex = layoutItems.length;
-      const shouldRenderCanvas =
-        (track.onRender !== undefined || attrs.onRenderTrack !== undefined) &&
-        track.error === undefined &&
-        !(track.summary && expanded);
+      const baseShouldRenderCanvas =
+        attrs.onRenderTrack !== undefined && !(sticky && expanded);
 
-      // Placeholder entry inserted in pre-order; `isVisible` is updated below
-      // once child visibility is known so ancestors of visible tracks stay
-      // mounted in full mode (preserving sticky headers).
+      // Placeholder inserted in pre-order; updated once child visibility and
+      // (for non-lite rows) `rowProps?.error` are known.
       layoutItems.push({
         track,
         depth,
         verticalBounds,
         stickyTop,
         isVisible: isTrackOnScreen,
-        shouldRenderCanvas,
+        shouldRenderCanvas: baseShouldRenderCanvas,
       });
 
       const childStickyTop =
-        track.summary && expanded ? stickyTop + heightPx : stickyTop;
+        sticky && expanded ? stickyTop + heightPx : stickyTop;
       const childrenTop = top;
       const childVnodes: m.Vnode[] = [];
       let anyChildVisible = false;
@@ -522,18 +474,36 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
       }
 
       const isVisible = isTrackOnScreen || anyChildVisible;
-      if (isVisible !== isTrackOnScreen) {
+      const lite = !isVisible;
+      const rowState: TrackTreeRowState = {
+        depth,
+        stickyTop,
+        heightPx,
+        hasChildren,
+        collapsed,
+        expanded,
+        lite,
+      };
+      const rowProps = lite ? undefined : attrs.getRowProps?.(track, rowState);
+      const shouldRenderCanvas =
+        baseShouldRenderCanvas && !Boolean(rowProps?.error);
+
+      if (
+        isVisible !== isTrackOnScreen ||
+        shouldRenderCanvas !== baseShouldRenderCanvas
+      ) {
         layoutItems[layoutIndex] = {
           ...layoutItems[layoutIndex]!,
           isVisible,
+          shouldRenderCanvas,
         };
       }
 
       if (track.id === this.hoveredTrackId) {
         hoveredTrack = track;
+        hoveredRowProps = rowProps;
       }
 
-      const lite = !isVisible;
       const topPx = trackTop - parentChildrenTop;
       const subtreeHeightPx = top - trackTop;
       const scrollToOnCreate = track.scrollToOnCreate ?? scrollToNewTracks;
@@ -542,19 +512,13 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         this.renderTrackRow(
           track,
           attrs,
-          {
-            depth,
-            stickyTop,
-            heightPx,
-            topPx,
-            subtreeHeightPx,
-            collapsible,
-            collapsed,
-            expanded,
-            lite,
-            reorderable: track.reorderable ?? reorderable,
-            scrollToOnCreate,
-          },
+          rowState,
+          rowProps,
+          topPx,
+          subtreeHeightPx,
+          sticky,
+          rowProps?.reorderable ?? reorderable,
+          scrollToOnCreate,
           childVnodes,
         ),
       );
@@ -611,42 +575,25 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         },
         rootVnodes,
       ),
-      hoveredTrack !== undefined && this.renderTooltip(hoveredTrack, attrs),
+      hoveredTrack !== undefined &&
+        this.renderTooltip(hoveredTrack, hoveredRowProps, attrs),
     );
   }
 
   private renderTrackRow(
     track: TrackTreeItem,
     attrs: TrackTreeAttrs,
-    state: {
-      readonly depth: number;
-      readonly stickyTop: number;
-      readonly heightPx: number;
-      readonly topPx: number;
-      readonly subtreeHeightPx: number;
-      readonly collapsible: boolean;
-      readonly collapsed: boolean;
-      readonly expanded: boolean;
-      readonly lite: boolean;
-      readonly reorderable: boolean;
-      readonly scrollToOnCreate: boolean;
-    },
+    state: TrackTreeRowState,
+    rowProps: TrackTreeRowProps | undefined,
+    topPx: number,
+    subtreeHeightPx: number,
+    sticky: boolean,
+    reorderable: boolean,
+    scrollToOnCreate: boolean,
     childVnodes: ReadonlyArray<m.Vnode>,
   ): m.Vnode {
-    const {
-      depth,
-      stickyTop,
-      heightPx,
-      topPx,
-      subtreeHeightPx,
-      collapsible,
-      collapsed,
-      expanded,
-      lite,
-      reorderable,
-      scrollToOnCreate,
-    } = state;
-    const summary = Boolean(track.summary);
+    const {depth, stickyTop, heightPx, expanded, lite} = state;
+    const summary = Boolean(rowProps?.summary);
     const shouldScrollIntoView = this.scrollIntoViewTrackId === track.id;
 
     return m(
@@ -680,52 +627,42 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           // contains its child tracks, which can belong to other plugins.
           // Off-screen `lite` tracks omit `data-owner` and `data-feature` so
           // screen-share snapshots skip measuring thousands of hidden tracks.
-          [OWNER_ATTRIBUTE]: lite ? undefined : track.pluginId,
+          [OWNER_ATTRIBUTE]: lite ? undefined : rowProps?.pluginId,
           [FEATURE_ATTRIBUTE]:
-            !lite && track.pluginId ? track.feature : undefined,
+            !lite &&
+            rowProps?.pluginId !== undefined &&
+            rowProps.pluginId !== ''
+              ? rowProps.feature
+              : undefined,
           className: classNames(
             summary && 'pf-track__header--summary',
             expanded && 'pf-track__header--expanded',
-            summary && expanded && 'pf-track__header--expanded--summary',
+            (sticky || summary) &&
+              expanded &&
+              'pf-track__header--expanded--summary',
           ),
         },
         lite
-          ? m(
-              '.pf-track__shell.pf-track__shell--lite',
-              {
-                className: classNames(
-                  collapsible && 'pf-track__shell--clickable',
-                  track.highlight && 'pf-track__shell--highlight',
-                  track.selected && 'pf-track__shell--selected',
-                ),
-              },
-              track.title,
-            )
-          : this.renderShell(
-              track,
-              attrs,
-              collapsible,
-              collapsed,
-              summary,
-              reorderable,
-            ),
-        !lite && this.renderContent(track, attrs, summary && !collapsed),
+          ? m('.pf-track__shell.pf-track__shell--lite', track.liteLabel ?? '')
+          : this.renderRowShell(track, attrs, state, rowProps, reorderable),
+        !lite && this.renderRowContent(track, attrs, state, rowProps),
       ),
       childVnodes.length > 0 && m('.pf-track__children', childVnodes),
     );
   }
 
-  private renderShell(
+  private renderRowShell(
     track: TrackTreeItem,
     attrs: TrackTreeAttrs,
-    collapsible: boolean,
-    collapsed: boolean,
-    summary: boolean,
+    state: TrackTreeRowState,
+    rowProps: TrackTreeRowProps | undefined,
     reorderable: boolean,
   ): m.Vnode {
-    const subtitleInContent = summary && !collapsed;
-    const buttons =
-      typeof track.buttons === 'function' ? track.buttons() : track.buttons;
+    const clickable =
+      rowProps?.clickable ??
+      (state.hasChildren && attrs.onShellClick !== undefined);
+    const allowDropInside =
+      rowProps?.allowDropInside ?? Boolean(rowProps?.summary);
 
     const dragHandlers = reorderable
       ? {
@@ -735,7 +672,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           },
           ondragover: (e: DragEvent) => {
             const target = e.currentTarget as HTMLElement;
-            const pos = getDropPosition(target, e, summary);
+            const pos = getDropPosition(target, e, allowDropInside);
             clearDragClassnames(target);
             target.classList.add(
               pos === 'before'
@@ -756,14 +693,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
             const target = e.currentTarget as HTMLElement;
             const draggedId = e.dataTransfer?.getData('text/plain');
             if (draggedId !== undefined) {
-              const pos = getDropPosition(target, e, summary);
-              if (pos === 'before') {
-                track.onMoveBefore?.(draggedId);
-              } else if (pos === 'inside') {
-                track.onMoveInside?.(draggedId);
-              } else {
-                track.onMoveAfter?.(draggedId);
-              }
+              const pos = getDropPosition(target, e, allowDropInside);
               attrs.onMove?.(draggedId, track, pos);
             }
             clearDragClassnames(target);
@@ -775,81 +705,43 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
       '.pf-track__shell',
       {
         className: classNames(
-          collapsible && 'pf-track__shell--clickable',
-          track.highlight && 'pf-track__shell--highlight',
-          track.selected && 'pf-track__shell--selected',
+          clickable && 'pf-track__shell--clickable',
+          rowProps?.highlight && 'pf-track__shell--highlight',
+          rowProps?.selected && 'pf-track__shell--selected',
         ),
-        onclick: collapsible
+        onclick: clickable
           ? (e: MouseEvent) => {
-              const nextCollapsed = !collapsed;
-              track.onCollapsedChanged?.(nextCollapsed, e.shiftKey);
-              attrs.onCollapsedChanged?.(track, nextCollapsed, e.shiftKey);
-              if (nextCollapsed) {
+              attrs.onShellClick?.(track, state, e);
+              if (state.expanded) {
                 this.scrollIntoViewTrackId = track.id;
               }
             }
           : undefined,
         ...dragHandlers,
       },
-      m(
-        '.pf-track__menubar',
-        collapsible
-          ? m(Button, {
-              className: 'pf-track__collapse-button',
-              compact: true,
-              icon: collapsed ? Icons.ExpandDown : Icons.ExpandUp,
-            })
-          : m('.pf-track__title-spacer'),
-        m('.pf-track__title', track.title),
-        track.chips &&
-          m(
-            Stack,
-            {
-              className: 'pf-track__chips',
-              spacing: 'small',
-              orientation: 'horizontal',
-            },
-            track.chips.map((chip) =>
-              m(Chip, {label: chip, compact: true, rounded: true}),
-            ),
-          ),
-        m(
-          ButtonBar,
-          {
-            className: 'pf-track__buttons',
-            // Block button clicks from hitting the shell's onclick handler.
-            onclick: (e: MouseEvent) => e.stopPropagation(),
-          },
-          buttons,
-          track.error && renderCrashButton(track.error, track.pluginId),
-        ),
-        track.subtitle &&
-          !subtitleInContent &&
-          m('.pf-track__subtitle', {title: track.subtitle}, track.subtitle),
-      ),
+      attrs.renderShell(track, state),
     );
   }
 
-  private renderContent(
+  private renderRowContent(
     track: TrackTreeItem,
     attrs: TrackTreeAttrs,
-    showSubtitleInContent: boolean,
+    state: TrackTreeRowState,
+    rowProps: TrackTreeRowProps | undefined,
   ): m.Vnode {
     return m(
       '.pf-track__canvas',
       {
-        className: classNames(track.error && 'pf-track__canvas--error'),
+        className: classNames(rowProps?.error && 'pf-track__canvas--error'),
         onmousemove: (e: MithrilEvent<MouseEvent>) => {
           e.redraw = false;
           const pos = currentTargetOffset(e);
           const bounds = getTargetContainerSize(e);
-          this.setHoveredTrack(track, attrs);
-          track.onContentMouseMove?.(pos, bounds);
+          this.setHoveredTrack(track, rowProps?.hasTooltip, attrs);
           attrs.onContentMouseMove?.(track, pos, bounds);
         },
         onmouseout: () => {
           this.clearHoveredTrack(track, attrs);
-          track.onContentMouseOut?.();
           attrs.onContentMouseOut?.(track);
         },
         onmousedown: (e: MouseEvent) => {
@@ -872,36 +764,34 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           }
           const pos = currentTargetOffset(e);
           const bounds = getTargetContainerSize(e);
-          const handled = track.onContentClick?.(pos, bounds) ?? false;
-          const treeHandled =
-            attrs.onContentClick?.(track, pos, bounds) ?? false;
-          if (handled || treeHandled) {
+          const handled = attrs.onContentClick?.(track, pos, bounds) ?? false;
+          if (handled) {
             e.preventDefault();
           }
         },
         ondblclick: (e: MouseEvent) => {
           const pos = currentTargetOffset(e);
           const bounds = getTargetContainerSize(e);
-          const handled = track.onContentDoubleClick?.(pos, bounds) ?? false;
-          const treeHandled =
+          const handled =
             attrs.onContentDoubleClick?.(track, pos, bounds) ?? false;
-          if (handled || treeHandled) {
+          if (handled) {
             e.preventDefault();
           }
         },
       },
-      track.subtitle &&
-        showSubtitleInContent &&
-        m('.pf-track__subtitle', {title: track.subtitle}, track.subtitle),
+      attrs.renderContent?.(track, state),
     );
   }
 
-  private setHoveredTrack(track: TrackTreeItem, attrs: TrackTreeAttrs): void {
+  private setHoveredTrack(
+    track: TrackTreeItem,
+    hasTooltip: boolean | undefined,
+    attrs: TrackTreeAttrs,
+  ): void {
     if (this.hoveredTrackId === track.id) return;
     const prevHadTooltip = this.hoveredTrackHasTooltip;
     const nextHasTooltip =
-      track.renderTooltip !== undefined ||
-      attrs.renderTrackTooltip !== undefined;
+      attrs.renderTooltip !== undefined && (hasTooltip ?? true);
     this.hoveredTrackId = track.id;
     this.hoveredTrackHasTooltip = nextHasTooltip;
     attrs.onTrackHoverChanged?.(track);
@@ -921,17 +811,17 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
 
   private renderTooltip(
     track: TrackTreeItem,
+    rowProps: TrackTreeRowProps | undefined,
     attrs: TrackTreeAttrs,
   ): m.Children {
-    const content =
-      track.renderTooltip?.() ?? attrs.renderTrackTooltip?.(track);
+    const content = attrs.renderTooltip?.(track);
     if (content === undefined || content === null || content === false) {
       return null;
     }
     return m(
       CursorTooltip,
       {className: 'pf-track-tree__tooltip'},
-      withOwner(track.pluginId, content, track.feature),
+      withOwner(rowProps?.pluginId, content, rowProps?.feature),
     );
   }
 
@@ -1002,7 +892,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         offsetY: trackRect.top,
       });
 
-      const trackDrawCtx: TrackTreeCanvasDrawContext = {
+      attrs.onRenderTrack?.({
         ctx,
         renderer,
         size: trackRect,
@@ -1011,9 +901,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         track,
         verticalBounds,
         depth,
-      };
-      track.onRender?.(trackDrawCtx);
-      attrs.onRenderTrack?.(trackDrawCtx);
+      });
     }
 
     attrs.onRenderForeground?.(overlayCtx);

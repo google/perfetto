@@ -24,13 +24,18 @@ import {
   record,
 } from '../../../component_harness/registry';
 import {Button} from '../../../widgets/button';
+import {Chip} from '../../../widgets/chip';
 import {EmptyState} from '../../../widgets/empty_state';
+import {TrackCrashButton} from './track_crash_button';
+import {TrackMenubar} from './track_menubar';
 import {
+  TrackTree,
   type TrackTreeCanvasDrawContext,
   type TrackTreeItem,
   type TrackTreeMovePosition,
   type TrackTreeOverlayDrawContext,
-  TrackTree,
+  type TrackTreeRowProps,
+  type TrackTreeRowState,
   type TrackTreeVirtualization,
 } from './track_tree';
 
@@ -57,6 +62,75 @@ const SLICE_LABELS = [
   'Measure',
   'SwapBuffers',
 ];
+
+interface DemoTrackMeta {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly summary?: boolean;
+  readonly chips?: ReadonlyArray<string>;
+  readonly highlight?: boolean;
+  readonly selected?: boolean;
+  readonly error?: Error;
+  readonly pluginId?: string;
+  readonly renderTrailing?: () => m.Children;
+  readonly onRender?: (ctx: TrackTreeCanvasDrawContext) => void;
+}
+
+function renderDemoShell(
+  meta: DemoTrackMeta | undefined,
+  state: TrackTreeRowState,
+): m.Children {
+  if (!meta) return null;
+  const subtitleInContent = Boolean(meta.summary) && !state.collapsed;
+  return m(
+    TrackMenubar,
+    {
+      leading: state.hasChildren
+        ? m(Button, {
+            className: 'pf-track__collapse-button',
+            icon: state.collapsed ? Icons.ExpandDown : Icons.ExpandUp,
+          })
+        : undefined,
+      subtitle: subtitleInContent ? undefined : meta.subtitle,
+      trailing: [
+        meta.renderTrailing?.(),
+        meta.error &&
+          m(TrackCrashButton, {error: meta.error, pluginId: meta.pluginId}),
+      ],
+    },
+    m('.pf-track__title', meta.title),
+    meta.chips?.map((chip) => m(Chip, {label: chip, rounded: true})),
+  );
+}
+
+function renderDemoContent(
+  meta: DemoTrackMeta | undefined,
+  state: TrackTreeRowState,
+): m.Children {
+  if (
+    meta?.summary &&
+    !state.collapsed &&
+    meta.subtitle !== undefined &&
+    meta.subtitle !== ''
+  ) {
+    return m('.pf-track__subtitle', {title: meta.subtitle}, meta.subtitle);
+  }
+  return null;
+}
+
+function getDemoRowProps(
+  meta: DemoTrackMeta | undefined,
+  selectedOverride?: boolean,
+): TrackTreeRowProps | undefined {
+  if (!meta) return undefined;
+  return {
+    summary: meta.summary,
+    highlight: meta.highlight,
+    selected: selectedOverride ?? meta.selected,
+    error: meta.error !== undefined,
+    pluginId: meta.pluginId,
+  };
+}
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -296,6 +370,7 @@ function applyCollapsed(
 
 interface HugeTreeSpec {
   readonly tracks: ReadonlyArray<TrackTreeItem>;
+  readonly metaById: ReadonlyMap<string, DemoTrackMeta>;
   readonly initialCollapsed: Set<string>;
   readonly allGroupIds: ReadonlyArray<string>;
   readonly totalTracks: number;
@@ -303,33 +378,34 @@ interface HugeTreeSpec {
 
 function buildHugeNestedTree(processCount: number): HugeTreeSpec {
   const tracks: TrackTreeItem[] = [];
+  const metaById = new Map<string, DemoTrackMeta>();
   const initialCollapsed = new Set<string>();
   const allGroupIds: string[] = [];
   let totalTracks = 0;
 
-  const count = (item: TrackTreeItem): TrackTreeItem => {
+  const reg = (item: TrackTreeItem, meta: DemoTrackMeta): TrackTreeItem => {
     totalTracks++;
+    metaById.set(item.id, meta);
     if (item.children && item.children.length > 0) {
       allGroupIds.push(item.id);
     }
-    return item;
+    return {...item, liteLabel: meta.title, sticky: meta.summary};
   };
 
-  // 1. Flat top-level CPU tracks.
   for (let cpu = 0; cpu < 8; cpu++) {
     const id = `cpu-${cpu}`;
     tracks.push(
-      count({
-        id,
-        title: `CPU ${cpu}`,
-        heightPx: 24,
-        chips: cpu >= 6 ? ['big'] : undefined,
-        onRender: (ctx) => drawSyntheticSlices(ctx, hashString(id), 1),
-      }),
+      reg(
+        {id, heightPx: 24},
+        {
+          title: `CPU ${cpu}`,
+          chips: cpu >= 6 ? ['big'] : undefined,
+          onRender: (ctx) => drawSyntheticSlices(ctx, hashString(id), 1),
+        },
+      ),
     );
   }
 
-  // 2. Global memory counters inside a headless wrapper (hoisted to root).
   const headlessCounters: TrackTreeItem[] = [
     'MemAvailable',
     'SwapCached',
@@ -337,30 +413,31 @@ function buildHugeNestedTree(processCount: number): HugeTreeSpec {
     'GpuMemory',
   ].map((name, i) => {
     const id = `global-counter-${name}`;
-    return count({
-      id,
-      title: name,
-      subtitle: 'Global counter (inside headless group)',
-      heightPx: 30,
-      onRender: (ctx) =>
-        drawSyntheticCounter(
-          ctx,
-          hashString(id),
-          SLICE_PALETTE[i % SLICE_PALETTE.length],
-        ),
-    });
+    return reg(
+      {id, heightPx: 30},
+      {
+        title: name,
+        subtitle: 'Global counter (inside headless group)',
+        onRender: (ctx) =>
+          drawSyntheticCounter(
+            ctx,
+            hashString(id),
+            SLICE_PALETTE[i % SLICE_PALETTE.length],
+          ),
+      },
+    );
   });
   tracks.push(
-    count({
-      id: 'headless-global-counters',
-      title: 'Headless Global Counters',
-      headless: true,
-      summary: true,
-      children: headlessCounters,
-    }),
+    reg(
+      {
+        id: 'headless-global-counters',
+        headless: true,
+        children: headlessCounters,
+      },
+      {title: 'Headless Global Counters', summary: true},
+    ),
   );
 
-  // 3. Many processes with varied nesting combinations.
   for (let p = 0; p < processCount; p++) {
     const pid = 1000 + p * 7;
     const procId = `proc-${p}`;
@@ -368,87 +445,91 @@ function buildHugeNestedTree(processCount: number): HugeTreeSpec {
     const children: TrackTreeItem[] = [];
 
     if (variant === 0) {
-      // Deeply nested summary -> summary -> non-summary parent -> leaf chain
-      // (up to 6 levels deep).
-      const chainLeaf = count({
-        id: `${procId}-deep-5`,
-        title: 'Level 5 leaf',
-        heightPx: 20,
-        onRender: (ctx) => drawSyntheticSlices(ctx, hashString(procId) + 55, 1),
-      });
-      const chain4 = count({
-        id: `${procId}-deep-4`,
-        title: 'Level 4 non-summary parent',
-        heightPx: 22,
-        onRender: (ctx) => drawSyntheticSlices(ctx, hashString(procId) + 44, 1),
-        children: [chainLeaf],
-      });
-      const chain3 = count({
-        id: `${procId}-deep-3`,
-        title: 'Level 3 non-summary parent',
-        heightPx: 22,
-        onRender: (ctx) => drawSyntheticSlices(ctx, hashString(procId) + 33, 1),
-        children: [chain4],
-      });
-      const nestedSummary = count({
-        id: `${procId}-sub-summary`,
-        title: 'Nested summary group',
-        subtitle: 'Stacked sticky header',
-        summary: true,
-        heightPx: 20,
-        children: [chain3],
-      });
-      children.push(nestedSummary);
-    } else if (variant === 1) {
-      // Non-summary parent containing a summary subgroup (mixed nesting).
-      const innerSummary = count({
-        id: `${procId}-mixed-summary`,
-        title: 'Sub-summary inside track',
-        summary: true,
-        heightPx: 20,
-        children: [0, 1, 2].map((k) =>
-          count({
-            id: `${procId}-mixed-leaf-${k}`,
-            title: `Worker slice ${k}`,
-            heightPx: 18 + (k % 2) * 10,
-            onRender: (ctx) =>
-              drawSyntheticSlices(ctx, hashString(`${procId}-${k}`), 1),
-          }),
-        ),
-      });
-      children.push(
-        count({
-          id: `${procId}-mixed-parent`,
-          title: 'Non-summary parent track',
-          heightPx: 28,
+      const chainLeaf = reg(
+        {id: `${procId}-deep-5`, heightPx: 20},
+        {
+          title: 'Level 5 leaf',
           onRender: (ctx) =>
-            drawSyntheticCounter(ctx, hashString(procId) + 9, '#59a14f'),
-          children: [innerSummary],
-        }),
+            drawSyntheticSlices(ctx, hashString(procId) + 55, 1),
+        },
+      );
+      const chain4 = reg(
+        {id: `${procId}-deep-4`, heightPx: 22, children: [chainLeaf]},
+        {
+          title: 'Level 4 non-summary parent',
+          onRender: (ctx) =>
+            drawSyntheticSlices(ctx, hashString(procId) + 44, 1),
+        },
+      );
+      const chain3 = reg(
+        {id: `${procId}-deep-3`, heightPx: 22, children: [chain4]},
+        {
+          title: 'Level 3 non-summary parent',
+          onRender: (ctx) =>
+            drawSyntheticSlices(ctx, hashString(procId) + 33, 1),
+        },
+      );
+      children.push(
+        reg(
+          {id: `${procId}-sub-summary`, heightPx: 20, children: [chain3]},
+          {
+            title: 'Nested summary group',
+            subtitle: 'Stacked sticky header',
+            summary: true,
+          },
+        ),
+      );
+    } else if (variant === 1) {
+      const innerSummary = reg(
+        {
+          id: `${procId}-mixed-summary`,
+          heightPx: 20,
+          children: [0, 1, 2].map((k) =>
+            reg(
+              {id: `${procId}-mixed-leaf-${k}`, heightPx: 18 + (k % 2) * 10},
+              {
+                title: `Worker slice ${k}`,
+                onRender: (ctx) =>
+                  drawSyntheticSlices(ctx, hashString(`${procId}-${k}`), 1),
+              },
+            ),
+          ),
+        },
+        {title: 'Sub-summary inside track', summary: true},
+      );
+      children.push(
+        reg(
+          {
+            id: `${procId}-mixed-parent`,
+            heightPx: 28,
+            children: [innerSummary],
+          },
+          {
+            title: 'Non-summary parent track',
+            onRender: (ctx) =>
+              drawSyntheticCounter(ctx, hashString(procId) + 9, '#59a14f'),
+          },
+        ),
       );
     } else if (variant === 2) {
-      // Empty summary subgroup alongside regular tracks.
       children.push(
-        count({
-          id: `${procId}-empty-sub`,
-          title: 'Empty subgroup',
-          summary: true,
-          heightPx: 20,
-          children: [],
-        }),
+        reg(
+          {id: `${procId}-empty-sub`, heightPx: 20, children: []},
+          {title: 'Empty subgroup', summary: true},
+        ),
       );
     }
 
-    // Add memory counter and thread tracks (with paired state + slice tracks).
     const rssId = `${procId}-rss`;
     children.push(
-      count({
-        id: rssId,
-        title: 'mem.rss',
-        heightPx: 32,
-        onRender: (ctx) =>
-          drawSyntheticCounter(ctx, hashString(rssId), '#76b7b2'),
-      }),
+      reg(
+        {id: rssId, heightPx: 32},
+        {
+          title: 'mem.rss',
+          onRender: (ctx) =>
+            drawSyntheticCounter(ctx, hashString(rssId), '#76b7b2'),
+        },
+      ),
     );
 
     const threadCount = 18;
@@ -461,82 +542,83 @@ function buildHugeNestedTree(processCount: number): HugeTreeSpec {
       const isHighlighted = p === 0 && t === 4;
       const isSelected = p === 0 && (t === 1 || t === 2);
 
-      const sliceTrack = count({
-        id: sliceId,
-        title: isMain ? `main ${tid}` : `Thread-${t} ${tid}`,
-        chips: isMain ? ['main thread'] : undefined,
-        heightPx: isMain ? 48 : 20 + (t % 3) * 8,
-        highlight: isHighlighted,
-        selected: isSelected,
-        error: isErrored ? new Error('Simulated track crash') : undefined,
-        onRender: isErrored
-          ? undefined
-          : (ctx) =>
-              drawSyntheticSlices(
-                ctx,
-                hashString(sliceId),
-                isMain ? 3 : 1 + (t % 2),
-              ),
-        buttons: () => [
-          m(Button, {
-            className: 'pf-visible-on-hover',
-            icon: Icons.Pin,
-            title: 'Pin track',
-            onclick: () => record({type: 'pin', id: sliceId}),
-          }),
-        ],
-      });
+      const sliceTrack = reg(
+        {id: sliceId, heightPx: isMain ? 48 : 20 + (t % 3) * 8},
+        {
+          title: isMain ? `main ${tid}` : `Thread-${t} ${tid}`,
+          chips: isMain ? ['main thread'] : undefined,
+          highlight: isHighlighted,
+          selected: isSelected,
+          error: isErrored ? new Error('Simulated track crash') : undefined,
+          onRender: isErrored
+            ? undefined
+            : (ctx) =>
+                drawSyntheticSlices(
+                  ctx,
+                  hashString(sliceId),
+                  isMain ? 3 : 1 + (t % 2),
+                ),
+          renderTrailing: () =>
+            m(Button, {
+              className: 'pf-visible-on-hover',
+              icon: Icons.Pin,
+              title: 'Pin track',
+              onclick: () => record({type: 'pin', id: sliceId}),
+            }),
+        },
+      );
 
-      const stateTrack = count({
-        id: stateId,
-        title: `Thread state ${tid}`,
-        heightPx: 18,
-        selected: isSelected,
-        onRender: (ctx) => drawThreadStates(ctx, hashString(stateId)),
-      });
+      const stateTrack = reg(
+        {id: stateId, heightPx: 18},
+        {
+          title: `Thread state ${tid}`,
+          selected: isSelected,
+          onRender: (ctx) => drawThreadStates(ctx, hashString(stateId)),
+        },
+      );
 
       if (t % 6 === 0) {
-        // Group every 6th thread under a thread-level subgroup.
-        const tgId = `${procId}-tg-${t}`;
         children.push(
-          count({
-            id: tgId,
-            title: isMain ? `Main thread (${tid})` : `Thread group ${t}`,
-            summary: true,
-            heightPx: 18,
-            children: [stateTrack, sliceTrack],
-          }),
+          reg(
+            {
+              id: `${procId}-tg-${t}`,
+              heightPx: 18,
+              children: [stateTrack, sliceTrack],
+            },
+            {
+              title: isMain ? `Main thread (${tid})` : `Thread group ${t}`,
+              summary: true,
+            },
+          ),
         );
       } else {
         children.push(stateTrack, sliceTrack);
       }
     }
 
-    const startCollapsed = p % 4 === 3;
-    if (startCollapsed) {
+    if (p % 4 === 3) {
       initialCollapsed.add(procId);
     }
 
     tracks.push(
-      count({
-        id: procId,
-        title: `com.example.service_${p} (${pid})`,
-        subtitle: `${threadCount} threads`,
-        summary: true,
-        heightPx: 24,
-        chips:
-          p === 0 ? ['foreground'] : p % 10 === 0 ? ['browser'] : undefined,
-        onRender: (ctx) => drawSyntheticSlices(ctx, hashString(procId), 1),
-        children,
-      }),
+      reg(
+        {id: procId, heightPx: 24, children},
+        {
+          title: `com.example.service_${p} (${pid})`,
+          subtitle: `${threadCount} threads`,
+          summary: true,
+          chips:
+            p === 0 ? ['foreground'] : p % 10 === 0 ? ['browser'] : undefined,
+          onRender: (ctx) => drawSyntheticSlices(ctx, hashString(procId), 1),
+        },
+      ),
     );
   }
 
-  return {tracks, initialCollapsed, allGroupIds, totalTracks};
+  return {tracks, metaById, initialCollapsed, allGroupIds, totalTracks};
 }
 
 export default {
-  // Empty track list showing the provided emptyState placeholder.
   empty: (args) => ({
     view: () =>
       m(
@@ -544,6 +626,7 @@ export default {
         {style: frameStyle(args, '800px', '280px')},
         m(TrackTree, {
           tracks: [],
+          renderShell: () => null,
           emptyState: m(EmptyState, {
             icon: 'inbox',
             title: 'No tracks to display',
@@ -552,29 +635,9 @@ export default {
       ),
   }),
 
-  // Small flat list with varying track heights, chips, subtitles, lazy buttons,
-  // canvas rendering (slices, counters, thread states), and hover tooltips.
   small_flat: (args) => {
     const pinned = new Set<string>(['flat-cpu-0']);
     let selectedId: string | undefined = 'flat-cpu-1';
-
-    const makePinButton = (id: string) => {
-      const isPinned = pinned.has(id);
-      return m(Button, {
-        className: classNames(!isPinned && 'pf-visible-on-hover'),
-        icon: Icons.Pin,
-        iconFilled: isPinned,
-        title: isPinned ? 'Unpin' : 'Pin',
-        onclick: () => {
-          if (pinned.has(id)) {
-            pinned.delete(id);
-          } else {
-            pinned.add(id);
-          }
-          record({type: 'pin', id, pinned: pinned.has(id)});
-        },
-      });
-    };
 
     const specs: ReadonlyArray<{
       id: string;
@@ -631,6 +694,12 @@ export default {
         color: '#f28e2b',
       },
     ];
+    const specById = new Map(specs.map((s) => [s.id, s]));
+    const tracks: ReadonlyArray<TrackTreeItem> = specs.map((s) => ({
+      id: s.id,
+      heightPx: s.heightPx,
+      liteLabel: s.title,
+    }));
 
     return {
       view: () =>
@@ -638,39 +707,65 @@ export default {
           '',
           {style: frameStyle(args, '860px', '300px')},
           m(TrackTree, {
-            tracks: specs.map((s): TrackTreeItem => ({
-              id: s.id,
-              title: s.title,
-              subtitle: s.subtitle,
-              heightPx: s.heightPx,
-              chips: s.chips,
-              selected: selectedId === s.id,
-              buttons: () => [makePinButton(s.id)],
-              onRender: (ctx) => {
-                const seed = hashString(s.id);
-                if (s.kind === 'counter') {
-                  drawSyntheticCounter(ctx, seed, s.color);
-                } else if (s.kind === 'state') {
-                  drawThreadStates(ctx, seed);
-                } else {
-                  drawSyntheticSlices(ctx, seed, s.rows ?? 1);
-                }
-              },
-              renderTooltip: () => m('', `${s.title} (${s.heightPx}px)`),
-              onContentClick: (pos) => {
-                selectedId = s.id;
-                record({type: 'click', id: s.id, x: Math.round(pos.x)});
-                return true;
-              },
-            })),
+            tracks,
+            getRowProps: (item) => ({
+              selected: selectedId === item.id,
+              hasTooltip: true,
+            }),
+            renderShell: (item) => {
+              const s = specById.get(item.id);
+              if (!s) return null;
+              const isPinned = pinned.has(s.id);
+              return m(
+                TrackMenubar,
+                {
+                  subtitle: s.subtitle,
+                  trailing: m(Button, {
+                    className: classNames(!isPinned && 'pf-visible-on-hover'),
+                    icon: Icons.Pin,
+                    iconFilled: isPinned,
+                    title: isPinned ? 'Unpin' : 'Pin',
+                    onclick: () => {
+                      if (pinned.has(s.id)) {
+                        pinned.delete(s.id);
+                      } else {
+                        pinned.add(s.id);
+                      }
+                      record({type: 'pin', id: s.id, pinned: pinned.has(s.id)});
+                    },
+                  }),
+                },
+                m('.pf-track__title', s.title),
+                s.chips?.map((chip) => m(Chip, {label: chip, rounded: true})),
+              );
+            },
+            renderTooltip: (item) => {
+              const s = specById.get(item.id);
+              return s ? m('', `${s.title} (${s.heightPx}px)`) : null;
+            },
             onRenderBackground: drawGridlines,
+            onRenderTrack: (ctx) => {
+              const s = specById.get(ctx.track.id);
+              if (!s) return;
+              const seed = hashString(s.id);
+              if (s.kind === 'counter') {
+                drawSyntheticCounter(ctx, seed, s.color);
+              } else if (s.kind === 'state') {
+                drawThreadStates(ctx, seed);
+              } else {
+                drawSyntheticSlices(ctx, seed, s.rows ?? 1);
+              }
+            },
+            onContentClick: (item, pos) => {
+              selectedId = item.id;
+              record({type: 'click', id: item.id, x: Math.round(pos.x)});
+              return true;
+            },
           }),
         ),
     };
   },
 
-  // Small list highlighting TrackShell visual states: selected, highlighted,
-  // errored, collapsed & expanded summary headers, and a headless wrapper.
   small_states: (args) => {
     const shellWidthPx =
       args.shellWidth !== undefined
@@ -678,79 +773,104 @@ export default {
         : undefined;
     const showHeadless = args.showHeadless === 'true';
 
+    const metaById = new Map<string, DemoTrackMeta>([
+      [
+        'st-normal',
+        {
+          title: 'Normal track',
+          onRender: (ctx) => drawSyntheticSlices(ctx, 101, 1),
+        },
+      ],
+      [
+        'st-selected',
+        {
+          title: 'Selected track',
+          selected: true,
+          onRender: (ctx) => drawSyntheticSlices(ctx, 102, 1),
+        },
+      ],
+      [
+        'st-highlight',
+        {
+          title: 'Highlighted track (search match)',
+          highlight: true,
+          onRender: (ctx) => drawSyntheticSlices(ctx, 103, 1),
+        },
+      ],
+      [
+        'st-error',
+        {
+          title: 'Crashed track',
+          pluginId: 'com.example.Broken',
+          error: new Error('SQL error: no such table: missing_table'),
+        },
+      ],
+      [
+        'st-summary-collapsed',
+        {
+          title: 'Collapsed summary group',
+          subtitle: 'Shows summary canvas when collapsed',
+          summary: true,
+          onRender: (ctx) => drawSyntheticSlices(ctx, 104, 1),
+        },
+      ],
+      ['st-summary-collapsed-child', {title: 'Hidden child'}],
+      [
+        'st-summary-expanded',
+        {
+          title: 'Expanded summary group',
+          subtitle: 'Subtitle shown in content area',
+          summary: true,
+        },
+      ],
+      [
+        'st-summary-expanded-child',
+        {
+          title: 'Child inside expanded summary',
+          onRender: (ctx) => drawSyntheticCounter(ctx, 105, '#b07aa1'),
+        },
+      ],
+      ['st-headless', {title: 'Headless container', summary: true}],
+      [
+        'st-headless-child',
+        {
+          title: 'Hoisted child (from headless wrapper)',
+          onRender: (ctx) => drawThreadStates(ctx, 106),
+        },
+      ],
+    ]);
+
     const tracks: ReadonlyArray<TrackTreeItem> = [
-      {
-        id: 'st-normal',
-        title: 'Normal track',
-        heightPx: 24,
-        onRender: (ctx) => drawSyntheticSlices(ctx, 101, 1),
-      },
-      {
-        id: 'st-selected',
-        title: 'Selected track',
-        heightPx: 24,
-        selected: true,
-        onRender: (ctx) => drawSyntheticSlices(ctx, 102, 1),
-      },
+      {id: 'st-normal', liteLabel: 'Normal track', heightPx: 24},
+      {id: 'st-selected', liteLabel: 'Selected track', heightPx: 24},
       {
         id: 'st-highlight',
-        title: 'Highlighted track (search match)',
+        liteLabel: 'Highlighted track (search match)',
         heightPx: 24,
-        highlight: true,
-        onRender: (ctx) => drawSyntheticSlices(ctx, 103, 1),
       },
-      {
-        id: 'st-error',
-        title: 'Crashed track',
-        heightPx: 28,
-        pluginId: 'com.example.Broken',
-        error: new Error('SQL error: no such table: missing_table'),
-      },
+      {id: 'st-error', liteLabel: 'Crashed track', heightPx: 28},
       {
         id: 'st-summary-collapsed',
-        title: 'Collapsed summary group',
-        subtitle: 'Shows summary canvas when collapsed',
-        summary: true,
+        liteLabel: 'Collapsed summary group',
+        sticky: true,
         collapsed: true,
         heightPx: 28,
-        onRender: (ctx) => drawSyntheticSlices(ctx, 104, 1),
-        children: [
-          {
-            id: 'st-summary-collapsed-child',
-            title: 'Hidden child',
-            heightPx: 20,
-          },
-        ],
+        children: [{id: 'st-summary-collapsed-child', heightPx: 20}],
       },
       {
         id: 'st-summary-expanded',
-        title: 'Expanded summary group',
-        subtitle: 'Subtitle shown in content area',
-        summary: true,
+        liteLabel: 'Expanded summary group',
+        sticky: true,
         collapsed: false,
         heightPx: 22,
-        children: [
-          {
-            id: 'st-summary-expanded-child',
-            title: 'Child inside expanded summary',
-            heightPx: 24,
-            onRender: (ctx) => drawSyntheticCounter(ctx, 105, '#b07aa1'),
-          },
-        ],
+        children: [{id: 'st-summary-expanded-child', heightPx: 24}],
       },
       {
         id: 'st-headless',
-        title: 'Headless container',
+        liteLabel: 'Headless container',
         headless: true,
-        summary: true,
-        children: [
-          {
-            id: 'st-headless-child',
-            title: 'Hoisted child (from headless wrapper)',
-            heightPx: 24,
-            onRender: (ctx) => drawThreadStates(ctx, 106),
-          },
-        ],
+        sticky: true,
+        children: [{id: 'st-headless-child', heightPx: 24}],
       },
     ];
 
@@ -763,58 +883,112 @@ export default {
             tracks,
             shellWidthPx,
             showHeadless,
+            getRowProps: (item) => getDemoRowProps(metaById.get(item.id)),
+            renderShell: (item, state) =>
+              renderDemoShell(metaById.get(item.id), state),
+            renderContent: (item, state) =>
+              renderDemoContent(metaById.get(item.id), state),
             onRenderBackground: drawGridlines,
+            onRenderTrack: (ctx) => metaById.get(ctx.track.id)?.onRender?.(ctx),
           }),
         ),
     };
   },
 
-  // Small nested & reorderable tree with interactive expand/collapse (including
-  // Shift+click) and drag-and-drop reordering.
   small_nested: (args) => {
+    const metaById = new Map<string, DemoTrackMeta>([
+      [
+        'n-proc',
+        {
+          title: 'system_server (1420)',
+          subtitle: 'Sticky summary group',
+          summary: true,
+          chips: ['system'],
+          onRender: (ctx) => drawSyntheticSlices(ctx, 1, 1),
+        },
+      ],
+      [
+        'n-proc-mem',
+        {
+          title: 'mem.rss',
+          onRender: (ctx) => drawSyntheticCounter(ctx, 2, '#59a14f'),
+        },
+      ],
+      [
+        'n-proc-threads',
+        {title: 'Threads', subtitle: 'Nested sticky summary', summary: true},
+      ],
+      [
+        'n-t-main',
+        {
+          title: 'main (1420)',
+          chips: ['main thread'],
+          onRender: (ctx) => drawSyntheticSlices(ctx, 3, 2),
+        },
+      ],
+      [
+        'n-t-main-child',
+        {
+          title: 'Async child track (non-summary parent)',
+          onRender: (ctx) => drawSyntheticSlices(ctx, 4, 1),
+        },
+      ],
+      [
+        'n-t-binder',
+        {
+          title: 'binder:1420_1 (1455)',
+          onRender: (ctx) => drawThreadStates(ctx, 5),
+        },
+      ],
+      [
+        'n-gpu',
+        {
+          title: 'GPU',
+          summary: true,
+          onRender: (ctx) => drawSyntheticSlices(ctx, 6, 1),
+        },
+      ],
+      [
+        'n-gpu-q0',
+        {title: 'Queue 0', onRender: (ctx) => drawSyntheticSlices(ctx, 7, 1)},
+      ],
+      [
+        'n-gpu-q1',
+        {title: 'Queue 1', onRender: (ctx) => drawSyntheticSlices(ctx, 8, 1)},
+      ],
+      [
+        'n-top-leaf',
+        {
+          title: 'Top-level counter',
+          onRender: (ctx) => drawSyntheticCounter(ctx, 9, '#e15759'),
+        },
+      ],
+    ]);
+
     let tracks: ReadonlyArray<TrackTreeItem> = [
       {
         id: 'n-proc',
-        title: 'system_server (1420)',
-        subtitle: 'Sticky summary group',
-        summary: true,
+        liteLabel: 'system_server (1420)',
+        sticky: true,
         heightPx: 24,
-        chips: ['system'],
-        onRender: (ctx) => drawSyntheticSlices(ctx, 1, 1),
         children: [
-          {
-            id: 'n-proc-mem',
-            title: 'mem.rss',
-            heightPx: 30,
-            onRender: (ctx) => drawSyntheticCounter(ctx, 2, '#59a14f'),
-          },
+          {id: 'n-proc-mem', liteLabel: 'mem.rss', heightPx: 30},
           {
             id: 'n-proc-threads',
-            title: 'Threads',
-            subtitle: 'Nested sticky summary',
-            summary: true,
+            liteLabel: 'Threads',
+            sticky: true,
             heightPx: 20,
             children: [
               {
                 id: 'n-t-main',
-                title: 'main (1420)',
+                liteLabel: 'main (1420)',
                 heightPx: 40,
-                chips: ['main thread'],
-                onRender: (ctx) => drawSyntheticSlices(ctx, 3, 2),
-                children: [
-                  {
-                    id: 'n-t-main-child',
-                    title: 'Async child track (non-summary parent)',
-                    heightPx: 24,
-                    onRender: (ctx) => drawSyntheticSlices(ctx, 4, 1),
-                  },
-                ],
+                children: [{id: 'n-t-main-child', heightPx: 24}],
               },
               {
                 id: 'n-t-binder',
-                title: 'binder:1420_1 (1455)',
+                liteLabel: 'binder:1420_1 (1455)',
                 heightPx: 24,
-                onRender: (ctx) => drawThreadStates(ctx, 5),
               },
             ],
           },
@@ -822,32 +996,16 @@ export default {
       },
       {
         id: 'n-gpu',
-        title: 'GPU',
-        summary: true,
+        liteLabel: 'GPU',
+        sticky: true,
         collapsed: true,
         heightPx: 24,
-        onRender: (ctx) => drawSyntheticSlices(ctx, 6, 1),
         children: [
-          {
-            id: 'n-gpu-q0',
-            title: 'Queue 0',
-            heightPx: 24,
-            onRender: (ctx) => drawSyntheticSlices(ctx, 7, 1),
-          },
-          {
-            id: 'n-gpu-q1',
-            title: 'Queue 1',
-            heightPx: 24,
-            onRender: (ctx) => drawSyntheticSlices(ctx, 8, 1),
-          },
+          {id: 'n-gpu-q0', heightPx: 24},
+          {id: 'n-gpu-q1', heightPx: 24},
         ],
       },
-      {
-        id: 'n-top-leaf',
-        title: 'Top-level counter',
-        heightPx: 28,
-        onRender: (ctx) => drawSyntheticCounter(ctx, 9, '#e15759'),
-      },
+      {id: 'n-top-leaf', liteLabel: 'Top-level counter', heightPx: 28},
     ];
 
     const collapsedIds = new Set<string>(['n-gpu']);
@@ -860,22 +1018,34 @@ export default {
           m(TrackTree, {
             tracks: applyCollapsed(tracks, collapsedIds),
             reorderable: true,
+            getRowProps: (item) => getDemoRowProps(metaById.get(item.id)),
+            renderShell: (item, state) =>
+              renderDemoShell(metaById.get(item.id), state),
+            renderContent: (item, state) =>
+              renderDemoContent(metaById.get(item.id), state),
             onRenderBackground: drawGridlines,
-            onCollapsedChanged: (track, collapsed, shiftKey) => {
+            onRenderTrack: (ctx) => metaById.get(ctx.track.id)?.onRender?.(ctx),
+            onShellClick: (track, state, e) => {
+              const nextCollapsed = !state.collapsed;
               const ids: string[] = [];
-              if (shiftKey) {
+              if (e.shiftKey) {
                 collectSubtreeIds(track, ids);
               } else {
                 ids.push(track.id);
               }
               for (const id of ids) {
-                if (collapsed) {
+                if (nextCollapsed) {
                   collapsedIds.add(id);
                 } else {
                   collapsedIds.delete(id);
                 }
               }
-              record({type: 'collapse', id: track.id, collapsed, shiftKey});
+              record({
+                type: 'collapse',
+                id: track.id,
+                collapsed: nextCollapsed,
+                shiftKey: e.shiftKey,
+              });
             },
             onMove: (draggedId, target, position) => {
               tracks = moveTrackInTree(tracks, draggedId, target.id, position);
@@ -889,10 +1059,6 @@ export default {
     };
   },
 
-  // Huge track tree (~4,800 tracks by default via 120 processes) combining flat
-  // CPU tracks, headless wrappers, stacked sticky summary groups, deep
-  // non-summary parent chains, mixed summary/non-summary nesting, empty groups,
-  // and varied track heights/states.
   huge_nested: (args) => {
     const processCount = parsePositiveInt(args.processes, 120, 1, 1000);
     const spec = buildHugeNestedTree(processCount);
@@ -965,17 +1131,29 @@ export default {
               tracks: cachedTracks,
               showHeadless,
               virtualization,
+              getRowProps: (item) =>
+                getDemoRowProps(spec.metaById.get(item.id)),
+              renderShell: (item, state) =>
+                renderDemoShell(spec.metaById.get(item.id), state),
+              renderContent: (item, state) =>
+                renderDemoContent(spec.metaById.get(item.id), state),
+              renderTooltip: (track) => {
+                const meta = spec.metaById.get(track.id);
+                return meta ? m('', meta.title) : null;
+              },
               onRenderBackground: drawGridlines,
-              renderTrackTooltip: (track) => m('', `${track.title}`),
-              onCollapsedChanged: (track, collapsed, shiftKey) => {
+              onRenderTrack: (ctx) =>
+                spec.metaById.get(ctx.track.id)?.onRender?.(ctx),
+              onShellClick: (track, state, e) => {
+                const nextCollapsed = !state.collapsed;
                 const ids: string[] = [];
-                if (shiftKey) {
+                if (e.shiftKey) {
                   collectSubtreeIds(track, ids);
                 } else {
                   ids.push(track.id);
                 }
                 for (const id of ids) {
-                  if (collapsed) {
+                  if (nextCollapsed) {
                     collapsedIds.add(id);
                   } else {
                     collapsedIds.delete(id);

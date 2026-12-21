@@ -18,6 +18,7 @@ import {featureName} from '../../../base/feature_name';
 import {
   TrackTree,
   type TrackTreeItem,
+  type TrackTreeRowProps,
   type TrackTreeVirtualization,
 } from './track_tree';
 
@@ -50,23 +51,39 @@ afterEach(() => {
 
 function renderTree(
   tracks: ReadonlyArray<TrackTreeItem>,
-  virtualization: TrackTreeVirtualization = 'none',
+  opts: {
+    readonly virtualization?: TrackTreeVirtualization;
+    readonly rowPropsById?: ReadonlyMap<string, TrackTreeRowProps>;
+    readonly renderShell?: (item: TrackTreeItem) => m.Children;
+  } = {},
 ) {
-  m.render(container, m(TrackTree, {tracks, virtualization}));
+  m.render(
+    container,
+    m(TrackTree, {
+      tracks,
+      virtualization: opts.virtualization ?? 'none',
+      getRowProps: opts.rowPropsById
+        ? (item) => opts.rowPropsById!.get(item.id)
+        : undefined,
+      renderShell: opts.renderShell ?? ((item) => item.liteLabel ?? item.id),
+    }),
+  );
 }
 
 describe('TrackTree', () => {
   test('labels the header, not its children, with the owner', () => {
-    renderTree([
-      {
-        id: 'parent',
-        title: 'Parent',
-        collapsed: false,
-        heightPx: 20,
-        pluginId: 'com.example.Parent',
-        children: [{id: 'child', title: 'Child', heightPx: 20}],
-      },
-    ]);
+    renderTree(
+      [
+        {
+          id: 'parent',
+          liteLabel: 'Parent',
+          collapsed: false,
+          heightPx: 20,
+          children: [{id: 'child', liteLabel: 'Child', heightPx: 20}],
+        },
+      ],
+      {rowPropsById: new Map([['parent', {pluginId: 'com.example.Parent'}]])},
+    );
 
     const parentHeader = container.querySelector('#parent > .pf-track__header');
     expect(parentHeader?.getAttribute('data-owner')).toBe('com.example.Parent');
@@ -79,38 +96,31 @@ describe('TrackTree', () => {
 
   test('omits data-owner on lite tracks and sets it on non-lite tracks', () => {
     const tracks: ReadonlyArray<TrackTreeItem> = [
-      {
-        id: 't',
-        title: 'T',
-        heightPx: 20,
-        pluginId: 'com.example.A',
-      },
+      {id: 't', liteLabel: 'T', heightPx: 20},
     ];
+    const rowPropsById = new Map<string, TrackTreeRowProps>([
+      ['t', {pluginId: 'com.example.A'}],
+    ]);
     const header = () => container.querySelector('#t > .pf-track__header');
 
     // With virtualization='lite' and no layout rect yet, tracks render in lite mode.
-    renderTree(tracks, 'lite');
+    const renderShell = vi.fn((item: TrackTreeItem) => item.liteLabel ?? '');
+    renderTree(tracks, {virtualization: 'lite', rowPropsById, renderShell});
     expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(renderShell).not.toHaveBeenCalled();
 
-    renderTree(tracks, 'none');
+    renderTree(tracks, {virtualization: 'none', rowPropsById, renderShell});
     expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+    expect(renderShell).toHaveBeenCalledTimes(1);
   });
 
   test('labels non-lite track headers with data-feature and omits it on lite or unowned tracks', () => {
     const feature = featureName('cpu_frequency');
     const render = (opts: {lite: boolean; pluginId?: string}) =>
-      renderTree(
-        [
-          {
-            id: 't',
-            title: 'T',
-            heightPx: 20,
-            pluginId: opts.pluginId,
-            feature,
-          },
-        ],
-        opts.lite ? 'lite' : 'none',
-      );
+      renderTree([{id: 't', liteLabel: 'T', heightPx: 20}], {
+        virtualization: opts.lite ? 'lite' : 'none',
+        rowPropsById: new Map([['t', {pluginId: opts.pluginId, feature}]]),
+      });
 
     const header = () => container.querySelector('#t > .pf-track__header');
 
@@ -131,14 +141,14 @@ describe('TrackTree', () => {
     renderTree([
       {
         id: 'parent',
-        title: 'Parent',
+        liteLabel: 'Parent',
         heightPx: 20,
         children: [
-          {id: 'c1', title: 'Child 1', heightPx: 30},
-          {id: 'c2', title: 'Child 2', heightPx: 40},
+          {id: 'c1', liteLabel: 'Child 1', heightPx: 30},
+          {id: 'c2', liteLabel: 'Child 2', heightPx: 40},
         ],
       },
-      {id: 'sibling', title: 'Sibling', heightPx: 25},
+      {id: 'sibling', liteLabel: 'Sibling', heightPx: 25},
     ]);
 
     const parent = container.querySelector('#parent') as HTMLElement | null;

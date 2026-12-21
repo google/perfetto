@@ -13,13 +13,16 @@
 // limitations under the License.
 
 /**
- * Pure timeline header component rendering four stacked canvas strips:
- * - Time axis (start/duration labels + major tick timestamps)
- * - Time selection bar (span H-bar, instant marker, hover I-bar)
- * - Notes bar (toolbar slot on the left, point flags & span triangles)
- * - Tickmark bar (major ticks + caller-supplied search/overview marks)
+ * Pure, composable timeline header component rendering a stack of caller-
+ * supplied strips over a shared VirtualOverlayCanvas with pan, zoom, and header
+ * drag-selection zones. Exports four standard strip factories:
+ * - `createTimeAxisStrip` (start/duration labels + major tick timestamps)
+ * - `createTimeSelectionStrip` (span H-bar, instant marker, hover I-bar)
+ * - `createNotesStrip` (toolbar slot on the left, point flags & span triangles)
+ * - `createTickmarkStrip` (major ticks + caller-supplied search/overview marks)
  */
 
+import './timeline_header.scss';
 import m from 'mithril';
 import {assertUnreachable, ensureExists} from '../../../base/assert';
 import {canvasClip, canvasSave} from '../../../base/canvas_utils';
@@ -52,6 +55,7 @@ import {
   TickType,
 } from '../gridline_helper';
 
+const DEFAULT_SHELL_WIDTH_PX = 250;
 const TIME_AXIS_HEIGHT = 22;
 const TIME_SELECTION_HEIGHT = 10;
 const NOTES_HEIGHT = 20;
@@ -70,6 +74,11 @@ export interface TimelineTheme {
   readonly textMuted: string;
   readonly accent: string;
   readonly fontCompact: string;
+}
+
+export interface TimelineSpan {
+  readonly start: time;
+  readonly end: time;
 }
 
 export type TimelineNote =
@@ -93,6 +102,49 @@ export type TimelineHeaderHighlight =
   | {readonly kind: 'span'; readonly start: time; readonly end: time}
   | {readonly kind: 'instant'; readonly timestamp: time};
 
+export interface TimelineHeaderStripDomContext {
+  readonly shellWidthPx: number;
+  readonly getTimescale: () => TimeScale | undefined;
+}
+
+export interface TimelineHeaderStripDrawContext {
+  // 2D canvas context translated so (0, 0) is the top-left of this strip
+  // (spanning the full header width, including the left shell column).
+  readonly ctx: CanvasRenderingContext2D;
+  readonly width: number;
+  readonly height: number;
+  readonly shellWidthPx: number;
+  readonly contentWidth: number;
+  readonly visibleWindow: HighPrecisionTimeSpan;
+  // TimeScale spanning [0, contentWidth] (local to the content column).
+  readonly timescale: TimeScale;
+  readonly theme: TimelineTheme;
+}
+
+export interface TimelineHeaderStrip {
+  readonly heightPx: number;
+  readonly renderDOM?: (ctx: TimelineHeaderStripDomContext) => m.Children;
+  readonly renderCanvas: (ctx: TimelineHeaderStripDrawContext) => void;
+}
+
+export interface TimelineHeaderAttrs {
+  readonly className?: string;
+  // Width of the left shell column in CSS pixels. When omitted, reads the
+  // `--track-shell-width` CSS custom property (defaulting to 250).
+  readonly shellWidthPx?: number;
+  readonly bounds: TimeSpan;
+  readonly getVisibleWindow: () => HighPrecisionTimeSpan;
+  readonly strips: ReadonlyArray<TimelineHeaderStrip>;
+  readonly theme?: TimelineTheme;
+  readonly disableCanvasRedrawOnMithrilUpdates?: boolean;
+  readonly onMount?: (api: VirtualOverlayCanvasApi) => Disposable | void;
+  readonly onTimelineBoundsChange?: (rect: Rect2D) => void;
+  readonly onPan?: (delta: number) => void;
+  readonly onZoom?: (ratio: number, centerPoint: number) => void;
+  readonly onHeaderDragSpan?: (span: TimeSpan | undefined) => void;
+  readonly onHeaderDragEnd?: (span: TimeSpan) => void;
+}
+
 export function readTimelineTheme(dom: Element): TimelineTheme {
   const s = getComputedStyle(dom);
   const get = (name: string, fallback: string) =>
@@ -106,6 +158,14 @@ export function readTimelineTheme(dom: Element): TimelineTheme {
     accent: get('--pf-color-accent', '#1a73e8'),
     fontCompact: get('--pf-font-compact', 'sans-serif'),
   };
+}
+
+function measureShellWidth(dom: Element): number {
+  const raw = getComputedStyle(dom).getPropertyValue('--track-shell-width');
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_SHELL_WIDTH_PX;
 }
 
 export function createShiftDragPanZone(
@@ -184,42 +244,6 @@ export function defaultFormatHoverTimestamp(t: time): string {
 
 export function defaultFormatDuration(d: duration): string {
   return Time.toTimecode(Time.fromRaw(d)).toString('\u2009');
-}
-
-export interface TimelineHeaderAttrs {
-  readonly className?: string;
-  readonly shellWidthPx: number;
-  readonly bounds: TimeSpan;
-  readonly getVisibleWindow: () => HighPrecisionTimeSpan;
-  readonly timeAxisOrigin: time;
-  readonly startLabel: string;
-  readonly durationLabel: string;
-  readonly formatTickTimestamp: (t: time) => string | readonly [string, string];
-  readonly formatHoverTimestamp: (t: time) => string;
-  readonly formatDuration: (d: duration) => string;
-  readonly theme?: TimelineTheme;
-  readonly toolbar?: m.Children;
-  readonly getSelectedSpan: () =>
-    {readonly start: time; readonly end: time} | undefined;
-  readonly getHeaderHighlight: () => TimelineHeaderHighlight | undefined;
-  readonly getHoverCursorTimestamp: () => time | undefined;
-  readonly getNotes: () => Iterable<TimelineNote>;
-  readonly getSelectedNoteId: () => string | undefined;
-  readonly disableCanvasRedrawOnMithrilUpdates: boolean;
-  readonly onMount?: (api: VirtualOverlayCanvasApi) => Disposable | void;
-  readonly onScheduleCanvasRedraw: () => void;
-  readonly onTimelineBoundsChange?: (rect: Rect2D) => void;
-  readonly onPan?: (delta: number) => void;
-  readonly onZoom?: (ratio: number, centerPoint: number) => void;
-  readonly onHeaderDragSpan?: (span: TimeSpan | undefined) => void;
-  readonly onHeaderDragEnd?: (span: TimeSpan) => void;
-  readonly onHoveredNoteTimestampChange?: (ts: time | undefined) => void;
-  readonly onSelectNote?: (id: string) => void;
-  readonly onAddNote?: (timestamp: time) => void;
-  readonly onRenderTickmarks?: (
-    ctx: CanvasRenderingContext2D,
-    size: Size2D,
-  ) => void;
 }
 
 interface BBox {
@@ -440,14 +464,384 @@ function hitTestNote(
   return noteX <= x && x < noteX + FLAG_WIDTH;
 }
 
+export interface TimeAxisStripOptions {
+  readonly timeAxisOrigin: time;
+  readonly startLabel: string;
+  readonly durationLabel: string;
+  readonly formatTickTimestamp?: (
+    t: time,
+  ) => string | readonly [string, string];
+  readonly heightPx?: number;
+}
+
+export function createTimeAxisStrip(
+  opts: TimeAxisStripOptions,
+): TimelineHeaderStrip {
+  const heightPx = opts.heightPx ?? TIME_AXIS_HEIGHT;
+  const formatTick = opts.formatTickTimestamp ?? defaultFormatTickTimestamp;
+
+  return {
+    heightPx,
+    renderCanvas: ({ctx, shellWidthPx, contentWidth, timescale, theme}) => {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = theme.textMuted;
+      drawLabelAndValue(
+        ctx,
+        theme.fontCompact,
+        'Start: ',
+        opts.startLabel,
+        6,
+        10,
+      );
+      drawLabelAndValue(
+        ctx,
+        theme.fontCompact,
+        'Duration: ',
+        opts.durationLabel,
+        6,
+        20,
+      );
+
+      ctx.translate(shellWidthPx, 0);
+      canvasClip(ctx, 0, 0, contentWidth, heightPx);
+
+      const timespan = timescale.timeSpan.toTimeSpan();
+      if (contentWidth <= 0 || timespan.duration <= 0n) return;
+      const maxMajorTicks = getMaxMajorTicks(contentWidth);
+      for (const {type, time} of generateTicks(
+        timespan,
+        maxMajorTicks,
+        opts.timeAxisOrigin,
+      )) {
+        if (type !== TickType.MAJOR) continue;
+        const position = Math.floor(timescale.timeToPx(time));
+        ctx.fillStyle = theme.border;
+        ctx.fillRect(position, 0, 1, heightPx);
+        ctx.fillStyle = theme.textMuted;
+        const formatted = formatTick(time);
+        if (typeof formatted === 'string') {
+          ctx.font = `11px ${theme.fontCompact}`;
+          ctx.fillText(formatted, position + 5, 10, MIN_PX_PER_STEP);
+        } else {
+          ctx.font = `11px ${theme.fontCompact}`;
+          ctx.fillText(formatted[0], position + 5, 10, MIN_PX_PER_STEP);
+          ctx.font = `10.5px ${theme.fontCompact}`;
+          ctx.fillText(formatted[1], position + 5, 20, MIN_PX_PER_STEP);
+        }
+      }
+    },
+  };
+}
+
+export interface TimeSelectionStripOptions {
+  readonly timeAxisOrigin: time;
+  readonly getSelectedSpan?: () => TimelineSpan | undefined;
+  readonly getHeaderHighlight?: () => TimelineHeaderHighlight | undefined;
+  readonly getHoverCursorTimestamp?: () => time | undefined;
+  readonly formatHoverTimestamp?: (t: time) => string;
+  readonly formatDuration?: (d: duration) => string;
+  readonly heightPx?: number;
+}
+
+export function createTimeSelectionStrip(
+  opts: TimeSelectionStripOptions,
+): TimelineHeaderStrip {
+  const heightPx = opts.heightPx ?? TIME_SELECTION_HEIGHT;
+  const formatHover = opts.formatHoverTimestamp ?? defaultFormatHoverTimestamp;
+  const formatDur = opts.formatDuration ?? defaultFormatDuration;
+
+  return {
+    heightPx,
+    renderCanvas: ({ctx, shellWidthPx, contentWidth, timescale, theme}) => {
+      ctx.translate(shellWidthPx, 0);
+      canvasClip(ctx, 0, 0, contentWidth, heightPx);
+
+      drawMajorGridlines2D(
+        ctx,
+        timescale,
+        contentWidth,
+        heightPx,
+        opts.timeAxisOrigin,
+        theme.border,
+      );
+
+      const bounds: BBox = {x: 0, y: 0, width: contentWidth, height: heightPx};
+      const drawSpan = (start: time, end: time) => {
+        using _ = canvasSave(ctx);
+        const xLeft = timescale.timeToPx(start);
+        const xRight = timescale.timeToPx(end);
+        const label = formatDur(Time.diff(end, start));
+        drawHBar(
+          ctx,
+          theme,
+          {x: xLeft, y: 0, width: xRight - xLeft, height: heightPx},
+          bounds,
+          label,
+        );
+      };
+
+      const localSpan = opts.getSelectedSpan?.();
+      if (localSpan !== undefined) {
+        drawSpan(
+          Time.min(localSpan.start, localSpan.end),
+          Time.max(localSpan.start, localSpan.end),
+        );
+      } else {
+        const highlight = opts.getHeaderHighlight?.();
+        if (highlight?.kind === 'span') {
+          const start = Time.min(highlight.start, highlight.end);
+          const end = Time.max(highlight.start, highlight.end);
+          if (end > start) {
+            drawSpan(start, end);
+          }
+        } else if (highlight?.kind === 'instant') {
+          using _ = canvasSave(ctx);
+          drawInstantMarker(
+            ctx,
+            theme,
+            timescale.timeToPx(highlight.timestamp),
+            bounds,
+          );
+        }
+      }
+
+      const hoverTs = opts.getHoverCursorTimestamp?.();
+      if (hoverTs !== undefined) {
+        using _ = canvasSave(ctx);
+        const xPos = Math.floor(timescale.timeToPx(hoverTs));
+        if (xPos >= 0 && xPos <= contentWidth) {
+          drawIBar(ctx, theme, xPos, bounds, formatHover(hoverTs));
+        } else {
+          ctx.font = `10px ${theme.fontCompact}`;
+          ctx.textBaseline = 'middle';
+          const yMid = Math.floor(heightPx / 2);
+          let label: string;
+          let textX: number;
+          if (xPos < 0) {
+            const dist = Time.sub(timescale.timeSpan.start.toTime(), hoverTs);
+            label = `← ${formatDur(dist)}`;
+            textX = 0;
+          } else {
+            const dist = Time.sub(hoverTs, timescale.timeSpan.end.toTime());
+            label = `${formatDur(dist)} →`;
+            textX = contentWidth - ctx.measureText(label).width;
+          }
+          const labelWidth = ctx.measureText(label).width;
+          ctx.fillStyle = theme.background;
+          ctx.fillRect(textX - 1, 0, labelWidth + 2, heightPx);
+          ctx.fillStyle = theme.text;
+          ctx.fillText(label, textX, yMid);
+        }
+      }
+    },
+  };
+}
+
+export interface NotesStripState {
+  hoveredNoteX: number | null;
+  mouseDragging: boolean;
+}
+
+export function createNotesStripState(): NotesStripState {
+  return {hoveredNoteX: null, mouseDragging: false};
+}
+
+export interface NotesStripOptions {
+  readonly timeAxisOrigin: time;
+  readonly getNotes: () => Iterable<TimelineNote>;
+  readonly getSelectedNoteId?: () => string | undefined;
+  readonly toolbar?: m.Children;
+  // Pass a persistent state object (e.g. from `createNotesStripState()` or
+  // `TimelineController.notesStripState`) when calling `createNotesStrip`
+  // inside a component `view()` so hover state survives Mithril redraws.
+  readonly state?: NotesStripState;
+  readonly onScheduleCanvasRedraw?: () => void;
+  readonly onHoveredNoteTimestampChange?: (ts: time | undefined) => void;
+  readonly onSelectNote?: (id: string) => void;
+  readonly onAddNote?: (timestamp: time) => void;
+  readonly heightPx?: number;
+}
+
+export function createNotesStrip(opts: NotesStripOptions): TimelineHeaderStrip {
+  const heightPx = opts.heightPx ?? NOTES_HEIGHT;
+  const state = opts.state ?? createNotesStripState();
+
+  return {
+    heightPx,
+    renderDOM: ({shellWidthPx, getTimescale}) =>
+      m(
+        '',
+        {
+          style: {height: '100%'},
+          onmousedown: () => {
+            state.mouseDragging = false;
+          },
+          onclick: (e: MouseEvent) => {
+            if (state.mouseDragging) return;
+            const x = currentTargetOffset(e).x - shellWidthPx;
+            const timescale = getTimescale();
+            if (!timescale || x < 0) return;
+            if (state.hoveredNoteX !== null) {
+              for (const note of opts.getNotes()) {
+                if (hitTestNote(state.hoveredNoteX, note, timescale)) {
+                  opts.onSelectNote?.(note.id);
+                  e.stopPropagation();
+                  return;
+                }
+              }
+            }
+            const timestamp = timescale.pxToHpTime(x).toTime();
+            opts.onAddNote?.(timestamp);
+            e.stopPropagation();
+          },
+          onmousemove: (e: MithrilEvent<MouseEvent>) => {
+            e.redraw = false;
+            state.mouseDragging = true;
+            state.hoveredNoteX = currentTargetOffset(e).x - shellWidthPx;
+            opts.onScheduleCanvasRedraw?.();
+          },
+          onmouseenter: (e: MithrilEvent<MouseEvent>) => {
+            e.redraw = false;
+            state.hoveredNoteX = currentTargetOffset(e).x - shellWidthPx;
+            opts.onScheduleCanvasRedraw?.();
+          },
+          onmouseout: () => {
+            state.hoveredNoteX = null;
+            opts.onHoveredNoteTimestampChange?.(undefined);
+            opts.onScheduleCanvasRedraw?.();
+          },
+        },
+        opts.toolbar,
+      ),
+    renderCanvas: ({
+      ctx,
+      shellWidthPx,
+      contentWidth,
+      visibleWindow,
+      timescale,
+      theme,
+    }) => {
+      ctx.translate(shellWidthPx, 0);
+      canvasClip(ctx, 0, 0, contentWidth, heightPx);
+
+      drawMajorGridlines2D(
+        ctx,
+        timescale,
+        contentWidth,
+        heightPx,
+        opts.timeAxisOrigin,
+        theme.border,
+      );
+
+      ctx.textBaseline = 'bottom';
+      ctx.font = '10px Helvetica';
+      const selectedNoteId = opts.getSelectedNoteId?.();
+      let anyHovered = false;
+
+      for (const note of opts.getNotes()) {
+        if (
+          (note.kind === 'point' && !visibleWindow.contains(note.timestamp)) ||
+          (note.kind === 'span' &&
+            !visibleWindow.overlaps(note.start, note.end))
+        ) {
+          continue;
+        }
+
+        if (
+          state.hoveredNoteX !== null &&
+          hitTestNote(state.hoveredNoteX, note, timescale)
+        ) {
+          anyHovered = true;
+        }
+
+        const isSelected = selectedNoteId === note.id;
+        const left = Math.floor(timescale.timeToPx(getNoteStart(note)));
+
+        if (note.kind === 'span') {
+          drawAreaNoteMarker(
+            ctx,
+            left,
+            Math.floor(timescale.timeToPx(note.end)),
+            note.color,
+            isSelected,
+          );
+        } else {
+          drawNoteFlag(ctx, left, heightPx, note.color, isSelected);
+        }
+
+        if (note.text !== undefined && note.text !== '') {
+          const summary = toNoteSummary(note.text);
+          const measured = ctx.measureText(summary);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+          ctx.fillRect(
+            left + FLAG_WIDTH + 2,
+            heightPx + 2,
+            measured.width + 2,
+            -12,
+          );
+          ctx.fillStyle = '#3c4b5d';
+          ctx.fillText(summary, left + FLAG_WIDTH + 3, heightPx + 1);
+        }
+      }
+
+      if (anyHovered) {
+        opts.onHoveredNoteTimestampChange?.(undefined);
+      } else if (state.hoveredNoteX !== null) {
+        const timestamp = timescale.pxToHpTime(state.hoveredNoteX).toTime();
+        if (visibleWindow.contains(timestamp)) {
+          opts.onHoveredNoteTimestampChange?.(timestamp);
+          const left = Math.floor(timescale.timeToPx(timestamp));
+          drawNoteFlag(ctx, left, heightPx, '#aaa', true);
+        }
+      }
+    },
+  };
+}
+
+export interface TickmarkStripOptions {
+  readonly timeAxisOrigin: time;
+  readonly onRenderTickmarks?: (
+    ctx: CanvasRenderingContext2D,
+    size: Size2D,
+  ) => void;
+  readonly heightPx?: number;
+}
+
+export function createTickmarkStrip(
+  opts: TickmarkStripOptions,
+): TimelineHeaderStrip {
+  const heightPx = opts.heightPx ?? TICKMARK_HEIGHT;
+
+  return {
+    heightPx,
+    renderCanvas: ({ctx, shellWidthPx, contentWidth, timescale, theme}) => {
+      ctx.translate(shellWidthPx, 0);
+      canvasClip(ctx, 0, 0, contentWidth, heightPx);
+      drawMajorGridlines2D(
+        ctx,
+        timescale,
+        contentWidth,
+        heightPx,
+        opts.timeAxisOrigin,
+        theme.border,
+      );
+      opts.onRenderTickmarks?.(ctx, {width: contentWidth, height: heightPx});
+    },
+  };
+}
+
 export class TimelineHeader implements m.ClassComponent<TimelineHeaderAttrs> {
   private readonly trash = new DisposableStack();
   private interactions?: ZonedInteractionHandler;
-  private notesTimescale?: TimeScale;
-  private hoveredNoteX: number | null = null;
-  private mouseDraggingOnNotes = false;
+  private localTimescale?: TimeScale;
+  private lastShellWidthPx = DEFAULT_SHELL_WIDTH_PX;
 
   view({attrs}: m.CVnode<TimelineHeaderAttrs>): m.Children {
+    const domCtx: TimelineHeaderStripDomContext = {
+      shellWidthPx: attrs.shellWidthPx ?? this.lastShellWidthPx,
+      getTimescale: () => this.localTimescale,
+    };
+
     return m(
       '.pf-timeline__header',
       {className: classNames(attrs.className)},
@@ -456,54 +850,28 @@ export class TimelineHeader implements m.ClassComponent<TimelineHeaderAttrs> {
         {
           onMount: attrs.onMount,
           disableCanvasRedrawOnMithrilUpdates:
-            attrs.disableCanvasRedrawOnMithrilUpdates,
+            attrs.disableCanvasRedrawOnMithrilUpdates ?? false,
           onCanvasRedraw: (drawCtx) => {
+            const shellWidthPx =
+              attrs.shellWidthPx ?? measureShellWidth(drawCtx.dom);
+            this.lastShellWidthPx = shellWidthPx;
             const rect = new Rect2D({
-              left: attrs.shellWidthPx,
+              left: shellWidthPx,
               right: drawCtx.virtualCanvasSize.width,
               top: 0,
               bottom: 0,
             });
             attrs.onTimelineBoundsChange?.(rect);
-            this.drawCanvas(drawCtx, attrs);
+            this.drawCanvas(drawCtx, attrs, shellWidthPx);
           },
         },
-        m('', {style: {height: `${TIME_AXIS_HEIGHT}px`}}),
-        m('', {style: {height: `${TIME_SELECTION_HEIGHT}px`}}),
-        m(
-          '',
-          {
-            style: {height: `${NOTES_HEIGHT}px`},
-            onmousedown: () => {
-              this.mouseDraggingOnNotes = false;
-            },
-            onclick: (e: MouseEvent) => {
-              if (!this.mouseDraggingOnNotes) {
-                const x = currentTargetOffset(e).x - attrs.shellWidthPx;
-                this.handleNotesClick(x, attrs);
-                e.stopPropagation();
-              }
-            },
-            onmousemove: (e: MithrilEvent<MouseEvent>) => {
-              e.redraw = false;
-              this.mouseDraggingOnNotes = true;
-              this.hoveredNoteX = currentTargetOffset(e).x - attrs.shellWidthPx;
-              attrs.onScheduleCanvasRedraw();
-            },
-            onmouseenter: (e: MithrilEvent<MouseEvent>) => {
-              e.redraw = false;
-              this.hoveredNoteX = currentTargetOffset(e).x - attrs.shellWidthPx;
-              attrs.onScheduleCanvasRedraw();
-            },
-            onmouseout: () => {
-              this.hoveredNoteX = null;
-              attrs.onHoveredNoteTimestampChange?.(undefined);
-              attrs.onScheduleCanvasRedraw();
-            },
-          },
-          attrs.toolbar,
+        attrs.strips.map((strip) =>
+          m(
+            '',
+            {style: {height: `${strip.heightPx}px`}},
+            strip.renderDOM?.(domCtx),
+          ),
         ),
-        m('', {style: {height: `${TICKMARK_HEIGHT}px`}}),
       ),
     );
   }
@@ -517,114 +885,43 @@ export class TimelineHeader implements m.ClassComponent<TimelineHeaderAttrs> {
     this.trash.dispose();
   }
 
-  private handleNotesClick(x: number, attrs: TimelineHeaderAttrs): void {
-    const timescale = this.notesTimescale;
-    if (!timescale || x < 0) return;
-
-    if (this.hoveredNoteX !== null) {
-      for (const note of attrs.getNotes()) {
-        if (hitTestNote(this.hoveredNoteX, note, timescale)) {
-          attrs.onSelectNote?.(note.id);
-          return;
-        }
-      }
-    }
-    const timestamp = timescale.pxToHpTime(x).toTime();
-    attrs.onAddNote?.(timestamp);
-  }
-
   private drawCanvas(
     {ctx, dom, virtualCanvasSize}: VirtualOverlayCanvasDrawContext,
     attrs: TimelineHeaderAttrs,
+    shellWidthPx: number,
   ): void {
     const theme = attrs.theme ?? readTimelineTheme(dom);
-    const {shellWidthPx, bounds} = attrs;
-    const contentWidth = virtualCanvasSize.width - shellWidthPx;
+    const {bounds, strips} = attrs;
+    const width = virtualCanvasSize.width;
+    const contentWidth = width - shellWidthPx;
     const visibleWindow = attrs.getVisibleWindow();
     const localTimescale = new TimeScale(visibleWindow, {
       left: 0,
       right: contentWidth,
     });
-    this.notesTimescale = localTimescale;
+    this.localTimescale = localTimescale;
 
     let top = 0;
-
-    // 1. Time axis strip.
-    {
+    for (const strip of strips) {
       using _ = canvasSave(ctx);
       ctx.translate(0, top);
-      ctx.textAlign = 'left';
-      ctx.fillStyle = theme.textMuted;
-      drawLabelAndValue(
+      strip.renderCanvas({
         ctx,
-        theme.fontCompact,
-        'Start: ',
-        attrs.startLabel,
-        6,
-        10,
-      );
-      drawLabelAndValue(
-        ctx,
-        theme.fontCompact,
-        'Duration: ',
-        attrs.durationLabel,
-        6,
-        20,
-      );
-      ctx.translate(shellWidthPx, 0);
-      canvasClip(ctx, 0, 0, contentWidth, TIME_AXIS_HEIGHT);
-      this.drawTimeAxis(ctx, theme, localTimescale, contentWidth, attrs);
-    }
-    top += TIME_AXIS_HEIGHT;
-
-    // 2. Time selection strip.
-    {
-      using _ = canvasSave(ctx);
-      ctx.translate(shellWidthPx, top);
-      canvasClip(ctx, 0, 0, contentWidth, TIME_SELECTION_HEIGHT);
-      this.drawTimeSelection(ctx, theme, localTimescale, contentWidth, attrs);
-    }
-    top += TIME_SELECTION_HEIGHT;
-
-    // 3. Notes strip.
-    {
-      using _ = canvasSave(ctx);
-      ctx.translate(shellWidthPx, top);
-      canvasClip(ctx, 0, 0, contentWidth, NOTES_HEIGHT);
-      this.drawNotes(
-        ctx,
-        theme,
+        width,
+        height: strip.heightPx,
+        shellWidthPx,
+        contentWidth,
         visibleWindow,
-        localTimescale,
-        contentWidth,
-        attrs,
-      );
-    }
-    top += NOTES_HEIGHT;
-
-    // 4. Tickmark strip.
-    {
-      using _ = canvasSave(ctx);
-      ctx.translate(shellWidthPx, top);
-      canvasClip(ctx, 0, 0, contentWidth, TICKMARK_HEIGHT);
-      drawMajorGridlines2D(
-        ctx,
-        localTimescale,
-        contentWidth,
-        TICKMARK_HEIGHT,
-        attrs.timeAxisOrigin,
-        theme.border,
-      );
-      attrs.onRenderTickmarks?.(ctx, {
-        width: contentWidth,
-        height: TICKMARK_HEIGHT,
+        timescale: localTimescale,
+        theme,
       });
+      top += strip.heightPx;
     }
 
     const timelineRect = new Rect2D({
       left: shellWidthPx,
       top: 0,
-      right: virtualCanvasSize.width,
+      right: width,
       bottom: virtualCanvasSize.height,
     });
     const fullTimescale = new TimeScale(visibleWindow, timelineRect);
@@ -663,203 +960,5 @@ export class TimelineHeader implements m.ClassComponent<TimelineHeaderAttrs> {
         },
       },
     ]);
-  }
-
-  private drawTimeAxis(
-    ctx: CanvasRenderingContext2D,
-    theme: TimelineTheme,
-    timescale: TimeScale,
-    width: number,
-    attrs: TimelineHeaderAttrs,
-  ): void {
-    const timespan = timescale.timeSpan.toTimeSpan();
-    if (width <= 0 || timespan.duration <= 0n) return;
-    const maxMajorTicks = getMaxMajorTicks(width);
-    for (const {type, time} of generateTicks(
-      timespan,
-      maxMajorTicks,
-      attrs.timeAxisOrigin,
-    )) {
-      if (type !== TickType.MAJOR) continue;
-      const position = Math.floor(timescale.timeToPx(time));
-      ctx.fillStyle = theme.border;
-      ctx.fillRect(position, 0, 1, TIME_AXIS_HEIGHT);
-      ctx.fillStyle = theme.textMuted;
-      const formatted = attrs.formatTickTimestamp(time);
-      if (typeof formatted === 'string') {
-        ctx.font = `11px ${theme.fontCompact}`;
-        ctx.fillText(formatted, position + 5, 10, MIN_PX_PER_STEP);
-      } else {
-        ctx.font = `11px ${theme.fontCompact}`;
-        ctx.fillText(formatted[0], position + 5, 10, MIN_PX_PER_STEP);
-        ctx.font = `10.5px ${theme.fontCompact}`;
-        ctx.fillText(formatted[1], position + 5, 20, MIN_PX_PER_STEP);
-      }
-    }
-  }
-
-  private drawTimeSelection(
-    ctx: CanvasRenderingContext2D,
-    theme: TimelineTheme,
-    timescale: TimeScale,
-    width: number,
-    attrs: TimelineHeaderAttrs,
-  ): void {
-    drawMajorGridlines2D(
-      ctx,
-      timescale,
-      width,
-      TIME_SELECTION_HEIGHT,
-      attrs.timeAxisOrigin,
-      theme.border,
-    );
-
-    const bounds: BBox = {x: 0, y: 0, width, height: TIME_SELECTION_HEIGHT};
-    const drawSpan = (start: time, end: time) => {
-      using _ = canvasSave(ctx);
-      const xLeft = timescale.timeToPx(start);
-      const xRight = timescale.timeToPx(end);
-      const label = attrs.formatDuration(Time.diff(end, start));
-      drawHBar(
-        ctx,
-        theme,
-        {x: xLeft, y: 0, width: xRight - xLeft, height: TIME_SELECTION_HEIGHT},
-        bounds,
-        label,
-      );
-    };
-
-    const localSpan = attrs.getSelectedSpan();
-    if (localSpan !== undefined) {
-      drawSpan(
-        Time.min(localSpan.start, localSpan.end),
-        Time.max(localSpan.start, localSpan.end),
-      );
-    } else {
-      const highlight = attrs.getHeaderHighlight();
-      if (highlight?.kind === 'span') {
-        const start = Time.min(highlight.start, highlight.end);
-        const end = Time.max(highlight.start, highlight.end);
-        if (end > start) {
-          drawSpan(start, end);
-        }
-      } else if (highlight?.kind === 'instant') {
-        using _ = canvasSave(ctx);
-        drawInstantMarker(
-          ctx,
-          theme,
-          timescale.timeToPx(highlight.timestamp),
-          bounds,
-        );
-      }
-    }
-
-    const hoverTs = attrs.getHoverCursorTimestamp();
-    if (hoverTs !== undefined) {
-      using _ = canvasSave(ctx);
-      const xPos = Math.floor(timescale.timeToPx(hoverTs));
-      if (xPos >= 0 && xPos <= width) {
-        drawIBar(ctx, theme, xPos, bounds, attrs.formatHoverTimestamp(hoverTs));
-      } else {
-        ctx.font = `10px ${theme.fontCompact}`;
-        ctx.textBaseline = 'middle';
-        const yMid = Math.floor(TIME_SELECTION_HEIGHT / 2);
-        let label: string;
-        let textX: number;
-        if (xPos < 0) {
-          const dist = Time.sub(timescale.timeSpan.start.toTime(), hoverTs);
-          label = `← ${attrs.formatDuration(dist)}`;
-          textX = 0;
-        } else {
-          const dist = Time.sub(hoverTs, timescale.timeSpan.end.toTime());
-          label = `${attrs.formatDuration(dist)} →`;
-          textX = width - ctx.measureText(label).width;
-        }
-        const labelWidth = ctx.measureText(label).width;
-        ctx.fillStyle = theme.background;
-        ctx.fillRect(textX - 1, 0, labelWidth + 2, TIME_SELECTION_HEIGHT);
-        ctx.fillStyle = theme.text;
-        ctx.fillText(label, textX, yMid);
-      }
-    }
-  }
-
-  private drawNotes(
-    ctx: CanvasRenderingContext2D,
-    theme: TimelineTheme,
-    visibleWindow: HighPrecisionTimeSpan,
-    timescale: TimeScale,
-    width: number,
-    attrs: TimelineHeaderAttrs,
-  ): void {
-    drawMajorGridlines2D(
-      ctx,
-      timescale,
-      width,
-      NOTES_HEIGHT,
-      attrs.timeAxisOrigin,
-      theme.border,
-    );
-
-    ctx.textBaseline = 'bottom';
-    ctx.font = '10px Helvetica';
-    const selectedNoteId = attrs.getSelectedNoteId();
-    let anyHovered = false;
-
-    for (const note of attrs.getNotes()) {
-      if (
-        (note.kind === 'point' && !visibleWindow.contains(note.timestamp)) ||
-        (note.kind === 'span' && !visibleWindow.overlaps(note.start, note.end))
-      ) {
-        continue;
-      }
-
-      if (
-        this.hoveredNoteX !== null &&
-        hitTestNote(this.hoveredNoteX, note, timescale)
-      ) {
-        anyHovered = true;
-      }
-
-      const isSelected = selectedNoteId === note.id;
-      const left = Math.floor(timescale.timeToPx(getNoteStart(note)));
-
-      if (note.kind === 'span') {
-        drawAreaNoteMarker(
-          ctx,
-          left,
-          Math.floor(timescale.timeToPx(note.end)),
-          note.color,
-          isSelected,
-        );
-      } else {
-        drawNoteFlag(ctx, left, NOTES_HEIGHT, note.color, isSelected);
-      }
-
-      if (note.text) {
-        const summary = toNoteSummary(note.text);
-        const measured = ctx.measureText(summary);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
-        ctx.fillRect(
-          left + FLAG_WIDTH + 2,
-          NOTES_HEIGHT + 2,
-          measured.width + 2,
-          -12,
-        );
-        ctx.fillStyle = '#3c4b5d';
-        ctx.fillText(summary, left + FLAG_WIDTH + 3, NOTES_HEIGHT + 1);
-      }
-    }
-
-    if (anyHovered) {
-      attrs.onHoveredNoteTimestampChange?.(undefined);
-    } else if (this.hoveredNoteX !== null) {
-      const timestamp = timescale.pxToHpTime(this.hoveredNoteX).toTime();
-      if (visibleWindow.contains(timestamp)) {
-        attrs.onHoveredNoteTimestampChange?.(timestamp);
-        const left = Math.floor(timescale.timeToPx(timestamp));
-        drawNoteFlag(ctx, left, NOTES_HEIGHT, '#aaa', true);
-      }
-    }
   }
 }
