@@ -199,8 +199,20 @@ describe('ScreenSnapshot.take', () => {
         ),
       ]);
       try {
-        layout(root.querySelector('.core-modal') as HTMLElement, 0, 0, 100, 100);
-        layout(root.querySelector('.background') as HTMLElement, 0, 0, 100, 100);
+        layout(
+          root.querySelector('.core-modal') as HTMLElement,
+          0,
+          0,
+          100,
+          100,
+        );
+        layout(
+          root.querySelector('.background') as HTMLElement,
+          0,
+          0,
+          100,
+          100,
+        );
         layout(
           root.querySelector('.plugin-modal') as HTMLElement,
           10,
