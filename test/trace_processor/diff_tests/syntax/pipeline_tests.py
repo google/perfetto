@@ -2423,7 +2423,8 @@ class PerfettoPipeline(TestSuite):
         false OR a AS c12, a IN (1, 3) AS c13, a NOT IN (1, NULL) AS c14,
         d IN (0.5, 2) AS c15, a BETWEEN b AND 3 AS c16,
         a NOT BETWEEN 1 AND 2 AS c17, s NOT GLOB 'f*' AS c18,
-        s REGEXP 'o$' AS c19, s IN ('foo', 'x') AS c20, a < d AS c21, b = d AS c22
+        s REGEXP 'o$' AS c19, s IN ('foo', 'x') AS c20, a < d AS c21, b = d AS c22,
+        a IN (TRUE, (3), -1) AS c23
         """
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -2452,6 +2453,16 @@ class PerfettoPipeline(TestSuite):
         "n","mismatches"
         4997,0
         """))
+
+  def test_computed_in_empty_list_refuses_a_missing_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n;
+        FROM t |> EXTEND missing IN () AS a;
+        """,
+        out=ExpectedError("no such column: 'missing'"))
 
   def test_computed_logic_refuses_a_string(self):
     return DiffTestBlueprint(

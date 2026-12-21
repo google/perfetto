@@ -269,10 +269,47 @@ uint32_t PushNull(Draft* e) {
   return Push(e, null);
 }
 
-bool IsNullLiteral(Translator* t, uint32_t at) {
-  const auto* node = Node<SyntaqliteNode>(t->parser(), at);
-  return node->tag == SYNTAQLITE_NODE_LITERAL &&
-         node->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_NULL;
+// Reads a number or string token, negated if `negate`.
+base::StatusOr<Literal> ReadLiteral(Translator* t,
+                                    uint32_t at,
+                                    const SyntaqliteLiteral& literal,
+                                    bool negate) {
+  std::string text = SpanText(t->parser(), literal.source);
+  switch (static_cast<int>(literal.literal_type)) {
+    case SYNTAQLITE_LITERAL_TYPE_INTEGER: {
+      std::optional<Literal> value = IntegerLiteral(text, negate);
+      if (!value) {
+        return t->Unsupported(at, "a number which does not fit an integer");
+      }
+      return *value;
+    }
+    case SYNTAQLITE_LITERAL_TYPE_FLOAT: {
+      std::optional<double> value = base::StringToDouble(text);
+      if (!value) {
+        return t->Unsupported(at, "a malformed number");
+      }
+      return Literal::Double(negate ? -*value : *value);
+    }
+    case SYNTAQLITE_LITERAL_TYPE_STRING:
+      return t->builder().StringLiteral(StringLiteralText(text));
+    default:
+      return t->Unsupported(at, "a literal other than a number or string");
+  }
+}
+
+// Translates an expression which must be one constant. No value is NULL.
+base::StatusOr<std::optional<Literal>> TranslateConstant(Translator* t,
+                                                         uint32_t at,
+                                                         uint32_t depth) {
+  Draft draft;
+  RETURN_IF_ERROR(TranslateExprNode(t, at, depth, &draft));
+  if (draft.nodes.size() == 1 && draft.nodes[0].op == Op::kNull) {
+    return std::optional<Literal>();
+  }
+  if (draft.nodes.size() == 1 && draft.nodes[0].op == Op::kConstant) {
+    return std::optional<Literal>(draft.literals[0]);
+  }
+  return t->Unsupported(at, "a value other than a literal");
 }
 
 // `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
@@ -289,7 +326,10 @@ base::Status TranslateIn(Translator* t,
     return t->Unsupported(at, "IN other than a list of literals");
   }
   if (!source || source->expr_list.count == 0) {
-    // An empty list, which no value is in, not even NULL.
+    // An empty list, which no value is in, not even NULL. The operand still has
+    // to be valid.
+    Draft unused;
+    RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, &unused));
     PushConstant(e, Literal::Int64(n.negated));
     return base::OkStatus();
   }
@@ -300,12 +340,13 @@ base::Status TranslateIn(Translator* t,
       Node2(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
   bool nulls = false;
   for (uint32_t i = 0; i < list.count; ++i) {
-    if (IsNullLiteral(t, list.children[i])) {
+    ASSIGN_OR_RETURN(std::optional<Literal> literal,
+                     TranslateConstant(t, list.children[i], depth + 1));
+    if (!literal) {
       nulls = true;
       continue;
     }
-    ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, list.children[i]));
-    e->literals.push_back(literal);
+    e->literals.push_back(*literal);
     ++in.c;
   }
   uint32_t tested;
@@ -397,12 +438,11 @@ base::Status TranslateExprNode(Translator* t,
     }
     case SYNTAQLITE_NODE_LITERAL: {
       if (node->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_NULL) {
-        ex::ExprStep null;
-        null.op = Op::kNull;
-        Push(e, null);
+        PushNull(e);
         return base::OkStatus();
       }
-      ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, at));
+      ASSIGN_OR_RETURN(Literal literal,
+                       ReadLiteral(t, at, node->literal, /*negate=*/false));
       PushConstant(e, literal);
       return base::OkStatus();
     }
@@ -412,10 +452,7 @@ base::Status TranslateExprNode(Translator* t,
       const SyntaqliteUnaryExpr& n = node->unary_expr;
       if (n.op == SYNTAQLITE_UNARY_OP_NOT) {
         RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-        ex::ExprStep negated;
-        negated.op = Op::kNot;
-        negated.a = static_cast<uint32_t>(e->nodes.size() - 1);
-        Push(e, negated);
+        PushNot(e, static_cast<uint32_t>(e->nodes.size() - 1));
         return base::OkStatus();
       }
       if (n.op != SYNTAQLITE_UNARY_OP_PLUS &&
@@ -428,7 +465,8 @@ base::Status TranslateExprNode(Translator* t,
           (operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_INTEGER ||
            operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_FLOAT)) {
         // Read as one literal: -9223372036854775808 only fits with its sign.
-        ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, at));
+        ASSIGN_OR_RETURN(Literal literal,
+                         ReadLiteral(t, at, operand->literal, /*negate=*/true));
         PushConstant(e, literal);
         return base::OkStatus();
       }
@@ -449,15 +487,16 @@ base::Status TranslateExprNode(Translator* t,
       }
       RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
       auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      ASSIGN_OR_RETURN(Literal pattern, TranslateLiteral(t, n.pattern));
-      if (!pattern.is_string()) {
+      ASSIGN_OR_RETURN(std::optional<Literal> pattern,
+                       TranslateConstant(t, n.pattern, depth + 1));
+      if (!pattern || !pattern->is_string()) {
         return t->Expected(n.pattern, glob ? "a string as the pattern of GLOB"
                                            : "a string as the pattern of "
                                              "REGEXP");
       }
       if (!glob) {
         // As SQLite does, an invalid pattern fails before any row is read.
-        base::StatusOr<base::Regex> regex = base::Regex::Create(pattern.text);
+        base::StatusOr<base::Regex> regex = base::Regex::Create(pattern->text);
         if (!regex.ok()) {
           return t->Expected(n.pattern,
                              std::string("a regular expression which "
@@ -466,7 +505,7 @@ base::Status TranslateExprNode(Translator* t,
         }
       }
       auto index = static_cast<uint32_t>(e->literals.size());
-      e->literals.push_back(pattern);
+      e->literals.push_back(*pattern);
       uint32_t match =
           Push(e, Node2(glob ? Op::kGlob : Op::kRegexp, operand, index));
       if (n.negated) {
@@ -537,42 +576,11 @@ base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
 
 base::StatusOr<pipeline::Literal> TranslateLiteral(Translator* t,
                                                    uint32_t expr) {
-  SyntaqliteParser* p = t->parser();
-  const auto* node = Node<SyntaqliteNode>(p, expr);
-  bool negate = false;
-  if (node->tag == SYNTAQLITE_NODE_UNARY_EXPR &&
-      node->unary_expr.op == SYNTAQLITE_UNARY_OP_MINUS) {
-    negate = true;
-    node = Node<SyntaqliteNode>(p, node->unary_expr.operand);
+  ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
+  if (!value) {
+    return t->Unsupported(expr, "NULL as a value here");
   }
-  if (node->tag != SYNTAQLITE_NODE_LITERAL) {
-    return t->Unsupported(expr, "a value other than a literal");
-  }
-  const SyntaqliteLiteral& literal = node->literal;
-  std::string text = SpanText(p, literal.source);
-  switch (static_cast<int>(literal.literal_type)) {
-    case SYNTAQLITE_LITERAL_TYPE_INTEGER: {
-      std::optional<Literal> value = IntegerLiteral(text, negate);
-      if (!value) {
-        return t->Unsupported(expr, "a number which does not fit an integer");
-      }
-      return *value;
-    }
-    case SYNTAQLITE_LITERAL_TYPE_FLOAT: {
-      std::optional<double> value = base::StringToDouble(text);
-      if (!value) {
-        return t->Unsupported(expr, "a malformed number");
-      }
-      return Literal::Double(negate ? -*value : *value);
-    }
-    case SYNTAQLITE_LITERAL_TYPE_STRING:
-      if (negate) {
-        return t->Unsupported(expr, "a negated string");
-      }
-      return t->builder().StringLiteral(StringLiteralText(text));
-    default:
-      return t->Unsupported(expr, "a literal other than a number or string");
-  }
+  return *value;
 }
 
 base::StatusOr<bool> TranslateIsNull(Translator* t,

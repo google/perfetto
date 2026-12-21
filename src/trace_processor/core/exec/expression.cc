@@ -655,7 +655,7 @@ class Evaluator {
     const StringPool::Id* x = a.Values<StringPool::Id>();
     const base::Regex& regex = *regexes_[step.b];
     for (uint32_t r = 0; r < rows_; ++r) {
-      o[r] = a.Valid(r) && regex.PartialMatch(pool_->Get(x[r]).c_str());
+      o[r] = a.Valid(r) && regex.PartialMatch(pool_->Get(x[r]));
     }
   }
 
