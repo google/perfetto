@@ -64,6 +64,15 @@ class SamplePrograms {
       component->set_field_id(3);
     }
 
+    // BOTH
+    {
+      auto* instruction = program.add_instructions();
+      auto* select = instruction->mutable_select();
+      select->set_cursor(perfetto::protos::VmCursorEnum::VM_CURSOR_BOTH);
+      auto* component = select->add_relative_path();
+      component->set_field_id(4);
+    }
+
     return program;
   }
 
@@ -409,10 +418,24 @@ class SamplePrograms {
             protos::Element::kIdFieldNumber);
         component_map_key->set_register_to_match(REGISTER_HOLDING_ELEMENT_ID);
 
+        // recursive merge of nested_element (VM_CURSOR_BOTH)
+        {
+          auto* instr_both_select = instr_dst_select->add_nested_instructions();
+          instr_both_select->set_abort_level(
+              perfetto::protos::VmInstruction::SKIP_CURRENT_INSTRUCTION);
+          auto* both_select = instr_both_select->mutable_select();
+          both_select->set_cursor(
+              perfetto::protos::VmCursorEnum::VM_CURSOR_BOTH);
+          both_select->set_create_if_not_exist(true);
+          both_select->add_relative_path()->set_field_id(
+              protos::Element::kNestedElementFieldNumber);
+          instr_both_select->add_nested_instructions()->mutable_merge();
+        }
+
         // merge
         {
-          auto* instr_set = instr_dst_select->add_nested_instructions();
-          instr_set->mutable_merge();
+          auto* instr_merge = instr_dst_select->add_nested_instructions();
+          instr_merge->mutable_merge()->set_skip_submessages(true);
         }
       }
     }
