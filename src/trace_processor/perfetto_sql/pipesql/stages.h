@@ -79,7 +79,10 @@ class Translator {
     std::vector<uint32_t> nodes;
   };
 
-  Translator(SyntaqliteParser* p, const NodeSourceFn& source, const Catalog& c);
+  Translator(SyntaqliteParser* p,
+             const NodeSourceFn& source,
+             const Catalog& c,
+             bool stored);
 
   base::Status TranslatePipeline(uint32_t pipeline);
   pipeline::PreparedStatement Finish();
@@ -177,6 +180,7 @@ class Translator {
 
   SyntaqliteParser* parser() const { return p_; }
   const Catalog& catalog() const { return catalog_; }
+  bool stored() const { return stored_; }
   base::Span<const RowColumn> row() const { return scope_.row; }
   const char* operation() const { return scope_.operation; }
   bool window_functions_allowed() const { return scope_.window_functions; }
@@ -196,6 +200,7 @@ class Translator {
   SyntaqliteParser* p_;
   const NodeSourceFn& source_;
   const Catalog& catalog_;
+  bool stored_;
 
   pipeline::Builder builder_;
   pipeline::Builder::Relation root_;

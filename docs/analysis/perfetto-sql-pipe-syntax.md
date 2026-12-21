@@ -39,8 +39,25 @@ CREATE [OR REPLACE] PERFETTO TABLE <table_name> [(<schema>)] AS
 <pipeline>;
 ```
 
-It cannot yet be the body of a view, function or `WITH` clause, or appear inside
-a subquery.
+A pipeline can also be written inside SQL wherever a `SELECT` can, such as a
+subquery in `FROM`, a `WITH` clause or an expression, in a query or the body of
+a `PERFETTO TABLE`:
+
+```sql
+SELECT a.g, a.total
+FROM (FROM t |> AGGREGATE SUM(v) AS total GROUP BY g) AS a;
+
+WITH p AS (FROM t |> WHERE v > 5)
+SELECT COUNT(*) FROM p;
+```
+
+- It runs once, before the statement, and the statement reads its rows.
+- In the body of a view, trigger or function it runs each time the body is
+  read, and reads the tables and views it names as they are then.
+- If a table it reads directly has since been replaced by one with different
+  columns, reading it is an error.
+- It cannot use a column of the SQL around it.
+- It cannot be inside a `SELECT` which is the source of another pipeline.
 
 A `<pipeline>` is a source followed by any number of stages:
 

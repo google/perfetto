@@ -874,21 +874,73 @@ TEST_F(PerfettoSqlParserTest, StageSyntaxErrors) {
   }
 }
 
-TEST_F(PerfettoSqlParserTest, PipelineOnlyAsAStatementTableBodyOrSource) {
-  for (const char* sql : {
-           "SELECT * FROM (FROM slice)",
-           "SELECT * FROM t WHERE id IN (FROM slice |> DISTINCT)",
-           "SELECT (FROM slice)",
-           "WITH x AS (FROM slice) SELECT * FROM x",
-           "CREATE PERFETTO VIEW v AS FROM slice",
-           "CREATE TABLE t AS FROM slice",
-           "INSERT INTO t FROM slice",
-           "FROM (SELECT * FROM (FROM slice)) |> DISTINCT",
+// A pipeline nested in SQL is read as a table, named in the SQL in its place.
+TEST_F(PerfettoSqlParserTest, NestedPipelineReadAsTable) {
+  for (const auto& [sql, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"SELECT * FROM (FROM slice) AS s",
+            "SELECT * FROM (SELECT * FROM #) AS s"},
+           {"WITH x AS (FROM slice |> DISTINCT) SELECT * FROM x",
+            "WITH x AS (SELECT * FROM #) SELECT * FROM x"},
+           {"SELECT (FROM slice) + (FROM slice)",
+            "SELECT (SELECT * FROM #) + (SELECT * FROM #)"},
+           {"CREATE PERFETTO TABLE t AS SELECT * FROM (FROM slice)",
+            "CREATE PERFETTO TABLE t AS SELECT * FROM (SELECT * FROM #)"},
+       }) {
+    PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+    parser.Reset(SqlSource::FromExecuteQuery(sql));
+    ASSERT_TRUE(parser.Next()) << parser.status().message();
+    EXPECT_FALSE(parser.TakeNestedPipelines().empty());
+    std::string actual = parser.statement_sql().sql();
+    std::string masked;
+    for (size_t i = 0; i < actual.size();) {
+      const std::string kName = "__intrinsic_nested_pipeline_";
+      if (actual.compare(i, kName.size(), kName) == 0) {
+        masked += '#';
+        for (i += kName.size(); i < actual.size() && isdigit(actual[i]); ++i) {
+        }
+      } else {
+        masked += actual[i++];
+      }
+    }
+    EXPECT_EQ(masked, expected) << sql;
+  }
+}
+
+TEST_F(PerfettoSqlParserTest, NestedPipelineRefusedPositions) {
+  for (const auto& [sql, error] :
+       std::vector<std::pair<const char*, const char*>>{
+           {"CREATE PERFETTO VIEW v AS SELECT * FROM (FROM slice)",
+            "cannot be in the body of a view"},
+           {"CREATE PERFETTO VIEW v AS FROM slice",
+            "cannot be in the body of a view"},
+           {"FROM (SELECT * FROM (FROM slice)) |> DISTINCT",
+            "inside the SQL source of another pipeline"},
        }) {
     EXPECT_THAT(Parse(SqlSource::FromExecuteQuery(sql)).status().message(),
-                HasSubstr("A pipeline can only be a whole statement"))
+                HasSubstr(error))
         << sql;
   }
+}
+
+TEST_F(PerfettoSqlParserTest, NestedPipelineInViewReadsPlan) {
+  pipeline::PlanKey key(0, 0);
+  for (const char* sql :
+       {"CREATE PERFETTO VIEW v AS SELECT * FROM (FROM slice)",
+        "CREATE PERFETTO VIEW v AS FROM slice",
+        "CREATE VIEW v AS SELECT * FROM (FROM slice)"}) {
+    PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+    parser.SetPlanKey(&key);
+    parser.Reset(SqlSource::FromExecuteQuery(sql));
+    ASSERT_TRUE(parser.Next()) << parser.status().message();
+    EXPECT_THAT(parser.statement_sql().sql(),
+                HasSubstr("FROM __intrinsic_pipeline(X'"))
+        << sql;
+    EXPECT_TRUE(parser.TakeNestedPipelines().empty()) << sql;
+  }
+}
+
+TEST_F(PerfettoSqlParserTest, PipelineAsTableBody) {
   auto parsed = Parse(SqlSource::FromExecuteQuery(
       "CREATE PERFETTO TABLE t AS FROM slice |> DISTINCT"));
   ASSERT_TRUE(parsed.ok()) << parsed.status().message();

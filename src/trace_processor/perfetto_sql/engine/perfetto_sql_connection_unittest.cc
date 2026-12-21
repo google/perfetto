@@ -1150,5 +1150,29 @@ TEST_F(PerfettoSqlConnectionPipelineTest, ColumnReadersRefreshAcrossBatches) {
               testing::HasSubstr("column 'value' was inferred to be"));
 }
 
+// A nested pipeline's table lives until the next query, so the statement
+// reading it can be stepped after the query returns.
+TEST_F(PerfettoSqlConnectionPipelineTest, NestedPipelineTableOutlivesQuery) {
+  const char* kNested = R"(
+    SELECT p.id, p.total FROM
+      (FROM tree |> TREE ACCUMULATE UP SUM(self) AS total) AS p
+    WHERE p.total > 50
+  )";
+  auto res = connection_->ExecuteUntilLastStatement(
+      SqlSource::FromExecuteQuery(kNested));
+  ASSERT_TRUE(res.ok()) << res.status().c_message();
+  uint32_t rows = res->stmt.IsDone() ? 0 : 1;
+  while (res->stmt.Step())
+    ++rows;
+  ASSERT_TRUE(res->stmt.status().ok()) << res->stmt.status().c_message();
+  EXPECT_EQ(rows, 2u);
+
+  const char* kCount = R"(
+    SELECT COUNT(*) FROM sqlite_master
+    WHERE name GLOB '__intrinsic_nested_pipeline_*'
+  )";
+  EXPECT_THAT(*Rows(kCount), testing::ElementsAre("0"));
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor

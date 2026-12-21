@@ -3801,15 +3801,102 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError("'no_such_table' is not known"))
 
-  def test_pipeline_inside_sql_is_refused(self):
+  def test_nested_pipeline_in_from(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS g, 10 AS v UNION ALL SELECT 1, 20 UNION ALL SELECT 2, 5;
+        SELECT a.g, a.total, t.v
+        FROM (FROM t |> AGGREGATE SUM(v) AS total GROUP BY g) AS a
+        JOIN t USING (g)
+        WHERE t.v > 5
+        ORDER BY t.v;
+        """,
+        out=Csv("""
+        "g","total","v"
+        1,30,10
+        1,30,20
+        """))
+
+  def test_nested_pipeline_in_cte(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS g, 10 AS v UNION ALL SELECT 1, 20 UNION ALL SELECT 2, 5;
+        WITH
+          p AS (FROM t |> AGGREGATE SUM(v) AS total GROUP BY g),
+          q AS (FROM t |> WHERE v < 15)
+        SELECT p.g, p.total, (SELECT COUNT(*) FROM q) AS small
+        FROM p ORDER BY p.g;
+        """,
+        out=Csv("""
+        "g","total","small"
+        1,30,2
+        2,5,2
+        """))
+
+  def test_nested_pipeline_reads_view(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS g, 10 AS v UNION ALL SELECT 1, 20 UNION ALL SELECT 2, 5;
+        CREATE PERFETTO VIEW big AS SELECT g, v * 2 AS v FROM t WHERE v > 5;
+        SELECT * FROM (FROM big |> AGGREGATE SUM(v) AS total GROUP BY g);
+        """,
+        out=Csv("""
+        "g","total"
+        1,60
+        """))
+
+  def test_nested_pipeline_in_table_body_read_by_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS g, 10 AS v UNION ALL SELECT 1, 20 UNION ALL SELECT 2, 5;
+        CREATE PERFETTO TABLE sums AS
+        SELECT g, total * 10 AS scaled
+        FROM (FROM t |> AGGREGATE SUM(v) AS total GROUP BY g);
+        CREATE PERFETTO VIEW sums_view AS SELECT * FROM sums WHERE g = 1;
+        SELECT * FROM sums_view;
+        """,
+        out=Csv("""
+        "g","scaled"
+        1,300
+        """))
+
+  def test_nested_pipeline_in_view(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a UNION ALL SELECT 2;
+        CREATE PERFETTO VIEW v AS SELECT * FROM (FROM t |> WHERE a > 1);
+        CREATE OR REPLACE PERFETTO TABLE t AS SELECT 3 AS a;
+        SELECT * FROM v;
+        """,
+        out=Csv("""
+        "a"
+        3
+        """))
+
+  def test_nested_pipeline_correlated_is_refused(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
         CREATE PERFETTO TABLE t AS SELECT 1 AS a;
-        SELECT * FROM (FROM t);
+        SELECT * FROM t AS o
+        WHERE EXISTS (FROM t |> SELECT o.a);
         """,
-        out=ExpectedError('cannot be used inside SQL'))
+        out=ExpectedError("no such column: 'o.a'"))
 
   # LEAD and LAG must match SQLite's on input with no ties.
   def test_window_lead_lag_match_sql(self):

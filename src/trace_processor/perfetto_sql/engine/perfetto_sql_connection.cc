@@ -542,6 +542,7 @@ std::unique_ptr<PerfettoSqlParser> PerfettoSqlConnection::AcquireParser(
                      : std::make_unique<PerfettoSqlParser>(
                            database_->macros(), *catalog_, allow_pipelines);
   parser->SetPipelinesAllowed(allow_pipelines);
+  parser->SetPlanKey(&plan_key_);
   return parser;
 }
 
@@ -626,6 +627,9 @@ PerfettoSqlConnection::ExecuteStatements(SqlSource sql_source,
   // Statement handlers like ExecuteCreateFunction may call Execute()
   // recursively, which would otherwise corrupt our stack state.
   size_t stack_base = execution_stack_.size();
+  if (stack_base == 0) {
+    DropNestedPipelineTables();
+  }
 
   auto result =
       ExecuteStatementsImpl(std::move(sql_source), end_offset, interruptible);
@@ -724,6 +728,7 @@ PerfettoSqlConnection::ProcessFrame(size_t frame_idx) {
       return parser->statement_sql().AddTraceback(
           0, base::ErrStatus("interrupted"));
     }
+    RETURN_IF_ERROR(MaterializeNestedPipelines(parser->TakeNestedPipelines()));
     const auto& stmt = parser->statement();
 
     // Vanilla SQLite is inlined; PerfettoSQL extensions detour through
@@ -1095,6 +1100,32 @@ base::Status PerfettoSqlConnection::ExecuteCreateTable(
     }
   }
   return exec_res.status();
+}
+
+base::Status PerfettoSqlConnection::MaterializeNestedPipelines(
+    std::vector<PerfettoSqlParser::NestedPipeline> nested) {
+  for (auto& n : nested) {
+    PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "NESTED_PIPELINE");
+    nested_pipeline_tables_.push_back(n.name);
+    RETURN_IF_ERROR(ExecuteCreateTable(
+        PerfettoSqlParser::CreateTable{false, n.name, {}, std::move(n.plan)},
+        n.source));
+  }
+  return base::OkStatus();
+}
+
+void PerfettoSqlConnection::DropNestedPipelineTables() {
+  std::vector<std::string> kept;
+  for (auto& name : nested_pipeline_tables_) {
+    // Fails while a statement the caller still holds reads the table.
+    if (!Execute(SqlSource::FromTraceProcessorImplementation(
+                     "DROP TABLE IF EXISTS " + name),
+                 {})
+             .ok()) {
+      kept.push_back(std::move(name));
+    }
+  }
+  nested_pipeline_tables_ = std::move(kept);
 }
 
 base::StatusOr<SqliteConnection::PreparedStatement>

@@ -97,7 +97,7 @@ const dataframe::Dataframe* FindRenamedDataframe(
     const analysis::RelationLineage& lineage,
     std::vector<Builder::TableColumn>* columns) {
   std::optional<std::string_view> origin = lineage.row_origin();
-  if (!origin) {
+  if (!origin || t->stored()) {
     return nullptr;
   }
   const dataframe::Dataframe* dataframe = t->catalog().FindDataframe(*origin);

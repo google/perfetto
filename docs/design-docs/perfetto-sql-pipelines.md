@@ -58,6 +58,22 @@ here. Lowering an input runs its steps, so lowering makes no decisions and
 cannot fail. A sort nothing read is removed from the plan when a later one
 replaces it.
 
+### Pipelines inside SQL
+
+A pipeline written where SQL has a `SELECT` is compiled on its own when the
+statement is parsed, and the parser puts `SELECT * FROM <name>` in its place.
+Before the statement is prepared, the connection runs each such pipeline into a
+dataframe registered as `<name>`, as `CREATE PERFETTO TABLE` would, so SQLite
+only sees SQL over tables. The tables are dropped when the next query starts.
+
+In the body of a view, trigger or function, which runs later than the
+statement, the parser instead puts the plan's own SQL, `SELECT ... FROM
+__intrinsic_pipeline(<plan>, <dataframes>)`, in the pipeline's place, so
+SQLite stores and expands the body as any other. Each read loads the plan,
+binds its tables by name and checks their stamps, and builds its SQL sources
+again. Such a plan reads a view through SQL, never through the table beneath
+it, so replacing the view is seen.
+
 ### Pipelines and sinks
 
 A `PhysicalPlan` is its main pipeline plus its other `Pipelines`, which its

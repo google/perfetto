@@ -28,6 +28,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/perfetto_sql/pipesql/translator.h"
 #include "src/trace_processor/sqlite/sql_source.h"
@@ -90,6 +91,13 @@ class PerfettoSqlParser {
   // stages.
   struct Pipeline {
     pipeline::PreparedStatement statement;
+  };
+  // A pipeline written inside SQL. The statement's SQL reads it as the table
+  // `name`, which the caller must create from `plan` before running it.
+  struct NestedPipeline {
+    std::string name;
+    pipeline::PreparedStatement plan;
+    SqlSource source;
   };
   // Indicates that the specified SQL was a CREATE PERFETTO VIEW statement
   // with the following parameters.
@@ -168,6 +176,10 @@ class PerfettoSqlParser {
   // they are allowed one.
   void SetPipelinesAllowed(bool allowed);
 
+  // The key stamping plans written into stored bodies; without one, a pipeline
+  // nested in a view, trigger or function body is refused.
+  void SetPlanKey(const pipeline::PlanKey* key);
+
   ~PerfettoSqlParser();
 
   PerfettoSqlParser(const PerfettoSqlParser&) = delete;
@@ -192,6 +204,10 @@ class PerfettoSqlParser {
   // and TakeStatement() must not be called until Next() succeeds again.
   // Statement SQL and end offset remain available.
   Statement TakeStatement();
+
+  // The pipelines nested in the SQL of the current statement, which its SQL
+  // reads as tables.
+  std::vector<NestedPipeline> TakeNestedPipelines();
 
   // Returns the full statement which was parsed. This should return
   // |statement()| and Perfetto SQL code that's in front. This function *must

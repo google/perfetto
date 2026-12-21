@@ -506,6 +506,15 @@ class PerfettoSqlConnection {
 
   base::Status ExecuteCreateView(const PerfettoSqlParser::CreateView&);
 
+  // Runs each pipeline nested in a statement's SQL into a table of the name
+  // the statement reads it by.
+  base::Status MaterializeNestedPipelines(
+      std::vector<PerfettoSqlParser::NestedPipeline>);
+
+  // Drops the tables of earlier statements' nested pipelines which nothing
+  // reads any more.
+  void DropNestedPipelineTables();
+
   base::Status ExecuteCreateMacro(const PerfettoSqlParser::CreateMacro&);
 
   base::StatusOr<SqliteConnection::PreparedStatement> PreparePipeline(
@@ -700,6 +709,9 @@ class PerfettoSqlConnection {
   // create/destroy round-trip. Re-entrant Execute() and include frames
   // allocate fresh parsers.
   std::unique_ptr<PerfettoSqlParser> cached_parser_;
+
+  // Tables made by MaterializeNestedPipelines, dropped by the next query.
+  std::vector<std::string> nested_pipeline_tables_;
 };
 
 // The rest of this file is just implementation details which we need

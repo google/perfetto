@@ -43,11 +43,14 @@ using NodeSourceFn = std::function<SqlSource(uint32_t node)>;
 
 // Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a
 // pipeline::PreparedStatement, resolving sources and names against `catalog`.
+// A `stored` statement runs later, after what its SQL sources read may have
+// been replaced, so it reads them through SQL rather than the tables beneath.
 base::StatusOr<pipeline::PreparedStatement> Translate(
     SyntaqliteParser* parser,
     uint32_t pipeline,
     const NodeSourceFn& source,
-    const Catalog& catalog);
+    const Catalog& catalog,
+    bool stored);
 
 }  // namespace perfetto::trace_processor::pipesql
 
