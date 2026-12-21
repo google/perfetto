@@ -481,7 +481,7 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const auto& window = static_cast<const Window&>(op);
     std::string out = "Window(";
     for (const WindowCall& call : window.spec_.calls) {
-      const WindowFunction& function = GetWindowFunction(call.function);
+      const WindowFunction& function = *call.function;
       out += base::ToLower(std::string(function.name())) + " " +
              Column(call.column);
       for (WindowArgument argument : function.arguments()) {
