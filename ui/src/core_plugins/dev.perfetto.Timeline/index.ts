@@ -19,25 +19,19 @@ import type {TraceImpl} from '../../core/trace_impl';
 import type {Flag} from '../../public/feature_flag';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Setting} from '../../public/settings';
-import {
-  DEFAULT_VIRTUAL_SCROLL_TRACK_THRESHOLD,
-  TimelinePage,
-  VIRTUAL_TRACK_SCROLLING_SETTING,
-  type VirtualTrackScrollingMode,
-} from './timeline_page';
+import {TimelinePage, VIRTUAL_TRACK_SCROLLING_SETTING} from './timeline_page';
 import {
   DEFAULT_TRACK_MIN_HEIGHT_PX,
   MINIMUM_TRACK_MIN_HEIGHT_PX,
   TRACK_MIN_HEIGHT_SETTING,
 } from './track_view';
+import type {TrackTreeVirtualization} from './views/track_tree';
 
 export default class TimelinePlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Timeline';
   static readonly description = 'The main timeline view';
   private static minimapFlag: Flag;
-  private static virtualTrackScrolling: Setting<VirtualTrackScrollingMode>;
-  private static virtualTrackScrollingThreshold: Setting<number>;
-  private static hideVirtualScrollingCallout: Setting<boolean>;
+  private static virtualTrackScrolling: Setting<TrackTreeVirtualization>;
 
   static onActivate(app: AppImpl): void {
     // This setting is referenced in the track view by name
@@ -53,29 +47,11 @@ export default class TimelinePlugin implements PerfettoPlugin {
     TimelinePlugin.virtualTrackScrolling = app.settings.register({
       id: VIRTUAL_TRACK_SCROLLING_SETTING,
       name: 'Virtual track scrolling',
-      description: `Use virtual scrolling in the timeline view to improve performance on large traces.
-        In 'auto' mode, virtual scrolling is enabled when the number of visible tracks exceeds the configured threshold.
-        WARNING: Setting this to 'never' can severely degrade performance on large traces.`,
-      defaultValue: 'auto',
-      schema: z.enum(['never', 'auto', 'always']),
-    });
-
-    TimelinePlugin.virtualTrackScrollingThreshold = app.settings.register({
-      id: 'dev.perfetto.Timeline#virtualTrackScrollingThreshold',
-      name: 'Virtual track scrolling threshold',
-      description:
-        'Maximum number of visible tracks before virtual scrolling automatically activates in "auto" mode.',
-      schema: z.number().int().min(0),
-      defaultValue: DEFAULT_VIRTUAL_SCROLL_TRACK_THRESHOLD,
-    });
-
-    TimelinePlugin.hideVirtualScrollingCallout = app.settings.register({
-      id: 'dev.perfetto.Timeline#hideVirtualScrollingCallout',
-      name: 'Hide virtual track scrolling callout',
-      description:
-        'Do not show the callout when virtual track scrolling is automatically enabled.',
-      defaultValue: false,
-      schema: z.boolean(),
+      description: `Controls how off-screen tracks are virtualized in the timeline view:
+        'none' renders all tracks in full, 'lite' renders minimal shells for off-screen tracks,
+        and 'full' omits off-screen tracks from the DOM.`,
+      defaultValue: 'full',
+      schema: z.enum(['none', 'lite', 'full']),
     });
 
     TimelinePlugin.minimapFlag = app.featureFlags.register({
@@ -93,14 +69,7 @@ export default class TimelinePlugin implements PerfettoPlugin {
         return m(TimelinePage, {
           trace,
           showMinimap: TimelinePlugin.minimapFlag.get(),
-          virtualScrollingMode: TimelinePlugin.virtualTrackScrolling.get(),
-          virtualScrollingThreshold:
-            TimelinePlugin.virtualTrackScrollingThreshold.get(),
-          virtualScrollCalloutDismissed:
-            TimelinePlugin.hideVirtualScrollingCallout.get(),
-          onDismissVirtualScrollCallout: () => {
-            TimelinePlugin.hideVirtualScrollingCallout.set(true);
-          },
+          virtualization: TimelinePlugin.virtualTrackScrolling.get(),
         });
       },
     });
