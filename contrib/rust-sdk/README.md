@@ -67,7 +67,21 @@ cargo test --no-default-features --manifest-path contrib/rust-sdk/Cargo.toml
 
 ## Developer Notes
 
-Regenerating low-level FFI bindings for Perfetto.
+### Publishing against a stable C SDK
+
+Publish `perfetto-sdk-sys` from the stable Perfetto release tag with the crate
+version bump applied. Generate the amalgamation in that checkout:
+
+```sh
+tools/gen_amalgamated --sdk c --output contrib/rust-sdk/perfetto-sys/libperfetto_c/perfetto
+```
+
+The amalgamation, public ABI headers and `src/bindings.rs` must come from the
+same release. Copying only the amalgamation into `main` can expose functions
+that the bundled library does not export. The other crates can be published
+from `main` after testing them against the packaged stable `perfetto-sdk-sys`.
+
+### Regenerating low-level FFI bindings for Perfetto
 
 To update the checked-in `contrib/rust-sdk/perfetto-sys/src/bindings.rs`
 file, build the `perfetto-sdk-sys` crate with the `bindgen` feature and
