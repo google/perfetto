@@ -33,6 +33,14 @@ namespace perfetto::trace_processor::pipeline {
 
 namespace ex = core::exec;
 
+namespace {
+
+// Past this many times its largest domain, a composite key's cap is taken to
+// be between broad tables, not a key.
+constexpr double kCapRatioMax = 8;
+
+}  // namespace
+
 constexpr OperationRegistration Join::kRegistration{13, &MakeOperation<Join>};
 
 std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
@@ -71,8 +79,7 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   OutputProperties out;
   // Rounds keep the input's order and uniqueness only if each key has one row.
   const OutputProperties& build = c.input(1);
-  bool fans_out = std::none_of(keys_[1].begin(), keys_[1].end(),
-                               [&](ColumnId k) { return build.IsUnique(k); });
+  bool fans_out = !build.AnyUnique(keys_[1]);
   if (kind_ == ex::JoinSpec::Kind::kLeft) {
     // A left join outputs a batch's unmatched rows after its matched ones, so
     // the output has no known order.
@@ -89,7 +96,49 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   for (ColumnId column : outputs_) {
     out.columns.push_back(c.ColumnOf(column));
   }
+  out.estimate = Estimate(c.input(0), c.input(1));
   return out;
+}
+
+std::optional<core::RowModel> Join::Estimate(
+    const OutputProperties& left,
+    const OutputProperties& right) const {
+  if (!left.estimate || !right.estimate) {
+    return std::nullopt;
+  }
+  const core::RowModel& l = *left.estimate;
+  const core::RowModel& r = *right.estimate;
+  double fallback = std::min(l.estimated(), r.estimated());
+  double combinations = 1;
+  double largest = 0;
+  for (size_t i = 0; i < keys_[0].size(); ++i) {
+    double distinct = std::max(left.DistinctValues(keys_[0][i]),
+                               right.DistinctValues(keys_[1][i]));
+    double domain = std::max(distinct > 0 ? distinct : fallback, 1.0);
+    combinations *= domain;
+    largest = std::max(largest, domain);
+  }
+  double cap = std::max(std::min(l.max(), r.max()), 1.0);
+  if (keys_[0].size() > 1 && cap <= largest * kCapRatioMax) {
+    combinations = std::min(combinations, cap);
+  }
+  double rows = l.estimated() * r.estimated() / combinations;
+  if (kind_ == ex::JoinSpec::Kind::kLeft) {
+    rows = std::max(rows, l.estimated());
+  }
+  // A unique key on one side gives each row of the other at most one match.
+  bool right_unique = right.AnyUnique(keys_[1]);
+  double max = l.max() * r.max();
+  if (right_unique) {
+    max = std::min(max, l.max());
+  }
+  if (left.AnyUnique(keys_[0])) {
+    max = std::min(max, r.max());
+  }
+  if (kind_ == ex::JoinSpec::Kind::kLeft) {
+    max = right_unique ? l.max() : max + l.max();
+  }
+  return core::RowModel(max, std::min(rows, max));
 }
 
 void Join::Lower(Lowering* c, const PlanNode& node) const {

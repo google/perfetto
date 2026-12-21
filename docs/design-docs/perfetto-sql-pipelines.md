@@ -138,6 +138,26 @@ operation it rewrites. One sweep from the inputs up runs the rewrites and
 derives what each node outputs, so a rewrite at a node sees everything below it
 as final, and nothing above it has been derived yet.
 
+What a node derives includes how many rows it is expected to output
+(`OutputProperties::estimate`) and what is known of its columns' values
+(`ColumnStats`), which choices between plans read. A scan knows its rows
+exactly, and each column's distinct values and whether it is a sequence, as a
+table's ids are. A `WHERE`, or the conditions a scan searches, keeps the rows
+the dataframe's planner expects (`core::RowModel`): one row for an equality on
+a unique column, the rows of one distinct value for an equality on another
+column, and half for anything else. Conditions on one table don't compound.
+`LIMIT` caps the rows, `AGGREGATE` and `DISTINCT` keep one row per group as
+far as the keys' distinct values allow, `INTERVAL INTERSECTION` keeps its
+smallest operand's, `INTERVAL FILL GAPS` adds its background's, and other
+stages keep their first input's.
+
+A join estimates its rows from its keys:
+its inputs' rows multiplied, divided by each key's domain, the most distinct
+values either key column has. A foreign key into a unique key thus keeps the
+share of rows a filter left of the unique key's table. The columns of a
+composite key depend on each other, so divide by at most the smaller table's
+rows. A left join keeps at least its input's rows.
+
 ---
 
 ## `FROM` {#from}

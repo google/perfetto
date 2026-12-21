@@ -26,6 +26,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/op_types.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/dataframe_windows.h"
 #include "src/trace_processor/core/exec/expression.h"
@@ -78,6 +79,15 @@ struct OutputProperties {
     bool all_null = false;
   };
 
+  // What is known of a column's values in the relation it was read from.
+  struct ColumnStats {
+    ColumnId id = 0;
+    // 0 if not known.
+    double distinct = 0;
+    // Consecutive integers in row order, as a table's ids are.
+    bool sequence = false;
+  };
+
   // The most recent sort, while nothing has read its order, and what was known
   // before it: it can still be undone.
   struct OpenSort {
@@ -108,6 +118,22 @@ struct OutputProperties {
 
   // Whether no two rows hold the same value of `column`, other than null.
   bool IsUnique(ColumnId column) const;
+  bool AnyUnique(base::Span<const ColumnId> ids) const;
+
+  const ColumnStats* StatsOf(ColumnId column) const;
+
+  // The distinct values of `column`, or 0 if not known.
+  double DistinctValues(ColumnId column) const;
+
+  // Applies a condition `op` on `column` comparing with `literals` to the
+  // estimate.
+  void EstimateCondition(ColumnId column,
+                         core::Op op,
+                         base::Span<const Literal> literals);
+
+  // The estimate of one row per group of `keys`.
+  std::optional<core::RowModel> EstimateGroups(
+      base::Span<const ColumnId> keys) const;
 
   // The column numbering the groups of `keys`, if the rows carry one.
   std::optional<ColumnId> GroupNumbersOf(base::Span<const ColumnId> keys) const;
@@ -128,6 +154,9 @@ struct OutputProperties {
 
   // The columns no two rows hold the same value of, other than null.
   std::vector<ColumnId> unique;
+
+  std::optional<core::RowModel> estimate;
+  std::vector<ColumnStats> stats;
 
   // The group number columns, which stay valid when rows are reordered.
   std::vector<GroupNumbers> group_numbers;

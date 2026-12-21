@@ -69,6 +69,10 @@ OutputProperties AggregateStage::Derive(DeriveContext& c) const {
   if (!sorted.empty()) {
     out.arrangements.push_back({{}, std::move(sorted)});
   }
+  if (keys_.size() == 1) {
+    out.unique.push_back(keys_[0]);
+  }
+  out.estimate = c.input(0).EstimateGroups(keys_);
   return out;
 }
 

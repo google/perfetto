@@ -27,6 +27,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -393,6 +394,11 @@ bool OutputProperties::IsUnique(ColumnId column) const {
   return Contains(unique, column);
 }
 
+bool OutputProperties::AnyUnique(base::Span<const ColumnId> ids) const {
+  return std::any_of(ids.begin(), ids.end(),
+                     [this](ColumnId column) { return IsUnique(column); });
+}
+
 const PlanType& OutputProperties::TypeOf(ColumnId column) const {
   std::optional<uint32_t> position = PositionOf(column);
   PERFETTO_CHECK(position);
@@ -408,6 +414,63 @@ std::optional<ColumnId> OutputProperties::GroupNumbersOf(
     }
   }
   return std::nullopt;
+}
+
+const OutputProperties::ColumnStats* OutputProperties::StatsOf(
+    ColumnId column) const {
+  auto it = std::find_if(stats.begin(), stats.end(),
+                         [&](const ColumnStats& s) { return s.id == column; });
+  return it == stats.end() ? nullptr : &*it;
+}
+
+double OutputProperties::DistinctValues(ColumnId column) const {
+  const ColumnStats* s = StatsOf(column);
+  if (s && s->distinct > 0) {
+    return s->distinct;
+  }
+  return IsUnique(column) && estimate ? estimate->max() : 0;
+}
+
+void OutputProperties::EstimateCondition(ColumnId column,
+                                         core::Op op,
+                                         base::Span<const Literal> literals) {
+  if (!estimate) {
+    return;
+  }
+  core::DuplicateState duplicates =
+      IsUnique(column) ? core::DuplicateState(core::NoDuplicates{})
+                       : core::DuplicateState(core::HasDuplicates{});
+  double distinct = DistinctValues(column);
+  if (op.Is<core::Eq>()) {
+    estimate->ApplyEqualityFilter(duplicates, distinct);
+  } else if (op.Is<core::In>()) {
+    bool given = literals.size() == 1 && literals[0].is_given();
+    estimate->ApplyInFilter(duplicates, distinct,
+                            given ? core::kAssumedInListSize
+                                  : static_cast<double>(literals.size()));
+  } else {
+    estimate->ApplyNonEqualityFilter();
+  }
+}
+
+std::optional<core::RowModel> OutputProperties::EstimateGroups(
+    base::Span<const ColumnId> keys) const {
+  if (!estimate) {
+    return std::nullopt;
+  }
+  if (keys.empty()) {
+    return core::RowModel(1);
+  }
+  double groups = 1;
+  for (ColumnId key : keys) {
+    double distinct = DistinctValues(key);
+    if (distinct <= 0) {
+      return core::RowModel(estimate->max(), estimate->estimated());
+    }
+    groups *= distinct;
+  }
+  return core::RowModel(estimate->max(),
+                        std::min(estimate->estimated(), groups));
 }
 
 void OutputProperties::DropRows() {
@@ -519,6 +582,26 @@ void PlanNodeInputs(BoundPlan* bound,
   }
   DeriveContext derive(bound, id, context);
   OutputProperties output = op.Derive(derive);
+  const std::vector<PlannedInput>& planned = bound->planned[id].inputs;
+  if (!output.estimate && !planned.empty()) {
+    output.estimate = planned[0].rows.estimate;
+  }
+  // Only conditions on one table share a selective base.
+  if (output.estimate && !op.FiltersRows()) {
+    output.estimate->ResetSelectiveBase();
+  }
+  for (const PlannedInput& input : planned) {
+    for (const OutputProperties::ColumnStats& s : input.rows.stats) {
+      if (output.PositionOf(s.id) && !output.StatsOf(s.id)) {
+        output.stats.push_back(s);
+      }
+    }
+  }
+  if (!op.IsRowWise()) {
+    for (OutputProperties::ColumnStats& s : output.stats) {
+      s.sequence = false;
+    }
+  }
   bound->planned[id].output = std::move(output);
 }
 

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/exec/interval_fill_gaps.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -90,6 +91,14 @@ OutputProperties IntervalFillGaps::Derive(DeriveContext& c) const {
     out.columns.push_back(c.ColumnOf(output.column));
   }
   out.full_batches = false;
+  const std::optional<core::RowModel>& in = c.input(0).estimate;
+  const std::optional<core::RowModel>& bg = c.input(1).estimate;
+  if (in && bg) {
+    // A background interval has a filler per lane and per input row it spans.
+    double max = in->max() + bg->max() * (2 * in->max() + 1);
+    out.estimate =
+        core::RowModel(max, std::min(in->estimated() + bg->estimated(), max));
+  }
   return out;
 }
 

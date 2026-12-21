@@ -146,6 +146,12 @@ class PhysicalPlanTest : public ::testing::Test {
   // front as SQLite builds it where the pipeline is written.
   base::StatusOr<std::unique_ptr<PhysicalPlan>> LowerReadingSql(
       LogicalPlan plan) {
+    ASSIGN_OR_RETURN(BoundPlan bound, BindReadingSql(std::move(plan)));
+    return Lower(&bound, {&pool_});
+  }
+
+  // Binds `plan` as LowerReadingSql does, and runs the bound passes.
+  base::StatusOr<BoundPlan> BindReadingSql(LogicalPlan plan) {
     ASSIGN_OR_RETURN(auto dataframes, TestCatalog::BuildSqlSources(
                                           connection_.get(), &pool_, plan));
     ASSIGN_OR_RETURN(
@@ -155,7 +161,26 @@ class PhysicalPlanTest : public ::testing::Test {
     auto args = DataframeArgs(dataframes);
     RETURN_IF_ERROR(BindDataframeArgs(&bound, args, &pool_));
     RETURN_IF_ERROR(RunBoundPasses(&bound, {&pool_}));
-    return Lower(&bound, {&pool_});
+    return std::move(bound);
+  }
+
+  // The rows the root of `sql`'s plan is expected to output, as
+  // "estimated/max", or the error.
+  std::string EstimateOf(const std::string& sql) {
+    auto compiled = Compile(sql);
+    if (!compiled.ok()) {
+      return compiled.status().message();
+    }
+    auto bound = BindReadingSql(std::move(*compiled));
+    if (!bound.ok()) {
+      return bound.status().message();
+    }
+    const auto& e = bound->planned[bound->plan.root()].output.estimate;
+    if (!e) {
+      return "unknown";
+    }
+    return std::to_string(static_cast<int64_t>(e->estimated())) + "/" +
+           std::to_string(static_cast<int64_t>(e->max()));
   }
 
   std::vector<std::string> Names(const PhysicalPlan& plan) {
@@ -1066,6 +1091,70 @@ TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
   ASSERT_TRUE(left_rows.ok()) << left_rows.status().message();
   EXPECT_THAT(*left_rows, ElementsAre(Pair(0, 1), Pair(1, std::nullopt),
                                       Pair(2, 3), Pair(5, 4)));
+}
+
+// Each stage estimates its rows from its input's with core::RowModel.
+TEST_F(PhysicalPlanTest, StagesEstimateTheirRows) {
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  for (int64_t i = 0; i < 1024; ++i) {
+    rows.push_back({i, i % 8, i % 3});
+  }
+  catalog_.AddTable("t", {"id", "k", "v"}, rows);
+  catalog_.AddIndex("t", {1});
+  EXPECT_EQ(EstimateOf("FROM t"), "1024/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE id = 5"), "1/1");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE id IN (1, 2, 3)"), "3/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5"), "128/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 AND v = 1"), "128/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE v > 1"), "512/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 OR v = 1"), "512/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> LIMIT 10 OFFSET 2"), "10/10");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 |> LIMIT 1000"), "128/1000");
+  EXPECT_EQ(EstimateOf("FROM t |> AGGREGATE COUNT(*) AS n"), "1/1");
+  EXPECT_EQ(EstimateOf("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k"),
+            "8/1024");
+}
+
+// A join estimates its rows from its keys' domains: a foreign key into a
+// unique key keeps the share of rows the filtered dimension keeps.
+TEST_F(PhysicalPlanTest, JoinsEstimateTheirRowsFromTheirKeys) {
+  std::vector<std::vector<std::optional<int64_t>>> facts;
+  for (int64_t i = 0; i < 1000; ++i) {
+    facts.push_back({i, i % 100});
+  }
+  catalog_.AddTable("fact", {"id", "dim"}, facts);
+  std::vector<std::vector<std::optional<int64_t>>> dims;
+  for (int64_t i = 0; i < 100; ++i) {
+    dims.push_back({i, i % 10});
+  }
+  catalog_.AddTable("dim", {"id", "group_id"}, dims);
+  catalog_.AddIndex("dim", {1});
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.dim"),
+            "1000/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.dim "
+                       "|> WHERE group_id = 3"),
+            "100/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> LEFT JOIN dim ON dim.id = fact.dim "
+                       "|> WHERE fact.id < 10"),
+            "500/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.id"), "100/100");
+  // A left join keeps the rows without a match too.
+  EXPECT_EQ(EstimateOf("FROM dim |> LEFT JOIN fact ON fact.dim = dim.id"),
+            "1000/1100");
+}
+
+// A composite key has at most as many values as its columns' multiplied.
+TEST_F(PhysicalPlanTest, JoinsOnACompositeKeyDivideByItsValues) {
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  for (int64_t i = 0; i < 1024; ++i) {
+    rows.push_back({i % 8, i % 2});
+  }
+  catalog_.AddTable("a", {"k", "flag"}, rows);
+  catalog_.AddIndex("a", {0});
+  rows.resize(40);
+  catalog_.AddTable("b", {"k", "flag"}, rows);
+  EXPECT_EQ(EstimateOf("FROM a |> JOIN b ON b.k = a.k AND b.flag = a.flag"),
+            "2560/40960");
 }
 
 // A WHERE moves below every stage it commutes with, so a condition reaching a
