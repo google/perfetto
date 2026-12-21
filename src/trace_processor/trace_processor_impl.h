@@ -163,6 +163,10 @@ class TraceProcessorImpl : public TraceProcessor,
 
   void CacheBoundsAndBuildTable();
 
+  // Marks the body of an API call until the returned guard is destroyed. Only
+  // the outermost call clears an earlier interrupt (see the .cc file).
+  PERFETTO_WARN_UNUSED_RESULT auto EnterApiCall();
+
   struct InitPerfettoSqlConnectionArgs {
     TraceProcessorContext* context;
     TraceStorage* storage;
@@ -227,9 +231,9 @@ class TraceProcessorImpl : public TraceProcessor,
   // Auto-incrementing counter for generating unique summarizer ids.
   uint32_t next_summarizer_id_ = 0;
 
-  // True while Summarize() runs its steps: each is a query, but not a new
-  // call, so it keeps an interrupt meant for the summary.
-  bool in_summary_ = false;
+  // True while the body of an API call runs (EnterApiCall()). Only the thread
+  // calling the API touches it.
+  bool in_api_call_ = false;
 };
 
 }  // namespace perfetto::trace_processor
