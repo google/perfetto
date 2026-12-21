@@ -147,8 +147,7 @@ base::Status TranslateIntervalIntersect(Translator* t, uint32_t node) {
     const Builder::IntervalOperand& op = operands[i];
     size_t first = t->row().size();
     for (const NamedColumn& column : s.columns) {
-      bool is_key =
-          std::find(op.keys.begin(), op.keys.end(), column.id) != op.keys.end();
+      bool is_key = pipeline::Contains(op.keys, column.id);
       bool is_bound = column.id == op.ts || column.id == op.dur;
       t->Append(column, s.source_id,
                 /*qualified_only=*/is_bound || (is_key && i != 0));
@@ -255,8 +254,7 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
     outputs.push_back({column.column.name, *type, input_id, bg_id});
   }
   for (const NamedColumn& column : background.columns) {
-    if (!is_bounds(column.name) &&
-        std::find(matched.begin(), matched.end(), column.id) == matched.end()) {
+    if (!is_bounds(column.name) && !pipeline::Contains(matched, column.id)) {
       return t->Expected(n->background, "the input to have the background's '" +
                                             t->Text(column.name) + "'");
     }

@@ -104,8 +104,8 @@ conditions above it. Each conjunct of a `WHERE` moves on its own, whatever its
 shape, when every column it reads moves to the same input. So an `OR` of one
 side's columns moves to that side, and a comparison of columns from both sides
 stays above the join. `WHERE`s which meet are merged. A condition moved to one
-input of a join adds a node below a node added before it, so the pass then
-renumbers the nodes inputs first (`LogicalPlan::SortInputsFirst`).
+input of a join adds a node below a node added before it. `PruneColumns`, which
+runs next, renumbers the nodes inputs first (`LogicalPlan::SortInputsFirst`).
 
 ### Column pruning
 

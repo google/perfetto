@@ -16,7 +16,6 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -43,7 +42,7 @@ std::optional<uint32_t> AggregateStage::Prune(std::vector<bool>* needed) {
 }
 
 std::optional<uint32_t> AggregateStage::MovesCondition(ColumnId column) const {
-  if (std::find(keys_.begin(), keys_.end(), column) == keys_.end()) {
+  if (!Contains(keys_, column)) {
     return std::nullopt;
   }
   return 0;

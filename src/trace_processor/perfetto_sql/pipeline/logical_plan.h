@@ -263,8 +263,8 @@ class LogicalPlan {
                          uint32_t input,
                          PlanOperation* operation);
 
-  // Renumbers the nodes so each comes after its inputs, keeping the order of
-  // nodes already in it.
+  // Renumbers the nodes so each comes after its inputs, dropping those the root
+  // does not read. The plan must have a node.
   void SortInputsFirst();
 
   std::vector<NamedColumn>& output() { return output_; }

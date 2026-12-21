@@ -97,7 +97,6 @@ void PlaceFilters(LogicalPlan& plan) {
       moved = MoveDown(plan, parents, id);
     }
   }
-  plan.SortInputsFirst();
 }
 
 }  // namespace perfetto::trace_processor::pipeline

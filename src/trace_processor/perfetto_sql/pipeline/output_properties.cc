@@ -34,10 +34,6 @@
 namespace perfetto::trace_processor::pipeline {
 namespace {
 
-bool Contains(base::Span<const ColumnId> columns, ColumnId column) {
-  return std::find(columns.begin(), columns.end(), column) != columns.end();
-}
-
 // Returns `keys` without the keys on columns in `drop`.
 std::vector<SortKey> Without(base::Span<const SortKey> keys,
                              base::Span<const ColumnId> drop) {
@@ -394,7 +390,7 @@ std::optional<uint32_t> OutputProperties::PositionOf(ColumnId column) const {
 }
 
 bool OutputProperties::IsUnique(ColumnId column) const {
-  return std::find(unique.begin(), unique.end(), column) != unique.end();
+  return Contains(unique, column);
 }
 
 const PlanType& OutputProperties::TypeOf(ColumnId column) const {

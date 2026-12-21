@@ -94,9 +94,7 @@ OutputProperties IntervalIntersect::Derive(DeriveContext& c) const {
   std::vector<ColumnId> carried_keys;
   for (size_t k = 0; k < key_count; ++k) {
     for (const Operand& operand : operands_) {
-      const auto& carried = operand.carried;
-      if (std::find(carried.begin(), carried.end(), operand.keys[k]) !=
-          carried.end()) {
+      if (Contains(operand.carried, operand.keys[k])) {
         carried_keys.push_back(operand.keys[k]);
         break;
       }

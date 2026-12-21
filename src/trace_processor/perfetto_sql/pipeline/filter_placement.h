@@ -22,7 +22,8 @@
 namespace perfetto::trace_processor::pipeline {
 
 // Moves each WHERE condition down past every operation whose MovesCondition
-// allows it, merging WHEREs which meet. Leaves unread nodes for PruneColumns.
+// allows it, merging WHEREs which meet. Leaves nodes unread or numbered before
+// their inputs, for PruneColumns to tidy.
 void PlaceFilters(LogicalPlan& plan);
 
 }  // namespace perfetto::trace_processor::pipeline

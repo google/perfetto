@@ -105,25 +105,20 @@ void LogicalPlan::SortInputsFirst() {
   std::vector<PlanNodeId> new_ids(nodes_.size(), kUnplaced);
   std::vector<PlanNodeId> order;
   std::vector<std::pair<PlanNodeId, size_t>> walk;
-  for (PlanNodeId id = 0; id < nodes_.size(); ++id) {
-    if (new_ids[id] != kUnplaced) {
+  walk.emplace_back(root_, 0);
+  while (!walk.empty()) {
+    auto& [node, next] = walk.back();
+    const std::vector<PlanNodeId>& children = nodes_[node].children();
+    if (next < children.size()) {
+      PlanNodeId child = children[next++];
+      if (new_ids[child] == kUnplaced) {
+        walk.emplace_back(child, 0);
+      }
       continue;
     }
-    walk.emplace_back(id, 0);
-    while (!walk.empty()) {
-      auto& [node, next] = walk.back();
-      const std::vector<PlanNodeId>& children = nodes_[node].children();
-      if (next < children.size()) {
-        PlanNodeId child = children[next++];
-        if (new_ids[child] == kUnplaced) {
-          walk.emplace_back(child, 0);
-        }
-        continue;
-      }
-      new_ids[node] = static_cast<PlanNodeId>(order.size());
-      order.push_back(node);
-      walk.pop_back();
-    }
+    new_ids[node] = static_cast<PlanNodeId>(order.size());
+    order.push_back(node);
+    walk.pop_back();
   }
   std::vector<PlanNode> sorted;
   sorted.reserve(order.size());
