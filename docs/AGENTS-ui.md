@@ -697,9 +697,11 @@ test('groups items by type', async () => {
 Guidelines for keeping unit tests fast and lean:
 - **Prefer `createTestEngine()` + `createPerfettoTable()`** over `loadTrace()` when synthetic tables are sufficient (~20–55ms per test).
 - **Use `materializeRows(result, spec)`** from `ui/src/trace_processor/query_result.ts` to assert query results concisely.
-- **Keep `loadTrace()` to small traces** in `test/data/` (a few KB); avoid multi-MB traces in unit tests.
+- **Keep `loadTrace()` to small traces** in `test/data/` (a few KB); avoid loading large traces or running long and complex queries.
 - **Share read-only trace engines** in `beforeAll`/`afterAll` when a file runs many read-only tests against the same trace.
 - **Always dispose engines** (`using` or `afterAll`) so 32MB+ WASM heaps are freed promptly.
+
+> **Scope and speed tradeoff:** Loading a full trace goes beyond a strict unit test, and that's fine—our `*_unittest.ts` suite is simply the Vitest/Node.js test tier (as opposed to full-browser Playwright tests). Keep these tests fast by avoiding large traces or expensive queries, while bearing in mind that a slightly heavier Vitest test is still a net win for CI time whenever it avoids spinning up the full UI in Playwright.
 
 ### UI Integration Tests
 
