@@ -616,9 +616,7 @@ class StringExtreme final : public AggregateFunction {
   const bool max_;
 };
 
-}  // namespace
-
-const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
+const AggregateFunction& FindFunction(const AggregateCall& call) {
   using Input = AggregateCall::Input;
   // Flips every bit but the sign: the smallest value is the largest word.
   static constexpr uint64_t kMinMask = ~(uint64_t{1} << 63);
@@ -667,6 +665,14 @@ const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
     }
   }
   PERFETTO_FATAL("For GCC");
+}
+
+}  // namespace
+
+const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
+  const AggregateFunction& function = FindFunction(call);
+  PERFETTO_CHECK(function.reads_arg() == call.arg_column.has_value());
+  return function;
 }
 
 ColumnBuffer FinalizeToBuffer(Context& context,

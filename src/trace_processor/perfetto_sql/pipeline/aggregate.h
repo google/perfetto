@@ -38,11 +38,13 @@ struct Aggregate {
   using Input = core::exec::AggregateCall::Input;
   // Unused by COUNT(*).
   ColumnId column = 0;
+  // The values carried with the rows, if `has_arg`.
+  ColumnId arg = 0;
   ColumnId output = 0;
   Function function = Function::kCountStar;
   Input input = Input::kInt64;
-  // Explicit, so a plan's aggregates can be copied as bytes.
-  uint8_t pad_[2] = {};
+  Input arg_input = Input::kInt64;
+  bool has_arg = false;
 
   bool reads_column() const { return function != Function::kCountStar; }
 };
@@ -55,9 +57,8 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
 // The type `input` is read as.
 core::StorageType AggregateInputType(Aggregate::Input input);
 
-// The type of what `function` gives for `input`.
-core::StorageType AggregateOutputType(Aggregate::Function function,
-                                      Aggregate::Input input);
+// The type of what `agg` gives.
+core::StorageType AggregateOutputType(const Aggregate& agg);
 
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,

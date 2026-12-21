@@ -161,6 +161,7 @@ class IntervalFlatten final : public Operator {
 
     // Scratch for one call.
     AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+    AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
     // The tree's pushes and the groups finalized, written by each call.
     FlexVector<GroupMerge>& pushes = NewScratch<FlexVector<GroupMerge>>();
     FlexVector<uint32_t>& groups = NewScratch<FlexVector<uint32_t>>();

@@ -303,6 +303,11 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
       s.input.Load(in->column(spec_.aggregates[i].column), in->selection(),
                    s.rows.data(), rows, &input);
     }
+    const std::optional<uint32_t>& arg = spec_.aggregates[i].arg_column;
+    if (rows && arg) {
+      s.arg_input.LoadArgs(in->column(*arg), in->selection(), s.rows.data(),
+                           rows, &input);
+    }
     GroupStates states = States(s, i, input.valid != nullptr);
     if (states.seen) {
       nulls = true;

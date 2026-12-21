@@ -68,6 +68,7 @@ class AccumulateState : public OperatorState {
   // The edges of the batch's rows with a parent, in row order.
   FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
   AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+  AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
   // The rows kept's results, before they're written at the batch's rows.
   FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
   BitVector& valid = NewScratch<BitVector>();
@@ -146,6 +147,10 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     if (function.reads_input()) {
       s.input.Load(batch.column(spec.aggregates[a].column), selection, nullptr,
                    count, &input);
+    }
+    if (const std::optional<uint32_t>& arg = spec.aggregates[a].arg_column) {
+      s.arg_input.LoadArgs(batch.column(*arg), selection, nullptr, count,
+                           &input);
     }
     GroupStates states{s.states.data() + offset, stride};
     states.pool = spec.aggregates[a].pool;
