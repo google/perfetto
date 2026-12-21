@@ -70,7 +70,7 @@ void Gather(const ColumnView& column,
             const Selection& selection,
             uint32_t count,
             int64_t* out) {
-  const auto* data = static_cast<const T*>(column.data()) + column.Index(0);
+  const auto* data = column.Values<T>();
   if (selection.prefix()) {
     if constexpr (std::is_same_v<T, int64_t>) {
       memcpy(out, data, count * sizeof(int64_t));

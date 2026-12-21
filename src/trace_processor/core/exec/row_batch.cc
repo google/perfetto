@@ -82,6 +82,12 @@ void RowBatch::AddColumn(const ColumnView& view, ColumnBuffer buffer) {
   Repoint();
 }
 
+void RowBatch::AddColumns(const RowBatch& other) {
+  for (uint32_t c = 0; c < other.column_count(); ++c) {
+    AddColumn(other.column(c), other.buffer(c));
+  }
+}
+
 void RowBatch::SetColumn(uint32_t column,
                          const ColumnView& view,
                          ColumnBuffer buffer) {

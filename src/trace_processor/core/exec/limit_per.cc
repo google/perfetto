@@ -52,8 +52,7 @@ bool LimitPer::Process(RowBatch& batch, OperatorState& state) const {
   s.row_groups.resize(count);
   if (std::optional<uint32_t> bad =
           s.groups.FindOrCreate(batch, columns_, s.row_groups.data())) {
-    s.Fail(base::ErrStatus(
-        "LIMIT ... PER: key %u must be a column holding one type", *bad + 1));
+    s.Fail(KeyTypeError("LIMIT ... PER", *bad));
     return false;
   }
   uint64_t end = limit_ ? uint64_t{offset_} + *limit_ : UINT64_MAX;

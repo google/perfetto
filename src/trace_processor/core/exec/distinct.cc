@@ -48,8 +48,7 @@ bool Distinct::Process(RowBatch& batch, OperatorState& state) const {
   uint32_t next = s.keys.size();
   if (std::optional<uint32_t> bad =
           s.keys.FindOrCreate(batch, columns_, s.row_keys.data())) {
-    s.Fail(base::ErrStatus("DISTINCT: key %u must be a column holding one type",
-                           *bad + 1));
+    s.Fail(KeyTypeError("DISTINCT", *bad));
     return false;
   }
   if (s.keys.size() == next + count) {

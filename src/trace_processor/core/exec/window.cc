@@ -29,6 +29,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/group_table.h"
+#include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_store.h"
 #include "src/trace_processor/core/exec/window_function.h"
 
@@ -118,7 +119,7 @@ OpResult Window::Execute(const RowBatch& in,
   s.part.mutable_selection().KeepRange(from, to - from);
   base::Status status = s.rows.Append(s.part, s.context());
   if (!status.ok()) {
-    s.Fail(base::ErrStatus("WINDOW: %s", status.c_message()));
+    s.Fail(base::ErrStatus("OVER: %s", status.c_message()));
     return OpResult::kError;
   }
   if (!Aggregate(s.part, s)) {
@@ -160,8 +161,7 @@ bool Window::Aggregate(const RowBatch& part, State& s) const {
   if (!spec_.order_columns.empty()) {
     if (std::optional<uint32_t> bad = s.ties.FindOrCreate(
             part, spec_.order_columns, s.row_ties.data() + first)) {
-      s.Fail(base::ErrStatus(
-          "OVER: ORDER BY key %u must be a column holding one type", *bad + 1));
+      s.Fail(KeyTypeError("OVER", *bad));
       return false;
     }
     ties = s.ties.size();
@@ -173,7 +173,7 @@ bool Window::Aggregate(const RowBatch& part, State& s) const {
                       {s.states.data(), stride, ties}, /*reused=*/false,
                       &overflow);
   if (overflow) {
-    s.Fail(base::ErrStatus("OVER: integer overflow"));
+    s.Fail(OverflowError("OVER"));
     return false;
   }
   return true;
@@ -214,7 +214,7 @@ bool Window::StartEmit(State& s) const {
   s.aggregates.Combine(s.merges.span(), {s.states.data(), stride, 2 * ties},
                        &overflow);
   if (overflow) {
-    s.Fail(base::ErrStatus("OVER: integer overflow"));
+    s.Fail(OverflowError("OVER"));
     return false;
   }
   for (uint64_t row = 0; row < s.row_ties.size(); ++row) {

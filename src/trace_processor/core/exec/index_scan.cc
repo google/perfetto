@@ -42,16 +42,6 @@
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::exec {
-namespace {
-
-bool StoresNoValueForNulls(const dataframe::Column& column) {
-  const auto& n = column.null_storage.nullability();
-  return n.Is<SparseNull>() || n.Is<SparseNullWithPopcountAlways>() ||
-         n.Is<SparseNullWithPopcountUntilFinalization>();
-}
-
-}  // namespace
-
 IndexScan::IndexScan(FlexVector<const dataframe::Column*> columns,
                      const dataframe::Index& index,
                      FlexVector<Equality> equalities,
@@ -76,11 +66,8 @@ OperatorState* IndexScan::MakeState(Context& context) const {
     const dataframe::Column& column = *equalities_[i].column;
     const BitVector* nulls = column.null_storage.MaybeGetNullBitVector();
     // Built here rather than lazily in Find(), which runs far more often.
-    const uint32_t* popcount = nullptr;
-    if (StoresNoValueForNulls(column)) {
-      popcount =
-          state->NewForState<Slab<uint32_t>>(nulls->PrefixPopcount()).data();
-    }
+    const uint32_t* popcount = PrefixPopcountOf(
+        column.null_storage, &state->NewForState<Slab<uint32_t>>());
     state->columns.push_back(
         {column.storage.type(), column.null_storage.nullability(),
          column.storage.untyped_data(), nulls, popcount, pool_});

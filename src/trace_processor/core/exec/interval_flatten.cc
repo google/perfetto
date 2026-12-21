@@ -33,6 +33,7 @@
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
+#include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/util/heap.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -311,7 +312,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
   s.rows.clear();
   s.row_slots.clear();
   if (overflow) {
-    s.Fail(base::ErrStatus("INTERVAL FLATTEN: integer overflow"));
+    s.Fail(OverflowError("INTERVAL FLATTEN"));
     return false;
   }
   return true;
@@ -437,9 +438,7 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
   if (keyed_) {
     const uint32_t* rows = s.segment_key_rows.data();
     s.keys.Gather(&s.served_keys, {rows, rows + count}, s.context());
-    for (uint32_t k = 0; k < s.served_keys.column_count(); ++k) {
-      out.AddColumn(s.served_keys.column(k), s.served_keys.buffer(k));
-    }
+    out.AddColumns(s.served_keys);
   }
   for (uint32_t i = 0; i < s.outputs.size(); ++i) {
     AddResultColumn(aggregates_.function(i), std::move(*s.outputs[i]), &out);

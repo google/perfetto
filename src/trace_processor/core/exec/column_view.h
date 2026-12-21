@@ -138,6 +138,12 @@ class ColumnView {
     return data_;
   }
 
+  // The values of a kFlat or kVariant column, from the batch's first row.
+  template <typename T>
+  const T* Values() const {
+    return static_cast<const T*>(data()) + start_;
+  }
+
   // The values of a kSparse column, and its popcount.
   const void* sparse_data() const {
     PERFETTO_DCHECK(kind_ == Kind::kSparse);

@@ -110,6 +110,8 @@ class RowBatch {
   // Adds `view`, which is onto `buffer`: one filled for this batch, or one
   // another batch is onto, null if that borrows its storage.
   void AddColumn(const ColumnView& view, ColumnBuffer buffer);
+  // Adds every column of `other`, whose rows must be laid out as this one's.
+  void AddColumns(const RowBatch& other);
   // Adds `view`, onto storage which outlives the run, such as a dataframe's.
   // Storage refilled before then must be in a buffer instead.
   void AddBorrowedColumn(const ColumnView& view) {

@@ -316,9 +316,7 @@ bool GraphTree::GetData(RowBatch& out, OperatorState& state) const {
 
   const uint32_t* rows = s.gather_rows.data();
   s.rows.Gather(&s.gathered, {rows, rows + count}, s.context());
-  for (uint32_t c = 0; c < s.gathered.column_count(); ++c) {
-    out.AddColumn(s.gathered.column(c), s.gathered.buffer(c));
-  }
+  out.AddColumns(s.gathered);
   out.AddColumn(ColumnView::Reference(StorageType{Int64{}}, parent_id,
                                       &parent_id_chunk.validity),
                 std::move(parent_ids));

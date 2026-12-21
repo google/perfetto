@@ -76,8 +76,7 @@ OpResult IntervalsFromEvents::Execute(const RowBatch& in,
     PERFETTO_DCHECK(IsFlat<Int64>(in.column(*spec_.close_column)));
     close.emplace(in, *spec_.close_column);
   }
-  const uint16_t* indices =
-      in.selection().prefix() ? nullptr : in.selection().indices();
+  Selection::Local rows = in.selection().local();
 
   // Laid out as the batch's columns are, so it shares their selection.
   ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
@@ -85,7 +84,7 @@ OpResult IntervalsFromEvents::Execute(const RowBatch& in,
   int64_t* dur = chunk.Values<int64_t>();
   bool nulls = false;
   for (uint32_t row = 0; row < n; ++row) {
-    uint32_t at = indices ? indices[row] : row;
+    uint32_t at = rows[row];
     int64_t start;
     bool event = events.ReadTs(row, &start);
     uint32_t lane = events.lane(row);

@@ -376,19 +376,11 @@ uint32_t RowStore::GatherInPlace(RowBatch* out,
     // Viewed as a run, which readers take in one go.
     return ViewRun(out, batch, rows[0], count);
   }
-  for (uint32_t c = 0; c < shape_.column_count(); ++c) {
-    uint32_t stored = stored_column_[c];
-    if (stored == kNotHeld) {
-      out->AddColumn(shape_.column(c), shape_.buffer(c));
-      continue;
-    }
-    out->AddColumn(held.column(stored), held.buffer(stored));
-  }
+  ViewHeld(held, out);
   std::array<uint32_t, kMaxBatchRows> batch_rows;
   for (uint32_t r = 0; r < count; ++r) {
     batch_rows[r] = RowInBatch(rows[r]);
   }
-  out->SetRowCount(held.selection().rows());
   out->mutable_selection().Reorder(
       base::Span<const uint32_t>(batch_rows.data(), batch_rows.data() + count));
   return count;

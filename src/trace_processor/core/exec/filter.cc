@@ -82,8 +82,7 @@ PERFETTO_ALWAYS_INLINE inline Rows MaybeMaterialize(Rows r) {
 // are not otherwise.
 Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
   r = MaybeMaterialize(r);
-  const auto* data =
-      static_cast<const Variant*>(column.data()) + column.start();
+  const auto* data = column.Values<Variant>();
   uint32_t* rows = r.rows;
   uint32_t kept = 0;
   for (uint32_t i = 0; i < r.count; ++i) {
@@ -176,8 +175,7 @@ Rows Compare(const ColumnView& column,
     // The rows are a run, so the values are read in order with no list.
     if constexpr (std::is_same_v<T, String>) {
       if constexpr (std::is_same_v<O, Eq> || std::is_same_v<O, Ne>) {
-        const auto* data =
-            static_cast<const uint32_t*>(column.data()) + column.start();
+        const auto* data = column.Values<uint32_t>();
         using Cmp = std::conditional_t<std::is_same_v<O, Eq>, std::equal_to<>,
                                        std::not_equal_to<>>;
         r.count = static_cast<uint32_t>(
@@ -191,7 +189,7 @@ Rows Compare(const ColumnView& column,
       using M =
           StorageType::VariantTypeAtIndex<T,
                                           filter::CastFilterValueResult::Value>;
-      const auto* data = static_cast<const M*>(column.data()) + column.start();
+      const auto* data = column.Values<M>();
       // A local, not to be reloaded after every row written.
       M value = base::unchecked_get<M>(cast.value);
       r.count = static_cast<uint32_t>(
@@ -213,8 +211,7 @@ Rows Compare(const ColumnView& column,
         return KeepGlobMatches(column, *glob, pool, r);
       }
     }
-    const auto* data =
-        static_cast<const StringPool::Id*>(column.data()) + column.start();
+    const auto* data = column.Values<StringPool::Id>();
     if constexpr (std::is_same_v<O, Eq> || std::is_same_v<O, Ne>) {
       // Equal strings are the same string in the pool.
       static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
@@ -233,7 +230,7 @@ Rows Compare(const ColumnView& column,
     using M =
         StorageType::VariantTypeAtIndex<T,
                                         filter::CastFilterValueResult::Value>;
-    const auto* data = static_cast<const M*>(column.data()) + column.start();
+    const auto* data = column.Values<M>();
     M value = base::unchecked_get<M>(cast.value);
     kept =
         filter::Filter(data, begin, end, begin, value,
@@ -253,7 +250,7 @@ Rows KeepIn(const ColumnView& column,
   using M =
       StorageType::VariantTypeAtIndex<T,
                                       filter::CastFilterValueListResult::Value>;
-  const auto* data = static_cast<const M*>(column.data()) + column.start();
+  const auto* data = column.Values<M>();
   r = MaybeMaterialize(r);
   base::Span<uint32_t> rows(r.rows, r.rows + r.count);
   base::Span<uint32_t> dest = rows;
@@ -300,8 +297,7 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
                                         const StringPool& pool,
                                         Rows r) {
   r = MaybeMaterialize(r);
-  const auto* data =
-      static_cast<const StringPool::Id*>(column.data()) + column.start();
+  const auto* data = column.Values<StringPool::Id>();
   uint32_t* rows = r.rows;
   uint32_t count = r.count;
   uint32_t kept = 0;
