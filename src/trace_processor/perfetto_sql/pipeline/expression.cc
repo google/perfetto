@@ -218,7 +218,7 @@ class Typer {
       if (kind == Kind::kUnknown) {
         return base::ErrStatus("columns of a known type");
       }
-      ex::ExprStep step = ex::MakeStep(Op::kColumn);
+      ex::ExprStep step = ex::MakeStep(Op::kColumn, 0, 0);
       step.type = TypeOf(kind);
       step.a = *rows_->PositionOf(column);
       *reg = Add(step);
@@ -228,7 +228,7 @@ class Typer {
       const Literal& literal = expr_->literals[node.a];
       PERFETTO_DCHECK(!literal.is_given());
       if (rows_) {
-        ex::ExprStep step = ex::MakeStep(Op::kConstant);
+        ex::ExprStep step = ex::MakeStep(Op::kConstant, 0, 0);
         step.int_value = literal.int_value;
         step.double_value = literal.double_value;
         if (literal.is_string()) {
@@ -345,11 +345,12 @@ class Typer {
     ResolvedComparison resolved = ResolveLiteralComparison(
         *OpOfStep(op), expr_->literals[constant.a], double_value);
     if (resolved.kind != ResolvedComparison::Kind::kCompare) {
-      ex::ExprStep step = ex::MakeStep(Op::kConstantWherePresent, regs_[value]);
+      ex::ExprStep step =
+          ex::MakeStep(Op::kConstantWherePresent, regs_[value], 0);
       step.int_value = resolved.kind == ResolvedComparison::Kind::kAlwaysTrue;
       return Add(step);
     }
-    ex::ExprStep literal = ex::MakeStep(Op::kConstant);
+    ex::ExprStep literal = ex::MakeStep(Op::kConstant, 0, 0);
     literal.type = double_value ? Type::kDouble : Type::kInt64;
     literal.int_value = resolved.literal.int_value;
     literal.double_value = resolved.literal.double_value;
@@ -389,14 +390,14 @@ class Typer {
     }
     std::vector<ex::ExprStep> branches;
     for (uint32_t k = 0; k < node.b; ++k) {
-      ex::ExprStep when = ex::MakeStep(Op::kWhen);
+      ex::ExprStep when = ex::MakeStep(Op::kWhen, 0, 0);
       when.type = TypeOf(kind);
       when.a = whens[k].a == ex::ExprStep::kPresent ? ex::ExprStep::kPresent
                                                     : AddCondition(whens[k].a);
       when.b = Materialize(whens[k].b, kind);
       branches.push_back(when);
     }
-    ex::ExprStep step = ex::MakeStep(Op::kCase);
+    ex::ExprStep step = ex::MakeStep(Op::kCase, 0, 0);
     step.type = TypeOf(kind);
     step.c = Materialize(node.c, kind);
     step.b = node.b;
@@ -416,7 +417,7 @@ class Typer {
     if (kinds_[i] != Kind::kDouble) {
       return Materialize(i, Kind::kInt64);
     }
-    ex::ExprStep zero = ex::MakeStep(Op::kConstant);
+    ex::ExprStep zero = ex::MakeStep(Op::kConstant, 0, 0);
     zero.type = Type::kDouble;
     ex::ExprStep step = ex::MakeStep(Op::kNe, regs_[i], Add(zero));
     return Add(step);
@@ -455,7 +456,7 @@ class Typer {
     if (!rows_) {
       return Kind::kInt64;
     }
-    ex::ExprStep step = ex::MakeStep(Op::kIn, regs_[node.a]);
+    ex::ExprStep step = ex::MakeStep(Op::kIn, regs_[node.a], 0);
     step.b = static_cast<uint32_t>(program_->values.size());
     for (uint32_t i = 0; i < node.c; ++i) {
       const Literal& literal = expr_->literals[node.b + i];
@@ -604,7 +605,7 @@ Expr Subexpr(const Expr& e, uint32_t root) {
     if (read[i]) {
       ex::ForEachOperand(e.nodes[i], [&](uint32_t k) { read[k] = true; });
     } else {
-      out.nodes[i] = ex::MakeStep(Op::kNull);
+      out.nodes[i] = ex::MakeStep(Op::kNull, 0, 0);
     }
   }
   return out;
@@ -695,11 +696,11 @@ Expr MakePredicate(ColumnId column,
                    core::Op op,
                    std::vector<Literal> literals) {
   Expr e;
-  e.nodes.push_back(ex::MakeStep(Op::kColumn, column));
-  ex::ExprStep test = ex::MakeStep(StepOfOp(op));
+  e.nodes.push_back(ex::MakeStep(Op::kColumn, column, 0));
+  ex::ExprStep test = ex::MakeStep(StepOfOp(op), 0, 0);
   if (IsComparison(test.op)) {
     test.b = static_cast<uint32_t>(e.nodes.size());
-    e.nodes.push_back(ex::MakeStep(Op::kConstant));
+    e.nodes.push_back(ex::MakeStep(Op::kConstant, 0, 0));
   } else if (test.op == Op::kIn) {
     test.c = static_cast<uint32_t>(literals.size());
   }

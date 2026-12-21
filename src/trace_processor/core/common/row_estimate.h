@@ -61,10 +61,10 @@ class RowModel {
   void ApplyNonEqualityFilter();
   void ApplyEqualityFilter(DuplicateState duplicate_state,
                            double estimated_distinct);
-  // `values` is the length of the list, if known.
+  // `values` is the length of the list, or kAssumedInListSize if not known.
   void ApplyInFilter(DuplicateState duplicate_state,
                      double estimated_distinct,
-                     double values = kAssumedInListSize);
+                     double values);
   void ApplyOneRow();
   void ApplyZeroRows();
   void ApplyLimitOffset(double limit, double offset);

@@ -37,8 +37,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-using testing::HasSubstr;
 using Op = ExprStep::Op;
 
 constexpr auto kNull = std::nullopt;
@@ -89,36 +87,40 @@ class ExpressionTest : public ::testing::Test {
 
 TEST_F(ExpressionTest, ArithmeticPropagatesNulls) {
   Builder b;
-  b.Binary(Op::kAdd, b.Binary(Op::kMul, b.Column(1), b.Int(2)), b.Column(2));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(21, 40, kNull, 80, 105));
+  b.Binary(Op::kAdd,
+           b.Binary(Op::kMul, b.Column(1), b.Int(2), ExprType::kInt64),
+           b.Column(2), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(21, 40, kNull, 80, 105));
 }
 
 TEST_F(ExpressionTest, IdsReadAsTheirRows) {
   Builder b;
-  b.Binary(Op::kMul, b.Column(0), b.Int(3));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(0, 3, 6, 9, 12));
+  b.Binary(Op::kMul, b.Column(0), b.Int(3), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(0, 3, 6, 9, 12));
 }
 
 TEST_F(ExpressionTest, DivisionByZeroIsNull) {
   Builder b;
-  b.Binary(Op::kDiv, b.Column(1), b.Column(2));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(10, kNull, kNull, kNull, 10));
+  b.Binary(Op::kDiv, b.Column(1), b.Column(2), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(10, kNull, kNull, kNull, 10));
 
   Builder m;
-  m.Binary(Op::kMod, m.Int(7), m.Column(2));
-  EXPECT_THAT(Run(m.Take()), ElementsAre(0, kNull, 1, kNull, 2));
+  m.Binary(Op::kMod, m.Int(7), m.Column(2), ExprType::kInt64);
+  EXPECT_THAT(Run(m.Take()), testing::ElementsAre(0, kNull, 1, kNull, 2));
 }
 
 TEST_F(ExpressionTest, OverflowFails) {
   Builder b;
-  b.Binary(Op::kMul, b.Column(1), b.Int(std::numeric_limits<int64_t>::max()));
+  b.Binary(Op::kMul, b.Column(1), b.Int(std::numeric_limits<int64_t>::max()),
+           ExprType::kInt64);
   std::vector<ExprProgram> programs;
   programs.push_back(b.Take());
   Compute compute(std::move(programs), &pool_);
   auto state = compute.MakeState(context_);
   RowBatch out;
   EXPECT_FALSE(test::ProcessCopy(compute, batch_, out, *state));
-  EXPECT_THAT(state->context().error().message(), HasSubstr("overflow"));
+  EXPECT_THAT(state->context().error().message(),
+              testing::HasSubstr("overflow"));
 }
 
 // The null row holds a value which would overflow, but has no value to
@@ -126,25 +128,27 @@ TEST_F(ExpressionTest, OverflowFails) {
 TEST_F(ExpressionTest, NullRowsDoNotOverflow) {
   numbers_[2] = std::numeric_limits<int64_t>::max();
   Builder b;
-  b.Binary(Op::kAdd, b.Column(1), b.Int(1));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(11, 21, kNull, 41, 51));
+  b.Binary(Op::kAdd, b.Column(1), b.Int(1), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(11, 21, kNull, 41, 51));
 }
 
 TEST_F(ExpressionTest, NullConstant) {
   Builder b;
-  b.Binary(Op::kAdd, b.Column(1), b.Null());
-  EXPECT_THAT(Run(b.Take()), ElementsAre(kNull, kNull, kNull, kNull, kNull));
+  b.Binary(Op::kAdd, b.Column(1), b.Null(), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()),
+              testing::ElementsAre(kNull, kNull, kNull, kNull, kNull));
 }
 
 TEST_F(ExpressionTest, Doubles) {
   Builder b;
   b.Binary(Op::kDiv, b.ToDouble(b.Column(1)), b.Double(4), ExprType::kDouble);
-  EXPECT_THAT(Run<double>(b.Take()), ElementsAre(2.5, 5, kNull, 10, 12.5));
+  EXPECT_THAT(Run<double>(b.Take()),
+              testing::ElementsAre(2.5, 5, kNull, 10, 12.5));
 
   Builder z;
   z.Binary(Op::kDiv, z.Double(1), z.ToDouble(z.Column(2)), ExprType::kDouble);
   EXPECT_THAT(Run<double>(z.Take()),
-              ElementsAre(1, kNull, 1.0 / 3, kNull, 0.2));
+              testing::ElementsAre(1, kNull, 1.0 / 3, kNull, 0.2));
 }
 
 TEST_F(ExpressionTest, NarrowedBatch) {
@@ -153,8 +157,8 @@ TEST_F(ExpressionTest, NarrowedBatch) {
   batch_.mutable_selection().KeepRows(
       base::Span<const uint32_t>(rows, rows + 3));
   Builder b;
-  b.Binary(Op::kSub, b.Column(1), b.Column(0));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(19, 37, 46));
+  b.Binary(Op::kSub, b.Column(1), b.Column(0), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(19, 37, 46));
 }
 
 // Every row is computed, but only the rows kept can fail.
@@ -164,16 +168,16 @@ TEST_F(ExpressionTest, DroppedRowsDoNotOverflow) {
   batch_.mutable_selection().KeepRows(
       base::Span<const uint32_t>(rows, rows + 3));
   Builder b;
-  b.Binary(Op::kMul, b.Column(1), b.Int(2));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(40, 80, 100));
+  b.Binary(Op::kMul, b.Column(1), b.Int(2), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(40, 80, 100));
 }
 
 TEST_F(ExpressionTest, WindowedBatch) {
   // Rows 2 to 4 of the columns, as a scan's later batch would see them.
   test::Window(&batch_, 2, 3);
   Builder b;
-  b.Binary(Op::kAdd, b.Column(1), b.Column(0));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(kNull, 43, 54));
+  b.Binary(Op::kAdd, b.Column(1), b.Column(0), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(kNull, 43, 54));
 }
 
 // SQL's three-valued logic: `n > 15` is false, true, null, true, true, and
@@ -182,32 +186,34 @@ TEST_F(ExpressionTest, LogicIsThreeValued) {
   auto run = [this](Op op, bool null_left) {
     Builder b;
     uint32_t left =
-        null_left ? b.Null() : b.Binary(Op::kGt, b.Column(1), b.Int(15));
+        null_left ? b.Null()
+                  : b.Binary(Op::kGt, b.Column(1), b.Int(15), ExprType::kInt64);
     uint32_t right = b.Column(2);
     if (op == Op::kNot) {
-      b.Binary(op, left, 0);
+      b.Binary(op, left, 0, ExprType::kInt64);
     } else {
-      b.Binary(op, left, right);
+      b.Binary(op, left, right, ExprType::kInt64);
     }
     return Run(b.Take());
   };
-  EXPECT_THAT(run(Op::kAnd, false), ElementsAre(0, 0, kNull, 0, 1));
-  EXPECT_THAT(run(Op::kOr, false), ElementsAre(1, 1, 1, 1, 1));
-  EXPECT_THAT(run(Op::kNot, false), ElementsAre(1, 0, kNull, 0, 0));
-  EXPECT_THAT(run(Op::kAnd, true), ElementsAre(kNull, 0, kNull, 0, kNull));
-  EXPECT_THAT(run(Op::kOr, true), ElementsAre(1, kNull, 1, kNull, 1));
+  EXPECT_THAT(run(Op::kAnd, false), testing::ElementsAre(0, 0, kNull, 0, 1));
+  EXPECT_THAT(run(Op::kOr, false), testing::ElementsAre(1, 1, 1, 1, 1));
+  EXPECT_THAT(run(Op::kNot, false), testing::ElementsAre(1, 0, kNull, 0, 0));
+  EXPECT_THAT(run(Op::kAnd, true),
+              testing::ElementsAre(kNull, 0, kNull, 0, kNull));
+  EXPECT_THAT(run(Op::kOr, true), testing::ElementsAre(1, kNull, 1, kNull, 1));
   EXPECT_THAT(run(Op::kNot, true),
-              ElementsAre(kNull, kNull, kNull, kNull, kNull));
+              testing::ElementsAre(kNull, kNull, kNull, kNull, kNull));
 }
 
 TEST_F(ExpressionTest, LogicOfAWindowedBatch) {
   test::Window(&batch_, 2, 3);
   Builder b;
-  b.Binary(Op::kOr, b.Column(1), b.Column(2));
-  EXPECT_THAT(Run(b.Take()), ElementsAre(1, 1, 1));
+  b.Binary(Op::kOr, b.Column(1), b.Column(2), ExprType::kInt64);
+  EXPECT_THAT(Run(b.Take()), testing::ElementsAre(1, 1, 1));
   Builder a;
-  a.Binary(Op::kAnd, a.Column(1), a.Column(2));
-  EXPECT_THAT(Run(a.Take()), ElementsAre(kNull, 0, 1));
+  a.Binary(Op::kAnd, a.Column(1), a.Column(2), ExprType::kInt64);
+  EXPECT_THAT(Run(a.Take()), testing::ElementsAre(kNull, 0, 1));
 }
 
 TEST_F(ExpressionTest, CaseOfPresentValuesIsCoalesce) {
@@ -215,12 +221,12 @@ TEST_F(ExpressionTest, CaseOfPresentValuesIsCoalesce) {
     Builder b;
     uint32_t n = b.Column(1);
     uint32_t u = b.Column(2);
-    b.Case(b.Binary(Op::kWhen, ExprStep::kPresent, n), 1, u);
+    b.Case(b.Binary(Op::kWhen, ExprStep::kPresent, n, ExprType::kInt64), 1, u);
     return b.Take();
   };
-  EXPECT_THAT(Run(coalesce()), ElementsAre(10, 20, 3, 40, 50));
+  EXPECT_THAT(Run(coalesce()), testing::ElementsAre(10, 20, 3, 40, 50));
   test::Window(&batch_, 2, 3);
-  EXPECT_THAT(Run(coalesce()), ElementsAre(3, 40, 50));
+  EXPECT_THAT(Run(coalesce()), testing::ElementsAre(3, 40, 50));
 }
 
 }  // namespace

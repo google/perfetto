@@ -101,7 +101,7 @@ uint32_t Push(Draft* e, ex::ExprStep node) {
 
 uint32_t PushConstant(Draft* e, Literal literal) {
   ex::ExprStep node =
-      ex::MakeStep(Op::kConstant, static_cast<uint32_t>(e->literals.size()));
+      ex::MakeStep(Op::kConstant, static_cast<uint32_t>(e->literals.size()), 0);
   e->literals.push_back(literal);
   return Push(e, node);
 }
@@ -252,16 +252,16 @@ base::Status TranslateWindowCall(Translator* t,
   ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), partition, order,
                                                     value, item));
   t->SetRoot(window.relation);
-  Push(e, ex::MakeStep(Op::kColumn, window.columns[0]));
+  Push(e, ex::MakeStep(Op::kColumn, window.columns[0], 0));
   return base::OkStatus();
 }
 
 uint32_t PushNot(Draft* e, uint32_t a) {
-  return Push(e, ex::MakeStep(Op::kNot, a));
+  return Push(e, ex::MakeStep(Op::kNot, a, 0));
 }
 
 uint32_t PushNull(Draft* e) {
-  return Push(e, ex::MakeStep(Op::kNull));
+  return Push(e, ex::MakeStep(Op::kNull, 0, 0));
 }
 
 // Reads a number or string token, negated if `negate`.
@@ -508,7 +508,7 @@ base::Status TranslateExprNode(Translator* t,
         return base::OkStatus();
       }
       ASSIGN_OR_RETURN(ColumnId column, t->ResolveColumnExpr(at));
-      Push(e, ex::MakeStep(Op::kColumn, column));
+      Push(e, ex::MakeStep(Op::kColumn, column, 0));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_LITERAL: {
@@ -592,7 +592,7 @@ base::Status TranslateExprNode(Translator* t,
       const SyntaqliteIsExpr& n = node->is_expr;
       ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n, depth));
       ASSIGN_OR_RETURN(uint32_t operand, TranslateOperand(t, n.left, depth, e));
-      Push(e, ex::MakeStep(null ? Op::kIsNull : Op::kIsNotNull, operand));
+      Push(e, ex::MakeStep(null ? Op::kIsNull : Op::kIsNotNull, operand, 0));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_BINARY_EXPR: {

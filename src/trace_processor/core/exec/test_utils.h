@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -50,29 +51,26 @@ class ExprBuilder {
   using Op = ExprStep::Op;
 
   uint32_t Column(uint32_t column) {
-    return Add(MakeStep(Op::kColumn, column));
+    return Add(MakeStep(Op::kColumn, column, 0));
   }
   uint32_t Int(int64_t value) {
-    ExprStep step = MakeStep(Op::kConstant);
+    ExprStep step = MakeStep(Op::kConstant, 0, 0);
     step.int_value = value;
     return Add(step);
   }
   uint32_t Double(double value) {
-    ExprStep step = MakeStep(Op::kConstant);
+    ExprStep step = MakeStep(Op::kConstant, 0, 0);
     step.type = ExprType::kDouble;
     step.double_value = value;
     return Add(step);
   }
-  uint32_t Null() { return Add(MakeStep(Op::kNull)); }
+  uint32_t Null() { return Add(MakeStep(Op::kNull, 0, 0)); }
   uint32_t ToDouble(uint32_t a) {
-    ExprStep step = MakeStep(Op::kToDouble, a);
+    ExprStep step = MakeStep(Op::kToDouble, a, 0);
     step.type = ExprType::kDouble;
     return Add(step);
   }
-  uint32_t Binary(Op op,
-                  uint32_t a,
-                  uint32_t b,
-                  ExprType type = ExprType::kInt64) {
+  uint32_t Binary(Op op, uint32_t a, uint32_t b, ExprType type) {
     ExprStep step = MakeStep(op, a, b);
     step.type = type;
     return Add(step);
@@ -97,7 +95,7 @@ class ExprBuilder {
 // call publishes it.
 template <typename T>
 void AddCopy(Context& context,
-             const std::vector<T>& values,
+             base::Span<const T> values,
              const BitVector* validity,
              RowBatch* out) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(T));
@@ -352,13 +350,13 @@ class AfterBreaker {
 class BreakerRun {
  public:
   // `breaker` must outlive it.
-  BreakerRun(const std::vector<RowBatch>& batches, const Breaker* breaker)
+  BreakerRun(base::Span<const RowBatch> batches, const Breaker* breaker)
       : source_(Pointers(batches)),
         run_(source_, {}, breaker),
         state_(run_.pipeline().MakeState(run_.context())) {}
   // As above, keeping `breaker` alive as long as this.
   template <typename B>
-  BreakerRun(const std::vector<RowBatch>& batches, std::unique_ptr<B> breaker)
+  BreakerRun(base::Span<const RowBatch> batches, std::unique_ptr<B> breaker)
       : BreakerRun(batches, static_cast<const Breaker*>(breaker.get())) {
     owned_ = std::move(breaker);
   }
@@ -376,7 +374,7 @@ class BreakerRun {
 
  private:
   static std::vector<const RowBatch*> Pointers(
-      const std::vector<RowBatch>& batches) {
+      base::Span<const RowBatch> batches) {
     std::vector<const RowBatch*> out;
     for (const RowBatch& batch : batches) {
       out.push_back(&batch);

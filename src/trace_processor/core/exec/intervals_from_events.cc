@@ -70,7 +70,7 @@ OpResult IntervalsFromEvents::Execute(const RowBatch& in,
     return OpResult::kNeedMoreInput;
   }
   PERFETTO_DCHECK(IsFlat<Int64>(in.column(spec_.ts_column)));
-  EventBatch events(in, spec_.ts_column, spec_.group_column);
+  EventBatch events(in, spec_.ts_column, spec_.group_column, /*lanes=*/nullptr);
   std::optional<FlatColumnReader<int64_t>> close;
   if (spec_.close_column) {
     PERFETTO_DCHECK(IsFlat<Int64>(in.column(*spec_.close_column)));

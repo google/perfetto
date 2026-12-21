@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -46,7 +47,7 @@ std::vector<uint32_t> Values(uint32_t rows, uint32_t one_in) {
 
 // Checks KeepMatching() on `selection` against a simple row-by-row loop.
 void ExpectKeepMatching(Selection& selection,
-                        const std::vector<uint32_t>& values,
+                        base::Span<const uint32_t> values,
                         bool equal) {
   std::vector<uint32_t> expected;
   for (uint32_t row : Kept(selection)) {

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -41,9 +42,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-using testing::IsEmpty;
-
 // A probe row's value, then its build row's value, or null if it has none.
 using Row = std::pair<int64_t, std::optional<int64_t>>;
 
@@ -57,9 +55,8 @@ RowBatch Batch(std::vector<ColumnView> columns, uint32_t count) {
   return batch;
 }
 
-ColumnView Ints(const std::vector<int64_t>& values,
-                const BitVector* validity = nullptr) {
-  return ColumnView::Reference(StorageType{Int64{}}, values.data(), validity);
+ColumnView Ints(base::Span<const int64_t> values) {
+  return ColumnView::Reference(StorageType{Int64{}}, values.data());
 }
 
 struct Result {
@@ -69,21 +66,18 @@ struct Result {
   uint32_t largest = 0;
 };
 
-// Joins `probe` to `build`, whose batches each have `key_count` keys then an
-// Int64 value. Outputs each probe row's value and the build row's value.
+// Joins `probe` to `build`, whose batches each have a key then an Int64 value.
+// Outputs each probe row's value and the build row's value.
 Result RunJoin(JoinSpec::Kind kind,
                std::vector<const RowBatch*> build,
-               std::vector<const RowBatch*> probe,
-               uint32_t key_count = 1) {
+               std::vector<const RowBatch*> probe) {
   ObjectArena arena;
   Pipelines pipelines;
   test::BatchesSource build_source(std::move(build));
   FlexVector<uint32_t> keys;
-  BitVector unread = BitVector::CreateWithSize(key_count + 1, true);
-  unread.clear(key_count);
-  for (uint32_t k = 0; k < key_count; ++k) {
-    keys.push_back(k);
-  }
+  keys.push_back(0);
+  BitVector unread = BitVector::CreateWithSize(2, true);
+  unread.clear(1);
   JoinBuild sink(FlexVector<uint32_t>::CopyOf(keys), std::move(unread));
   uint32_t id = pipelines.Add(
       arena.New<Pipeline>(build_source, FlexVector<Pipeline::Step>()), &sink);
@@ -91,7 +85,7 @@ Result RunJoin(JoinSpec::Kind kind,
   spec.kind = kind;
   spec.probe_keys = std::move(keys);
   spec.build = id;
-  spec.outputs.push_back({key_count, StorageType{Int64{}}});
+  spec.outputs.push_back({1, StorageType{Int64{}}});
   Join join(std::move(spec));
   test::BatchesSource probe_source(std::move(probe));
   FlexVector<Pipeline::Step> steps;
@@ -107,10 +101,10 @@ Result RunJoin(JoinSpec::Kind kind,
     result.largest = std::max(result.largest, batch.size());
     for (uint32_t i = 0; i < batch.size(); ++i) {
       std::optional<int64_t> right;
-      if (batch.IsValid(key_count + 1, i)) {
-        right = batch.Value<int64_t>(key_count + 1, i);
+      if (batch.IsValid(2, i)) {
+        right = batch.Value<int64_t>(2, i);
       }
-      result.rows.emplace_back(batch.Value<int64_t>(key_count, i), right);
+      result.rows.emplace_back(batch.Value<int64_t>(1, i), right);
     }
   }
   result.status = context.error();
@@ -120,9 +114,8 @@ Result RunJoin(JoinSpec::Kind kind,
 
 std::vector<Row> Rows(JoinSpec::Kind kind,
                       std::vector<const RowBatch*> build,
-                      std::vector<const RowBatch*> probe,
-                      uint32_t key_count = 1) {
-  Result result = RunJoin(kind, std::move(build), std::move(probe), key_count);
+                      std::vector<const RowBatch*> probe) {
+  Result result = RunJoin(kind, std::move(build), std::move(probe));
   EXPECT_TRUE(result.status.ok()) << result.status.message();
   return result.rows;
 }
@@ -139,13 +132,14 @@ TEST(JoinTest, KeysWithSeveralBuildRows) {
   std::vector<int64_t> keys = {1, 3, 2, 1};
   std::vector<int64_t> values = {0, 1, 2, 3};
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
-  EXPECT_THAT(Rows(kInner, {&build}, {&probe}),
-              ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12}, Row{2, 20},
-                          Row{3, 10}, Row{3, 11}, Row{3, 12}));
   EXPECT_THAT(
-      Rows(kLeft, {&build}, {&probe}),
-      ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12}, Row{1, std::nullopt},
-                  Row{2, 20}, Row{3, 10}, Row{3, 11}, Row{3, 12}));
+      Rows(kInner, {&build}, {&probe}),
+      testing::ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12}, Row{2, 20},
+                           Row{3, 10}, Row{3, 11}, Row{3, 12}));
+  EXPECT_THAT(Rows(kLeft, {&build}, {&probe}),
+              testing::ElementsAre(Row{0, 10}, Row{0, 11}, Row{0, 12},
+                                   Row{1, std::nullopt}, Row{2, 20}, Row{3, 10},
+                                   Row{3, 11}, Row{3, 12}));
 }
 
 // A probe batch can keep its rows in any order, as after a sort.
@@ -158,10 +152,10 @@ TEST(JoinTest, ProbeRowsReadBackwards) {
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
   probe.mutable_selection().Reverse();
   EXPECT_THAT(Rows(kInner, {&build}, {&probe}),
-              ElementsAre(Row{0, 1}, Row{2, 3}, Row{3, 4}));
-  EXPECT_THAT(
-      Rows(kLeft, {&build}, {&probe}),
-      ElementsAre(Row{0, 1}, Row{1, std::nullopt}, Row{2, 3}, Row{3, 4}));
+              testing::ElementsAre(Row{0, 1}, Row{2, 3}, Row{3, 4}));
+  EXPECT_THAT(Rows(kLeft, {&build}, {&probe}),
+              testing::ElementsAre(Row{0, 1}, Row{1, std::nullopt}, Row{2, 3},
+                                   Row{3, 4}));
 }
 
 // A build side which starts as a sequence and later breaks it is hashed from
@@ -178,9 +172,9 @@ TEST(JoinTest, SequenceBrokenInALaterBatch) {
   std::vector<int64_t> keys = {3, kNext, kNext + 8, 0};
   std::vector<int64_t> values = {0, 1, 2, 3};
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
-  EXPECT_THAT(
-      Rows(kInner, {&build_a, &build_b, &build_c}, {&probe}),
-      ElementsAre(Row{0, -3}, Row{0, 3}, Row{1, -1}, Row{1, kNext}, Row{3, 0}));
+  EXPECT_THAT(Rows(kInner, {&build_a, &build_b, &build_c}, {&probe}),
+              testing::ElementsAre(Row{0, -3}, Row{0, 3}, Row{1, -1},
+                                   Row{1, kNext}, Row{3, 0}));
 }
 
 // With no build rows, an inner join outputs nothing and a left join every
@@ -189,12 +183,12 @@ TEST(JoinTest, EmptyBuildSide) {
   std::vector<int64_t> keys = {4, 5};
   std::vector<int64_t> values = {0, 1};
   RowBatch probe = Batch({Ints(keys), Ints(values)}, 2);
-  EXPECT_THAT(Rows(kInner, {}, {&probe}), IsEmpty());
+  EXPECT_THAT(Rows(kInner, {}, {&probe}), testing::IsEmpty());
   EXPECT_THAT(Rows(kLeft, {}, {&probe}),
-              ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
+              testing::ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
   RowBatch empty = Batch({Ints(keys), Ints(values)}, 0);
   EXPECT_THAT(Rows(kLeft, {&empty}, {&probe}),
-              ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
+              testing::ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
 }
 
 }  // namespace

@@ -76,7 +76,7 @@ base::Status LaneReader::Start(const RowBatch& in, GroupTable* shared) {
   uint32_t last = last_group_;
   uint32_t n = in.size();
   // Without lanes set, a LaneBatch reads the group numbers.
-  LaneBatch groups(in, *spec_);
+  LaneBatch groups(in, *spec_, /*lanes=*/nullptr);
   for (uint32_t row = 0; row < n; ++row) {
     uint32_t group = groups.lane(row);
     if (group != last) {
