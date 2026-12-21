@@ -202,9 +202,13 @@ class OutputWriter {
   using GroupLengthOffsets = base::SmallVector<size_t, 128>;
 
   OutputWriter(const SliceCursor& input_cursor,
-               GroupLengthOffsets& group_length_offsets)
+               GroupLengthOffsets& group_length_offsets,
+               std::unique_ptr<uint8_t[]>* output_buffer,
+               size_t* output_capacity)
       : copy_cursor_(input_cursor),
-        open_group_length_offsets_(group_length_offsets) {}
+        open_group_length_offsets_(group_length_offsets),
+        output_buffer_(output_buffer),
+        output_capacity_(output_capacity) {}
 
   // Convert the start tag. Return false if the group exceeds the nesting limit.
   bool BeginGroup(size_t tag_start_offset, size_t tag_size) {
@@ -220,7 +224,7 @@ class OutputWriter {
     EnsureAdditionalCapacity(tag_size + pu::kMessageLengthFieldSize);
 
     // Copy the start tag and change its wire type to length-delimited.
-    uint8_t* const tag_ptr = output_buffer_.get() + output_size_;
+    uint8_t* const tag_ptr = output_buffer_->get() + output_size_;
     copy_cursor_.CopyTo(tag_ptr, tag_size);
     // Clear bit 0 to change wire type 3 to 2 while preserving the field ID
     // and continuation bit in the same byte.
@@ -264,7 +268,7 @@ class OutputWriter {
 
     // CopyInputUntil() can allocate a larger buffer and invalidate old
     // pointers. Use the saved offset to get a pointer into the current buffer.
-    uint8_t* const length_ptr = output_buffer_.get() + group_length_offset;
+    uint8_t* const length_ptr = output_buffer_->get() + group_length_offset;
 
     // Write the final length into the reserved slot.
     if (content_size > pu::kMaxOneByteMessageLength) {
@@ -272,7 +276,7 @@ class OutputWriter {
     } else {
       // The length needs only one of the four reserved bytes.
       // Move the contents 3 bytes earlier to close the gap after the length.
-      uint8_t* const content_ptr = output_buffer_.get() + group_content_offset;
+      uint8_t* const content_ptr = output_buffer_->get() + group_content_offset;
       memmove(length_ptr + 1, content_ptr, content_size);
       *length_ptr = static_cast<uint8_t>(content_size);
       output_size_ -= (pu::kMessageLengthFieldSize - 1);
@@ -283,19 +287,20 @@ class OutputWriter {
     return RewriteResult::kRewritten;
   }
 
-  // Transfer the output after the parser validates and closes all groups.
-  Slice Finish() {
+  // Finalize the output after the parser validates and closes all groups.
+  size_t Finish() {
     PERFETTO_DCHECK(HasRewrittenGroups() && !HasOpenGroups());
 
     // Copy any fields after the last group. Input offsets start at zero.
     CopyInputUntil(copy_cursor_.input_size());
-    return Slice::TakeOwnership(std::move(output_buffer_), output_size_);
+    return output_size_;
   }
 
   bool HasOpenGroups() const { return !open_group_length_offsets_.empty(); }
 
-  // True after the first BeginGroup(). Only BeginGroup() allocates output.
-  bool HasRewrittenGroups() const { return output_buffer_ != nullptr; }
+  // True after the first BeginGroup(). Only BeginGroup() appends bytes, and
+  // the buffer itself may already be allocated for scratch reuse.
+  bool HasRewrittenGroups() const { return output_size_ > 0; }
 
  private:
   // Append input bytes before |input_end_offset| to the output.
@@ -310,7 +315,7 @@ class OutputWriter {
     EnsureAdditionalCapacity(bytes_to_copy);
 
     // Append the bytes. CopyTo() advances the input cursor.
-    copy_cursor_.CopyTo(output_buffer_.get() + output_size_, bytes_to_copy);
+    copy_cursor_.CopyTo(output_buffer_->get() + output_size_, bytes_to_copy);
     output_size_ += bytes_to_copy;
   }
 
@@ -318,9 +323,9 @@ class OutputWriter {
   // Buffer growth invalidates pointers into the old buffer.
   void EnsureAdditionalCapacity(size_t additional_bytes) {
     const size_t required_capacity = output_size_ + additional_bytes;
-    if (PERFETTO_LIKELY(required_capacity <= output_capacity_))
+    if (PERFETTO_LIKELY(required_capacity <= *output_capacity_))
       return;
-    GrowOutputBuffer(&output_buffer_, &output_capacity_,
+    GrowOutputBuffer(output_buffer_, output_capacity_,
                      copy_cursor_.input_size(), output_size_,
                      required_capacity);
   }
@@ -328,11 +333,11 @@ class OutputWriter {
   // Next input byte to copy. The parser can be ahead of this cursor.
   SliceCursor copy_cursor_;
   GroupLengthOffsets& open_group_length_offsets_;
-  std::unique_ptr<uint8_t[]> output_buffer_;
+  std::unique_ptr<uint8_t[]>* output_buffer_;
   // Used output bytes, including reserved length slots.
   size_t output_size_ = 0;
-  // Allocated bytes in output_buffer_.
-  size_t output_capacity_ = 0;
+  // Allocated bytes in *output_buffer_.
+  size_t* output_capacity_;
 };
 
 // Parse field boundaries. A 0x04 inside a field value is ordinary data.
@@ -404,22 +409,22 @@ RewriteResult RewriteSingleSlice(
     const uint8_t* const input_begin,
     const size_t input_size,
     OutputWriter::GroupLengthOffsets& open_group_length_offsets,
-    std::optional<Slice>* output) {
+    std::unique_ptr<uint8_t[]>* buf,
+    size_t* capacity,
+    size_t* output_size) {
   constexpr uint64_t kMaxFieldId = UINT32_MAX >> pu::kFieldTypeNumBits;
 
   const uint8_t* ptr = input_begin;
   const uint8_t* const end = input_begin + input_size;
   const uint8_t* copy_ptr = input_begin;
-  std::unique_ptr<uint8_t[]> storage_buf;
-  size_t out_cap = 0;
   size_t out_size = 0;
-  uint8_t* out = nullptr;
+  uint8_t* out = buf->get();
 
   auto ensure_capacity = [&](size_t additional) PERFETTO_ALWAYS_INLINE {
     const size_t req = out_size + additional;
-    if (PERFETTO_UNLIKELY(req > out_cap)) {
-      GrowOutputBuffer(&storage_buf, &out_cap, input_size, out_size, req);
-      out = storage_buf.get();
+    if (PERFETTO_UNLIKELY(req > *capacity)) {
+      GrowOutputBuffer(buf, capacity, input_size, out_size, req);
+      out = buf->get();
     }
   };
 
@@ -567,7 +572,7 @@ RewriteResult RewriteSingleSlice(
     return RewriteResult::kMalformedInput;
   }
 
-  if (!storage_buf) {
+  if (out_size == 0) {
     return RewriteResult::kUnchanged;
   }
 
@@ -578,33 +583,67 @@ RewriteResult RewriteSingleSlice(
     out_size += tail_len;
   }
 
-  output->emplace(Slice::TakeOwnership(std::move(storage_buf), out_size));
+  *output_size = out_size;
   return RewriteResult::kRewritten;
 }
 
 }  // namespace
 
-RewriteResult ProtoGroupRewriter::Rewrite(const Slices& input,
-                                          std::optional<Slice>* output) {
+RewriteResult ProtoGroupRewriter::RewriteIntoOutputBuffer(const Slices& input,
+                                                          size_t* output_size) {
   open_group_length_offsets_.clear();
 
   if (PERFETTO_LIKELY(input.size() == 1)) {
     return RewriteSingleSlice(static_cast<const uint8_t*>(input[0].start),
                               input[0].size, open_group_length_offsets_,
-                              output);
+                              &output_buf_, &output_capacity_, output_size);
   }
 
   // Cursor over the input for RewriteFields() to read and validate fields.
   const SliceCursor initial_cursor(input);
-  // Writes validated fields to the output buffer and replaces group boundaries.
-  OutputWriter writer(initial_cursor, open_group_length_offsets_);
+  // Writes validated fields to |output_buf_| and replaces group boundaries.
+  OutputWriter writer(initial_cursor, open_group_length_offsets_, &output_buf_,
+                      &output_capacity_);
 
   const RewriteResult result = RewriteFields(initial_cursor, &writer);
   if (result != RewriteResult::kRewritten)
     return result;
 
-  output->emplace(writer.Finish());
+  *output_size = writer.Finish();
   return RewriteResult::kRewritten;
+}
+
+RewriteResult ProtoGroupRewriter::Rewrite(const Slices& input,
+                                          std::optional<Slice>* output) {
+  size_t output_size = 0;
+  const RewriteResult result = RewriteIntoOutputBuffer(input, &output_size);
+  if (result == RewriteResult::kRewritten) {
+    output->emplace(Slice::TakeOwnership(std::move(output_buf_), output_size));
+    output_capacity_ = 0;
+  } else if (output_capacity_ > kMaxScratchInputSize) {
+    // Drop an oversized buffer so a large rejected packet is not retained.
+    output_buf_.reset();
+    output_capacity_ = 0;
+  }
+  return result;
+}
+
+RewriteResult ProtoGroupRewriter::RewriteIntoScratch(
+    const Slices& input,
+    std::optional<Slice>* output) {
+  size_t total_size = 0;
+  for (const Slice& slice : input) {
+    if (slice.size > kMaxScratchInputSize - total_size)
+      return Rewrite(input, output);
+    total_size += slice.size;
+  }
+
+  size_t output_size = 0;
+  const RewriteResult result = RewriteIntoOutputBuffer(input, &output_size);
+  if (result == RewriteResult::kRewritten) {
+    output->emplace(output_buf_.get(), output_size);
+  }
+  return result;
 }
 
 }  // namespace perfetto::tracing_v2

@@ -463,12 +463,13 @@ TraceBufferV3::BundleSequence& TraceBufferV3::GetBundleSequence(
 bool TraceBufferV3::ReadNextStagedPacket(
     TracePacket* packet,
     PacketSequenceProperties* sequence_properties,
-    uint32_t* loss_reasons) {
+    uint32_t* loss_reasons,
+    TraceBufferV2::RewriteOutputMode rewrite_output_mode) {
   for (;;) {
     packet->Clear();
 
-    if (!staging_buf_->ReadNextTracePacket(packet, sequence_properties,
-                                           loss_reasons)) {
+    if (!staging_buf_->ReadNextTracePacketInternal(
+            packet, sequence_properties, loss_reasons, rewrite_output_mode)) {
       // Staging is drained of readable packets, so later checkpoints wait for
       // new writes instead of counting already-read or stuck chunks.
       staging_bytes_written_at_last_drain_ =
@@ -504,7 +505,8 @@ bool TraceBufferV3::FillNextBundle() {
   for (;;) {
     PacketSequenceProperties properties{};
     uint32_t loss_reasons = 0;
-    if (!ReadNextStagedPacket(&staged_packet_, &properties, &loss_reasons))
+    if (!ReadNextStagedPacket(&staged_packet_, &properties, &loss_reasons,
+                              TraceBufferV2::RewriteOutputMode::kScratch))
       break;
 
     const ProducerAndWriterID sequence_key = MkProducerAndWriterID(
@@ -739,7 +741,8 @@ bool TraceBufferV3::ReadNextTracePacket(
       // bundle is left.
       PERFETTO_DCHECK(bundle_sequences_.size() == 0);
       return ReadNextStagedPacket(packet, sequence_properties,
-                                  previous_packet_on_sequence_dropped);
+                                  previous_packet_on_sequence_dropped,
+                                  TraceBufferV2::RewriteOutputMode::kOwned);
     }
     DecodeNextBundle();
   }

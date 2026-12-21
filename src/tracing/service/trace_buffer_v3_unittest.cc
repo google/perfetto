@@ -835,6 +835,37 @@ TEST_F(TraceBufferV3Test, SmbV2Chunks) {
   EXPECT_EQ(stats().abi_violations(), 1u);
 }
 
+TEST_F(TraceBufferV3Test, SmbV2PacketsShareOneBundle) {
+  ResetBuffer(1024 * 1024, kBundleOnlyOnRead);
+  ASSERT_TRUE(trace_buffer_->supports_tracing_v2());
+
+  auto make_packet_v2 = [](const std::string& str) {
+    std::string out = "\xa3\x38\x0a";
+    uint8_t len_buf[10];
+    const uint8_t* len_end =
+        protozero::proto_utils::WriteVarInt(str.size(), len_buf);
+    out.append(reinterpret_cast<const char*>(len_buf),
+               static_cast<size_t>(len_end - len_buf));
+    out.append(str);
+    out.push_back('\x04');
+    return out;
+  };
+
+  // The 20000-byte packet crosses the codec's 16 KiB direct path.
+  const std::vector<size_t> sizes = {1, 100, 200, 5000, 20000};
+  std::vector<std::string> expected;
+  for (size_t i = 0; i < sizes.size(); ++i) {
+    std::string payload(sizes[i], static_cast<char>('a' + i));
+    ASSERT_TRUE(CopyChunkV2(1, 1, {make_packet_v2(payload)}));
+    expected.push_back(std::move(payload));
+  }
+
+  BundleNow();
+  std::vector<TestPacket> packets = ReadAll();
+  EXPECT_EQ(v3_stats().bundles_written(), 1u);
+  EXPECT_EQ(Strs(packets), expected);
+}
+
 // ---------------------------------------------------------------------------
 // Bundle size
 // ---------------------------------------------------------------------------

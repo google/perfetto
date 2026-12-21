@@ -392,9 +392,13 @@ class TraceBufferV3 : public TraceBuffer {
   // Reads the next nonempty packet from |staging_buf_|.
   // Returns false if no packet is readable, and records the staging drain point
   // in |staging_bytes_written_at_last_drain_| for OnWriteCheckpoint().
-  bool ReadNextStagedPacket(TracePacket* packet,
-                            PacketSequenceProperties* sequence_properties,
-                            uint32_t* loss_reasons);
+  // With kScratch, rewritten SMB v2 packets may point into |staging_buf_|'s
+  // rewriter buffer and stay valid only until the next read from staging.
+  bool ReadNextStagedPacket(
+      TracePacket* packet,
+      PacketSequenceProperties* sequence_properties,
+      uint32_t* loss_reasons,
+      TraceBufferV2::RewriteOutputMode rewrite_output_mode);
 
   // Builds one bundle from complete packets in |staging_buf_|.
   // |open_bundle_| holds metadata, while |codec_| receives the packet data.
@@ -454,6 +458,7 @@ class TraceBufferV3 : public TraceBuffer {
   uint64_t staging_bytes_written_at_last_drain_ = 0;
 
   // Reused for |staging_buf_| reads so its slice vector keeps its capacity.
+  // Its slices may point into |staging_buf_|'s chunks or its rewriter buffer.
   // Cleared after bundling because compaction can move the referenced chunks.
   TracePacket staged_packet_;
 
