@@ -23,7 +23,6 @@
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
-#include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/core/exec/expression.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -34,7 +33,7 @@ using core::exec::ExprStep;
 // IIF: a CASE of its condition and two values.
 class Iif final : public BuiltinFunction {
  public:
-  Iif() : BuiltinFunction("IIF", 3, 3) {}
+  Iif() : BuiltinFunction("IIF", {3, 3, std::nullopt}) {}
 
   void Expand(base::Span<const uint32_t> arguments,
               std::vector<ExprStep>* steps) const override {
@@ -47,7 +46,7 @@ class Iif final : public BuiltinFunction {
 class Coalesce final : public BuiltinFunction {
  public:
   Coalesce(std::string_view name, std::optional<uint32_t> max_arguments)
-      : BuiltinFunction(name, 2, max_arguments) {}
+      : BuiltinFunction(name, {2, max_arguments, std::nullopt}) {}
 
   void Expand(base::Span<const uint32_t> arguments,
               std::vector<ExprStep>* steps) const override {
@@ -85,15 +84,6 @@ base::Span<const BuiltinFunction* const> BuiltinFunctions() {
   static const Iif kIif{};
   static const BuiltinFunction* const kAll[] = {&kCoalesce, &kIfnull, &kIif};
   return kAll;
-}
-
-const BuiltinFunction* FindBuiltinFunction(std::string_view name) {
-  for (const BuiltinFunction* function : BuiltinFunctions()) {
-    if (base::CaseInsensitiveEqual(name, function->name())) {
-      return function;
-    }
-  }
-  return nullptr;
 }
 
 }  // namespace perfetto::trace_processor::pipesql

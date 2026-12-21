@@ -389,22 +389,24 @@ TEST_F(PhysicalPlanTest, UnsupportedWindowFormsAreRefused) {
       {"LAG(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
       {"LAG(ts) OVER (RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
        "a window frame"},
-      {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER on a window function"},
+      {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER is not supported"},
       {"LAG(ts) OVER w", "a named window"},
       {"SUM(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
       {"SUM(DISTINCT ts) OVER ()", "DISTINCT"},
       {"SUM(ts + 1) OVER ()", "an expression other than"},
       {"SUM(*) OVER ()", "a column name, not *"},
       {"ROW_NUMBER() OVER ()", "window function ROW_NUMBER"},
-      {"LAG(ts, cpu) OVER ()", "an offset which is an integer literal"},
-      {"LAG(ts, -1) OVER ()", "an offset which is an integer literal"},
+      {"LAG(ts, cpu) OVER ()", "a value other than a literal"},
+      {"LAG(ts, -1) OVER ()", "an offset which is an integer from 0"},
       {"LAG(ts) OVER (ORDER BY ts NULLS LAST)", "NULLS FIRST or LAST"},
       {"LAG(ts) OVER (PARTITION BY cpu + 1)", "an expression other than"},
-      {"LAG() OVER ()", "LAG with 1 to 3 arguments"},
+      {"LAG() OVER ()", "LAG to have 1 to 3 arguments"},
   };
   for (const Case& c : kCases) {
-    auto plan = Compile(std::string("FROM t |> EXTEND ") + c.expr + " AS x");
-    EXPECT_THAT(plan.status().message(), HasSubstr(c.error)) << c.expr;
+    // Some are only refused once the plan is bound.
+    EXPECT_THAT(EstimateOf(std::string("FROM t |> EXTEND ") + c.expr + " AS x"),
+                HasSubstr(c.error))
+        << c.expr;
   }
   auto set = Compile("FROM t |> SET ts = LAG(ts) OVER ()");
   EXPECT_THAT(set.status().message(),
@@ -424,14 +426,14 @@ TEST_F(PhysicalPlanTest, WindowsSortOnlyRowsNotInOrder) {
                  "ts) AS a, LEAD(ts, 2, 0) OVER (PARTITION BY cpu ORDER BY "
                  "ts) AS b"),
             "main: DataframeScan | GroupedSort(#1; #0) / Served | "
-            "Window(lag #0 by 1; groups: #2) | Compute(#0) | Compute(0) | "
-            "Window(lead #4 by 2 else #5; groups: #2; drops #2) | "
+            "Window(LAG(#0, 1); groups: #2) | Compute(#0) | Compute(0) | "
+            "Window(LEAD(#4, 2, #5); groups: #2; drops #2) | "
             "Compute(#3, #6)");
   // Rows already in order are only numbered.
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> EXTEND ts - LAG(ts) OVER "
                  "(PARTITION BY cpu ORDER BY ts) AS d"),
             "main: DataframeScan | Sort(#1, #0) / Served | GroupedSort(#1) / "
-            "Served | Window(lag #0 by 1; groups: #2; drops #2) | "
+            "Served | Window(LAG(#0, 1); groups: #2; drops #2) | "
             "Compute((#0 - #3))");
   EXPECT_EQ(plan("FROM t |> EXTEND SUM(ts) OVER (PARTITION BY cpu ORDER BY "
                  "ts) AS total"),

@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -479,9 +480,6 @@ base::StatusOr<Builder::AggregateItem> Translator::TranslateAggregateCall(
     const SyntaqliteFunctionCall& call,
     NameId name) {
   std::string function = base::ToUpper(SpanText(p_, call.func_name));
-  if (call.flags.bits.distinct) {
-    return Unsupported(expr, "DISTINCT");
-  }
   // Any of the functions of this name, which read as many columns.
   const core::exec::AggregateFunction* like = core::exec::FindAggregateFunction(
       function, /*reads_columns=*/!call.flags.bits.star);
@@ -490,21 +488,14 @@ base::StatusOr<Builder::AggregateItem> Translator::TranslateAggregateCall(
                ? Expected(expr, "a column name, not *")
                : Unsupported(expr, "aggregate " + function);
   }
-  size_t want = like->columns().size();
-  const auto* args = syntaqlite_node_is_present(call.args)
-                         ? Node<SyntaqliteExprList>(p_, call.args)
-                         : nullptr;
-  if (want != (args ? syntaqlite_list_count(args) : 0)) {
-    return Expected(
-        expr, want == 1 ? "exactly one argument"
-                        : "exactly " + std::to_string(want) + " arguments");
-  }
+  ASSIGN_OR_RETURN(
+      base::Span<const uint32_t> args,
+      CallArguments(this, expr, call, function, like->arguments()));
   Builder::AggregateItem item;
   item.name = name;
   std::vector<core::StorageType> types;
   uint32_t string_arg = expr;
-  for (uint32_t i = 0; i < want; ++i) {
-    uint32_t arg = syntaqlite_list_child_id(args, i);
+  for (uint32_t arg : args) {
     ASSIGN_OR_RETURN(ColumnId column, ResolveColumnExpr(arg));
     item.columns.push_back(column);
     types.push_back(AggregateInputType(ColumnType(column)));
@@ -534,9 +525,6 @@ Translator::TranslateAggregateList(uint32_t list_id) {
       return Expected(agg->expr, "an aggregate like SUM(column)");
     }
     const SyntaqliteFunctionCall& call = node->function_call;
-    if (syntaqlite_node_is_present(call.filter_clause)) {
-      return Unsupported(call.filter_clause, "FILTER");
-    }
     if (syntaqlite_node_is_present(call.over_clause)) {
       return Unsupported(call.over_clause, "OVER");
     }

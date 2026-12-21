@@ -720,13 +720,7 @@ void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
 
 std::string AggregateFunction::ToString(
     base::Span<const std::string> columns) const {
-  std::string out(name_);
-  out += columns.empty() ? "(*" : "(";
-  for (size_t i = 0; i < columns.size(); ++i) {
-    out += (i ? ", " : "") + columns[i];
-  }
-  out += ")";
-  return out;
+  return CallToString(name_, arguments(), columns, /*constant=*/"");
 }
 
 base::Span<const AggregateFunction* const> AggregateFunctions() {

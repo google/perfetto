@@ -661,7 +661,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 1 AS n;
         FROM t |> AGGREGATE ARG_MAX(n) AS x;
         """,
-        out=ExpectedError('exactly 2 arguments'))
+        out=ExpectedError('ARG_MAX to have 2 arguments'))
 
   # In INTERVAL FLATTEN, each segment gives the arg of the row covering it
   # with the largest value.
@@ -3299,7 +3299,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 5 AS n;
         FROM t |> EXTEND max(n) AS a;
         """,
-        out=ExpectedError('max to have at least 2 arguments'))
+        out=ExpectedError('MAX to have at least 2 arguments'))
 
   # More rows than one word of validity holds, with nulls on both sides and not
   # lined up with a word, so the choice between them crosses words.
@@ -3490,7 +3490,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 5 AS n;
         FROM t |> EXTEND coalesce(n) AS a;
         """,
-        out=ExpectedError('coalesce to have at least 2 arguments'))
+        out=ExpectedError('COALESCE to have at least 2 arguments'))
 
   # A computed column's type is only known once the source's is, so later
   # stages must see it then.
@@ -4014,6 +4014,36 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('more than 64 key columns'))
 
+  def test_lag_refuses_a_negative_offset(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> EXTEND LAG(x, -1) OVER (ORDER BY x) AS p;
+        """,
+        out=ExpectedError('LAG: expected an offset'))
+
+  def test_lag_refuses_a_column_offset(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> EXTEND LAG(x, x) OVER (ORDER BY x) AS p;
+        """,
+        out=ExpectedError('a value other than a literal'))
+
+  def test_lead_takes_at_most_three_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> EXTEND LEAD(x, 1, 2, 3) OVER (ORDER BY x) AS p;
+        """,
+        out=ExpectedError('expected LEAD to have 1 to 3 arguments'))
+
   def test_aggregate_without_arguments(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -4022,4 +4052,4 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 1 AS x;
         FROM t |> AGGREGATE SUM() AS s;
         """,
-        out=ExpectedError('expected exactly one argument'))
+        out=ExpectedError('expected SUM to have 1 argument'))

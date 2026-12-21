@@ -19,17 +19,20 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -51,14 +54,16 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
     groups[i] = i < 3000 ? 0 : (i < 3003 ? 1 : 2);
     defaults[i] = -int64_t{i};
   }
-  const WindowFunction* lead = FindWindowFunction("LEAD");
-  const WindowFunction* lag = FindWindowFunction("LAG");
+  ObjectArena arena;
+  auto shift = [&](std::string_view name, int64_t offset) {
+    return *FindFunction(WindowFunctions(), name)->Bind(offset, &arena);
+  };
   WindowSpec spec;
   spec.group_column = 1;
-  spec.calls.push_back({lead, 0, 1, 2});
-  spec.calls.push_back({lag, 0, 3, std::nullopt});
-  spec.calls.push_back({lead, 0, 2500, 2});
-  spec.calls.push_back({lag, 0, 0, std::nullopt});
+  spec.calls.push_back({shift("LEAD", 1), 0, 2});
+  spec.calls.push_back({shift("LAG", 3), 0, std::nullopt});
+  spec.calls.push_back({shift("LEAD", 2500), 0, 2});
+  spec.calls.push_back({shift("LAG", 0), 0, std::nullopt});
   Window op(std::move(spec));
 
   for (bool odd_only : {false, true}) {

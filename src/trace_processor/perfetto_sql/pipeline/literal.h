@@ -18,13 +18,17 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_LITERAL_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
-#include <optional>
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor {
 class StringPool;
@@ -133,6 +137,30 @@ ResolvedComparison ResolveLiteralComparison(const core::Op& op,
 
 // Writes or reads `literal`.
 void SerializeLiteral(PlanCodec&, Literal* literal);
+void SerializeLiteral(PlanCodec&, std::optional<Literal>* literal);
+
+// `literal` as a function is given it. It must be written in the query, and
+// outlive the result.
+core::exec::FunctionConstant ToFunctionConstant(const Literal& literal);
+
+// The function to run for a call to `function` with `constant`, if it gives
+// one. `arena` owns the function if it is not `function` itself.
+template <typename T>
+base::StatusOr<const T*> BindFunction(const T* function,
+                                      const std::optional<Literal>& constant,
+                                      core::ObjectArena* arena) {
+  if (!constant) {
+    return function;
+  }
+  base::StatusOr<const T*> bound =
+      function->Bind(ToFunctionConstant(*constant), arena);
+  if (!bound.ok()) {
+    return base::ErrStatus("%s: expected %s",
+                           std::string(function->name()).c_str(),
+                           bound.status().c_message());
+  }
+  return bound;
+}
 
 }  // namespace perfetto::trace_processor::pipeline
 

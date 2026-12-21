@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -31,6 +32,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
@@ -166,6 +168,9 @@ class AggregateFunction {
   // COUNT(*). Every integer is read as an Int64.
   base::Span<const StorageType> columns() const {
     return {columns_.data(), columns_.data() + column_count_};
+  }
+  FunctionArguments arguments() const {
+    return {column_count_, column_count_, std::nullopt};
   }
   // The type of its results.
   StorageType output() const { return output_; }

@@ -19,9 +19,13 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -30,30 +34,19 @@ class WindowFunction;
 
 // One window function a Window operator computes, as its spec names it.
 struct WindowCall {
+  // Bound, if the call gives a constant (see WindowFunction::Bind).
   const WindowFunction* function = nullptr;
   // The value: each row's result is this column at a row of its partition.
   uint32_t column = 0;
-  // Read for WindowArgument::kOffset.
-  uint32_t offset = 1;
-  // Read for WindowArgument::kDefault: of `column`'s type, read on the row
-  // itself when the row it takes is out of the partition.
+  // Its second value, of `column`'s type: read on the row itself when the row
+  // it takes is out of the partition.
   std::optional<uint32_t> default_column;
-};
-
-// An argument of a window function after its first, the value, and the field
-// of WindowCall it sets.
-enum class WindowArgument : uint8_t {
-  // An integer literal from 0 to 2^32 - 1: `offset`.
-  kOffset,
-  // An expression converted to a type in common with the value:
-  // `default_column`.
-  kDefault,
 };
 
 // A window function, e.g. LEAD. Each row's result is the value at one row of
 // its partition, so is of the value's type, or null if there is no such row.
-// The function says which row that is; functions hold nothing, so each is
-// shared.
+// The function says which row that is; functions hold nothing but the constant
+// they are bound to, so each is shared.
 class WindowFunction {
  public:
   WindowFunction(const WindowFunction&) = delete;
@@ -63,10 +56,17 @@ class WindowFunction {
 
   // As written in SQL, in upper case.
   std::string_view name() const { return name_; }
-  // Its arguments after the value, of which the first `required_arguments()`
-  // must be given.
-  base::Span<const WindowArgument> arguments() const { return arguments_; }
-  uint32_t required_arguments() const { return required_; }
+  // The values are those of a WindowCall, in order.
+  const FunctionArguments& arguments() const { return arguments_; }
+  // A call reading `columns`, as written in SQL.
+  std::string ToString(base::Span<const std::string> columns) const;
+
+  // Called as a query is planned, if it gives the constant argument: checks it
+  // and returns the function to run, which holds what it needs of it and which
+  // `arena` owns. A failure names what was expected.
+  virtual base::StatusOr<const WindowFunction*> Bind(
+      const FunctionConstant& constant,
+      ObjectArena* arena) const;
 
   // Called as the partition `rows` starts to be output, returns what Rows()
   // is passed for each of its batches.
@@ -80,23 +80,20 @@ class WindowFunction {
                     uint64_t* rows) const = 0;
 
  protected:
-  WindowFunction(std::string_view name,
-                 base::Span<const WindowArgument> arguments,
-                 uint32_t required)
-      : name_(name), arguments_(arguments), required_(required) {}
+  WindowFunction(std::string_view name, const FunctionArguments& arguments)
+      : name_(name), arguments_(arguments) {}
   ~WindowFunction() = default;
 
  private:
+  // The constant it holds, for ToString.
+  virtual std::string ConstantToString() const;
+
   std::string_view name_;
-  base::Span<const WindowArgument> arguments_;
-  uint32_t required_;
+  FunctionArguments arguments_;
 };
 
 // Every function.
 base::Span<const WindowFunction* const> WindowFunctions();
-
-// The function called `name`, in any case, or null if there is none.
-const WindowFunction* FindWindowFunction(std::string_view name);
 
 }  // namespace perfetto::trace_processor::core::exec
 

@@ -203,6 +203,8 @@ class Lowering {
   // Makes a source, operator or anything they read, owned by the plan.
   template <typename T, typename... Args>
   T* New(Args&&... args);
+  // Where New makes them.
+  core::ObjectArena* arena();
 
   // Keeps `object` alive as long as the plan, for operators which read it.
   void Keep(std::shared_ptr<const void> object);
@@ -356,9 +358,13 @@ class PlanLowering {
   std::vector<std::unique_ptr<Lowering>> lowerings_;
 };
 
+inline core::ObjectArena* Lowering::arena() {
+  return &plan_->out_->arena_;
+}
+
 template <typename T, typename... Args>
 T* Lowering::New(Args&&... args) {
-  return plan_->out_->arena_.New<T>(std::forward<Args>(args)...);
+  return arena()->New<T>(std::forward<Args>(args)...);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

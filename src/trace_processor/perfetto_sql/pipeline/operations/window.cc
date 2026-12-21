@@ -23,6 +23,8 @@
 
 #include "src/trace_processor/core/exec/window.h"
 #include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/util/object_arena.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -63,6 +65,12 @@ std::vector<std::vector<InputColumn>> Window::CommonTypes() const {
 }
 
 OutputProperties Window::Derive(DeriveContext& c) const {
+  // Only to check the constant: lowering binds the function the plan runs.
+  core::ObjectArena arena;
+  auto bound = BindFunction(call_.function, constant_, &arena);
+  if (!bound.ok()) {
+    c.Fail(bound.status());
+  }
   OutputProperties out = c.input(0);
   OutputProperties::Column value = out.columns[*out.PositionOf(call_.column)];
   value.id = value_;
@@ -78,6 +86,8 @@ void Window::Lower(Lowering* c, const PlanNode& node) const {
   core::exec::WindowSpec spec;
   spec.group_column = c->QueryGroupNumbers(partition_);
   core::exec::WindowCall call = call_;
+  // Checked as its output was derived.
+  call.function = *BindFunction(call_.function, constant_, c->arena());
   call.column = c->QueryPosition(call_.column);
   if (call_.default_column) {
     call.default_column = c->QueryPosition(*call_.default_column);
@@ -95,8 +105,8 @@ void Window::Serialize(PlanCodec& c) {
   c.Vec(&order_);
   c.OneOf(core::exec::WindowFunctions(), &call_.function);
   c.Pod(&call_.column);
-  c.Pod(&call_.offset);
   c.Opt(&call_.default_column);
+  SerializeLiteral(c, &constant_);
   c.Pod(&value_);
 }
 

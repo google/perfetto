@@ -17,60 +17,94 @@
 #include "src/trace_processor/core/exec/window_function.h"
 
 #include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <variant>
 
+#include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
-#include "perfetto/ext/base/string_utils.h"
+#include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/row_store.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-// LEAD and LAG: the row `offset` rows after or before.
+// LEAD and LAG, of a value, an offset and a default: the row `offset` rows
+// after or before.
 class Shift final : public WindowFunction {
  public:
-  Shift(std::string_view name, bool after)
-      : WindowFunction(name, kArguments, 0), after_(after) {}
+  Shift(std::string_view name, bool after, uint32_t offset)
+      : WindowFunction(name, {1, 3, /*constant=*/1}),
+        after_(after),
+        offset_(offset) {}
 
-  void Rows(const WindowCall& call,
+  base::StatusOr<const WindowFunction*> Bind(
+      const FunctionConstant& constant,
+      ObjectArena* arena) const override {
+    const auto* offset = std::get_if<int64_t>(&constant);
+    if (!offset || *offset < 0 ||
+        *offset > std::numeric_limits<uint32_t>::max()) {
+      return base::ErrStatus("an offset which is an integer from 0 to %u",
+                             std::numeric_limits<uint32_t>::max());
+    }
+    const WindowFunction* bound =
+        arena->New<Shift>(name(), after_, static_cast<uint32_t>(*offset));
+    return bound;
+  }
+
+  void Rows(const WindowCall&,
             uint64_t,
             uint32_t first,
             uint32_t count,
             uint64_t* rows) const override {
     // Before the first row wraps past the end.
     uint64_t row =
-        after_ ? uint64_t{first} + call.offset : uint64_t{first} - call.offset;
+        after_ ? uint64_t{first} + offset_ : uint64_t{first} - offset_;
     for (uint32_t i = 0; i < count; ++i) {
       rows[i] = row + i;
     }
   }
 
  private:
-  static constexpr WindowArgument kArguments[] = {WindowArgument::kOffset,
-                                                  WindowArgument::kDefault};
+  std::string ConstantToString() const override {
+    return std::to_string(offset_);
+  }
+
   const bool after_;
+  const uint32_t offset_;
 };
 
 }  // namespace
+
+base::StatusOr<const WindowFunction*> WindowFunction::Bind(
+    const FunctionConstant&,
+    ObjectArena*) const {
+  PERFETTO_FATAL("Takes no constant");
+}
+
+std::string WindowFunction::ConstantToString() const {
+  return std::string();
+}
+
+std::string WindowFunction::ToString(
+    base::Span<const std::string> columns) const {
+  return CallToString(name_, arguments_, columns, ConstantToString());
+}
 
 uint64_t WindowFunction::Prepare(const WindowCall&, RowStore&) const {
   return 0;
 }
 
 base::Span<const WindowFunction* const> WindowFunctions() {
-  static const Shift kLead("LEAD", /*after=*/true);
-  static const Shift kLag("LAG", /*after=*/false);
+  static const Shift kLead("LEAD", /*after=*/true, /*offset=*/1);
+  static const Shift kLag("LAG", /*after=*/false, /*offset=*/1);
   static const WindowFunction* const kAll[] = {&kLead, &kLag};
   return kAll;
-}
-
-const WindowFunction* FindWindowFunction(std::string_view name) {
-  for (const WindowFunction* function : WindowFunctions()) {
-    if (base::CaseInsensitiveEqual(name, function->name())) {
-      return function;
-    }
-  }
-  return nullptr;
 }
 
 }  // namespace perfetto::trace_processor::core::exec
