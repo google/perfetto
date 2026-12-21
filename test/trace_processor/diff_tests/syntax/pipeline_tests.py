@@ -2424,7 +2424,8 @@ class PerfettoPipeline(TestSuite):
         d IN (0.5, 2) AS c15, a BETWEEN b AND 3 AS c16,
         a NOT BETWEEN 1 AND 2 AS c17, s NOT GLOB 'f*' AS c18,
         s REGEXP 'o$' AS c19, s IN ('foo', 'x') AS c20, a < d AS c21, b = d AS c22,
-        a IN (TRUE, (3), -1) AS c23
+        a IN (TRUE, (3), -1) AS c23, a IS (NULL) AS c24, a IS NOT (NULL) AS c25,
+        a NOTNULL AS c26, NOT a IS NULL AS c27
         """
     return DiffTestBlueprint(
         trace=TextProto(r''),

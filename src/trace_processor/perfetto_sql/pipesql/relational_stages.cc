@@ -140,7 +140,7 @@ class WhereParser {
   }
 
   base::Status Is(uint32_t expr, const SyntaqliteIsExpr& node) {
-    ASSIGN_OR_RETURN(bool null, TranslateIsNull(t_, expr, node));
+    ASSIGN_OR_RETURN(bool null, TranslateIsNull(t_, expr, node, 0));
     ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.left));
     core::Op op = null ? core::Op(core::IsNull{}) : core::Op(core::IsNotNull{});
     return Add(expr, column, op, {});

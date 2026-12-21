@@ -32,7 +32,6 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/regex.h"
-#include "perfetto/ext/base/string_view.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
@@ -402,8 +401,8 @@ class Evaluator {
     for (uint32_t i = 0; i < program.steps.size(); ++i) {
       const ExprStep& step = program.steps[i];
       if (step.op == Op::kGlob) {
-        globs_[step.b] = std::make_unique<GlobMatch>(
-            base::StringView(program.patterns[step.b]));
+        globs_[step.b] =
+            std::make_unique<GlobMatch>(program.patterns[step.b]);
       }
       if (step.op == Op::kRegexp) {
         regexes_[step.b] = std::make_unique<base::Regex>(

@@ -55,7 +55,7 @@ struct Draft {
 // Reads an integer literal's text, negated if `negate`, as SQLite does: hex is
 // the bits of a 64-bit integer and must fit them, and a decimal past the
 // int64 range is a double. Null if the text is not a number which fits.
-std::optional<Literal> IntegerLiteral(const std::string& text, bool negate) {
+std::optional<Literal> IntegerLiteral(std::string_view text, bool negate) {
   constexpr auto kMin = std::numeric_limits<int64_t>::min();
   bool hex = text.size() > 2 &&
              (base::StartsWith(text, "0x") || base::StartsWith(text, "0X"));
@@ -78,22 +78,30 @@ std::optional<Literal> IntegerLiteral(const std::string& text, bool negate) {
   if (value && negate && *value == uint64_t{1} << 63) {
     return Literal::Int64(kMin);
   }
-  std::optional<double> d = base::StringToDouble(text);
+  std::optional<double> d = base::StringToDouble(std::string(text));
   if (!d) {
     return std::nullopt;
   }
   return Literal::Double(negate ? -*d : *d);
 }
 
-std::string StringLiteralText(const std::string& source) {
+std::string StringLiteralText(std::string_view source) {
   PERFETTO_CHECK(source.size() >= 2 && source.front() == '\'' &&
                  source.back() == '\'');
-  return base::ReplaceAll(source.substr(1, source.size() - 2), "''", "'");
+  return base::ReplaceAll(std::string(source.substr(1, source.size() - 2)),
+                          "''", "'");
 }
 
 uint32_t Push(Draft* e, ex::ExprStep node) {
   e->nodes.push_back(node);
   return static_cast<uint32_t>(e->nodes.size() - 1);
+}
+
+ex::ExprStep Node1(Op op, uint32_t a) {
+  ex::ExprStep node;
+  node.op = op;
+  node.a = a;
+  return node;
 }
 
 ex::ExprStep Node2(Op op, uint32_t a, uint32_t b) {
@@ -257,10 +265,7 @@ base::Status TranslateWindowCall(Translator* t,
 }
 
 uint32_t PushNot(Draft* e, uint32_t a) {
-  ex::ExprStep negated;
-  negated.op = Op::kNot;
-  negated.a = a;
-  return Push(e, negated);
+  return Push(e, Node1(Op::kNot, a));
 }
 
 uint32_t PushNull(Draft* e) {
@@ -515,13 +520,10 @@ base::Status TranslateExprNode(Translator* t,
     }
     case SYNTAQLITE_NODE_IS_EXPR: {
       const SyntaqliteIsExpr& n = node->is_expr;
-      ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n));
+      ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n, depth));
       RETURN_IF_ERROR(TranslateExprNode(t, n.left, depth + 1, e));
       auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      ex::ExprStep test;
-      test.op = null ? Op::kIsNull : Op::kIsNotNull;
-      test.a = operand;
-      Push(e, test);
+      Push(e, Node1(null ? Op::kIsNull : Op::kIsNotNull, operand));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_BINARY_EXPR: {
@@ -585,7 +587,8 @@ base::StatusOr<pipeline::Literal> TranslateLiteral(Translator* t,
 
 base::StatusOr<bool> TranslateIsNull(Translator* t,
                                      uint32_t expr,
-                                     const SyntaqliteIsExpr& node) {
+                                     const SyntaqliteIsExpr& node,
+                                     uint32_t depth) {
   switch (static_cast<int>(node.op)) {
     case SYNTAQLITE_IS_OP_IS_NULL:
       return true;
@@ -594,9 +597,9 @@ base::StatusOr<bool> TranslateIsNull(Translator* t,
       return false;
     case SYNTAQLITE_IS_OP_IS:
     case SYNTAQLITE_IS_OP_IS_NOT: {
-      const auto* right = Node<SyntaqliteNode>(t->parser(), node.right);
-      if (right->tag != SYNTAQLITE_NODE_LITERAL ||
-          right->literal.literal_type != SYNTAQLITE_LITERAL_TYPE_NULL) {
+      base::StatusOr<std::optional<Literal>> right =
+          TranslateConstant(t, node.right, depth + 1);
+      if (!right.ok() || *right) {
         return t->Unsupported(expr, "IS other than IS [NOT] NULL");
       }
       return node.op == SYNTAQLITE_IS_OP_IS;

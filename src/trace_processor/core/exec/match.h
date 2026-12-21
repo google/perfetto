@@ -18,9 +18,9 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_MATCH_H_
 
 #include <cstdint>
+#include <string_view>
 
 #include "perfetto/base/compiler.h"
-#include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/util/bit_vector.h"
@@ -30,7 +30,7 @@ namespace perfetto::trace_processor::core::exec {
 
 // A compiled GLOB pattern and its results for the strings matched so far.
 struct GlobMatch {
-  explicit GlobMatch(base::StringView pattern)
+  explicit GlobMatch(std::string_view pattern)
       : matcher(util::GlobMatcher::FromPattern(pattern)) {}
 
   // Matching the whole pool once costs no more than the rows matched so far.

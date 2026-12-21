@@ -39,7 +39,8 @@ base::StatusOr<pipeline::Literal> TranslateLiteral(Translator*, uint32_t expr);
 // Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
 base::StatusOr<bool> TranslateIsNull(Translator*,
                                      uint32_t expr,
-                                     const SyntaqliteIsExpr& node);
+                                     const SyntaqliteIsExpr& node,
+                                     uint32_t depth);
 
 // Whether AST node `expr` reads a column: TRUE and FALSE are values.
 bool IsColumnRef(Translator*, uint32_t expr);
