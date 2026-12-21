@@ -56,7 +56,8 @@ void register_perfetto(bool backend_in_process = false);
 class Extra;
 
 /**
- * @brief Emits a trace event.
+ * @brief Emits a trace event. Always clears `extra`, even when the category
+ * is disabled. The Java builder relies on this to skip a reset.
  * @param type The type of the event.
  * @param cat The category of the event.
  * @param name The name of the event.
@@ -69,7 +70,9 @@ void trace_event(int type,
 
 /**
  * @brief Emits an event to the sessions matching `formats`
- * (PERFETTO_TE_EVENT_FORMAT_* bits).
+ * (PERFETTO_TE_EVENT_FORMAT_* bits). Always clears `extras` when non-null,
+ * even when the input is invalid. The Java builder relies on this to skip a
+ * reset.
  * @param name Event name (`name_size` bytes, no NUL terminator required).
  * @param formats PERFETTO_TE_EVENT_FORMAT_* bitmask built by the caller.
  * @param extras Null, or the EXTRAS payload.

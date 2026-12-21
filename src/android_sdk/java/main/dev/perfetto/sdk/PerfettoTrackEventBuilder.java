@@ -62,6 +62,10 @@ public final class PerfettoTrackEventBuilder {
   private static final int SCOPE_NESTED = 2; // Between beginNested() and endNested().
 
   private PerfettoTrackEventExtra mExtra;
+  // Set when native pointers are pushed to mExtra. Cleared after native emit
+  // returns because native code always clears extras on every exit path,
+  // avoiding a redundant @CriticalNative reset on the next event.
+  private boolean mExtraNeedsReset = false;
   // Shared with child builders for RAW_PROTO events.
   private PerfettoRawProtoEvent mRawProto;
   private int mEventFormats;
@@ -253,6 +257,7 @@ public final class PerfettoTrackEventBuilder {
         case EVENT_FORMAT_EXTRAS:
           PerfettoTrackEventExtra.native_emit(
               mTraceType, mCategoryPtr, mEventName, mExtra.getPtr());
+          mExtraNeedsReset = false;
           break;
         case EVENT_FORMAT_RAW_PROTO:
           emitRawProtoOnly();
@@ -351,6 +356,7 @@ public final class PerfettoTrackEventBuilder {
       // Fall back to native_emit so EXTRAS sessions still receive the event.
       PerfettoTrackEventExtra.native_emit(
           mTraceType, mCategoryPtr, mEventName, mExtra.getPtr());
+      mExtraNeedsReset = false;
       return;
     }
     PerfettoRawProtoEvent event = mRawProto;
@@ -359,6 +365,7 @@ public final class PerfettoTrackEventBuilder {
     boolean ok = PerfettoTrackEventExtra.native_emit_with_formats(mTraceType, mCategoryPtr,
         EVENT_FORMAT_EXTRAS | EVENT_FORMAT_RAW_PROTO, mExtra.getPtr(), mTrackPtr, buffer,
         event.bufferAddress(), event.fieldsSize(), event.nameSize(), event.size());
+    mExtraNeedsReset = false;
 
     Reference.reachabilityFence(buffer);
     if (!ok) {
@@ -409,8 +416,10 @@ public final class PerfettoTrackEventBuilder {
   private void prepareExtrasStorage() {
     if (mExtra == null) {
       mExtra = new PerfettoTrackEventExtra(mNativeMemoryCleaner);
-    } else {
+      mExtraNeedsReset = false;
+    } else if (mExtraNeedsReset) {
       mExtra.reset();
+      mExtraNeedsReset = false;
     }
     mObjectsPool.reset();
   }
@@ -1293,6 +1302,7 @@ public final class PerfettoTrackEventBuilder {
     // object.
     mPendingPointers.add(arg);
     mExtra.addPerfettoPointer(arg);
+    mExtraNeedsReset = true;
   }
 
   // Only used in tests.

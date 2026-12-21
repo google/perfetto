@@ -707,6 +707,9 @@ static jboolean dev_perfetto_sdk_PerfettoTrackEventExtra_emit_with_formats(
       static_cast<int64_t>(fields_size) + name_size <= size;
   if (!valid_layout ||
       (size && !address && (!buffer || size > env->GetArrayLength(buffer)))) {
+    if (extras_ptr) {
+      toPointer<sdk_for_jni::Extra>(extras_ptr)->clear_extras();
+    }
     return false;
   }
 
@@ -741,6 +744,8 @@ static jboolean dev_perfetto_sdk_PerfettoTrackEventExtra_emit_with_formats(
         toPointer<sdk_for_jni::Extra>(extras_ptr), bytes,
         static_cast<size_t>(fields_size),
         toPointer<PerfettoTeHlExtra>(track_ptr));
+  } else if (extras_ptr) {
+    toPointer<sdk_for_jni::Extra>(extras_ptr)->clear_extras();
   }
 
   if (extras_ptr) {

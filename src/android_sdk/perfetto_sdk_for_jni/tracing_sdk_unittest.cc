@@ -165,6 +165,40 @@ event { type: 2, debug_annotations: [] }
   EXPECT_STREQ(result.c_str(), actual);
 }
 
+TEST(TracingSdkForJniTest, ExtrasClearedWhenCategoryDisabled) {
+  sdk_for_jni::register_perfetto(true);
+  sdk_for_jni::Category category("disabled_clear_cat");
+  category.register_category();
+
+  sdk_for_jni::DebugArg arg("stale_arg");
+  arg.get()->arg_int64.header.type = PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_INT64;
+  arg.get()->arg_int64.name = arg.name();
+  arg.get()->arg_int64.value = 99;
+
+  sdk_for_jni::Extra extra;
+  extra.push_extra(reinterpret_cast<PerfettoTeHlExtra*>(&arg.get()->arg_int64));
+  // Category is disabled because no tracing session is active.
+  trace_event(PERFETTO_TE_TYPE_INSTANT, category.get(), "Dropped", &extra);
+
+  auto tracing_session = StartTracing();
+  trace_event(PERFETTO_TE_TYPE_INSTANT, category.get(), "AfterStart", &extra);
+  Trace trace = StopTracing(tracing_session);
+
+  std::string result;
+  for (const TracePacket& packet : trace.packet()) {
+    if (packet.has_track_event()) {
+      result += packet_to_string(packet);
+    }
+  }
+
+  EXPECT_EQ(result,
+            "packet {\n"
+            "data { categories: [disabled_clear_cat] names: [AfterStart], "
+            "debug_annotation_names: [] }\n"
+            "event { type: 3, debug_annotations: [] }\n"
+            "}\n");
+}
+
 TEST(TracingSdkForJniTest, ProtoFieldBytes) {
   sdk_for_jni::register_perfetto(true);
   sdk_for_jni::Category category("bytes_cat");
