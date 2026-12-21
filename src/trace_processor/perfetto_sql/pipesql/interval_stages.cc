@@ -128,10 +128,11 @@ base::Status TranslateIntervalIntersect(Translator* t, uint32_t node) {
     scopes.push_back({*alias, source_id, std::move(relation.columns)});
   }
 
-  auto built = t->builder().IntervalIntersect(operands);
+  ASSIGN_OR_RETURN(auto built,
+                   t->builder().IntervalIntersect(operands, ts_name, dur_name));
   t->SetRoot(built.relation);
-  t->Append({ts_name, built.ts}, node);
-  t->Append({dur_name, built.dur}, node);
+  t->Append({ts_name, built.columns[0]}, node);
+  t->Append({dur_name, built.columns[1]}, node);
   for (uint32_t i = 0; i < scopes.size(); ++i) {
     const OperandScope& s = scopes[i];
     const Builder::IntervalOperand& op = operands[i];
@@ -157,38 +158,28 @@ base::Status TranslateIntervalFlatten(Translator* t, uint32_t stage) {
   ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts, stage));
   ASSIGN_OR_RETURN(ColumnId dur_col, t->Resolve(dur, stage));
 
-  std::vector<ColumnId> per_keys;
-  std::vector<std::pair<NamedColumn, uint32_t>> keys;
+  std::vector<Translator::ListedColumn> keys;
   if (syntaqlite_node_is_present(n->per)) {
-    const auto* per =
-        Node<SyntaqlitePerfettoPerColumnList>(t->parser(), n->per);
-    for (uint32_t i = 0; i < syntaqlite_list_count(per); ++i) {
-      uint32_t col_id = syntaqlite_list_child_id(per, i);
-      NameId name =
-          t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
-      ASSIGN_OR_RETURN(ColumnId key, t->Resolve(name, col_id));
-      if (std::find(per_keys.begin(), per_keys.end(), key) == per_keys.end()) {
-        per_keys.push_back(key);
-      }
-      keys.push_back({NamedColumn{name, key}, col_id});
-    }
+    ASSIGN_OR_RETURN(keys, t->ResolveList(n->per));
   }
 
+  std::vector<ColumnId> key_ids = Translator::IdsOf(keys);
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
                    t->TranslateAggregateList(n->aggregates));
-  auto built = t->builder().IntervalFlatten(t->root(), ts_col, dur_col,
-                                            per_keys, aggs.items);
+  ASSIGN_OR_RETURN(auto built,
+                   t->builder().IntervalFlatten(t->root(), ts_col, dur_col,
+                                                key_ids, aggs.items, ts, dur));
   t->SetRoot(built.relation);
 
   t->ReplaceRow({});
   t->ClearAliases();
-  t->Append({ts, built.ts}, stage);
-  t->Append({dur, built.dur}, stage);
-  for (auto& [column, node] : keys) {
-    t->Append(column, node);
+  t->Append({ts, built.columns[0]}, stage);
+  t->Append({dur, built.columns[1]}, stage);
+  for (const Translator::ListedColumn& key : keys) {
+    t->Append(key.column, key.item);
   }
   for (size_t i = 0; i < aggs.items.size(); ++i) {
-    t->Append(NamedColumn{aggs.items[i].name, built.aggregates[i]},
+    t->Append(NamedColumn{aggs.items[i].name, built.columns[2 + i]},
               aggs.nodes[i]);
   }
   return base::OkStatus();
@@ -205,23 +196,11 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
   };
   ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts_name, stage));
   ASSIGN_OR_RETURN(ColumnId dur_col, t->Resolve(dur_name, stage));
-  std::vector<ColumnId> keys;
-  std::vector<NameId> per;
+  std::vector<Translator::ListedColumn> per;
   if (syntaqlite_node_is_present(n->per)) {
-    const auto* list =
-        Node<SyntaqlitePerfettoPerColumnList>(t->parser(), n->per);
-    for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
-      uint32_t col_id = syntaqlite_list_child_id(list, i);
-      NameId name =
-          t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
-      ASSIGN_OR_RETURN(ColumnId key, t->Resolve(name, col_id));
-      if (std::find(keys.begin(), keys.end(), key) != keys.end()) {
-        continue;
-      }
-      keys.push_back(key);
-      per.push_back(name);
-    }
+    ASSIGN_OR_RETURN(per, t->ResolveList(n->per));
   }
+  std::vector<ColumnId> keys = Translator::IdsOf(per);
 
   Builder::Relation input = t->root();
   ASSIGN_OR_RETURN(Builder::ScanResult background,
@@ -233,9 +212,10 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
                                           (bg_ts ? "dur" : "ts") + " column");
   }
   std::vector<ColumnId> bg_keys;
-  for (NameId name : per) {
-    if (std::optional<ColumnId> key = t->FindColumn(background.columns, name)) {
-      bg_keys.push_back(*key);
+  for (const Translator::ListedColumn& key : per) {
+    if (std::optional<ColumnId> bg_key =
+            t->FindColumn(background.columns, key.column.name)) {
+      bg_keys.push_back(*bg_key);
     }
   }
   if (!bg_keys.empty() && bg_keys.size() != keys.size()) {
@@ -276,9 +256,10 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
                                             t->Text(column.name) + "'");
     }
   }
-  auto built = t->builder().IntervalFillGaps(input, ts_col, dur_col, keys,
-                                             background.relation, *bg_ts,
-                                             *bg_dur, bg_keys, outputs);
+  ASSIGN_OR_RETURN(auto built,
+                   t->builder().IntervalFillGaps(input, ts_col, dur_col, keys,
+                                                 background.relation, *bg_ts,
+                                                 *bg_dur, bg_keys, outputs));
   t->SetRoot(built.relation);
 
   std::vector<Translator::RowColumn> row;

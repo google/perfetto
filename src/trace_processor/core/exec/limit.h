@@ -40,7 +40,7 @@ class Limit final : public Operator {
   void DescribeColumns(StepColumns*) const override {}
 
   // No `limit` keeps every row after the offset.
-  Limit(std::optional<uint32_t> limit, uint32_t offset);
+  Limit(std::optional<uint64_t> limit, uint64_t offset);
 
   OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
@@ -54,12 +54,12 @@ class Limit final : public Operator {
     explicit State(Context& c) : OperatorState(c) {}
 
     // How many rows of the offset are dropped, and how many are kept.
-    uint32_t& skipped = NewValue<uint32_t>();
-    uint32_t& kept = NewValue<uint32_t>();
+    uint64_t& skipped = NewValue<uint64_t>();
+    uint64_t& kept = NewValue<uint64_t>();
   };
 
-  std::optional<uint32_t> limit_;
-  uint32_t offset_;
+  std::optional<uint64_t> limit_;
+  uint64_t offset_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

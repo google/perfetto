@@ -35,7 +35,7 @@ class Context;
 // Rows are dropped by narrowing the selection, so nothing is copied. Only
 // the keys of the rows kept are stored, so memory grows with the number of
 // distinct rows, not the number of input rows. There can be at most
-// kMaxColumns columns.
+// GroupTable::kMaxKeys columns.
 class Distinct final : public Transform {
  public:
   static constexpr char kType = 0;
@@ -43,8 +43,6 @@ class Distinct final : public Transform {
   void DescribeColumns(StepColumns* out) const override {
     out->reads = FlexVector<uint32_t>::CopyOf(columns_);
   }
-
-  static constexpr uint32_t kMaxColumns = 64;
 
   explicit Distinct(FlexVector<uint32_t> columns);
 

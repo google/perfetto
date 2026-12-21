@@ -763,7 +763,7 @@ TEST_F(PerfettoSqlParserTest, TreeFindOnlyTakesLeft) {
     std::string sql = std::string("FROM (SELECT 1 AS a) AS s |> ") + keyword +
                       " TREE FIND t AS y NEAREST ANCESTOR WHERE y.a = 1";
     EXPECT_THAT(Parse(SqlSource::FromExecuteQuery(sql)).status().message(),
-                HasSubstr("TREE FIND can only be preceded by LEFT"))
+                HasSubstr("TREE FIND: expected INNER or LEFT before it"))
         << sql;
   }
   for (const char* keyword : {"LEFT", "left", "INNER"}) {
