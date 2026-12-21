@@ -394,8 +394,8 @@ bool OutputProperties::IsUnique(ColumnId column) const {
   return Contains(unique, column);
 }
 
-bool OutputProperties::AnyUnique(base::Span<const ColumnId> columns) const {
-  return std::any_of(columns.begin(), columns.end(),
+bool OutputProperties::AnyUnique(base::Span<const ColumnId> ids) const {
+  return std::any_of(ids.begin(), ids.end(),
                      [this](ColumnId column) { return IsUnique(column); });
 }
 

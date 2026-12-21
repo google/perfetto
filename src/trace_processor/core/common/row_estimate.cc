@@ -58,13 +58,16 @@ void RowModel::ApplyEqualityFilter(DuplicateState duplicate_state,
 void RowModel::ApplyInFilter(DuplicateState duplicate_state,
                              double estimated_distinct,
                              double values) {
-  if (!duplicate_state.Is<HasDuplicates>() || estimated_ <= 1) {
+  if (estimated_ <= 1) {
     return;
   }
   // Estimate against the pre-selective-filter row count and keep the most
   // selective result: correlated filters on one scan shouldn't compound.
   SetSelectiveBase();
-  double per_value = EqualityFilterRows(*selective_base_, estimated_distinct);
+  double per_value =
+      duplicate_state.Is<NoDuplicates>()
+          ? 1
+          : EqualityFilterRows(*selective_base_, estimated_distinct);
   double rows = std::min(*selective_base_, std::floor(per_value * values));
   estimated_ = std::min(estimated_, std::max(1.0, rows));
 }
@@ -81,8 +84,7 @@ void RowModel::ApplyZeroRows() {
 
 void RowModel::ApplyLimitOffset(double limit, double offset) {
   max_ = std::min(limit, std::max(0.0, max_ - offset));
-  // The max row count is also the best possible estimate.
-  estimated_ = max_;
+  estimated_ = std::min(max_, std::max(1.0, estimated_ - offset));
 }
 
 void RowModel::SetSelectiveBase() {

@@ -1103,11 +1103,13 @@ TEST_F(PhysicalPlanTest, StagesEstimateTheirRows) {
   catalog_.AddIndex("t", {1});
   EXPECT_EQ(EstimateOf("FROM t"), "1024/1024");
   EXPECT_EQ(EstimateOf("FROM t |> WHERE id = 5"), "1/1");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE id IN (1, 2, 3)"), "3/1024");
   EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5"), "128/1024");
   EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 AND v = 1"), "128/1024");
   EXPECT_EQ(EstimateOf("FROM t |> WHERE v > 1"), "512/1024");
   EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 OR v = 1"), "512/1024");
   EXPECT_EQ(EstimateOf("FROM t |> LIMIT 10 OFFSET 2"), "10/10");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 |> LIMIT 1000"), "128/1000");
   EXPECT_EQ(EstimateOf("FROM t |> AGGREGATE COUNT(*) AS n"), "1/1");
   EXPECT_EQ(EstimateOf("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k"),
             "8/1024");
