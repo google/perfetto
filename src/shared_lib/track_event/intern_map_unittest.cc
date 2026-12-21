@@ -82,5 +82,24 @@ TEST(InternMapTest, SameValueDifferentTypes) {
   EXPECT_NE(res2.iid, 0u);
 }
 
+TEST(InternMapTest, HeapAllocatedValueAndClear) {
+  const char kLongValue[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_LONG";
+  InternMap iids;
+
+  auto res1 = iids.FindOrAssign(/*type=*/0, kLongValue, sizeof(kLongValue));
+  EXPECT_TRUE(res1.newly_assigned);
+  EXPECT_NE(res1.iid, 0u);
+
+  auto res2 = iids.FindOrAssign(/*type=*/0, kLongValue, sizeof(kLongValue));
+  EXPECT_FALSE(res2.newly_assigned);
+  EXPECT_EQ(res1.iid, res2.iid);
+
+  iids.Clear();
+
+  auto res3 = iids.FindOrAssign(/*type=*/0, kLongValue, sizeof(kLongValue));
+  EXPECT_TRUE(res3.newly_assigned);
+  EXPECT_EQ(res3.iid, 1u);
+}
+
 }  // namespace
 }  // namespace perfetto
