@@ -592,6 +592,12 @@ class TraceBufferV2 : public TraceBuffer {
     return static_cast<size_t>(addr - buf_start);
   }
 
+  // Finds |id| in |chunks|, which CopyChunkUntrusted() keeps sorted by
+  // ChunkIdCompare. Probes the contiguous-ID offset, then binary-searches for
+  // gaps or wraparound.
+  TBChunk* FindChunkByIdSlowPath(base::CircularQueue<size_t>& chunks,
+                                 ChunkID id);
+
   // Enters discard mode, so all later writes are rejected and counted.
   // Retained chunks remain readable and can still receive patches.
   void StopAcceptingWrites();

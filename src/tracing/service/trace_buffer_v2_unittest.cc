@@ -1169,6 +1169,74 @@ TEST_F(TraceBufferV2Test, PendingPatchesDataLossOnOverwrite) {
 
 // A ChunkID gap between two reads is attributed with the DATA_LOSS_READ_GAP
 // cause bit.
+TEST_F(TraceBufferV2Test, Patching_LargeQueueContiguousGapsAndWraparound) {
+  for (bool with_gaps : {false, true}) {
+    for (ChunkID base_id : {ChunkID(100), kMaxChunkID - 20}) {
+      SCOPED_TRACE(with_gaps);
+      SCOPED_TRACE(base_id);
+      ResetBuffer(65536);
+      constexpr uint32_t kNumChunks = 32;
+      const uint32_t step = with_gaps ? 2 : 1;
+      for (uint32_t i = 0; i < kNumChunks; ++i) {
+        ChunkID cid = base_id + i * step;
+        CreateChunk(ProducerID(1), WriterID(1), cid)
+            .AddPacket(9, 'a')
+            .CopyIntoTraceBuffer();
+      }
+
+      const ChunkID front_id = base_id;
+      const ChunkID mid_id = base_id + 10 * step;
+      const ChunkID near_back_id = base_id + (kNumChunks - 11) * step;
+      const ChunkID back_id = base_id + (kNumChunks - 1) * step;
+
+      auto expect_miss = [&](ChunkID id) {
+        EXPECT_FALSE(
+            TryPatchChunkContents(1, 1, id, {{5, {{'X', 'X', 'X', 'X'}}}}));
+      };
+
+      EXPECT_TRUE(
+          TryPatchChunkContents(1, 1, back_id, {{5, {{'B', 'A', 'C', 'K'}}}}));
+      EXPECT_TRUE(TryPatchChunkContents(1, 1, near_back_id,
+                                        {{5, {{'N', 'E', 'A', 'R'}}}}));
+      EXPECT_TRUE(
+          TryPatchChunkContents(1, 1, mid_id, {{5, {{'M', 'I', 'D', '!'}}}}));
+      EXPECT_TRUE(
+          TryPatchChunkContents(1, 1, front_id, {{5, {{'F', 'R', 'N', 'T'}}}}));
+
+      expect_miss(front_id - 1);
+      expect_miss(back_id + 1);
+      uint64_t expected_failed = 2;
+      if (with_gaps) {
+        expect_miss(front_id + 1);
+        expect_miss(mid_id + 1);
+        expect_miss(back_id - 1);
+        expected_failed += 3;
+      }
+      EXPECT_EQ(trace_buffer()->stats().patches_failed(), expected_failed);
+
+      trace_buffer()->BeginRead();
+      for (uint32_t i = 0; i < kNumChunks; ++i) {
+        if (i == 0) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-FRNT", 8)));
+        } else if (i == 10) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-MID!", 8)));
+        } else if (i == kNumChunks - 11) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-NEAR", 8)));
+        } else if (i == kNumChunks - 1) {
+          ASSERT_THAT(ReadPacket(),
+                      ElementsAre(FakePacketFragment("a00-BACK", 8)));
+        } else {
+          ASSERT_THAT(ReadPacket(), ElementsAre(FakePacketFragment(9, 'a')));
+        }
+      }
+      ASSERT_THAT(ReadPacket(), IsEmpty());
+    }
+  }
+}
+
 TEST_F(TraceBufferV2Test, DataLoss_ReadGap) {
   ResetBuffer(4096);
   CreateChunk(ProducerID(1), WriterID(1), ChunkID(0))

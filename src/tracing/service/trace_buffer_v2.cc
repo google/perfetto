@@ -1452,6 +1452,33 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
   }
 }
 
+TraceBufferV2::TBChunk* TraceBufferV2::FindChunkByIdSlowPath(
+    base::CircularQueue<size_t>& chunks,
+    ChunkID id) {
+  const size_t n = chunks.size();
+  if (n <= 1) {
+    return nullptr;
+  }
+  const ChunkID back_id = GetTBChunkAt(chunks.back())->chunk_id;
+  const uint32_t dist = back_id - id;
+  if (dist < n) {
+    TBChunk* candidate = GetTBChunkAt(chunks.at(n - 1 - dist));
+    if (candidate->chunk_id == id) {
+      return candidate;
+    }
+  }
+  auto it = std::partition_point(chunks.begin(), chunks.end(), [&](size_t off) {
+    return ChunkIdCompare(GetTBChunkAt(off)->chunk_id, id) < 0;
+  });
+  if (it != chunks.end()) {
+    TBChunk* candidate = GetTBChunkAt(*it);
+    if (candidate->chunk_id == id) {
+      return candidate;
+    }
+  }
+  return nullptr;
+}
+
 bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
                                           WriterID writer_id,
                                           ChunkID chunk_id,
@@ -1477,17 +1504,13 @@ bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
   if (!seq || seq->is_smb_v2)
     return reject();
 
-  // We have to do a linear search to find the chunk to patch. In the majority
-  // of cases the chunk to patch is one of the last ones committed, so we walk
-  // the list backwards.
   auto& chunk_list = seq->chunks;
   TBChunk* chunk = nullptr;
-  for (auto it = chunk_list.rbegin(); it != chunk_list.rend(); ++it) {
-    TBChunk* it_chunk = GetTBChunkAt(*it);
-    if (it_chunk->chunk_id == chunk_id) {
-      chunk = it_chunk;
-      break;
-    }
+  if (PERFETTO_LIKELY(!chunk_list.empty())) {
+    TBChunk* back = GetTBChunkAt(chunk_list.back());
+    chunk = PERFETTO_LIKELY(back->chunk_id == chunk_id)
+                ? back
+                : FindChunkByIdSlowPath(chunk_list, chunk_id);
   }
 
   if (chunk == nullptr) {
