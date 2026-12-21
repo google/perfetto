@@ -2773,6 +2773,8 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/expression.h",
         "src/trace_processor/core/exec/filter.cc",
         "src/trace_processor/core/exec/filter.h",
+        "src/trace_processor/core/exec/functions.cc",
+        "src/trace_processor/core/exec/functions.h",
         "src/trace_processor/core/exec/graph_tree.cc",
         "src/trace_processor/core/exec/graph_tree.h",
         "src/trace_processor/core/exec/group_table.cc",
@@ -4221,6 +4223,8 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "src_trace_processor_perfetto_sql_pipesql_pipesql",
     srcs = [
+        "src/trace_processor/perfetto_sql/pipesql/builtin_function.cc",
+        "src/trace_processor/perfetto_sql/pipesql/builtin_function.h",
         "src/trace_processor/perfetto_sql/pipesql/expressions.cc",
         "src/trace_processor/perfetto_sql/pipesql/expressions.h",
         "src/trace_processor/perfetto_sql/pipesql/interval_stages.cc",

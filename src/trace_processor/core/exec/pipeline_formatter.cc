@@ -36,6 +36,7 @@
 #include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/graph_tree.h"
 #include "src/trace_processor/core/exec/grouped_sort.h"
 #include "src/trace_processor/core/exec/hash_aggregate.h"
@@ -175,11 +176,11 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
     case ExprOp::kColumn:
       return "#" + std::to_string(step.a);
     case ExprOp::kConstant:
-      if (step.type == ExprType::kString) {
+      if (step.type.Is<String>()) {
         return "string(" + std::to_string(step.int_value) + ")";
       }
-      return step.type == ExprType::kDouble ? std::to_string(step.double_value)
-                                            : std::to_string(step.int_value);
+      return step.type.Is<Double>() ? std::to_string(step.double_value)
+                                    : std::to_string(step.int_value);
     case ExprOp::kNull:
       return "NULL";
     case ExprOp::kToDouble:
@@ -243,6 +244,15 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
     case ExprOp::kConstantWherePresent:
       return "if_present(" + StepString(program, step.a) + ", " +
              std::to_string(step.int_value) + ")";
+    case ExprOp::kArgument:
+      return StepString(program, step.a);
+    case ExprOp::kCall: {
+      std::string text = base::ToLower(std::string(step.function->name()));
+      for (uint32_t k = 0; k < step.b; ++k) {
+        text += (k ? ", " : "(") + StepString(program, step.a + k);
+      }
+      return text + ")";
+    }
   }
   PERFETTO_FATAL("For GCC");
 }

@@ -18,6 +18,8 @@ assert(enable_perfetto_trace_processor_sqlite)
 
 source_set("pipesql") {
   sources = [
+    "builtin_function.cc",
+    "builtin_function.h",
     "expressions.cc",
     "expressions.h",
     "interval_stages.cc",

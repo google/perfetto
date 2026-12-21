@@ -597,20 +597,20 @@ TEST_F(FilterProgramTest, KeepsWhatSqlDoesWithNulls) {
   auto gt2 = [](uint32_t column) {
     return [column](B& p) {
       uint32_t c = p.Column(column);
-      return p.Binary(ExprOp::kGt, c, p.Int(2), ExprType::kInt64);
+      return p.Binary(ExprOp::kGt, c, p.Int(2), Int64{});
     };
   };
   auto op = [](ExprOp o, Build x, Build y) {
     return [o, x, y](B& p) {
       uint32_t l = x(p);
-      return p.Binary(o, l, y ? y(p) : 0, ExprType::kInt64);
+      return p.Binary(o, l, y ? y(p) : 0, Int64{});
     };
   };
   auto negate = [&](Build x) { return Build(op(ExprOp::kNot, x, nullptr)); };
   Build a2 = gt2(0);
   Build b2 = gt2(1);
   Build a_null = [](B& p) {
-    return p.Binary(ExprOp::kIsNull, p.Column(0), 0, ExprType::kInt64);
+    return p.Binary(ExprOp::kIsNull, p.Column(0), 0, Int64{});
   };
   Build both = op(ExprOp::kAnd, a2, b2);
   Build either = op(ExprOp::kOr, a2, b2);
