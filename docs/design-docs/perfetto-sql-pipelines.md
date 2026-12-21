@@ -237,8 +237,8 @@ still decides the rows.
 Code: `/src/trace_processor/core/exec/interval_fill_gaps.cc`
 
 The background is a side pipeline, read whole before the input. Both are
-grouped by the `PER` keys and sorted by `ts`,
-and columns shared by the two are converted to one type.
+grouped by the `PER` keys and sorted by `ts`, and columns shared by the two are
+converted to one type.
 
 `IntervalFillGaps` streams through the input, outputs every row unchanged, and
 adds a filler for each part of the background that no input row in the same
@@ -250,7 +250,8 @@ lane covers. It runs in one of two ways:
   is filled against the whole background.
 
 A filler takes each column from the background column of the same name, else
-the lane's `PER` value, else `NULL`. Fillers never have zero duration, and output rows are in no particular order.
+the lane's `PER` value, else `NULL`. Fillers never have zero duration, and
+output rows are in no particular order.
 
 ---
 
@@ -548,8 +549,9 @@ when it was set.
   bare `*` only takes columns that are not `qualified_only`. Every column it
   lists, including those from `<alias>.*`, can then be found by bare name.
 
-`AGGREGATE`, `INTERVAL FLATTEN`, `INTERVAL FILL GAPS` and `INTERVALS FROM
-EVENTS` also rebuild the row and aliases.
+`AGGREGATE`, `INTERVAL FLATTEN` and `INTERVAL FILL GAPS` also rebuild the row
+and aliases. `INTERVALS FROM EVENTS` points the row's `dur` at its own, or adds
+one, and leaves aliases alone.
 
 When compiling ends, the columns of the row that are not `qualified_only`
 become the pipeline's output. Pruning starts from those, and lowering maps each

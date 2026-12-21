@@ -295,6 +295,20 @@ base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
   NameId ts_name = t->Name("ts");
   NameId dur_name = t->Name("dur");
   ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts_name, stage));
+  auto named = [&](const Translator::RowColumn& column, NameId name) {
+    return !column.qualified_only && t->Same(column.column.name, name);
+  };
+  std::vector<const Translator::RowColumn*> durs;
+  for (const Translator::RowColumn& column : t->row()) {
+    if (named(column, dur_name)) {
+      durs.push_back(&column);
+    }
+  }
+  if (durs.size() > 1) {
+    return t->Err(stage, Translator::Error::kExpected,
+                  "the input to have only one 'dur' for this stage to replace",
+                  t->AmbiguousCandidates(durs));
+  }
   std::vector<Translator::ListedColumn> per;
   if (syntaqlite_node_is_present(n->per)) {
     ASSIGN_OR_RETURN(per, t->ResolveList(n->per));
@@ -324,13 +338,11 @@ base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
                                    t->root(), ts_col, keys, close, dur_name));
   t->SetRoot(built.relation);
 
-  // dur replaces the input's, if it has one, or else follows ts.
+  // dur replaces the input's, if it has one, or else follows ts. As with SET,
+  // aliases keep the input's.
   Translator::RowColumn dur{
       {dur_name, built.columns[0]}, t->operation(), stage, false};
   std::vector<Translator::RowColumn> row(t->row().begin(), t->row().end());
-  auto named = [&](const Translator::RowColumn& column, NameId name) {
-    return !column.qualified_only && t->Same(column.column.name, name);
-  };
   auto old_dur = std::find_if(row.begin(), row.end(), [&](const auto& column) {
     return named(column, dur_name);
   });
@@ -339,17 +351,10 @@ base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
       return column.column.id == ts_col && named(column, ts_name);
     });
     row.insert(ts == row.end() ? ts : ts + 1, dur);
-    t->ReplaceRow(std::move(row));
-    return base::OkStatus();
+  } else {
+    *old_dur = dur;
   }
-  std::vector<std::pair<ColumnId, ColumnId>> replaced;
-  for (const Translator::RowColumn& column : row) {
-    ColumnId id = column.column.id;
-    replaced.emplace_back(id, id == old_dur->column.id ? built.columns[0] : id);
-  }
-  *old_dur = dur;
   t->ReplaceRow(std::move(row));
-  t->ReplaceAliasColumns(replaced);
   return base::OkStatus();
 }
 

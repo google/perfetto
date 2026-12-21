@@ -838,6 +838,45 @@ class PerfettoPipeline(TestSuite):
         "y",30,-1,1
         """))
 
+  # Only the bare dur is replaced: an alias keeps every value it had, including
+  # another name for the same column and a column dropped since.
+  def test_intervals_from_events_aliases_keep_their_columns(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS
+        SELECT 10 AS ts, 99 AS dur, 'a' AS x
+        UNION ALL SELECT 15, 98, 'b';
+
+        FROM events
+        |> SELECT ts, dur, dur AS original, x
+        |> AS e
+        |> DROP x
+        |> INTERVALS FROM EVENTS KEEPING LAST OPEN
+        |> SELECT ts, dur, e.dur AS old_dur, e.original, e.x
+        |> ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","dur","old_dur","original","x"
+        10,5,99,99,"a"
+        15,-1,98,98,"b"
+        """))
+
+  def test_intervals_from_events_two_durs_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS SELECT 10 AS ts, 99 AS dur, 1 AS x;
+        FROM events
+        |> RENAME x AS dur
+        |> INTERVALS FROM EVENTS KEEPING LAST OPEN;
+        """,
+        out=ExpectedError(
+            "INTERVALS FROM EVENTS: expected the input to have only one 'dur' "
+            "for this stage to replace: it could be `events.dur` or "))
+
   # Around a full batch of 2048 rows, an event's interval must reach the first
   # event of the next batch.
   def test_intervals_from_events_batch_boundaries(self):

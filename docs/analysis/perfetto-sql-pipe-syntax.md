@@ -577,12 +577,13 @@ FROM (SELECT ts, track_id, value, trace_end() AS trace_end FROM counter)
   `PER`, all rows are one lane. `NULL` keys group together.
 - **Last event:** `KEEPING LAST OPEN` gives the last event of each lane
   `dur = -1`, an interval which never ends. Other interval stages refuse it,
-  so close it with `CLOSING LAST AT` before one. `CLOSING LAST AT (<expr>)` ends it
-  at `<expr>`, an [expression](#expressions) evaluated on that event's row, so
-  it can read the row's columns. Functions such as `trace_end()` cannot be
-  called in it yet: select them as a column of the source, as above.
+  so close it with `CLOSING LAST AT` before one. `CLOSING LAST AT (<expr>)`
+  ends it at `<expr>`, an [expression](#expressions) evaluated on that event's
+  row, so it can read the row's columns. Functions such as `trace_end()` cannot
+  be called in it yet: select them as a column of the source, as above.
 - **Output:** Every input row, with `dur` replacing the input's `dur` if it has
-  one, or else right after `ts`. Aliases are kept.
+  one, or else right after `ts`. More than one bare `dur` in the input is an
+  error. Aliases keep the input's `dur`.
 
 Interval rules:
 
