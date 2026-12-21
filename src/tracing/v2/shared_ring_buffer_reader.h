@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "perfetto/ext/tracing/core/basic_types.h"
@@ -205,6 +206,10 @@ class SharedRingBufferReader {
 
   // The reader owns this value and publishes it in Drain().
   uint32_t read_pos_ = 0;
+
+  // Last write_pos loaded from the header. Positions before it are reserved,
+  // so ConsumeNextPosition() reloads only when read_pos_ reaches it.
+  uint32_t write_pos_snapshot_ = 0;
   bool has_protocol_error_ = false;
 
   // Test callback, called just before the reader's chunk-state CAS.
@@ -225,8 +230,10 @@ class SharedRingBufferReader {
   // - Measure whether this + offset access improves the read/copy path over
   //   following pointers to separate vector allocations.
 
-  // Published fragment bytes copied out of shared memory.
-  std::vector<uint8_t> copied_payload_;
+  // Published fragment bytes copied out of shared memory. Fixed address lets
+  // CopyPublishedFragments() fill fragment pointers in one pass.
+  std::unique_ptr<uint8_t[]> copied_payload_;
+  uint32_t copied_payload_size_ = 0;
 
   // Each fragment's decoded size and pointer into copied_payload_.
   std::vector<protozero::ConstBytes> copied_fragments_;
