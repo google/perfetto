@@ -59,11 +59,11 @@ core::StorageType AggregateInputType(Aggregate::Input input);
 core::StorageType AggregateOutputType(Aggregate::Function function,
                                       Aggregate::Input input);
 
-// The executor's call for `aggregate`, its column at its lowered position.
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
+// The executor's call for the aggregate, its column at its lowered position.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.

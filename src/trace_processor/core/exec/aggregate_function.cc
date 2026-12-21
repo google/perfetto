@@ -17,10 +17,8 @@
 #include "src/trace_processor/core/exec/aggregate_function.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <memory>
 
 #include "perfetto/base/compiler.h"
@@ -30,6 +28,21 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 
 namespace perfetto::trace_processor::core::exec {
+namespace {
+
+double AsDouble(int64_t bits) {
+  double value;
+  memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+int64_t Bits(double value) {
+  int64_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+}  // namespace
 
 void AggregateInputLoader::Load(const ColumnView& column,
                                 const Selection& selection,
@@ -103,11 +116,7 @@ void AggregateInputLoader::Load(const ColumnView& column,
     gather([data](uint32_t at) { return data[at]; });
   } else if (column.type().Is<Double>()) {
     const auto* data = static_cast<const double*>(column.data());
-    gather([data](uint32_t at) {
-      int64_t bits;
-      memcpy(&bits, &data[at], sizeof(bits));
-      return bits;
-    });
+    gather([data](uint32_t at) { return Bits(data[at]); });
   } else {
     const auto* data = static_cast<const StringPool::Id*>(column.data());
     gather([data](uint32_t at) { return int64_t{data[at].raw_id()}; });
@@ -154,6 +163,11 @@ void AggregateFunction::Prefix(uint32_t, GroupStates, bool*) const {
 
 namespace {
 
+// Whether `row` holds a value, given AggregateInput::valid.
+PERFETTO_ALWAYS_INLINE bool IsValid(const uint64_t* valid, uint32_t row) {
+  return !valid || ((valid[row / 64] >> (row % 64)) & 1);
+}
+
 // How many rows of `in` hold a value.
 uint32_t CountValid(const AggregateInput& in) {
   if (!in.valid) {
@@ -168,29 +182,25 @@ uint32_t CountValid(const AggregateInput& in) {
   return count;
 }
 
-double AsDouble(int64_t bits) {
-  double value;
-  memcpy(&value, &bits, sizeof(value));
-  return value;
-}
-
-int64_t Bits(double value) {
-  int64_t bits;
-  memcpy(&bits, &value, sizeof(bits));
-  return bits;
-}
-
-// A double's bits, with a negative's flipped but its sign, so they order as
-// integers as the doubles do. Undoes itself.
-int64_t Ordered(int64_t bits) {
-  return bits ^ static_cast<int64_t>(static_cast<uint64_t>(bits >> 63) >> 1);
-}
-
 // The double of `bits`' place in the order doubles compare in: -0 is 0, and
 // every NaN is one NaN, above every other number.
 int64_t DoubleKey(int64_t bits) {
-  return Ordered(
+  return base::OrderedFloatBits(
       static_cast<int64_t>(base::CanonicalFloatBits(AsDouble(bits))));
+}
+
+// Marks which of `groups` hold a value, for a function which tracks it.
+void FinalizeSeen(GroupStates states,
+                  const uint32_t* groups,
+                  uint32_t count,
+                  BitVector* valid) {
+  if (!states.seen) {
+    valid->FillBits(0, count, true);
+    return;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    valid->change(i, states.seen[groups[i]]);
+  }
 }
 
 // COUNT(*), how many rows a group holds, or COUNT(column), how many of them
@@ -213,7 +223,7 @@ class Count final : public AggregateFunction {
       return;
     }
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = (in.valid[row / 64] >> (row % 64)) & 1;
+      bool valid = IsValid(in.valid, row);
       states.words[groups[row] * states.stride] += valid;
     }
   }
@@ -283,7 +293,7 @@ class Sum final : public AggregateFunction {
     uint32_t rows = in.rows;
     for (uint32_t row = 0; row < rows; ++row) {
       // A null row's value is stored too: masking it out avoids a branch.
-      bool valid = !valids || ((valids[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(valids, row);
       uint32_t group = groups[row];
       int64_t& total = states.words[group * states.stride];
       ovf |= !base::CheckedAdd(total, values[row] & -int64_t{valid}, &total);
@@ -380,13 +390,7 @@ class Sum final : public AggregateFunction {
     for (uint32_t i = 0; i < count; ++i) {
       values[i] = states.words[groups[i] * states.stride];
     }
-    if (!states.seen) {
-      valid->FillBits(0, count, true);
-      return;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-      valid->change(i, states.seen[groups[i]]);
-    }
+    FinalizeSeen(states, groups, count, valid);
   }
 };
 
@@ -412,7 +416,7 @@ class Extreme final : public AggregateFunction {
     uint32_t rows = in.rows;
     uint64_t mask = mask_;
     for (uint32_t row = 0; row < rows; ++row) {
-      bool valid = !valids || ((valids[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(valids, row);
       uint32_t group = groups[row];
       auto& state =
           reinterpret_cast<uint64_t&>(states.words[group * states.stride]);
@@ -431,7 +435,7 @@ class Extreme final : public AggregateFunction {
         reinterpret_cast<uint64_t&>(states.words[group * states.stride]);
     uint64_t best = state;
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(in.valid, row);
       uint64_t value = Encode(in.values[row], mask_) & -uint64_t{valid};
       best = std::max(best, value);
     }
@@ -464,15 +468,9 @@ class Extreme final : public AggregateFunction {
       auto value = static_cast<int64_t>(
           static_cast<uint64_t>(states.words[groups[i] * states.stride]) ^
           mask);
-      values[i] = kDoubles ? Ordered(value) : value;
+      values[i] = kDoubles ? base::OrderedFloatBits(value) : value;
     }
-    if (!states.seen) {
-      valid->FillBits(0, count, true);
-      return;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-      valid->change(i, states.seen[groups[i]]);
-    }
+    FinalizeSeen(states, groups, count, valid);
   }
 
  private:
@@ -495,7 +493,7 @@ class DoubleSum final : public AggregateFunction {
               GroupStates states,
               bool*) const override {
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(in.valid, row);
       int64_t* state = &states.words[groups[row] * states.stride];
       Add(state, AsDouble(in.values[row] & -int64_t{valid}), valid);
     }
@@ -507,7 +505,7 @@ class DoubleSum final : public AggregateFunction {
     int64_t* state = &states.words[group * states.stride];
     double total = AsDouble(state[0]);
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(in.valid, row);
       total += AsDouble(in.values[row] & -int64_t{valid});
     }
     state[0] = Bits(total);
@@ -557,7 +555,7 @@ class StringExtreme final : public AggregateFunction {
               GroupStates states,
               bool*) const override {
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(in.valid, row);
       if (valid) {
         Keep(states, groups[row], in.values[row]);
       }
@@ -568,7 +566,7 @@ class StringExtreme final : public AggregateFunction {
                    GroupStates states,
                    bool*) const override {
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
+      bool valid = IsValid(in.valid, row);
       if (valid) {
         Keep(states, group, in.values[row]);
       }
@@ -650,7 +648,10 @@ const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
       if (call.input == Input::kString) {
         return kStringMin;
       }
-      return call.input == Input::kDouble ? kDoubleMin : kMin;
+      if (call.input == Input::kDouble) {
+        return kDoubleMin;
+      }
+      return kMin;
     }
     case AggregateCall::Function::kMax: {
       static const Extreme</*kDoubles=*/false> kMax(kMaxMask);
@@ -659,7 +660,10 @@ const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
       if (call.input == Input::kString) {
         return kStringMax;
       }
-      return call.input == Input::kDouble ? kDoubleMax : kMax;
+      if (call.input == Input::kDouble) {
+        return kDoubleMax;
+      }
+      return kMax;
     }
   }
   PERFETTO_FATAL("For GCC");

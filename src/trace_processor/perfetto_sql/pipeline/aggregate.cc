@@ -59,11 +59,10 @@ core::StorageType AggregateInputType(Aggregate::Input input) {
 
 core::StorageType AggregateOutputType(Aggregate::Function function,
                                       Aggregate::Input input) {
-  if (function == Aggregate::Function::kCountStar ||
-      function == Aggregate::Function::kCount) {
-    return core::Int64{};
-  }
-  return AggregateInputType(input);
+  core::exec::AggregateCall call;
+  call.function = function;
+  call.input = input;
+  return core::exec::GetAggregateFunction(call).output();
 }
 
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
