@@ -404,7 +404,7 @@ base::Status TranslateWindowCall(Translator* t,
   }
   pipeline::NameId value = t->Name(base::ToLower(name));
   ex::WindowCall item;
-  item.function = function->id();
+  item.function = function;
   // A default is converted to a type in common with the value, so both copy.
   bool copy = false;
   for (uint32_t i = 1; i < args->count; ++i) {

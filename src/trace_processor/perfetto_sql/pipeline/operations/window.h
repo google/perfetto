@@ -33,18 +33,6 @@ class PlanNode;
 // Each row with a value read from the rows of its partition, sorted by order_.
 class Window final : public PlanOperation {
  public:
-  struct Call {
-    core::exec::WindowCall::Function function{};
-    bool has_default = false;
-    // Explicit, so a call can be copied as bytes.
-    uint8_t pad_[2] = {};
-    ColumnId argument = 0;
-    uint32_t offset = 1;
-    ColumnId value = 0;
-    // Read on the row itself where the row read is outside the partition.
-    ColumnId default_column = 0;
-  };
-
   static const OperationRegistration kRegistration;
 
  private:
@@ -60,7 +48,10 @@ class Window final : public PlanOperation {
 
   std::vector<ColumnId> partition_;
   std::vector<SortKey> order_;
-  Call call_;
+  // Its columns are the plan's. The default is read on the row itself where the
+  // row read is outside the partition.
+  core::exec::WindowCall call_;
+  ColumnId value_ = 0;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

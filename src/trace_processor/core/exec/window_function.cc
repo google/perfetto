@@ -16,11 +16,9 @@
 
 #include "src/trace_processor/core/exec/window_function.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
-#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/core/exec/row_store.h"
@@ -31,8 +29,8 @@ namespace {
 // LEAD and LAG: the row `offset` rows after or before.
 class Shift final : public WindowFunction {
  public:
-  Shift(WindowCall::Function id, std::string_view name, bool after)
-      : WindowFunction(id, name, kArguments, 0), after_(after) {}
+  Shift(std::string_view name, bool after)
+      : WindowFunction(name, kArguments, 0), after_(after) {}
 
   void Rows(const WindowCall& call,
             uint64_t,
@@ -53,29 +51,21 @@ class Shift final : public WindowFunction {
   const bool after_;
 };
 
-base::Span<const WindowFunction* const> Registry() {
-  static const Shift kLead(WindowCall::Function::kLead, "LEAD",
-                           /*after=*/true);
-  static const Shift kLag(WindowCall::Function::kLag, "LAG",
-                          /*after=*/false);
-  static const WindowFunction* const kAll[] = {&kLead, &kLag};
-  return kAll;
-}
-
 }  // namespace
 
 uint64_t WindowFunction::Prepare(const WindowCall&, RowStore&) const {
   return 0;
 }
 
-const WindowFunction& GetWindowFunction(WindowCall::Function function) {
-  const WindowFunction* found = Registry()[static_cast<size_t>(function)];
-  PERFETTO_DCHECK(found->id() == function);
-  return *found;
+base::Span<const WindowFunction* const> WindowFunctions() {
+  static const Shift kLead("LEAD", /*after=*/true);
+  static const Shift kLag("LAG", /*after=*/false);
+  static const WindowFunction* const kAll[] = {&kLead, &kLag};
+  return kAll;
 }
 
 const WindowFunction* FindWindowFunction(std::string_view name) {
-  for (const WindowFunction* function : Registry()) {
+  for (const WindowFunction* function : WindowFunctions()) {
     if (base::CaseInsensitiveEqual(name, function->name())) {
       return function;
     }

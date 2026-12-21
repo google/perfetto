@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PLAN_SERIALIZATION_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PLAN_SERIALIZATION_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -26,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
@@ -140,6 +142,17 @@ class PlanCodec {
     T inner = value->value_or(T{});
     Pod(&inner);
     *value = present ? std::make_optional(inner) : std::nullopt;
+  }
+  // One of `all`, written as its place there.
+  template <typename T>
+  void OneOf(base::Span<const T* const> all, const T** value) {
+    auto place = static_cast<uint32_t>(
+        std::find(all.begin(), all.end(), *value) - all.begin());
+    Pod(&place);
+    PERFETTO_CHECK(place < all.size());
+    if (reading()) {
+      *value = all[place];
+    }
   }
   // The size of a list: `size` when writing, the size written when reading.
   uint32_t Count(size_t size);

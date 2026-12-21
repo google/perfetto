@@ -26,12 +26,11 @@
 namespace perfetto::trace_processor::core::exec {
 
 class RowStore;
+class WindowFunction;
 
 // One window function a Window operator computes, as its spec names it.
 struct WindowCall {
-  // Every registered function, in the order GetWindowFunction() keeps them.
-  enum class Function : uint8_t { kLead, kLag };
-  Function function = Function::kLead;
+  const WindowFunction* function = nullptr;
   // The value: each row's result is this column at a row of its partition.
   uint32_t column = 0;
   // Read for WindowArgument::kOffset.
@@ -62,7 +61,6 @@ class WindowFunction {
   WindowFunction(WindowFunction&&) = delete;
   WindowFunction& operator=(WindowFunction&&) = delete;
 
-  WindowCall::Function id() const { return id_; }
   // As written in SQL, in upper case.
   std::string_view name() const { return name_; }
   // Its arguments after the value, of which the first `required_arguments()`
@@ -82,22 +80,20 @@ class WindowFunction {
                     uint64_t* rows) const = 0;
 
  protected:
-  WindowFunction(WindowCall::Function id,
-                 std::string_view name,
+  WindowFunction(std::string_view name,
                  base::Span<const WindowArgument> arguments,
                  uint32_t required)
-      : id_(id), name_(name), arguments_(arguments), required_(required) {}
+      : name_(name), arguments_(arguments), required_(required) {}
   ~WindowFunction() = default;
 
  private:
-  WindowCall::Function id_;
   std::string_view name_;
   base::Span<const WindowArgument> arguments_;
   uint32_t required_;
 };
 
-// The function `function` names.
-const WindowFunction& GetWindowFunction(WindowCall::Function function);
+// Every function.
+base::Span<const WindowFunction* const> WindowFunctions();
 
 // The function called `name`, in any case, or null if there is none.
 const WindowFunction* FindWindowFunction(std::string_view name);

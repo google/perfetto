@@ -26,6 +26,7 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "test/gtest_and_gmock.h"
 
@@ -33,7 +34,6 @@ namespace perfetto::trace_processor::core::exec {
 namespace {
 
 using Value = std::optional<int64_t>;
-using Function = WindowCall::Function;
 
 // Partitions of 3000, 3 and 1997 rows, every seventh value null, so batches
 // of kMaxBatchRows rows end inside the first and last partitions.
@@ -49,12 +49,14 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
     groups[i] = i < 3000 ? 0 : (i < 3003 ? 1 : 2);
     defaults[i] = -int64_t{i};
   }
+  const WindowFunction* lead = FindWindowFunction("LEAD");
+  const WindowFunction* lag = FindWindowFunction("LAG");
   WindowSpec spec;
   spec.group_column = 1;
-  spec.calls.push_back({Function::kLead, 0, 1, 2});
-  spec.calls.push_back({Function::kLag, 0, 3, std::nullopt});
-  spec.calls.push_back({Function::kLead, 0, 2500, 2});
-  spec.calls.push_back({Function::kLag, 0, 0, std::nullopt});
+  spec.calls.push_back({lead, 0, 1, 2});
+  spec.calls.push_back({lag, 0, 3, std::nullopt});
+  spec.calls.push_back({lead, 0, 2500, 2});
+  spec.calls.push_back({lag, 0, 0, std::nullopt});
   Window op(std::move(spec));
 
   for (bool odd_only : {false, true}) {

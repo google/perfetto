@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -31,12 +32,13 @@ constexpr OperationRegistration Window::kRegistration{15,
                                                       &MakeOperation<Window>};
 
 std::optional<uint32_t> Window::Prune(std::vector<bool>* needed) {
-  if (!(*needed)[call_.value]) {
+  if (!(*needed)[value_]) {
     return 0;
   }
-  (*needed)[call_.argument] = true;
-  (*needed)[call_.default_column] =
-      (*needed)[call_.default_column] || call_.has_default;
+  (*needed)[call_.column] = true;
+  if (call_.default_column) {
+    (*needed)[*call_.default_column] = true;
+  }
   for (ColumnId key : partition_) {
     (*needed)[key] = true;
   }
@@ -54,16 +56,16 @@ InputNeeds Window::Needs(uint32_t) const {
 }
 
 std::vector<std::vector<InputColumn>> Window::CommonTypes() const {
-  if (!call_.has_default) {
+  if (!call_.default_column) {
     return {};
   }
-  return {{{0, call_.argument}, {0, call_.default_column}}};
+  return {{{0, call_.column}, {0, *call_.default_column}}};
 }
 
 OutputProperties Window::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
-  OutputProperties::Column value = out.columns[*out.PositionOf(call_.argument)];
-  value.id = call_.value;
+  OutputProperties::Column value = out.columns[*out.PositionOf(call_.column)];
+  value.id = value_;
   out.columns.push_back(value);
   // Its order has been read, so it can no longer be undone.
   out.open_sort.reset();
@@ -75,11 +77,12 @@ void Window::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
   core::exec::WindowSpec spec;
   spec.group_column = c->QueryGroupNumbers(partition_);
-  spec.calls.push_back({call_.function, c->QueryPosition(call_.argument),
-                        call_.offset, std::nullopt});
-  if (call_.has_default) {
-    spec.calls[0].default_column = c->QueryPosition(call_.default_column);
+  core::exec::WindowCall call = call_;
+  call.column = c->QueryPosition(call_.column);
+  if (call_.default_column) {
+    call.default_column = c->QueryPosition(*call_.default_column);
   }
+  spec.calls.push_back(call);
   c->AddOperator(c->New<core::exec::Window>(std::move(spec)));
 }
 
@@ -90,7 +93,11 @@ const OperationRegistration& Window::registration() const {
 void Window::Serialize(PlanCodec& c) {
   c.Vec(&partition_);
   c.Vec(&order_);
-  c.Pod(&call_);
+  c.OneOf(core::exec::WindowFunctions(), &call_.function);
+  c.Pod(&call_.column);
+  c.Pod(&call_.offset);
+  c.Opt(&call_.default_column);
+  c.Pod(&value_);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

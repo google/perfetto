@@ -135,8 +135,7 @@ bool Window::Emit(RowBatch& out, State& s) const {
   if (first == 0) {
     s.prepared.clear();
     for (const WindowCall& call : spec_.calls) {
-      s.prepared.push_back(
-          GetWindowFunction(call.function).Prepare(call, s.rows));
+      s.prepared.push_back(call.function->Prepare(call, s.rows));
     }
   }
   s.rows.View(&out, first, kMaxBatchRows);
@@ -152,8 +151,7 @@ bool Window::Emit(RowBatch& out, State& s) const {
   const GatherSource* sources = s.sources.data();
   for (uint32_t c = 0; c < spec_.calls.size(); ++c) {
     const WindowCall& call = spec_.calls[c];
-    GetWindowFunction(call.function)
-        .Rows(call, s.prepared[c], first, size, s.reads.data());
+    call.function->Rows(call, s.prepared[c], first, size, s.reads.data());
     for (uint32_t i = 0; i < size; ++i) {
       uint64_t row = s.reads[i];
       uint32_t place = (2 * held) << kPlaceRowBits;
