@@ -1,0 +1,157 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import m from 'mithril';
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest';
+import {featureName} from '../../../base/feature_name';
+import {
+  TrackTree,
+  type TrackTreeItem,
+  type TrackTreeVirtualization,
+} from './track_tree';
+
+let container: HTMLElement;
+
+beforeEach(() => {
+  // Stub canvas 2D and matchMedia so VirtualOverlayCanvas can mount in jsdom.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    {} as unknown as CanvasRenderingContext2D,
+  );
+  if (typeof window.matchMedia !== 'function') {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+  }
+  container = document.createElement('div');
+  document.body.appendChild(container);
+});
+
+afterEach(() => {
+  m.render(container, null);
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+function renderTree(
+  tracks: ReadonlyArray<TrackTreeItem>,
+  virtualization: TrackTreeVirtualization = 'none',
+) {
+  m.render(container, m(TrackTree, {tracks, virtualization}));
+}
+
+describe('TrackTree', () => {
+  test('labels the header, not its children, with the owner', () => {
+    renderTree([
+      {
+        id: 'parent',
+        title: 'Parent',
+        collapsed: false,
+        heightPx: 20,
+        pluginId: 'com.example.Parent',
+        children: [{id: 'child', title: 'Child', heightPx: 20}],
+      },
+    ]);
+
+    const parentHeader = container.querySelector('#parent > .pf-track__header');
+    expect(parentHeader?.getAttribute('data-owner')).toBe('com.example.Parent');
+    // Children may belong to other plugins, so they must not inherit the
+    // parent's label.
+    expect(container.querySelector('#child')?.closest('[data-owner]')).toBe(
+      null,
+    );
+  });
+
+  test('omits data-owner on lite tracks and sets it on non-lite tracks', () => {
+    const tracks: ReadonlyArray<TrackTreeItem> = [
+      {
+        id: 't',
+        title: 'T',
+        heightPx: 20,
+        pluginId: 'com.example.A',
+      },
+    ];
+    const header = () => container.querySelector('#t > .pf-track__header');
+
+    // With virtualization='lite' and no layout rect yet, tracks render in lite mode.
+    renderTree(tracks, 'lite');
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+
+    renderTree(tracks, 'none');
+    expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+  });
+
+  test('labels non-lite track headers with data-feature and omits it on lite or unowned tracks', () => {
+    const feature = featureName('cpu_frequency');
+    const render = (opts: {lite: boolean; pluginId?: string}) =>
+      renderTree(
+        [
+          {
+            id: 't',
+            title: 'T',
+            heightPx: 20,
+            pluginId: opts.pluginId,
+            feature,
+          },
+        ],
+        opts.lite ? 'lite' : 'none',
+      );
+
+    const header = () => container.querySelector('#t > .pf-track__header');
+
+    render({lite: false, pluginId: 'com.example.A'});
+    expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+    expect(header()?.getAttribute('data-feature')).toBe('cpu_frequency');
+
+    render({lite: true, pluginId: 'com.example.A'});
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(header()?.hasAttribute('data-feature')).toBe(false);
+
+    render({lite: false, pluginId: undefined});
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(header()?.hasAttribute('data-feature')).toBe(false);
+  });
+
+  test('positions tracks with --top and --subtree-height layout vars', () => {
+    renderTree([
+      {
+        id: 'parent',
+        title: 'Parent',
+        heightPx: 20,
+        children: [
+          {id: 'c1', title: 'Child 1', heightPx: 30},
+          {id: 'c2', title: 'Child 2', heightPx: 40},
+        ],
+      },
+      {id: 'sibling', title: 'Sibling', heightPx: 25},
+    ]);
+
+    const parent = container.querySelector('#parent') as HTMLElement | null;
+    expect(parent?.classList.contains('pf-track--positioned')).toBe(true);
+    expect(parent?.style.getPropertyValue('--top')).toBe('0');
+    expect(parent?.style.getPropertyValue('--subtree-height')).toBe('90');
+
+    const c2 = container.querySelector('#c2') as HTMLElement | null;
+    expect(c2?.style.getPropertyValue('--top')).toBe('30');
+    expect(c2?.style.getPropertyValue('--subtree-height')).toBe('40');
+
+    const sibling = container.querySelector('#sibling') as HTMLElement | null;
+    expect(sibling?.style.getPropertyValue('--top')).toBe('90');
+    expect(sibling?.style.getPropertyValue('--subtree-height')).toBe('25');
+  });
+});

@@ -1,4 +1,4 @@
-// Copyright (C) 2024 The Android Open Source Project
+// Copyright (C) 2026 The Android Open Source Project
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,7 +13,23 @@
 // limitations under the License.
 
 @use "sass:math";
-@use "../assets/theme" as *;
+@use "../../../assets/theme" as *;
+
+.pf-track-tree {
+  height: 100%;
+  width: 100%;
+
+  &__container {
+    position: relative;
+    height: calc(var(--total-height) * 1px);
+  }
+
+  &__tooltip {
+    font-size: 11px;
+    opacity: 0.9;
+    font-weight: 300;
+  }
+}
 
 .pf-track {
   --indent-size: 8px;
