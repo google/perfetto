@@ -26,8 +26,9 @@ import {
 import {Button} from '../../../widgets/button';
 import {Chip} from '../../../widgets/chip';
 import {EmptyState} from '../../../widgets/empty_state';
+import {Select} from '../../../widgets/select';
 import {TrackCrashButton} from './track_crash_button';
-import {TrackMenubar} from './track_menubar';
+import {TrackShell} from './track_shell';
 import {
   TrackTree,
   type TrackTreeCanvasDrawContext,
@@ -82,9 +83,15 @@ function renderDemoShell(
 ): m.Children {
   if (!meta) return null;
   const subtitleInContent = Boolean(meta.summary) && !state.collapsed;
+  const clickable = state.hasChildren && state.shellAttrs.onclick !== undefined;
   return m(
-    TrackMenubar,
+    TrackShell,
     {
+      ...state.shellAttrs,
+      onclick: clickable ? state.shellAttrs.onclick : undefined,
+      clickable,
+      highlight: meta.highlight,
+      selected: meta.selected,
       leading: state.hasChildren
         ? m(Button, {
             className: 'pf-track__collapse-button',
@@ -120,13 +127,10 @@ function renderDemoContent(
 
 function getDemoRowProps(
   meta: DemoTrackMeta | undefined,
-  selectedOverride?: boolean,
 ): TrackTreeRowProps | undefined {
   if (!meta) return undefined;
   return {
     summary: meta.summary,
-    highlight: meta.highlight,
-    selected: selectedOverride ?? meta.selected,
     error: meta.error !== undefined,
     pluginId: meta.pluginId,
   };
@@ -708,17 +712,16 @@ export default {
           {style: frameStyle(args, '860px', '300px')},
           m(TrackTree, {
             tracks,
-            getRowProps: (item) => ({
-              selected: selectedId === item.id,
-              hasTooltip: true,
-            }),
-            renderShell: (item) => {
+            getRowProps: () => ({hasTooltip: true}),
+            renderShell: (item, state) => {
               const s = specById.get(item.id);
               if (!s) return null;
               const isPinned = pinned.has(s.id);
               return m(
-                TrackMenubar,
+                TrackShell,
                 {
+                  ...state.shellAttrs,
+                  selected: selectedId === item.id,
                   subtitle: s.subtitle,
                   trailing: m(Button, {
                     className: classNames(!isPinned && 'pf-visible-on-hover'),
@@ -1117,12 +1120,29 @@ export default {
                 showHeadless = !showHeadless;
               },
             }),
-            m(Button, {
-              label: `Virtualization: ${virtualization}`,
-              onclick: () => {
-                virtualization = virtualization === 'lite' ? 'none' : 'lite';
+            m(
+              'label',
+              {
+                style: {
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                },
               },
-            }),
+              'Virtualization:',
+              m(
+                Select,
+                {
+                  value: virtualization,
+                  onchange: (e: Event) => {
+                    virtualization = (e.target as HTMLSelectElement)
+                      .value as TrackTreeVirtualization;
+                  },
+                },
+                m('option', {value: 'lite'}, 'lite'),
+                m('option', {value: 'none'}, 'none'),
+              ),
+            ),
           ),
           m(
             '',

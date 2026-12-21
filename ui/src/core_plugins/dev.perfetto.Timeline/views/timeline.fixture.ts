@@ -29,6 +29,7 @@ import {
 import {Button} from '../../../widgets/button';
 import {Chip} from '../../../widgets/chip';
 import {EmptyState} from '../../../widgets/empty_state';
+import {Select} from '../../../widgets/select';
 import {Timeline} from './timeline';
 import {TimelineController} from './timeline_controller';
 import {
@@ -43,7 +44,7 @@ import {
   type TimelineSpan,
 } from './timeline_header';
 import {TrackCrashButton} from './track_crash_button';
-import {TrackMenubar} from './track_menubar';
+import {TrackShell} from './track_shell';
 import {
   TrackTree,
   type TrackTreeItem,
@@ -86,9 +87,14 @@ function renderDemoShell(
 ): m.Children {
   if (!meta) return null;
   const subtitleInContent = Boolean(meta.summary) && !state.collapsed;
+  const clickable = state.hasChildren && state.shellAttrs.onclick !== undefined;
   return m(
-    TrackMenubar,
+    TrackShell,
     {
+      ...state.shellAttrs,
+      onclick: clickable ? state.shellAttrs.onclick : undefined,
+      clickable,
+      selected: meta.selected,
       leading: state.hasChildren
         ? m(Button, {
             className: 'pf-track__collapse-button',
@@ -127,7 +133,6 @@ function getDemoRowProps(
   if (!meta) return undefined;
   return {
     summary: meta.summary,
-    selected: meta.selected,
     error: meta.error !== undefined,
   };
 }
@@ -834,12 +839,23 @@ function makeLargeTimelineFixture(
               showHeadless = !showHeadless;
             },
           }),
-          m(Button, {
-            label: `Virtualization: ${virtualization}`,
-            onclick: () => {
-              virtualization = virtualization === 'lite' ? 'none' : 'lite';
-            },
-          }),
+          m(
+            'label',
+            {style: {display: 'inline-flex', alignItems: 'center', gap: '4px'}},
+            'Virtualization:',
+            m(
+              Select,
+              {
+                value: virtualization,
+                onchange: (e: Event) => {
+                  virtualization = (e.target as HTMLSelectElement)
+                    .value as TrackTreeVirtualization;
+                },
+              },
+              m('option', {value: 'lite'}, 'lite'),
+              m('option', {value: 'none'}, 'none'),
+            ),
+          ),
         ),
         m(
           '',

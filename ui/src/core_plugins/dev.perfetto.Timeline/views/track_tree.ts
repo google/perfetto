@@ -52,6 +52,7 @@ import {clamp} from '../../../base/math_utils';
 import type {MithrilEvent} from '../../../base/mithril_utils';
 import {OWNER_ATTRIBUTE, withOwner} from '../../../base/owner_attribute';
 import type {Renderer} from '../../../base/renderer';
+import type {HTMLAttrs} from '../../../widgets/common';
 import {CursorTooltip} from '../../../widgets/cursor_tooltip';
 import {
   VirtualOverlayCanvas,
@@ -68,6 +69,16 @@ const DRAG_AFTER_CLASS = 'pf-track__shell--drag-after';
 
 export type TrackTreeMovePosition = 'before' | 'inside' | 'after';
 export type TrackTreeVirtualization = 'none' | 'lite';
+
+export type TrackTreeShellAttrs = Pick<HTMLAttrs, 'onclick'> & {
+  readonly draggable?: boolean;
+  readonly ondragstart?: (e: DragEvent) => void;
+  readonly ondragover?: (e: DragEvent) => void;
+  readonly ondragleave?: (e: DragEvent) => void;
+  readonly ondrop?: (e: DragEvent) => void;
+};
+
+const EMPTY_SHELL_ATTRS: TrackTreeShellAttrs = {};
 
 export interface TrackTreeItem {
   // Unique identifier used as Mithril key, DOM id, and drag/drop payload.
@@ -110,13 +121,13 @@ export interface TrackTreeRowState {
   readonly collapsed: boolean;
   readonly expanded: boolean;
   readonly lite: boolean;
+  // Click and drag-and-drop attributes to spread onto the returned `TrackShell`
+  // (or `.pf-track__shell` element). Empty when `lite` is true.
+  readonly shellAttrs: TrackTreeShellAttrs;
 }
 
 export interface TrackTreeRowProps {
   readonly summary?: boolean;
-  readonly clickable?: boolean;
-  readonly highlight?: boolean;
-  readonly selected?: boolean;
   readonly error?: boolean;
   readonly reorderable?: boolean;
   readonly allowDropInside?: boolean;
@@ -475,7 +486,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
 
       const isVisible = isTrackOnScreen || anyChildVisible;
       const lite = !isVisible;
-      const rowState: TrackTreeRowState = {
+      const baseRowState: TrackTreeRowState = {
         depth,
         stickyTop,
         heightPx,
@@ -483,8 +494,23 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         collapsed,
         expanded,
         lite,
+        shellAttrs: EMPTY_SHELL_ATTRS,
       };
-      const rowProps = lite ? undefined : attrs.getRowProps?.(track, rowState);
+      const rowProps = lite
+        ? undefined
+        : attrs.getRowProps?.(track, baseRowState);
+      const rowState: TrackTreeRowState = lite
+        ? baseRowState
+        : {
+            ...baseRowState,
+            shellAttrs: this.buildShellAttrs(
+              track,
+              attrs,
+              baseRowState,
+              rowProps,
+              rowProps?.reorderable ?? reorderable,
+            ),
+          };
       const shouldRenderCanvas =
         baseShouldRenderCanvas && !Boolean(rowProps?.error);
 
@@ -517,7 +543,6 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           topPx,
           subtreeHeightPx,
           sticky,
-          rowProps?.reorderable ?? reorderable,
           scrollToOnCreate,
           childVnodes,
         ),
@@ -588,7 +613,6 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
     topPx: number,
     subtreeHeightPx: number,
     sticky: boolean,
-    reorderable: boolean,
     scrollToOnCreate: boolean,
     childVnodes: ReadonlyArray<m.Vnode>,
   ): m.Vnode {
@@ -644,27 +668,24 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         },
         lite
           ? m('.pf-track__shell.pf-track__shell--lite', track.liteLabel ?? '')
-          : this.renderRowShell(track, attrs, state, rowProps, reorderable),
+          : attrs.renderShell(track, state),
         !lite && this.renderRowContent(track, attrs, state, rowProps),
       ),
       childVnodes.length > 0 && m('.pf-track__children', childVnodes),
     );
   }
 
-  private renderRowShell(
+  private buildShellAttrs(
     track: TrackTreeItem,
     attrs: TrackTreeAttrs,
     state: TrackTreeRowState,
     rowProps: TrackTreeRowProps | undefined,
     reorderable: boolean,
-  ): m.Vnode {
-    const clickable =
-      rowProps?.clickable ??
-      (state.hasChildren && attrs.onShellClick !== undefined);
+  ): TrackTreeShellAttrs {
     const allowDropInside =
       rowProps?.allowDropInside ?? Boolean(rowProps?.summary);
 
-    const dragHandlers = reorderable
+    const dragHandlers: TrackTreeShellAttrs = reorderable
       ? {
           draggable: true,
           ondragstart: (e: DragEvent) => {
@@ -699,28 +720,23 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
             clearDragClassnames(target);
           },
         }
-      : undefined;
+      : EMPTY_SHELL_ATTRS;
 
-    return m(
-      '.pf-track__shell',
-      {
-        className: classNames(
-          clickable && 'pf-track__shell--clickable',
-          rowProps?.highlight && 'pf-track__shell--highlight',
-          rowProps?.selected && 'pf-track__shell--selected',
-        ),
-        onclick: clickable
-          ? (e: MouseEvent) => {
-              attrs.onShellClick?.(track, state, e);
-              if (state.expanded) {
-                this.scrollIntoViewTrackId = track.id;
-              }
+    if (!attrs.onShellClick && !reorderable) {
+      return EMPTY_SHELL_ATTRS;
+    }
+
+    return {
+      ...dragHandlers,
+      onclick: attrs.onShellClick
+        ? (e: MouseEvent) => {
+            attrs.onShellClick?.(track, state, e);
+            if (state.expanded) {
+              this.scrollIntoViewTrackId = track.id;
             }
-          : undefined,
-        ...dragHandlers,
-      },
-      attrs.renderShell(track, state),
-    );
+          }
+        : undefined,
+    };
   }
 
   private renderRowContent(

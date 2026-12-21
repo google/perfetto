@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Component harness fixtures for TrackMenubar. Only bundled into the component
+// Component harness fixtures for TrackShell. Only bundled into the component
 // harness (ui/build --enable-component-harness), never shipped.
 
 import m from 'mithril';
@@ -25,17 +25,17 @@ import {
 import {Button} from '../../../widgets/button';
 import {Chip} from '../../../widgets/chip';
 import {TrackCrashButton} from './track_crash_button';
-import {TrackMenubar} from './track_menubar';
+import {TrackShell} from './track_shell';
 
-function rowBox(width: string, child: m.Children): m.Vnode {
+function rowBox(width: string, child: m.Children, height?: string): m.Vnode {
   return m(
     '',
     {
       style: {
         width,
+        height,
         border: '1px solid var(--pf-color-border)',
         background: 'var(--pf-color-background)',
-        padding: '2px 0',
       },
     },
     child,
@@ -58,27 +58,45 @@ export default {
               gap: '8px',
             },
           },
-          rowBox(width, m(TrackMenubar, m('.pf-track__title', 'CPU 0'))),
+          rowBox(width, m(TrackShell, m('.pf-track__title', 'CPU 0'))),
           rowBox(
             width,
             m(
-              TrackMenubar,
-              {subtitle: 'Resident set size'},
+              TrackShell,
+              {
+                selected: true,
+                subtitle: 'Selected track',
+                trailing: m(Button, {
+                  className: 'pf-visible-on-hover',
+                  icon: Icons.Pin,
+                  title: 'Pin track (hover to reveal)',
+                  onclick: () => record({type: 'pin-selected'}),
+                }),
+              },
               m('.pf-track__title', 'mem.rss'),
             ),
           ),
           rowBox(
             width,
             m(
-              TrackMenubar,
+              TrackShell,
+              {highlight: true},
+              m('.pf-track__title', 'Highlighted track'),
+            ),
+          ),
+          rowBox(
+            width,
+            m(
+              TrackShell,
               {
+                clickable: true,
+                onclick: () => {
+                  collapsed = !collapsed;
+                  record({type: 'toggle', collapsed});
+                },
                 leading: m(Button, {
                   className: 'pf-track__collapse-button',
                   icon: collapsed ? Icons.ExpandDown : Icons.ExpandUp,
-                  onclick: () => {
-                    collapsed = !collapsed;
-                    record({type: 'toggle', collapsed});
-                  },
                 }),
                 subtitle: '18 threads',
                 trailing: m(Button, {
@@ -88,13 +106,13 @@ export default {
                 }),
               },
               m('.pf-track__title', 'com.example.service_0 (1000)'),
-              m(Chip, {label: 'foreground', compact: true, rounded: true}),
+              m(Chip, {label: 'foreground', rounded: true}),
             ),
           ),
           rowBox(
             width,
             m(
-              TrackMenubar,
+              TrackShell,
               {
                 trailing: [
                   m(Button, {
@@ -112,7 +130,28 @@ export default {
                 '.pf-track__title',
                 'VeryLongTrackTitleThatShouldTruncateWithEllipsisBeforeChips',
               ),
-              m(Chip, {label: 'main', compact: true, rounded: true}),
+              m(Chip, {label: 'main', rounded: true}),
+            ),
+          ),
+          rowBox(
+            width,
+            m(
+              TrackShell,
+              {
+                className: 'pf-track__shell--drag-before',
+                body: m(
+                  '',
+                  {
+                    style: {
+                      fontSize: '11px',
+                      padding: '2px 4px',
+                      color: 'var(--pf-color-text-muted)',
+                    },
+                  },
+                  'Optional body slot below menubar',
+                ),
+              },
+              m('.pf-track__title', 'Tall shell with body & drag indicator'),
             ),
           ),
         ),

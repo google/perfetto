@@ -85,7 +85,7 @@ import {
   type TimelineTheme,
 } from './views/timeline_header';
 import {TrackCrashButton} from './views/track_crash_button';
-import {TrackMenubar} from './views/track_menubar';
+import {TrackShell} from './views/track_shell';
 import {
   TrackTree,
   type TrackTreeItem,
@@ -537,9 +537,6 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           const {node, descriptor, renderer} = entry;
           return {
             summary: node.isSummary,
-            clickable: !filtersApplied && node.hasChildren,
-            highlight: isTrackHighlighted(trace, node),
-            selected: isTrackSelected(trace, node),
             error: renderer?.getError() !== undefined,
             pluginId: renderer?.desc.pluginId,
             feature: renderer?.desc.feature,
@@ -554,8 +551,13 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           const subtitleInContent = node.isSummary && !state.collapsed;
           const error = renderer?.getError();
           return m(
-            TrackMenubar,
+            TrackShell,
             {
+              ...state.shellAttrs,
+              onclick: collapsible ? state.shellAttrs.onclick : undefined,
+              clickable: collapsible,
+              highlight: isTrackHighlighted(trace, node),
+              selected: isTrackSelected(trace, node),
               leading: collapsible
                 ? m(Button, {
                     className: 'pf-track__collapse-button',
