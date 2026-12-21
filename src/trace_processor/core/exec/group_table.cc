@@ -57,8 +57,7 @@ PERFETTO_ALWAYS_INLINE inline void ForEachNull(const BitVector& validity,
                                                Fn fn) {
   for (uint32_t row = 0; row < count; row += 64) {
     uint32_t n = std::min(64u, count - row);
-    uint64_t mask = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-    uint64_t nulls = ~validity.ReadBits(start + row, n) & mask;
+    uint64_t nulls = ~validity.ReadBits(start + row, n) & LowBits(n);
     for (; nulls; nulls &= nulls - 1) {
       fn(row + base::CountTrailZeros64(nulls));
     }

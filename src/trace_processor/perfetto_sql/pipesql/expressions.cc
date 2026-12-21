@@ -97,25 +97,9 @@ uint32_t Push(Draft* e, ex::ExprStep node) {
   return static_cast<uint32_t>(e->nodes.size() - 1);
 }
 
-ex::ExprStep Node1(Op op, uint32_t a) {
-  ex::ExprStep node;
-  node.op = op;
-  node.a = a;
-  return node;
-}
-
-ex::ExprStep Node2(Op op, uint32_t a, uint32_t b) {
-  ex::ExprStep node;
-  node.op = op;
-  node.a = a;
-  node.b = b;
-  return node;
-}
-
 uint32_t PushConstant(Draft* e, Literal literal) {
-  ex::ExprStep node;
-  node.op = Op::kConstant;
-  node.a = static_cast<uint32_t>(e->literals.size());
+  ex::ExprStep node =
+      ex::MakeStep(Op::kConstant, static_cast<uint32_t>(e->literals.size()));
   e->literals.push_back(literal);
   return Push(e, node);
 }
@@ -257,21 +241,16 @@ base::Status TranslateWindowCall(Translator* t,
   ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), partition, order,
                                                     value, item));
   t->SetRoot(window.relation);
-  ex::ExprStep read;
-  read.op = Op::kColumn;
-  read.a = window.columns[0];
-  Push(e, read);
+  Push(e, ex::MakeStep(Op::kColumn, window.columns[0]));
   return base::OkStatus();
 }
 
 uint32_t PushNot(Draft* e, uint32_t a) {
-  return Push(e, Node1(Op::kNot, a));
+  return Push(e, ex::MakeStep(Op::kNot, a));
 }
 
 uint32_t PushNull(Draft* e) {
-  ex::ExprStep null;
-  null.op = Op::kNull;
-  return Push(e, null);
+  return Push(e, ex::MakeStep(Op::kNull));
 }
 
 // Reads a number or string token, negated if `negate`.
@@ -342,7 +321,7 @@ base::Status TranslateIn(Translator* t,
   RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
   auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
   ex::ExprStep in =
-      Node2(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
+      ex::MakeStep(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
   bool nulls = false;
   for (uint32_t i = 0; i < list.count; ++i) {
     ASSIGN_OR_RETURN(std::optional<Literal> literal,
@@ -361,7 +340,7 @@ base::Status TranslateIn(Translator* t,
   } else {
     tested = Push(e, in);
     if (nulls) {
-      tested = Push(e, Node2(Op::kOr, tested, PushNull(e)));
+      tested = Push(e, ex::MakeStep(Op::kOr, tested, PushNull(e)));
     }
   }
   if (n.negated) {
@@ -405,14 +384,14 @@ base::Status TranslateFunction(Translator* t,
     values.push_back(static_cast<uint32_t>(e->nodes.size() - 1));
   }
   if (iif) {
-    ex::ExprStep node = Node2(Op::kIif, values[0], values[1]);
+    ex::ExprStep node = ex::MakeStep(Op::kIif, values[0], values[1]);
     node.c = values[2];
     Push(e, node);
     return base::OkStatus();
   }
   uint32_t rest = values.back();
   for (uint32_t i = args.count - 1; i-- > 0;) {
-    rest = Push(e, Node2(Op::kCoalesce, values[i], rest));
+    rest = Push(e, ex::MakeStep(Op::kCoalesce, values[i], rest));
   }
   return base::OkStatus();
 }
@@ -435,10 +414,7 @@ base::Status TranslateExprNode(Translator* t,
         return base::OkStatus();
       }
       ASSIGN_OR_RETURN(ColumnId column, t->ResolveColumnExpr(at));
-      ex::ExprStep read;
-      read.op = Op::kColumn;
-      read.a = column;
-      Push(e, read);
+      Push(e, ex::MakeStep(Op::kColumn, column));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_LITERAL: {
@@ -481,7 +457,7 @@ base::Status TranslateExprNode(Translator* t,
       }
       // As in SQLite, -x is x * -1 (overflows only at INT64_MIN, -0.0 kept).
       auto x = static_cast<uint32_t>(e->nodes.size() - 1);
-      Push(e, Node2(Op::kMul, x, PushConstant(e, Literal::Int64(-1))));
+      Push(e, ex::MakeStep(Op::kMul, x, PushConstant(e, Literal::Int64(-1))));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_LIKE_EXPR: {
@@ -512,7 +488,7 @@ base::Status TranslateExprNode(Translator* t,
       auto index = static_cast<uint32_t>(e->literals.size());
       e->literals.push_back(*pattern);
       uint32_t match =
-          Push(e, Node2(glob ? Op::kGlob : Op::kRegexp, operand, index));
+          Push(e, ex::MakeStep(glob ? Op::kGlob : Op::kRegexp, operand, index));
       if (n.negated) {
         PushNot(e, match);
       }
@@ -523,7 +499,7 @@ base::Status TranslateExprNode(Translator* t,
       ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n, depth));
       RETURN_IF_ERROR(TranslateExprNode(t, n.left, depth + 1, e));
       auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      Push(e, Node1(null ? Op::kIsNull : Op::kIsNotNull, operand));
+      Push(e, ex::MakeStep(null ? Op::kIsNull : Op::kIsNotNull, operand));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_BINARY_EXPR: {
@@ -536,7 +512,7 @@ base::Status TranslateExprNode(Translator* t,
       auto a = static_cast<uint32_t>(e->nodes.size() - 1);
       RETURN_IF_ERROR(TranslateExprNode(t, n.right, depth + 1, e));
       auto b = static_cast<uint32_t>(e->nodes.size() - 1);
-      Push(e, Node2(*op, a, b));
+      Push(e, ex::MakeStep(*op, a, b));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_IN_EXPR:
@@ -547,13 +523,14 @@ base::Status TranslateExprNode(Translator* t,
       RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
       auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
       RETURN_IF_ERROR(TranslateExprNode(t, n.low, depth + 1, e));
-      uint32_t low = Push(e, Node2(Op::kGe, operand,
-                                   static_cast<uint32_t>(e->nodes.size() - 1)));
+      uint32_t low =
+          Push(e, ex::MakeStep(Op::kGe, operand,
+                               static_cast<uint32_t>(e->nodes.size() - 1)));
       RETURN_IF_ERROR(TranslateExprNode(t, n.high, depth + 1, e));
-      uint32_t high = Push(
-          e,
-          Node2(Op::kLe, operand, static_cast<uint32_t>(e->nodes.size() - 1)));
-      uint32_t both = Push(e, Node2(Op::kAnd, low, high));
+      uint32_t high =
+          Push(e, ex::MakeStep(Op::kLe, operand,
+                               static_cast<uint32_t>(e->nodes.size() - 1)));
+      uint32_t both = Push(e, ex::MakeStep(Op::kAnd, low, high));
       if (n.negated) {
         PushNot(e, both);
       }

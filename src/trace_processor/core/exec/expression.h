@@ -91,6 +91,14 @@ struct ExprStep {
   double double_value = 0;
 };
 
+inline ExprStep MakeStep(ExprStep::Op op, uint32_t a = 0, uint32_t b = 0) {
+  ExprStep step;
+  step.op = op;
+  step.a = a;
+  step.b = b;
+  return step;
+}
+
 // A typed expression, flattened so that each step reads only steps before
 // it. The last step is the result.
 //
@@ -107,12 +115,9 @@ struct ExprProgram {
   std::vector<ExprStep> steps;
   // The patterns the program's kGlob and kRegexp steps match.
   std::vector<std::string> patterns;
-  // The values of the program's kIn lists.
+  // The values of the program's kIn lists: a double is its CanonicalFloatBits.
   std::vector<int64_t> values;
 };
-
-// The value a kIn list holds for the double `value`.
-int64_t InValueOf(double value);
 
 // Appends one column to each batch for each program.
 class Compute final : public Transform {

@@ -401,8 +401,7 @@ class Evaluator {
     for (uint32_t i = 0; i < program.steps.size(); ++i) {
       const ExprStep& step = program.steps[i];
       if (step.op == Op::kGlob) {
-        globs_[step.b] =
-            std::make_unique<GlobMatch>(program.patterns[step.b]);
+        globs_[step.b] = std::make_unique<GlobMatch>(program.patterns[step.b]);
       }
       if (step.op == Op::kRegexp) {
         regexes_[step.b] = std::make_unique<base::Regex>(
@@ -750,16 +749,12 @@ class Evaluator {
     v->FillBits(0, rows_, false);
     for (uint32_t r = 0; r < rows_; r += 64) {
       uint32_t n = std::min(64u, rows_ - r);
-      uint64_t all = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
       uint64_t from_x = 0;
       for (uint32_t i = 0; i < n; ++i) {
         from_x |= static_cast<uint64_t>(take[r + i]) << i;
       }
-      uint64_t x_valid =
-          x.validity ? x.validity->ReadBits(x.start + r, n) : all;
-      uint64_t y_valid =
-          y.validity ? y.validity->ReadBits(y.start + r, n) : all;
-      v->OrBits(r, (from_x & x_valid) | (~from_x & all & y_valid), n);
+      v->OrBits(
+          r, (from_x & ValidBits(x, r, n)) | (~from_x & ValidBits(y, r, n)), n);
     }
   }
 
@@ -778,8 +773,11 @@ class Evaluator {
       }
       case ExprType::kDouble: {
         const double* x = a.Values<double>();
-        InList([x](uint32_t r) { return InValueOf(x[r]); }, values, step.c, set,
-               o, rows_);
+        InList(
+            [x](uint32_t r) {
+              return static_cast<int64_t>(base::CanonicalFloatBits(x[r]));
+            },
+            values, step.c, set, o, rows_);
         return;
       }
       case ExprType::kString: {
@@ -791,18 +789,21 @@ class Evaluator {
     }
   }
 
+  // Which of the `n` rows from `r` hold a value in `reg`.
+  static uint64_t ValidBits(const Register& reg, uint32_t r, uint32_t n) {
+    return reg.validity ? reg.validity->ReadBits(reg.start + r, n) : LowBits(n);
+  }
+
   // The rows of `n` from `r` where `reg` is true, and where it is false.
   static void Truth(const Register& reg,
                     uint32_t r,
                     uint32_t n,
                     uint64_t* is_true,
                     uint64_t* is_false) {
-    uint64_t all = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-    uint64_t valid =
-        reg.validity ? reg.validity->ReadBits(reg.start + r, n) : all;
+    uint64_t valid = ValidBits(reg, r, n);
     uint64_t nonzero = NonZeroBits(reg.Values<int64_t>(), r, n);
     *is_true = valid & nonzero;
-    *is_false = valid & ~nonzero & all;
+    *is_false = valid & ~nonzero;
   }
 
   // AND, OR or NOT, 64 rows at a time: SQL's three-valued logic is that of
@@ -830,8 +831,7 @@ class Evaluator {
       for (uint32_t i = 0; i < n; ++i) {
         o[r + i] = static_cast<int64_t>((is_true >> i) & 1);
       }
-      uint64_t all = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-      if ((is_true | is_false) == all && !known) {
+      if ((is_true | is_false) == LowBits(n) && !known) {
         continue;
       }
       if (!known) {
@@ -950,14 +950,6 @@ struct ComputeState : OperatorState {
 };
 
 }  // namespace
-
-int64_t InValueOf(double value) {
-  int64_t bits = 0;
-  if (!base::IsZero(value)) {
-    memcpy(&bits, &value, sizeof(bits));
-  }
-  return bits;
-}
 
 void Compute::DescribeColumns(StepColumns* out) const {
   for (const ExprProgram& program : programs_) {

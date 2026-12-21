@@ -32,8 +32,8 @@ class Translator;
 // As TranslateLiteral, for an integer.
 base::StatusOr<int64_t> TranslateInt64Literal(Translator*, uint32_t expr);
 
-// Translates AST node `expr` as TranslateExpr does, and returns its value. Fails
-// unless it is one number or string constant.
+// Translates AST node `expr` as TranslateExpr does, and returns its value.
+// Fails unless it is one number or string constant.
 base::StatusOr<pipeline::Literal> TranslateLiteral(Translator*, uint32_t expr);
 
 // Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
