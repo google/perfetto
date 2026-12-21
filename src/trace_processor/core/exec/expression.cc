@@ -17,6 +17,7 @@
 #include "src/trace_processor/core/exec/expression.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -41,6 +42,7 @@
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/util/glob.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -68,17 +70,6 @@ struct Register {
   }
 };
 
-// Integer division or remainder by a divisor which is not zero. False if the
-// result does not fit, which only INT64_MIN / -1 does not.
-bool Div(int64_t x, int64_t y, bool remainder, int64_t* o) {
-  if (y == -1) {
-    *o = 0;
-    return remainder || base::CheckedSub(0, x, o);
-  }
-  *o = remainder ? x % y : x / y;
-  return true;
-}
-
 // Whether the integer `op` fails at some row the batch keeps where `out`
 // holds a value. The loops compute every row, so this only runs once one of
 // them has failed somewhere.
@@ -95,8 +86,9 @@ PERFETTO_NO_INLINE bool KeptRowFails(Op op,
     int64_t o;
     bool fits = op == Op::kAdd   ? base::CheckedAdd(x[r], y[r], &o)
                 : op == Op::kSub ? base::CheckedSub(x[r], y[r], &o)
-                : op == Op::kMul ? base::CheckedMul(x[r], y[r], &o)
-                                 : Div(x[r], y[r], op == Op::kMod, &o);
+                : op == Op::kMul
+                    ? base::CheckedMul(x[r], y[r], &o)
+                    : simd::Divide(&x[r], &y[r], &o, 1, op == Op::kMod);
     if (!fits) {
       return true;
     }
@@ -110,22 +102,6 @@ PERFETTO_NO_INLINE bool KeptRowFails(Op op,
 template <typename T, typename F>
 PERFETTO_NO_INLINE bool Loop(const T* x, const T* y, T* o, uint32_t rows, F f) {
   bool fits = true;
-  for (uint32_t r = 0; r < rows; ++r) {
-    fits &= f(x[r], y[r], &o[r]);
-  }
-  return fits;
-}
-
-// As Loop, for an operation which vector instructions do not speed up, such as
-// a checked multiplication or a division.
-template <typename F>
-PERFETTO_NO_INLINE bool ScalarLoop(const int64_t* x,
-                                   const int64_t* y,
-                                   int64_t* o,
-                                   uint32_t rows,
-                                   F f) {
-  bool fits = true;
-  PERFETTO_NO_VECTORIZE_LOOP
   for (uint32_t r = 0; r < rows; ++r) {
     fits &= f(x[r], y[r], &o[r]);
   }
@@ -169,18 +145,11 @@ bool IntArithmetic(Op op,
         return base::CheckedSub(a, b, c);
       });
     case Op::kMul:
-      return ScalarLoop(x, y, o, rows, [](int64_t a, int64_t b, int64_t* c) {
-        return base::CheckedMul(a, b, c);
-      });
+      return simd::Multiply(x, y, o, rows);
     case Op::kDiv:
-    case Op::kMod: {
+    case Op::kMod:
       // A zero divisor gives null, so any value will do for its row.
-      bool remainder = op == Op::kMod;
-      return ScalarLoop(x, y, o, rows,
-                        [remainder](int64_t a, int64_t b, int64_t* c) {
-                          return Div(a, b == 0 ? 1 : b, remainder, c);
-                        });
-    }
+      return simd::Divide(x, y, o, rows, op == Op::kMod);
     case Op::kColumn:
     case Op::kConstant:
     case Op::kNull:
@@ -286,38 +255,8 @@ PERFETTO_NO_INLINE void BitsToBools(const BitVector& bits,
   for (uint32_t r = 0; r < rows; r += 64) {
     uint32_t n = std::min(64u, rows - r);
     uint64_t word = bits.ReadBits(start + r, n);
-    for (uint32_t i = 0; i < n; ++i) {
-      o[r + i] = static_cast<int64_t>((word >> i) & 1);
-    }
-  }
-}
-
-// Sets each row of `o` from `x` where `take_x` is 1, else from `y`.
-template <typename T>
-PERFETTO_NO_INLINE void Blend(const T* x,
-                              const T* y,
-                              const int64_t* take_x,
-                              T* o,
-                              uint32_t rows) {
-  for (uint32_t r = 0; r < rows; ++r) {
-    T a = x[r];
-    T b = y[r];
-    o[r] = take_x[r] ? a : b;
-  }
-}
-
-PERFETTO_NO_INLINE void NonZero(const int64_t* x, int64_t* o, uint32_t rows) {
-  for (uint32_t r = 0; r < rows; ++r) {
-    o[r] = x[r] != 0;
-  }
-}
-
-// Clears each 1 of `o` where `x` is zero.
-PERFETTO_NO_INLINE void AndNonZero(const int64_t* x,
-                                   int64_t* o,
-                                   uint32_t rows) {
-  for (uint32_t r = 0; r < rows; ++r) {
-    o[r] &= x[r] != 0;
+    // `o` is a register, so has room for whole vectors.
+    simd::BitsToBools(&word, n, o + r);
   }
 }
 
@@ -619,28 +558,42 @@ class Evaluator {
     }
   }
 
-  // Sets the values of `out` from `x` where `take_x` is 1, else from `y`.
-  PERFETTO_NO_INLINE void BlendValues(ExprType type,
-                                      const Register& x,
-                                      const Register& y,
-                                      const int64_t* take_x,
-                                      Register& out) {
-    switch (type) {
-      case ExprType::kInt64:
-        return Blend(x.Values<int64_t>(), y.Values<int64_t>(), take_x,
-                     Alloc<int64_t>(out), rows_);
-      case ExprType::kDouble:
-        return Blend(x.Values<double>(), y.Values<double>(), take_x,
-                     Alloc<double>(out), rows_);
-      case ExprType::kString:
-        static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
-        return Blend(
-            reinterpret_cast<const uint32_t*>(x.Values<StringPool::Id>()),
-            reinterpret_cast<const uint32_t*>(y.Values<StringPool::Id>()),
-            take_x, reinterpret_cast<uint32_t*>(Alloc<StringPool::Id>(out)),
-            rows_);
+  using RowMask = std::array<uint64_t, kMaxBatchRows / 64>;
+
+  // Sets the values of `out` from `x` where `take_x` has the row's bit, else
+  // from `y`, and its validity likewise.
+  void BlendByMask(ExprType type,
+                   const Register& x,
+                   const Register& y,
+                   const RowMask& take_x,
+                   Register& out) {
+    if (type == ExprType::kString) {
+      static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
+      simd::Blend(reinterpret_cast<const uint32_t*>(x.Values<StringPool::Id>()),
+                  reinterpret_cast<const uint32_t*>(y.Values<StringPool::Id>()),
+                  take_x.data(),
+                  reinterpret_cast<uint32_t*>(Alloc<StringPool::Id>(out)),
+                  rows_);
+    } else {
+      // Copied as bits, so doubles are too.
+      simd::Blend(x.Values<int64_t>(), y.Values<int64_t>(), take_x.data(),
+                  Alloc<int64_t>(out), rows_);
     }
-    PERFETTO_FATAL("For GCC");
+    if (!x.validity && !y.validity) {
+      return;
+    }
+    BitVector* v = AllocValidity(out);
+    v->FillBits(0, rows_, false);
+    for (uint32_t r = 0; r < rows_; r += 64) {
+      uint32_t n = std::min(64u, rows_ - r);
+      uint64_t all = simd::FirstBits(n);
+      uint64_t take = take_x[r / 64];
+      uint64_t x_valid =
+          x.validity ? x.validity->ReadBits(x.start + r, n) : all;
+      uint64_t y_valid =
+          y.validity ? y.validity->ReadBits(y.start + r, n) : all;
+      v->OrBits(r, (take & x_valid) | (~take & y_valid), n);
+    }
   }
 
   PERFETTO_NO_INLINE void Coalesce(const ExprStep& step, Register& out) {
@@ -650,50 +603,31 @@ class Evaluator {
       out = a;
       return;
     }
-    Register take_a;
-    int64_t* take = Alloc<int64_t>(take_a);
-    BitsToBools(*a.validity, a.start, take, rows_);
-    BlendValues(step.type, a, b, take, out);
-    if (b.validity) {
-      BitVector* v = AllocValidity(out);
-      v->FillBits(0, rows_, false);
-      v->OrBitsFrom(0, *a.validity, a.start, rows_);
-      v->OrBitsFrom(0, *b.validity, b.start, rows_);
+    RowMask mask;
+    for (uint32_t r = 0; r < rows_; r += 64) {
+      mask[r / 64] =
+          a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
     }
+    // Where `a` is taken it is present, so only validity `b` has matters.
+    Register present = a;
+    present.validity = nullptr;
+    BlendByMask(step.type, present, b, mask, out);
   }
 
   PERFETTO_NO_INLINE void Iif(const ExprStep& step, Register& out) {
     const Register& a = regs_[step.a];
     const Register& x = regs_[step.b];
     const Register& y = regs_[step.c];
-    Register take_x;
-    int64_t* take = Alloc<int64_t>(take_x);
     const int64_t* condition = a.Values<int64_t>();
+    RowMask mask;
+    simd::NonZeroMask(condition, rows_, mask.data());
     if (a.validity) {
-      BitsToBools(*a.validity, a.start, take, rows_);
-      AndNonZero(condition, take, rows_);
-    } else {
-      NonZero(condition, take, rows_);
-    }
-    BlendValues(step.type, x, y, take, out);
-    if (!x.validity && !y.validity) {
-      return;
-    }
-    BitVector* v = AllocValidity(out);
-    v->FillBits(0, rows_, false);
-    for (uint32_t r = 0; r < rows_; r += 64) {
-      uint32_t n = std::min(64u, rows_ - r);
-      uint64_t all = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-      uint64_t from_x = 0;
-      for (uint32_t i = 0; i < n; ++i) {
-        from_x |= static_cast<uint64_t>(take[r + i]) << i;
+      for (uint32_t r = 0; r < rows_; r += 64) {
+        mask[r / 64] &=
+            a.validity->ReadBits(a.start + r, std::min(64u, rows_ - r));
       }
-      uint64_t x_valid =
-          x.validity ? x.validity->ReadBits(x.start + r, n) : all;
-      uint64_t y_valid =
-          y.validity ? y.validity->ReadBits(y.start + r, n) : all;
-      v->OrBits(r, (from_x & x_valid) | (~from_x & all & y_valid), n);
     }
+    BlendByMask(step.type, x, y, mask, out);
   }
 
   PERFETTO_NO_INLINE void NullTest(const ExprStep& step, Register& out) {

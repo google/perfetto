@@ -71,6 +71,14 @@ class AggregateInputLoader {
             uint32_t count,
             AggregateInput* out);
 
+  // If the selection is masked(), loads every row kept for one group: the
+  // rows of the mask in place, those not kept as null. Rows are then not one
+  // to one with the rows kept, so only for UpdateGroup. Returns false, loading
+  // nothing, if not masked.
+  bool LoadMasked(const ColumnView& column,
+                  const Selection& selection,
+                  AggregateInput* out);
+
   // Ends a run (see NewForRun()).
   void EndRun(uint64_t kept) {
     Empty(&values_, kept);

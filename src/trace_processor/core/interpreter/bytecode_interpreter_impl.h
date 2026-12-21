@@ -358,13 +358,15 @@ inline PERFETTO_ALWAYS_INLINE void LinearFilterEq(
   // Note to future readers: this can be optimized further with explicit SIMD
   // but the compiler does a pretty good job even without it. For context,
   // we're talking about query changing from 2s -> 1.6s on a 12m row table.
-  uint32_t* o_write = span.b;
-  for (uint32_t i = range.b; i < range.e; ++i) {
-    if (std::equal_to<>()(data[i], to_compare)) {
-      *o_write++ = i;
-    }
+  if constexpr (std::is_same_v<T, String>) {
+    static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
+    span.e = filter::FilterRange(reinterpret_cast<const uint32_t*>(data),
+                                 range.b, range.e, span.b, to_compare.raw_id(),
+                                 std::equal_to<>());
+  } else {
+    span.e = filter::FilterRange(data, range.b, range.e, span.b, to_compare,
+                                 std::equal_to<>());
   }
-  span.e = o_write;
 }
 
 // The null bitvector and popcount an index search reads, or nulls for a

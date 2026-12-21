@@ -43,6 +43,7 @@
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
+#include "src/trace_processor/core/util/simd.h"
 #include "src/trace_processor/util/sorted_search.h"
 
 // Keeping the rows of a column which compare true with a value already cast
@@ -149,6 +150,12 @@ template <typename Comparator, typename ValueType, typename DataType>
     uint32_t* output,
     const ValueType& value,
     const Comparator& comparator) {
+  if constexpr (simd::kCmpOf<Comparator> != simd::Cmp::kNone &&
+                simd::kComparable<DataType> &&
+                std::is_same_v<DataType, ValueType>) {
+    return simd::Filter(simd::kCmpOf<Comparator>, data, begin, end, output,
+                        value);
+  }
   const uint32_t* o_read = output;
   uint32_t* o_write = output;
   for (const uint32_t* it = begin; it != end; ++it, ++o_read) {
@@ -172,6 +179,12 @@ template <typename Comparator, typename ValueType, typename DataType>
     uint32_t* output,
     const ValueType& value,
     const Comparator& comparator) {
+  if constexpr (simd::kCmpOf<Comparator> != simd::Cmp::kNone &&
+                simd::kComparable<DataType> &&
+                std::is_same_v<DataType, ValueType>) {
+    return simd::FilterRange(simd::kCmpOf<Comparator>, data, begin, end, output,
+                             value);
+  }
   uint32_t* o_write = output;
   for (uint32_t i = begin; i < end; ++i) {
     if (comparator(data[i], value)) {

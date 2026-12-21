@@ -25,8 +25,39 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/util/simd.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// Below one row kept in this many, LoadMasked declines.
+constexpr uint32_t kMaskedMinRatio = 4;
+
+bool AggregateInputLoader::LoadMasked(const ColumnView& column,
+                                      const Selection& selection,
+                                      AggregateInput* out) {
+  // Reading every row costs more than copying out a few.
+  if (!selection.masked() ||
+      selection.size() * kMaskedMinRatio < selection.mask_rows()) {
+    return false;
+  }
+  PERFETTO_DCHECK(IsFlat<Int64>(column));
+  uint32_t rows = selection.mask_rows();
+  out->values = static_cast<const int64_t*>(column.data()) + column.start();
+  out->rows = rows;
+  const BitVector* validity = column.validity();
+  if (!validity) {
+    out->valid = selection.mask();
+    return true;
+  }
+  valid_.resize((rows + 63) / 64);
+  for (uint32_t row = 0; row < rows; row += 64) {
+    uint32_t n = std::min(64u, rows - row);
+    valid_[row / 64] =
+        selection.mask()[row / 64] & validity->ReadBits(column.Index(row), n);
+  }
+  out->valid = valid_.data();
+  return true;
+}
 
 void AggregateInputLoader::Load(const ColumnView& column,
                                 const Selection& selection,
@@ -231,29 +262,23 @@ class Sum final : public AggregateFunction {
                    uint32_t group,
                    GroupStates states,
                    bool* overflow) const override {
-    // The high and low 32 bits of the values are summed apart, which can't
-    // overflow for a batch and vectorizes, unlike checking each addition.
     PERFETTO_DCHECK(in.rows <= kMaxBatchRows);
+    // Rows not kept by a masked selection come as invalid too (see
+    // LoadMasked), so this often sums rows of few bits.
+    int64_t batch;
+    if (in.valid && simd::SumMasked(in.values, in.valid, in.rows, &batch)) {
+      int64_t& total = states.words[group * states.stride];
+      *overflow |= !base::CheckedAdd(total, batch, &total);
+      if (states.seen) {
+        states.seen[group] |= CountValid(in) != 0;
+      }
+      return;
+    }
+    // The high and low 32 bits of the values are summed apart, which can't
+    // overflow for a batch, unlike checking each addition.
     int64_t high = 0;
     uint64_t low = 0;
-    if (!in.valid) {
-      for (uint32_t row = 0; row < in.rows; ++row) {
-        high += in.values[row] >> 32;
-        low += static_cast<uint32_t>(in.values[row]);
-      }
-    } else {
-      // A word of validity at a time, rather than a bit for each row.
-      for (uint32_t row = 0; row < in.rows; row += 64) {
-        uint32_t n = std::min(64u, in.rows - row);
-        uint64_t valid = in.valid[row / 64];
-        for (uint32_t i = 0; i < n; ++i) {
-          int64_t value =
-              in.values[row + i] & -static_cast<int64_t>((valid >> i) & 1);
-          high += value >> 32;
-          low += static_cast<uint32_t>(value);
-        }
-      }
-    }
+    simd::SumSplit(in.values, in.valid, in.rows, &high, &low);
     // The sum is high * 2^32 + low, which fits in 64 bits if, once low's
     // carry is in high, high fits in 32.
     high += static_cast<int64_t>(low >> 32);
@@ -361,14 +386,7 @@ class Extreme final : public AggregateFunction {
                    bool*) const override {
     auto& state =
         reinterpret_cast<uint64_t&>(states.words[group * states.stride]);
-    uint64_t best = state;
-    for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = !in.valid || ((in.valid[row / 64] >> (row % 64)) & 1);
-      uint64_t value =
-          (static_cast<uint64_t>(in.values[row]) ^ mask_) & -uint64_t{valid};
-      best = std::max(best, value);
-    }
-    state = best;
+    state = simd::MaxXor(in.values, in.valid, in.rows, mask_, state);
     if (states.seen) {
       states.seen[group] |= CountValid(in) != 0;
     }

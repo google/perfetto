@@ -18454,6 +18454,7 @@ filegroup {
         "src/trace_processor/core/util/object_arena_unittest.cc",
         "src/trace_processor/core/util/ops_unittest.cc",
         "src/trace_processor/core/util/run_arenas_unittest.cc",
+        "src/trace_processor/core/util/simd_unittest.cc",
         "src/trace_processor/core/util/slab_unittest.cc",
     ],
 }
@@ -18467,6 +18468,7 @@ filegroup {
         "src/trace_processor/core/util/ops.cc",
         "src/trace_processor/core/util/row_layout_sort.cc",
         "src/trace_processor/core/util/run_arenas.cc",
+        "src/trace_processor/core/util/simd.cc",
     ],
 }
 

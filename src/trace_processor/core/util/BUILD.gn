@@ -29,6 +29,8 @@ source_set("util") {
     "row_layout_sort.cc",
     "run_arenas.cc",
     "run_arenas.h",
+    "simd.cc",
+    "simd.h",
     "slab.h",
   ]
   deps = [
@@ -50,6 +52,7 @@ perfetto_unittest_source_set("unittests") {
     "object_arena_unittest.cc",
     "ops_unittest.cc",
     "run_arenas_unittest.cc",
+    "simd_unittest.cc",
     "slab_unittest.cc",
   ]
   deps = [
