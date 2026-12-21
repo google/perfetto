@@ -337,6 +337,21 @@ interval stage with the same `PER` sorts nothing again.
 
 ---
 
+## `INTERVAL KEY OVERLAPPING`
+
+Code: `/src/trace_processor/core/exec/interval_key_overlapping.cc`
+
+Input is grouped by the `PER` keys and sorted by `ts` within each group.
+`IntervalKeyOverlapping` streams through it, holding only the current lane and
+where its span ends so far. A row starts a new span when the lane changes or it
+starts after that end.
+
+An `INTERVAL MERGE OVERLAPPING` stage is an `INTERVAL KEY OVERLAPPING` stage
+followed by an `AGGREGATE` grouped by the key and the `PER` columns, which also
+takes the span's first `ts` and last end. It has no operator of its own.
+
+---
+
 ## `TREE ACCUMULATE`
 
 Code:

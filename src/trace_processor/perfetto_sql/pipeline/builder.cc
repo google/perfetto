@@ -49,6 +49,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
@@ -417,6 +418,24 @@ base::StatusOr<Builder::RelationWithColumns> Builder::IntervalIntersect(
   std::vector<ColumnId> columns = {isect.ts_, isect.dur_};
   PlanNodeId node_id = plan_->AddNode(std::move(isect), children);
   return RelationWithColumns{Relation{node_id}, std::move(columns)};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalKeyOverlapping(
+    Relation input,
+    ColumnId ts,
+    ColumnId dur,
+    base::Span<const ColumnId> keys,
+    NameId key_name) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
+  pipeline::IntervalKeyOverlapping stage;
+  stage.ts_ = ts;
+  stage.dur_ = dur;
+  stage.keys_.assign(keys.begin(), keys.end());
+  stage.key_ = plan_->AddColumn(key_name, core::Int64{});
+  ColumnId key = stage.key_;
+  PlanNodeId node_id = plan_->AddNode(std::move(stage), {input.id});
+  return RelationWithColumns{Relation{node_id}, {key}};
 }
 
 base::StatusOr<Builder::RelationWithColumns> Builder::IntervalFlatten(

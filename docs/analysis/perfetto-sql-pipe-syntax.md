@@ -69,6 +69,8 @@ Diagram(Choice(0,
   Link(Terminal('LIMIT'), '#limit'),
   Link(Terminal('INTERVAL FLATTEN'), '#interval-flatten'),
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
+  Link(Terminal('INTERVAL KEY OVERLAPPING'), '#interval-key-overlapping'),
+  Link(Terminal('INTERVAL MERGE OVERLAPPING'), '#interval-merge-overlapping'),
   Link(Terminal('INTERVALS FROM EVENTS'), '#intervals-from-events'),
   Link(Terminal('TREE ACCUMULATE'), '#tree-accumulate'),
   Link(Terminal('TREE KEY PATHS'), '#tree-key-paths'),
@@ -568,6 +570,72 @@ Interval rules:
 
 For an example, see
 [Filling Gaps](/docs/analysis/perfetto-sql-pipe-getting-started.md#filling-gaps-interval-fill-gaps).
+
+### `INTERVAL KEY OVERLAPPING` {#interval-key-overlapping}
+
+Gives each row a key for the unbroken span of time it is part of:
+
+```railroad
+Diagram(
+  Terminal('INTERVAL'), Terminal('KEY'), Terminal('OVERLAPPING'),
+  Optional(NonTerminal('per-clause')), Terminal('AS'), NonTerminal('key'))
+```
+
+- **Intervals:** Bare `ts` and `dur`, which must be integer columns. Input does
+  not need to be sorted.
+- **Keys:** Two rows get the same key when they overlap or touch, directly or
+  through other rows. A gap of any size starts a new key.
+- **Lanes:** Rows with different `PER` values never share a key. Without `PER`,
+  all rows are one lane. `NULL` values are equal to each other.
+- **Values:** Keys are integers counting from 0. Their values are not stable
+  across queries, so only use them to compare rows of one stage's output.
+- **Output:** Every input column, then the key. Aliases are kept but do not
+  include the new column.
+
+Interval rules:
+
+- A row with a `NULL` `ts` or `dur` gets a `NULL` key.
+- **Negative bounds** are an error. Filter out unfinished slices, which have
+  `dur = -1`, first.
+- **Overflow** is an error.
+- Errors are only checked if a later stage reads the key; otherwise the stage is
+  skipped.
+
+To get one row per span, use
+[`INTERVAL MERGE OVERLAPPING`](#interval-merge-overlapping).
+
+### `INTERVAL MERGE OVERLAPPING` {#interval-merge-overlapping}
+
+Merges the rows of each unbroken span of time into one:
+
+```railroad
+Diagram(
+  Terminal('INTERVAL'), Terminal('MERGE'), Terminal('OVERLAPPING'),
+  Optional(NonTerminal('per-clause')),
+  Terminal('AGGREGATE'), NonTerminal('aggregate-list'))
+```
+
+- **Merging:** Rows are merged when
+  [`INTERVAL KEY OVERLAPPING`](#interval-key-overlapping) would give them the
+  same key.
+- **Aggregates:** At least one; see [Aggregates](#aggregates). They combine the
+  rows of each span.
+- **Output:** `ts` and `dur` covering the span, the `PER` columns, then the
+  aggregates. Every other column and all aliases are dropped.
+- Rows with a `NULL` `ts` or `dur` are skipped.
+- **Errors:** The same as `INTERVAL KEY OVERLAPPING`.
+
+The `PER` columns decide what is merged. With `PER utid`, this gives the times
+each thread has any state. Adding `state` gives the runs of each state:
+
+```
+FROM thread_state
+|> WHERE dur >= 0
+|> INTERVAL MERGE OVERLAPPING PER utid, state AGGREGATE COUNT(*) AS fragments;
+```
+
+A gap always ends a span. To merge across gaps, fill them first with
+[`INTERVAL FILL GAPS`](#interval-fill-gaps).
 
 ### `INTERVALS FROM EVENTS` {#intervals-from-events}
 
