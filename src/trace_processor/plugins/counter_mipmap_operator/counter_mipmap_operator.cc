@@ -43,6 +43,14 @@
 namespace perfetto::trace_processor::counter_mipmap_operator {
 namespace {
 
+inline void ResultDoubleOrNull(sqlite3_context* ctx, double value) {
+  if (PERFETTO_UNLIKELY(std::isnan(value))) {
+    sqlite::result::Null(ctx);
+  } else {
+    sqlite::result::Double(ctx, value);
+  }
+}
+
 constexpr char kSchema[] = R"(
   CREATE TABLE x(
     in_window_start BIGINT HIDDEN,
@@ -110,6 +118,9 @@ int CounterMipmapOperator::Create(sqlite3* db,
       sqlite3_stmt* stmt = res->stmt.sqlite_stmt();
       int64_t ts = sqlite3_column_int64(stmt, 0);
       sqlite3_value* val = sqlite3_column_value(stmt, 1);
+      // Use quiet_NaN as an internal NULL sentinel so Counter stays 16 bytes
+      // in ImplicitSegmentForest; Column() converts it explicitly back to
+      // SQL NULL.
       double value = PERFETTO_UNLIKELY(sqlite3_value_type(val) == SQLITE_NULL)
                          ? std::numeric_limits<double>::quiet_NaN()
                          : sqlite3_value_double(val);
@@ -263,10 +274,10 @@ int CounterMipmapOperator::Column(sqlite3_vtab_cursor* cursor,
   const auto& res = c->counters[c->index];
   switch (N) {
     case ColumnIndex::kMinValue:
-      sqlite::result::Double(ctx, res.min_max_counter.min);
+      ResultDoubleOrNull(ctx, res.min_max_counter.min);
       return SQLITE_OK;
     case ColumnIndex::kMaxValue:
-      sqlite::result::Double(ctx, res.min_max_counter.max);
+      ResultDoubleOrNull(ctx, res.min_max_counter.max);
       return SQLITE_OK;
     case ColumnIndex::kLastTs:
       sqlite::result::Long(ctx, res.last_ts);
@@ -276,7 +287,7 @@ int CounterMipmapOperator::Column(sqlite3_vtab_cursor* cursor,
           (std::isnan(res.last_counter.min) &&
            std::isnan(res.last_counter.max)) ||
           std::equal_to<>()(res.last_counter.min, res.last_counter.max));
-      sqlite::result::Double(ctx, res.last_counter.min);
+      ResultDoubleOrNull(ctx, res.last_counter.min);
       return SQLITE_OK;
     default:
       return sqlite::utils::SetError(t, "Bad column");
