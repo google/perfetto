@@ -169,10 +169,10 @@ class Builder {
   // Negative `count` keeps all rows; negative `offset` skips none.
   Relation Limit(Relation input, int64_t count, int64_t offset = 0);
   // Limit for each group of rows equal in `keys`, which must not be empty.
-  Relation LimitPer(Relation input,
-                    base::Span<const ColumnId> keys,
-                    int64_t count,
-                    int64_t offset = 0);
+  base::StatusOr<Relation> LimitPer(Relation input,
+                                    base::Span<const ColumnId> keys,
+                                    int64_t count,
+                                    int64_t offset);
 
   RelationWithColumns TreeAccumulate(
       Relation input,

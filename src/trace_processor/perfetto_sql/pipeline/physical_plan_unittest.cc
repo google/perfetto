@@ -1377,6 +1377,15 @@ TEST_F(PhysicalPlanTest, WhereMovesBelowStagesItCommutesWith) {
             "Limit(2, 0)\n"
             "Where(#0 >= 1)\n"
             "Output(#0 AS id, #1 AS k, #2 AS v)\n");
+  // Above a LIMIT ... PER, one on a PER column keeps or drops whole groups.
+  limited = Compile("FROM ix |> LIMIT 2 PER k |> WHERE k = 7 AND id >= 1");
+  ASSERT_TRUE(limited.ok()) << limited.status().message();
+  EXPECT_EQ(LogicalPlanToString(*limited),
+            "Scan(table ix) [#0:uint32 AS id, #1:uint32 AS k, #2:uint32 AS v]\n"
+            "Where(#1 = 7)\n"
+            "LimitPer(2, 0; #1)\n"
+            "Where(#0 >= 1)\n"
+            "Output(#0 AS id, #1 AS k, #2 AS v)\n");
 }
 
 // A condition on either side of an inner join filters that side before it is

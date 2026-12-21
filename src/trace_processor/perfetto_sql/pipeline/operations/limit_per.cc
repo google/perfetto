@@ -28,15 +28,16 @@
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 namespace {
 
 // Batches count rows in uint32_t, so more than that many is as good as all.
-uint32_t Clamp(int64_t value) {
+uint32_t ClampToRows(int64_t value) {
   return static_cast<uint32_t>(
-      std::min<int64_t>(value, std::numeric_limits<uint32_t>::max()));
+      std::clamp<int64_t>(value, 0, std::numeric_limits<uint32_t>::max()));
 }
 
 }  // namespace
@@ -49,6 +50,14 @@ std::optional<uint32_t> LimitPer::Prune(std::vector<bool>* needed) {
     (*needed)[column] = true;
   }
   return std::nullopt;
+}
+
+// A condition on the columns keeps or drops whole groups.
+std::optional<uint32_t> LimitPer::MovesCondition(ColumnId column) const {
+  if (!Contains(columns_, column)) {
+    return std::nullopt;
+  }
+  return 0;
 }
 
 OutputProperties LimitPer::Derive(DeriveContext& c) const {
@@ -66,11 +75,11 @@ void LimitPer::Lower(Lowering* c, const PlanNode& node) const {
   }
   std::optional<uint32_t> count;
   if (count_ >= 0) {
-    count = Clamp(count_);
+    count = ClampToRows(count_);
   }
   // Rows kept stay in their input order, so any known arrangement survives.
-  c->AddOperator(c->New<ex::LimitPer>(std::move(positions), count,
-                                      Clamp(std::max<int64_t>(offset_, 0))));
+  c->AddOperator(
+      c->New<ex::LimitPer>(std::move(positions), count, ClampToRows(offset_)));
 }
 
 const OperationRegistration& LimitPer::registration() const {

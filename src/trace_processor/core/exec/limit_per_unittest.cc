@@ -34,10 +34,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-using ::testing::HasSubstr;
-using ::testing::IsEmpty;
-
 // Runs batches of two Int64 columns, a group and a value, through a LimitPer
 // on the group.
 struct Batches {
@@ -71,32 +67,33 @@ struct Batches {
 TEST(LimitPerTest, KeepsTheFirstRowsOfEachGroupInOrder) {
   Batches run(2, 0);
   EXPECT_THAT(run.Process({1, 2, 1, 1, 2, 3, 2}, {10, 20, 11, 12, 21, 30, 22}),
-              ElementsAre(10, 20, 11, 21, 30));
+              testing::ElementsAre(10, 20, 11, 21, 30));
 }
 
 TEST(LimitPerTest, CountsCarryAcrossBatches) {
   Batches run(2, 0);
-  EXPECT_THAT(run.Process({1, 2}, {10, 20}), ElementsAre(10, 20));
-  EXPECT_THAT(run.Process({2, 1, 3}, {21, 11, 30}), ElementsAre(21, 11, 30));
-  EXPECT_THAT(run.Process({1, 2, 3}, {12, 22, 31}), ElementsAre(31));
-  EXPECT_THAT(run.Process({1, 2}, {13, 23}), IsEmpty());
+  EXPECT_THAT(run.Process({1, 2}, {10, 20}), testing::ElementsAre(10, 20));
+  EXPECT_THAT(run.Process({2, 1, 3}, {21, 11, 30}),
+              testing::ElementsAre(21, 11, 30));
+  EXPECT_THAT(run.Process({1, 2, 3}, {12, 22, 31}), testing::ElementsAre(31));
+  EXPECT_THAT(run.Process({1, 2}, {13, 23}), testing::IsEmpty());
 }
 
 TEST(LimitPerTest, OffsetSkipsTheFirstRowsOfEachGroup) {
   Batches run(1, 1);
   EXPECT_THAT(run.Process({1, 1, 2, 1, 2, 2}, {10, 11, 20, 12, 21, 22}),
-              ElementsAre(11, 21));
+              testing::ElementsAre(11, 21));
 }
 
 TEST(LimitPerTest, NoLimitKeepsEveryRowAfterTheOffset) {
   Batches run(std::nullopt, 1);
   EXPECT_THAT(run.Process({1, 1, 2, 1, 2}, {10, 11, 20, 12, 21}),
-              ElementsAre(11, 12, 21));
+              testing::ElementsAre(11, 12, 21));
 }
 
 TEST(LimitPerTest, ZeroKeepsNothing) {
   Batches run(0, 0);
-  EXPECT_THAT(run.Process({1, 2}, {10, 20}), IsEmpty());
+  EXPECT_THAT(run.Process({1, 2}, {10, 20}), testing::IsEmpty());
 }
 
 TEST(LimitPerTest, GroupsAgreeOnEveryColumnAndNullsAreOneGroup) {
@@ -122,8 +119,9 @@ TEST(LimitPerTest, GroupsAgreeOnEveryColumnAndNullsAreOneGroup) {
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 0),
-              ElementsAre(1, 1, std::nullopt));
-  EXPECT_THAT(test::ReadColumn<StringPool::Id>(out, 1), ElementsAre(a, b, a));
+              testing::ElementsAre(1, 1, std::nullopt));
+  EXPECT_THAT(test::ReadColumn<StringPool::Id>(out, 1),
+              testing::ElementsAre(a, b, a));
 }
 
 // A batch whose earlier steps dropped rows is read through its selection.
@@ -142,7 +140,7 @@ TEST(LimitPerTest, OnlyTheRowsKeptAreRead) {
   OperatorState* state = op.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 7));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), testing::ElementsAre(1, 7));
 }
 
 TEST(LimitPerTest, AColumnChangingKindFailsTheRun) {
@@ -163,9 +161,9 @@ TEST(LimitPerTest, AColumnChangingKindFailsTheRun) {
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, of_ints, out, *state));
   EXPECT_FALSE(test::ProcessCopy(op, of_doubles, out, *state));
-  EXPECT_THAT(
-      state->context().error().message(),
-      HasSubstr("LIMIT ... PER: key 1 must be a column holding one type"));
+  EXPECT_THAT(state->context().error().message(),
+              testing::HasSubstr(
+                  "LIMIT ... PER: key 1 must be a column holding one type"));
 
   // A new run starts with no rows seen.
   test::NewRun(state->context());

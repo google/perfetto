@@ -53,17 +53,26 @@ std::optional<PlanType> FillGapsOutputType(const PlanType& input,
   return background ? pipeline::CommonType(input, *background) : input;
 }
 
-// The names of a PER list, each once, with their nodes.
-std::vector<std::pair<NameId, uint32_t>> PerNames(Translator* t, uint32_t per) {
+// The names of an intersection's PER list, each once, with their nodes. Each
+// names a column of every source, so can't be qualified by one.
+base::StatusOr<std::vector<std::pair<NameId, uint32_t>>> PerNames(
+    Translator* t,
+    uint32_t per) {
   std::vector<std::pair<NameId, uint32_t>> names;
   if (!syntaqlite_node_is_present(per)) {
     return names;
   }
-  const auto* list = Node<SyntaqlitePerfettoPerColumnList>(t->parser(), per);
+  const auto* list = Node<SyntaqlitePerfettoPipeColumnList>(t->parser(), per);
   for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
     uint32_t col_id = syntaqlite_list_child_id(list, i);
-    NameId name =
-        t->Name(Node<SyntaqlitePerfettoPerColumn>(t->parser(), col_id)->name);
+    const auto* column =
+        Node<SyntaqlitePerfettoPipeColumn>(t->parser(), col_id);
+    if (IsSpanPresent(column->qualifier)) {
+      return t->Expected(col_id,
+                         "a PER column without an alias, as it is read from "
+                         "every relation");
+    }
+    NameId name = t->Name(column->name);
     if (std::none_of(names.begin(), names.end(),
                      [&](const auto& n) { return t->Same(n.first, name); })) {
       names.emplace_back(name, col_id);
@@ -84,7 +93,7 @@ base::Status TranslateIntervalIntersect(Translator* t, uint32_t node) {
   if (count < 2) {
     return t->Expected(node, "at least two relations to intersect");
   }
-  std::vector<std::pair<NameId, uint32_t>> per_columns = PerNames(t, n->per);
+  ASSIGN_OR_RETURN(auto per_columns, PerNames(t, n->per));
 
   NameId ts_name = t->Name("ts");
   NameId dur_name = t->Name("dur");
@@ -234,7 +243,9 @@ base::Status TranslateIntervalFillGaps(Translator* t, uint32_t stage) {
     ColumnId input_id = column.column.id;
     bool bounds = input_id == ts_col || input_id == dur_col;
     std::optional<ColumnId> bg_id;
-    if (!column.qualified_only && !bounds && !is_bounds(column.column.name)) {
+    // A PER column may be one only its alias reaches.
+    bool named = !column.qualified_only || pipeline::Contains(keys, input_id);
+    if (named && !bounds && !is_bounds(column.column.name)) {
       bg_id = t->FindColumn(background.columns, column.column.name);
     }
     PlanType bg_type;

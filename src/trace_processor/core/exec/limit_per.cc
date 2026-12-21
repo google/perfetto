@@ -23,6 +23,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -33,7 +34,7 @@ LimitPer::LimitPer(FlexVector<uint32_t> columns,
                    std::optional<uint32_t> limit,
                    uint32_t offset)
     : columns_(std::move(columns)), limit_(limit), offset_(offset) {
-  PERFETTO_CHECK(!columns_.empty() && columns_.size() <= kMaxColumns);
+  PERFETTO_CHECK(!columns_.empty() && columns_.size() <= GroupTable::kMaxKeys);
 }
 
 OperatorState* LimitPer::MakeState(Context& context) const {

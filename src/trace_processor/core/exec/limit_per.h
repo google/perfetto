@@ -35,8 +35,8 @@ class Context;
 //
 // Rows are dropped by narrowing the selection, so nothing is copied. Each
 // group stores its key and a count of its rows seen, so memory grows with the
-// number of groups, not the number of rows. There can be at most kMaxColumns
-// columns.
+// number of groups, not the number of rows. There can be at most
+// GroupTable::kMaxKeys columns.
 class LimitPer final : public Transform {
  public:
   static constexpr char kType = 0;
@@ -44,8 +44,6 @@ class LimitPer final : public Transform {
   void DescribeColumns(StepColumns* out) const override {
     out->reads = FlexVector<uint32_t>::CopyOf(columns_);
   }
-
-  static constexpr uint32_t kMaxColumns = 64;
 
   // No `limit` keeps every row of a group after the offset.
   LimitPer(FlexVector<uint32_t> columns,

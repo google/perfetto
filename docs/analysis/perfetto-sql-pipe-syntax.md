@@ -157,7 +157,8 @@ Diagram(
 - At least two sources.
 - Each source has its own alias. A table name is its own alias; a subquery
   needs `AS <alias>`.
-- Every source has `ts` and `dur`, and every `PER` column.
+- Every source has `ts` and `dur`, and every `PER` column. `PER` names them
+  without an alias.
 
 #### Output
 

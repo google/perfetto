@@ -2621,16 +2621,14 @@ typedef enum SyntaqliteNodeTag {
     SYNTAQLITE_NODE_PERFETTO_PIPE_DISTINCT = 140,
     SYNTAQLITE_NODE_PERFETTO_PIPE_STAGE_LIST = 141,
     SYNTAQLITE_NODE_PERFETTO_PIPE_SOURCE_LIST = 142,
-    SYNTAQLITE_NODE_PERFETTO_PER_COLUMN = 143,
-    SYNTAQLITE_NODE_PERFETTO_PER_COLUMN_LIST = 144,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_FLATTEN = 145,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS = 146,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING = 147,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING = 148,
-    SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS = 149,
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION = 150,
-    SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE = 151,
-    SYNTAQLITE_NODE_PERFETTO_PIPELINE = 152,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_FLATTEN = 143,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS = 144,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING = 145,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING = 146,
+    SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS = 147,
+    SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION = 148,
+    SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE = 149,
+    SYNTAQLITE_NODE_PERFETTO_PIPELINE = 150,
     SYNTAQLITE_NODE_COUNT
 } SyntaqliteNodeTag;
 SYNQ_STATIC_ASSERT(sizeof(SyntaqliteNodeTag) == sizeof(uint32_t),
@@ -3681,18 +3679,6 @@ typedef struct SyntaqlitePerfettoPipeSourceList {
     uint32_t children[SYNTAQLITE_FLEXIBLE_ARRAY];
 } SyntaqlitePerfettoPipeSourceList;
 
-typedef struct SyntaqlitePerfettoPerColumn {
-    SyntaqliteNodeTag tag;
-    SyntaqliteTextSpan name;
-} SyntaqlitePerfettoPerColumn;
-
-// List of PerfettoPerColumn
-typedef struct SyntaqlitePerfettoPerColumnList {
-    uint32_t tag;
-    uint32_t count;
-    uint32_t children[SYNTAQLITE_FLEXIBLE_ARRAY];
-} SyntaqlitePerfettoPerColumnList;
-
 typedef struct SyntaqlitePerfettoIntervalFlatten {
     SyntaqliteNodeTag tag;
     uint32_t per;
@@ -3893,8 +3879,6 @@ typedef union SyntaqliteNode {
     SyntaqlitePerfettoPipeDistinct perfetto_pipe_distinct;
     SyntaqlitePerfettoPipeStageList perfetto_pipe_stage_list;
     SyntaqlitePerfettoPipeSourceList perfetto_pipe_source_list;
-    SyntaqlitePerfettoPerColumn perfetto_per_column;
-    SyntaqlitePerfettoPerColumnList perfetto_per_column_list;
     SyntaqlitePerfettoIntervalFlatten perfetto_interval_flatten;
     SyntaqlitePerfettoIntervalFillGaps perfetto_interval_fill_gaps;
     SyntaqlitePerfettoIntervalKeyOverlapping perfetto_interval_key_overlapping;
@@ -5166,14 +5150,6 @@ template <> struct NodeTag<SyntaqlitePerfettoPipeStageList> {
 template <> struct NodeTag<SyntaqlitePerfettoPipeSourceList> {
   static constexpr bool kHasTag = true;
   static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_PIPE_SOURCE_LIST;
-};
-template <> struct NodeTag<SyntaqlitePerfettoPerColumn> {
-  static constexpr bool kHasTag = true;
-  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_PER_COLUMN;
-};
-template <> struct NodeTag<SyntaqlitePerfettoPerColumnList> {
-  static constexpr bool kHasTag = true;
-  static constexpr uint32_t kValue = SYNTAQLITE_NODE_PERFETTO_PER_COLUMN_LIST;
 };
 template <> struct NodeTag<SyntaqlitePerfettoIntervalFlatten> {
   static constexpr bool kHasTag = true;

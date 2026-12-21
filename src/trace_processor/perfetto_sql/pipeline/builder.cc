@@ -36,7 +36,6 @@
 #include "src/trace_processor/core/exec/graph_tree.h"
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/join.h"
-#include "src/trace_processor/core/exec/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
@@ -333,13 +332,14 @@ Builder::Relation Builder::Limit(Relation input,
   return Relation{plan_->AddNode(std::move(limit), {input.id})};
 }
 
-Builder::Relation Builder::LimitPer(Relation input,
-                                    base::Span<const ColumnId> keys,
-                                    int64_t count,
-                                    int64_t offset) {
+base::StatusOr<Builder::Relation> Builder::LimitPer(
+    Relation input,
+    base::Span<const ColumnId> keys,
+    int64_t count,
+    int64_t offset) {
   PERFETTO_CHECK(plan_ != nullptr);
-  PERFETTO_CHECK(!keys.empty() &&
-                 keys.size() <= core::exec::LimitPer::kMaxColumns);
+  PERFETTO_CHECK(!keys.empty());
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
   pipeline::LimitPer limit;
   limit.columns_.assign(keys.begin(), keys.end());
   limit.count_ = count;
