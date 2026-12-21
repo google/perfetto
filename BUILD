@@ -1387,6 +1387,7 @@ perfetto_cc_library(
             ":src_traced_probes_android_system_property_android_system_property",
             ":src_traced_probes_cgroup_android_cgroups",
             ":src_traced_probes_cgroup_cgroup",
+            ":src_traced_probes_cgroup_cgroup_watcher",
             ":src_traced_probes_cgroup_memcg_fields",
             ":src_traced_probes_cgroup_memcg_reader",
             ":src_traced_probes_common_common",
@@ -7166,6 +7167,15 @@ perfetto_filegroup(
     srcs = [
         "src/traced/probes/cgroup/cgroup_data_source.cc",
         "src/traced/probes/cgroup/cgroup_data_source.h",
+    ],
+)
+
+# GN target: //src/traced/probes/cgroup:cgroup_watcher
+perfetto_filegroup(
+    name = "src_traced_probes_cgroup_cgroup_watcher",
+    srcs = [
+        "src/traced/probes/cgroup/cgroup_watcher.cc",
+        "src/traced/probes/cgroup/cgroup_watcher.h",
     ],
 )
 

@@ -30,6 +30,12 @@
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 
 namespace perfetto {
+namespace {
+
+// When recording on events, the shortest time between two recordings.
+constexpr uint32_t kMinEventPeriodMs = 100;
+
+}  // namespace
 
 // static
 const ProbesDataSource::Descriptor CgroupDataSource::descriptor = {
@@ -60,25 +66,37 @@ CgroupDataSource::CgroupDataSource(const DataSourceConfig& ds_config,
   memcg_reader_.emplace(std::move(*memcg_config));
 }
 
-CgroupDataSource::~CgroupDataSource() = default;
+CgroupDataSource::~CgroupDataSource() {
+  if (watching_events_)
+    task_runner_->RemoveFileDescriptorWatch(memcg_reader_->events_fd());
+}
 
 void CgroupDataSource::Start() {
   if (memcg_reader_.has_value()) {
     Tick();
+    WatchEvents();
   }
 }
 
-void CgroupDataSource::Tick() {
-  // Use a single timestamp per tick for simplicity.
+bool CgroupDataSource::WriteStats(bool events_only) {
+  // Use a single timestamp per packet for simplicity.
   auto start_ts = static_cast<uint64_t>(base::GetBootTimeNs().count());
 
   // Only write a packet if there are values to record.
   TraceWriter::TracePacketHandle packet;
-  memcg_reader_->Read([&] {
+  auto lazy_out = [&] {
     packet = writer_->NewTracePacket();
     packet->set_timestamp(start_ts);
     return packet->set_memcg_stats();
-  });
+  };
+  if (events_only)
+    return memcg_reader_->ReadEvents(lazy_out);
+  memcg_reader_->Read(lazy_out);
+  return true;
+}
+
+void CgroupDataSource::Tick() {
+  WriteStats(/*events_only=*/false);
 
   // Repost if periodic.
   uint32_t period_ms = memcg_reader_->config().poll_period_ms;
@@ -94,7 +112,40 @@ void CgroupDataSource::Tick() {
       delay_ms);
 }
 
+void CgroupDataSource::WatchEvents() {
+  int fd = memcg_reader_->events_fd();
+  if (fd < 0)
+    return;
+  task_runner_->AddFileDescriptorWatch(
+      fd, [weak_this = weak_factory_.GetWeakPtr()] {
+        if (weak_this)
+          weak_this->OnEvents();
+      });
+  watching_events_ = true;
+}
+
+void CgroupDataSource::OnEvents() {
+  // The fd also wakes us up without events, when a watch is removed.
+  if (!WriteStats(/*events_only=*/true))
+    return;
+
+  // Rate limit: stop watching the fd for a while. The events that happen in
+  // the meantime stay queued in it, so they're recorded once we resume.
+  task_runner_->RemoveFileDescriptorWatch(memcg_reader_->events_fd());
+  watching_events_ = false;
+  task_runner_->PostDelayedTask(
+      [weak_this = weak_factory_.GetWeakPtr()] {
+        if (weak_this)
+          weak_this->WatchEvents();
+      },
+      kMinEventPeriodMs);
+}
+
 void CgroupDataSource::Flush(FlushRequestID, std::function<void()> callback) {
+  // Record the events that are still queued (e.g. while rate limited), so that
+  // the last ones before the trace is stopped or saved aren't lost.
+  if (memcg_reader_.has_value())
+    WriteStats(/*events_only=*/true);
   writer_->Flush(std::move(callback));
 }
 
