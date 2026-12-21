@@ -40,7 +40,7 @@ void Visit(LogicalPlan& plan,
   for (ColumnId column : node.operation().RejectedNulls()) {
     rejected.push_back(column);
   }
-  const std::vector<PlanNodeId> children = node.children();
+  base::Span<const PlanNodeId> children = node.children();
   for (uint32_t i = 0; i < children.size(); ++i) {
     // A node read by several others sees the rows of each.
     std::vector<ColumnId> below;

@@ -49,15 +49,15 @@ using JoinKind = core::exec::JoinSpec::Kind;
 // The largest of the known `distinct` counts (0 if unknown), else `fallback`.
 double Domain(base::Span<const double> distinct, double fallback);
 
-// Marks a side or node that is not one relation.
+// Marks a node that is not one relation.
 inline constexpr uint32_t kNoRelation = UINT32_MAX;
 
 // An equality a join tests, between columns of equivalence set `set` from
-// relations `relations`, or kNoRelation where a side holds several.
+// relations `relations`.
 struct JoinEquality {
   uint32_t set = 0;
   double domain = 1;
-  uint32_t relations[2] = {kNoRelation, kNoRelation};
+  uint32_t relations[2] = {0, 0};
   bool sequence[2] = {false, false};
   bool unique[2] = {false, false};
 };
@@ -123,12 +123,6 @@ struct PricedTree {
   // For a joined tree, which side (0 or 1, after swapping) it builds.
   uint32_t build = 1;
 };
-
-// The tree joining `a` and `b` makes, if SplitOf allows it, building the side
-// ChooseBuildSide would.
-std::optional<PricedTree> PriceJoin(const Graph& graph,
-                                    const PricedTree& a,
-                                    const PricedTree& b);
 
 // nullopt if the graph doesn't allow one of the tree's joins.
 std::optional<PricedTree> PriceTree(const Graph& graph, const JoinTree& tree);

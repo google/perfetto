@@ -543,7 +543,7 @@ here, as `SimplifyOuterJoins` has made such a `LEFT JOIN` inner. The rows of a
 set of relations are estimated once, joining them in written order
 (`join_planner::SetRows`), so every tree of the set agrees on them.
 `join_planner::PlanExactly` tries every split of every set of up to 10
-relations, both ways round, and keeps the cheapest tree. Larger regions, up to
+relations and keeps the cheapest tree. Larger regions, up to
 64 relations, are planned by `join_planner::PlanGreedily`, which repeatedly
 joins the two trees whose join makes the fewest rows. A tree costs the rows
 each of its joins makes plus what building one side costs

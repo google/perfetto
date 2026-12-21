@@ -400,6 +400,19 @@ bool OutputProperties::AnyUnique(base::Span<const ColumnId> ids) const {
                      [this](ColumnId column) { return IsUnique(column); });
 }
 
+bool OutputProperties::IsSequence(ColumnId column) const {
+  const ColumnStats* s = StatsOf(column);
+  return s && s->sequence;
+}
+
+std::vector<ColumnId> OutputProperties::ColumnIds() const {
+  std::vector<ColumnId> ids;
+  for (const Column& column : columns) {
+    ids.push_back(column.id);
+  }
+  return ids;
+}
+
 const PlanType& OutputProperties::TypeOf(ColumnId column) const {
   std::optional<uint32_t> position = PositionOf(column);
   PERFETTO_CHECK(position);

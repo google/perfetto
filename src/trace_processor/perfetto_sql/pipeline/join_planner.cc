@@ -84,9 +84,6 @@ double EstimateJoinRows(const Graph& graph,
     rows /= e.domain;
     uint32_t a = e.relations[0];
     uint32_t b = e.relations[1];
-    if (a == kNoRelation || b == kNoRelation) {
-      continue;
-    }
     uint32_t key[2] = {std::min(a, b), std::max(a, b)};
     auto it = std::find_if(pairs.begin(), pairs.end(), [&](const Pair& p) {
       return p.relations[0] == key[0] && p.relations[1] == key[1];
@@ -212,11 +209,13 @@ JoinSide SideOf(const Graph& graph,
   return side;
 }
 
-}  // namespace
-
+// The tree joining `a` and `b` makes, if SplitOf allows it, building the side
+// ChooseBuildSide would. It costs the same as joining `b` and `a`. `rows` is
+// what SetRows gives for their relations, if already known.
 std::optional<PricedTree> PriceJoin(const Graph& graph,
                                     const PricedTree& a,
-                                    const PricedTree& b) {
+                                    const PricedTree& b,
+                                    std::optional<double> rows) {
   std::optional<Split> split = SplitOf(graph, a.relations, b.relations);
   if (!split) {
     return std::nullopt;
@@ -225,7 +224,7 @@ std::optional<PricedTree> PriceJoin(const Graph& graph,
   const PricedTree& second = split->swap ? a : b;
   PricedTree out;
   out.relations = a.relations | b.relations;
-  out.rows = SetRows(graph, out.relations);
+  out.rows = rows ? *rows : SetRows(graph, out.relations);
   JoinSide sides[2] = {SideOf(graph, first, split->equalities),
                        SideOf(graph, second, split->equalities)};
   // Only an inner join chooses: any other builds its second side.
@@ -235,8 +234,6 @@ std::optional<PricedTree> PriceJoin(const Graph& graph,
       a.cost + b.cost + std::max(out.rows, 1.0) + BuildCost(sides[out.build]);
   return out;
 }
-
-namespace {
 
 PricedTree Leaf(const Graph& graph, uint32_t relation) {
   return {uint64_t{1} << relation, graph.relations[relation].rows, 0, 1};
@@ -252,7 +249,8 @@ std::optional<PricedTree> PriceTree(const Graph& graph, const JoinTree& tree) {
       continue;
     }
     std::optional<PricedTree> joined =
-        PriceJoin(graph, priced[node.children[0]], priced[node.children[1]]);
+        PriceJoin(graph, priced[node.children[0]], priced[node.children[1]],
+                  /*rows=*/std::nullopt);
     if (!joined) {
       return std::nullopt;
     }
@@ -277,14 +275,15 @@ std::optional<PlannedTree> PlanExactly(const Graph& graph) {
     if ((set & (set - 1)) == 0) {
       continue;
     }
-    // Each split both ways round, as the build side chosen can differ.
-    for (uint64_t a = (set - 1) & set; a; a = (a - 1) & set) {
+    double rows = SetRows(graph, set);
+    // Each split once: `a` is the half holding the last relation.
+    for (uint64_t a = (set - 1) & set; a > (set ^ a); a = (a - 1) & set) {
       uint64_t b = set ^ a;
       if (!best[a].tree || !best[b].tree) {
         continue;
       }
       std::optional<PricedTree> joined =
-          PriceJoin(graph, *best[a].tree, *best[b].tree);
+          PriceJoin(graph, *best[a].tree, *best[b].tree, rows);
       if (joined && (!best[set].tree || joined->cost < best[set].tree->cost)) {
         best[set] = {joined, a};
       }
@@ -333,11 +332,9 @@ std::optional<PlannedTree> PlanGreedily(const Graph& graph) {
     size_t best_i = 0;
     size_t best_j = 0;
     for (size_t i = 0; i < trees.size(); ++i) {
-      for (size_t j = 0; j < trees.size(); ++j) {
-        if (i == j) {
-          continue;
-        }
-        std::optional<PricedTree> joined = PriceJoin(graph, trees[i], trees[j]);
+      for (size_t j = i + 1; j < trees.size(); ++j) {
+        std::optional<PricedTree> joined =
+            PriceJoin(graph, trees[i], trees[j], /*rows=*/std::nullopt);
         if (joined && (!best || joined->rows < best->rows)) {
           best = joined;
           best_i = i;
@@ -358,12 +355,10 @@ std::optional<PlannedTree> PlanGreedily(const Graph& graph) {
     tree.nodes.push_back(join);
     // The joined tree takes the lower position, so the written order breaks
     // ties.
-    size_t lo = std::min(best_i, best_j);
-    size_t hi = std::max(best_i, best_j);
-    trees[lo] = *best;
-    roots[lo] = static_cast<uint32_t>(tree.nodes.size() - 1);
-    trees.erase(trees.begin() + static_cast<std::ptrdiff_t>(hi));
-    roots.erase(roots.begin() + static_cast<std::ptrdiff_t>(hi));
+    trees[best_i] = *best;
+    roots[best_i] = static_cast<uint32_t>(tree.nodes.size() - 1);
+    trees.erase(trees.begin() + static_cast<std::ptrdiff_t>(best_j));
+    roots.erase(roots.begin() + static_cast<std::ptrdiff_t>(best_j));
   }
   return PlannedTree{std::move(tree), trees[0].cost};
 }

@@ -206,7 +206,7 @@ class JoinRegions {
       }
       for (ColumnId column : e.columns) {
         std::vector<ColumnId>& set = set_columns_[e.set];
-        if (std::find(set.begin(), set.end(), column) == set.end()) {
+        if (!Contains(set, column)) {
           set.push_back(column);
         }
       }
@@ -302,8 +302,7 @@ class JoinRegions {
     for (uint32_t i = 0; i < 2; ++i) {
       q.relations[i] = relation_of_[columns[i]];
       const OutputProperties& out = Output(leaves_[q.relations[i]]);
-      const OutputProperties::ColumnStats* stats = out.StatsOf(columns[i]);
-      q.sequence[i] = stats && stats->sequence;
+      q.sequence[i] = out.IsSequence(columns[i]);
       q.unique[i] = out.IsUnique(columns[i]);
     }
     return q;
@@ -311,14 +310,10 @@ class JoinRegions {
 
   // The columns the join at `id` outputs, as its parent reads them.
   std::vector<ColumnId> OutputsOf(PlanNodeId id) const {
-    std::vector<ColumnId> out;
     if (relation_of_node_[id] != jp::kNoRelation) {
-      for (const OutputProperties::Column& c : Output(id).columns) {
-        out.push_back(c.id);
-      }
-      return out;
+      return Output(id).ColumnIds();
     }
-    out = OutputsOf(plan_.nodes()[id].children()[0]);
+    std::vector<ColumnId> out = OutputsOf(plan_.nodes()[id].children()[0]);
     const JoinDef& join = *JoinAt(id);
     out.insert(out.end(), join.outputs.begin(), join.outputs.end());
     return out;
@@ -335,8 +330,7 @@ class JoinRegions {
         continue;
       }
       const OutputProperties& out = Output(leaves_[r]);
-      const OutputProperties::ColumnStats* stats = out.StatsOf(column);
-      int rank = (stats && stats->sequence ? 2 : 0) + out.IsUnique(column);
+      int rank = (out.IsSequence(column) ? 2 : 0) + out.IsUnique(column);
       if (rank > best_rank) {
         best = column;
         best_rank = rank;
@@ -399,7 +393,7 @@ class JoinRegions {
           join.outputs.push_back(read[k]);
         }
         std::vector<ColumnId>& to = needed[node.children[s]];
-        if (std::find(to.begin(), to.end(), read[k]) == to.end()) {
+        if (!Contains(to, read[k])) {
           to.push_back(read[k]);
         }
       }

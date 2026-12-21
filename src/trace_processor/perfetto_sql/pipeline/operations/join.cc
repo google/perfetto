@@ -92,14 +92,7 @@ std::vector<std::vector<InputColumn>> Join::CommonTypes() const {
 
 std::vector<ColumnId> Join::Stored(const OutputProperties& input,
                                    uint32_t side) const {
-  if (side == 1) {
-    return def_.outputs;
-  }
-  std::vector<ColumnId> columns;
-  for (const OutputProperties::Column& column : input.columns) {
-    columns.push_back(column.id);
-  }
-  return columns;
+  return side == 1 ? def_.outputs : input.ColumnIds();
 }
 
 join_planner::JoinSide Join::SideOf(const OutputProperties& input,
@@ -110,8 +103,7 @@ join_planner::JoinSide Join::SideOf(const OutputProperties& input,
   }
   out.width = static_cast<double>(Stored(input, side).size());
   const std::vector<ColumnId>& keys = def_.keys[side];
-  const OutputProperties::ColumnStats* stats = input.StatsOf(keys[0]);
-  out.sequence = keys.size() == 1 && stats && stats->sequence;
+  out.sequence = keys.size() == 1 && input.IsSequence(keys[0]);
   out.unique = input.AnyUnique(keys);
   return out;
 }

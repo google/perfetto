@@ -121,6 +121,11 @@ struct OutputProperties {
   bool IsUnique(ColumnId column) const;
   bool AnyUnique(base::Span<const ColumnId> ids) const;
 
+  // Whether `column` is known to be a sequence (see ColumnStats).
+  bool IsSequence(ColumnId column) const;
+
+  std::vector<ColumnId> ColumnIds() const;
+
   const ColumnStats* StatsOf(ColumnId column) const;
 
   // The distinct values of `column`, or 0 if not known.
