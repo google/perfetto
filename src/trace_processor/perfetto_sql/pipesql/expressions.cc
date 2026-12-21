@@ -338,8 +338,9 @@ base::Status TranslateExprNode(Translator* t,
       const auto* operand = Node<SyntaqliteNode>(t->parser(), n.operand);
       if (n.op == SYNTAQLITE_UNARY_OP_MINUS &&
           operand->tag == SYNTAQLITE_NODE_LITERAL &&
-          operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_INTEGER) {
-        // Read as one literal so -9223372036854775808 is INT64_MIN.
+          (operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_INTEGER ||
+           operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_FLOAT)) {
+        // Read as one literal: -9223372036854775808 only fits with its sign.
         ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, at));
         PushConstant(e, literal);
         return base::OkStatus();

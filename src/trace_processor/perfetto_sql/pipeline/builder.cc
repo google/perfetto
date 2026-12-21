@@ -82,6 +82,14 @@ std::vector<ColumnId> AddAggregates(
   return out_cols;
 }
 
+base::Status CheckKeyCount(size_t count) {
+  if (count > core::exec::GroupTable::kMaxKeys) {
+    return base::ErrStatus("more than %u key columns are not supported",
+                           core::exec::GroupTable::kMaxKeys);
+  }
+  return base::OkStatus();
+}
+
 }  // namespace
 
 Builder::Builder() : plan_(std::make_unique<LogicalPlan>()) {}
@@ -261,14 +269,6 @@ Builder::RelationWithColumns Builder::Compute(Relation input,
   PlanNodeId node =
       plan_->AddNode(pipeline::Compute(std::move(computed)), {input.id});
   return {Relation{node}, std::move(out_cols)};
-}
-
-static base::Status CheckKeyCount(size_t count) {
-  if (count > core::exec::GroupTable::kMaxKeys) {
-    return base::ErrStatus("more than %u key columns are not supported",
-                           core::exec::GroupTable::kMaxKeys);
-  }
-  return base::OkStatus();
 }
 
 base::StatusOr<Builder::Relation> Builder::Distinct(
@@ -487,9 +487,7 @@ base::StatusOr<Builder::RelationWithColumns> Builder::Window(
     NameId name,
     const core::exec::WindowCall& call) {
   PERFETTO_CHECK(plan_ != nullptr);
-  if (partition.size() > 64) {
-    return base::ErrStatus("more than 64 key columns are not supported");
-  }
+  RETURN_IF_ERROR(CheckKeyCount(partition.size()));
   pipeline::Window window;
   window.partition_.assign(partition.begin(), partition.end());
   window.order_.assign(order.begin(), order.end());

@@ -110,6 +110,7 @@ base::StatusOr<std::vector<Translator::ListedColumn>> Translator::ResolveList(
 
 std::vector<ColumnId> Translator::IdsOf(base::Span<const ListedColumn> listed) {
   std::vector<ColumnId> ids;
+  ids.reserve(listed.size());
   for (const ListedColumn& c : listed) {
     ids.push_back(c.column.id);
   }
