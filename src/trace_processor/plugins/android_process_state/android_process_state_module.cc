@@ -21,6 +21,7 @@
 #include <utility>
 
 #include "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h"
+#include "src/trace_processor/plugins/android_process_state/android_service_state_parser.h"
 
 #include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_trace_packet.pbzero.h"
 #include "protos/third_party/android/frameworks/base/proto/tracing/frameworks_base_track_event.pbzero.h"
@@ -32,12 +33,17 @@ namespace fb = com::android::internal::pbzero;
 
 AndroidProcessStateModule::AndroidProcessStateModule(
     ProtoImporterModuleContext* module_context,
-    std::unique_ptr<AndroidProcessStateTracker> tracker)
-    : ProtoImporterModule(module_context), tracker_(std::move(tracker)) {
+    std::unique_ptr<AndroidProcessStateTracker> tracker,
+    std::unique_ptr<AndroidServiceStateParser> service_parser)
+    : ProtoImporterModule(module_context),
+      tracker_(std::move(tracker)),
+      service_parser_(std::move(service_parser)) {
   RegisterForField(
       fb::FrameworksBaseTracePacket::kAndroidProcessStateFieldNumber);
   RegisterForField(
       fb::FrameworksBaseTracePacket::kAndroidFreezerStateFieldNumber);
+  RegisterForField(
+      fb::FrameworksBaseTracePacket::kAndroidServiceStateFieldNumber);
 }
 
 AndroidProcessStateModule::~AndroidProcessStateModule() = default;
@@ -56,6 +62,12 @@ void AndroidProcessStateModule::ParseField(const ParseFieldArgs& args) {
           args.field
               .Cast<fb::FrameworksBaseTracePacket::kAndroidFreezerState>());
       break;
+    case fb::FrameworksBaseTracePacket::kAndroidServiceStateFieldNumber:
+      service_parser_->ParseServiceStateDump(
+          args.ts,
+          args.field
+              .Cast<fb::FrameworksBaseTracePacket::kAndroidServiceState>());
+      break;
     default:
       break;
   }
@@ -67,8 +79,11 @@ void AndroidProcessStateModule::OnEventsFullyExtracted() {
 
 AndroidProcessStateExtensionParser::AndroidProcessStateExtensionParser(
     TrackEventExtensionParserContext* context,
-    AndroidProcessStateTracker* tracker)
-    : TrackEventExtensionParser(context), tracker_(tracker) {
+    AndroidProcessStateTracker* tracker,
+    AndroidServiceStateParser* service_parser)
+    : TrackEventExtensionParser(context),
+      tracker_(tracker),
+      service_parser_(service_parser) {
   RegisterTrackEventExtension(
       fb::FrameworksBaseTrackEvent::kProcessStateChangedEventFieldNumber);
   RegisterTrackEventExtension(
@@ -77,6 +92,10 @@ AndroidProcessStateExtensionParser::AndroidProcessStateExtensionParser(
       fb::FrameworksBaseTrackEvent::kFreezerEventFieldNumber);
   RegisterTrackEventExtension(
       fb::FrameworksBaseTrackEvent::kProcessGroupChangedEventFieldNumber);
+  RegisterTrackEventExtension(
+      fb::FrameworksBaseTrackEvent::kServiceStateChangedEventFieldNumber);
+  RegisterTrackEventExtension(
+      fb::FrameworksBaseTrackEvent::kFgServiceStateChangedEventFieldNumber);
 }
 
 AndroidProcessStateExtensionParser::~AndroidProcessStateExtensionParser() =
@@ -112,6 +131,20 @@ AndroidProcessStateExtensionParser::OnTrackEventField(
           field
               .Cast<fb::FrameworksBaseTrackEvent::kProcessGroupChangedEvent>());
       break;
+    case fb::FrameworksBaseTrackEvent::kServiceStateChangedEventFieldNumber:
+    case fb::FrameworksBaseTrackEvent::kFgServiceStateChangedEventFieldNumber: {
+      protozero::ConstBytes bytes =
+          field.id() == fb::FrameworksBaseTrackEvent::
+                            kServiceStateChangedEventFieldNumber
+              ? field.Cast<
+                    fb::FrameworksBaseTrackEvent::kServiceStateChangedEvent>()
+              : field.Cast<fb::FrameworksBaseTrackEvent::
+                               kFgServiceStateChangedEvent>();
+      service_parser_->ParseServiceStateEvent(ts, event.slice_id(), bytes);
+      // Return kIgnored so the TrackEvent importer still reflects this
+      // extension into slice args (slice.name and slice.arg_set_id).
+      return Result::kIgnored;
+    }
     default:
       break;
   }

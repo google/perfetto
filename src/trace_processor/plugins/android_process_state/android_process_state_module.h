@@ -23,15 +23,18 @@
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h"
+#include "src/trace_processor/plugins/android_process_state/android_service_state_parser.h"
 
 namespace perfetto::trace_processor::android_process_state {
 
-// Receives the trace-stop AndroidProcessState and AndroidFreezerState dumps.
+// Receives the trace-stop AndroidProcessState, AndroidFreezerState, and
+// AndroidServiceStateSnapshot dumps.
 class AndroidProcessStateModule : public ProtoImporterModule {
  public:
   AndroidProcessStateModule(
       ProtoImporterModuleContext* module_context,
-      std::unique_ptr<AndroidProcessStateTracker> tracker);
+      std::unique_ptr<AndroidProcessStateTracker> tracker,
+      std::unique_ptr<AndroidServiceStateParser> service_parser);
   ~AndroidProcessStateModule() override;
 
   void ParseField(const ParseFieldArgs& args) override;
@@ -39,15 +42,18 @@ class AndroidProcessStateModule : public ProtoImporterModule {
 
  private:
   std::unique_ptr<AndroidProcessStateTracker> tracker_;
+  std::unique_ptr<AndroidServiceStateParser> service_parser_;
 };
 
 // Receives the per-process AndroidProcessStateChangedEvent,
 // AndroidProcessStateDiedEvent and AndroidFreezerEvent deltas, and the
-// AndroidProcessGroupChangedEvent events (TrackEvent extension fields).
+// AndroidProcessGroupChangedEvent and AndroidServiceStateChangedEvent
+// (including fg_service_state_changed_event) TrackEvent extension fields.
 class AndroidProcessStateExtensionParser : public TrackEventExtensionParser {
  public:
   AndroidProcessStateExtensionParser(TrackEventExtensionParserContext* context,
-                                     AndroidProcessStateTracker* tracker);
+                                     AndroidProcessStateTracker* tracker,
+                                     AndroidServiceStateParser* service_parser);
   ~AndroidProcessStateExtensionParser() override;
 
   Result OnTrackEventField(const TrackEventExtensionField& field,
@@ -57,6 +63,7 @@ class AndroidProcessStateExtensionParser : public TrackEventExtensionParser {
   // Owned by AndroidProcessStateModule in the same ProtoImporterModuleContext.
   // Not accessed during destruction.
   AndroidProcessStateTracker* const tracker_;
+  AndroidServiceStateParser* const service_parser_;
 };
 
 }  // namespace perfetto::trace_processor::android_process_state

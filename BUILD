@@ -4961,6 +4961,10 @@ perfetto_filegroup(
         "src/trace_processor/plugins/android_process_state/android_process_state_module.h",
         "src/trace_processor/plugins/android_process_state/android_process_state_tracker.cc",
         "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h",
+        "src/trace_processor/plugins/android_process_state/android_process_state_utils.cc",
+        "src/trace_processor/plugins/android_process_state/android_process_state_utils.h",
+        "src/trace_processor/plugins/android_process_state/android_service_state_parser.cc",
+        "src/trace_processor/plugins/android_process_state/android_service_state_parser.h",
     ],
 )
 
