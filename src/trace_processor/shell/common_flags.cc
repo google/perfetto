@@ -24,8 +24,6 @@
 #include <string_view>
 #include <vector>
 
-#include <google/protobuf/descriptor.h>
-
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
@@ -439,13 +437,9 @@ base::StatusOr<std::unique_ptr<TraceProcessor>> SetupTraceProcessor(
 
   // Load metric extensions. We load these even when --run-metrics is not
   // specified because we want the metrics to be available in interactive
-  // mode or when used in UI via httpd. The descriptor pool and parsed
-  // extensions are pre-populated in GlobalOptions by the caller.
-  if (opts.metric_descriptor_pool) {
-    for (const auto& extension : opts.metric_extensions) {
-      RETURN_IF_ERROR(LoadMetricExtension(tp.get(), extension,
-                                          *opts.metric_descriptor_pool));
-    }
+  // mode or when used in UI via httpd.
+  for (const auto& extension : opts.metric_extensions) {
+    RETURN_IF_ERROR(LoadMetricExtension(tp.get(), extension));
   }
 
   // Enable metatracing.

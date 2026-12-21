@@ -335,7 +335,6 @@ if (enable_perfetto_trace_processor_sqlite) {
       ":lib",
       ":local_file_system",
       "../../gn:default_deps",
-      "../../gn:protobuf_full",
       "../../include/perfetto/ext/trace_processor:trace_processor_shell",
       "../../protos/perfetto/trace_processor:zero",
       "../base",
