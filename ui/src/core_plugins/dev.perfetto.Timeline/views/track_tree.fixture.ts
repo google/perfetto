@@ -1068,7 +1068,9 @@ export default {
     const collapsedIds = new Set<string>(spec.initialCollapsed);
     let showHeadless = args.showHeadless === 'true';
     let virtualization: TrackTreeVirtualization =
-      args.virtualization === 'none' ? 'none' : 'lite';
+      args.virtualization === 'lite' || args.virtualization === 'none'
+        ? args.virtualization
+        : 'full';
     let cachedTracks = applyCollapsed(spec.tracks, collapsedIds);
 
     const rebuild = () => {
@@ -1139,6 +1141,7 @@ export default {
                       .value as TrackTreeVirtualization;
                   },
                 },
+                m('option', {value: 'full'}, 'full'),
                 m('option', {value: 'lite'}, 'lite'),
                 m('option', {value: 'none'}, 'none'),
               ),

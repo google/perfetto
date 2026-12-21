@@ -85,25 +85,21 @@ import {
   type TimelineTheme,
 } from './views/timeline_header';
 import {TrackCrashButton} from './views/track_crash_button';
+import {TrackSearchController} from './views/track_search_box';
 import {TrackShell} from './views/track_shell';
 import {
   TrackTree,
   type TrackTreeItem,
   type TrackTreeRowProps,
   type TrackTreeRowState,
+  type TrackTreeVirtualization,
 } from './views/track_tree';
 import {KeyboardNavigationHandler} from './wasd_navigation_handler';
 
 const MIN_TRACK_SHELL_WIDTH = 100;
 const MAX_TRACK_SHELL_WIDTH = 1000;
 
-const VIRTUAL_TRACK_SCROLLING = featureFlags.register({
-  id: 'virtualTrackScrolling',
-  name: 'Virtual track scrolling',
-  description: `[Experimental] Use virtual scrolling in the timeline view to
-    improve performance on large traces.`,
-  defaultValue: true,
-});
+export const VIRTUAL_TRACK_SCROLLING_SETTING = 'virtualTrackScrolling';
 
 const WEBGL_RENDERING = featureFlags.register({
   id: 'webglRendering',
@@ -306,11 +302,14 @@ function* iterTraceNotes(trace: TraceImpl): Iterable<TimelineNote> {
 interface TimelinePageAttrs {
   readonly trace: TraceImpl;
   readonly showMinimap: boolean;
+  readonly virtualization: TrackTreeVirtualization;
 }
 
 export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private readonly trash = new DisposableStack();
   private readonly controller = new TimelineController();
+  private readonly search = new TrackSearchController();
+  private dom?: Element;
   private timelineBounds?: Rect2D;
   private perfStatsEnabled = false;
   private readonly trackPerfStats = new WeakMap<TrackNode, PerfStats>();
@@ -318,14 +317,14 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private readonly mainPerf = createPanePerfState();
 
   view({attrs}: m.CVnode<TimelinePageAttrs>) {
-    const {trace} = attrs;
+    const {trace, showMinimap, virtualization} = attrs;
     return m(
       '.pf-timeline-page',
       m(
         TabPanel,
         {trace},
-        attrs.showMinimap && this.renderMinimap(trace),
-        this.renderTimeline(trace),
+        showMinimap && this.renderMinimap(trace),
+        this.renderTimeline(trace, virtualization),
       ),
     );
   }
@@ -337,7 +336,10 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     });
   }
 
-  private renderTimeline(trace: TraceImpl): m.Children {
+  private renderTimeline(
+    trace: TraceImpl,
+    virtualization: TrackTreeVirtualization,
+  ): m.Children {
     const {start, end} = trace.traceInfo;
     const bounds = new TimeSpan(start, end);
     const timeAxisOrigin = trace.timeline.getTimeAxisOrigin();
@@ -346,7 +348,6 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     const minTrackHeightPx = getTrackMinHeightPx();
     const workspace = trace.currentWorkspace;
     const filtersApplied = false;
-    const virtualization = VIRTUAL_TRACK_SCROLLING.get() ? 'lite' : 'none';
     const enableWebGL = WEBGL_RENDERING.get();
 
     const pinned = isLoading
@@ -444,6 +445,37 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
       },
     });
 
+    this.search.update({
+      panes: [
+        {pane: 'pinned', tracks: pinned.tracks},
+        {pane: 'main', tracks: main.tracks},
+      ],
+      showHeadless: showHeadlessTracks,
+      matchesQuery: (pane, item, needle) => {
+        const node = getEntry(pane, item.id)?.node;
+        if (!node) return false;
+        if (node.name.toLowerCase().includes(needle)) return true;
+        return (
+          node.subtitle !== undefined &&
+          node.subtitle.toLowerCase().includes(needle)
+        );
+      },
+      onExpand: (pane, item) => {
+        getEntry(pane, item.id)?.node.expand();
+      },
+      getRootElement: () => this.dom,
+    });
+
+    const requestedScrollToTrackId = trace.tracks.scrollToTrackNodeId;
+    const effectiveScrollToTrackId =
+      requestedScrollToTrackId ?? this.search.scrollToTrackId;
+    const handleScrolledToTrack = (id: string) => {
+      if (trace.tracks.scrollToTrackNodeId === id) {
+        trace.tracks.scrollToTrackNodeId = undefined;
+      }
+      this.search.onScrolledToTrack(id);
+    };
+
     const searchOverview = getOrCreate(
       searchOverviewByTrace,
       trace,
@@ -527,6 +559,9 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
         shellWidthPx: TRACK_SHELL_WIDTH,
         reorderable: opts.reorderable,
         scrollToNewTracks: opts.scrollToNewTracks,
+        scrollToTrackId: effectiveScrollToTrackId,
+        onScrolledToTrack: handleScrolledToTrack,
+        highlightedTrackId: this.search.activeMatchId,
         showHeadless: showHeadlessTracks,
         virtualization,
         enableWebGL,
@@ -721,7 +756,9 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           setTrackShellWidth(widthPx);
           raf.scheduleFullRedraw();
         },
+        hotkeys: this.search.hotkeys(),
         header,
+        overlay: this.search.renderOverlay(),
         pinned:
           pinned.tracks.length > 0
             ? renderPane('pinned', pinned.tracks, {
@@ -774,6 +811,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   }
 
   oncreate({attrs, dom}: m.VnodeDOM<TimelinePageAttrs>) {
+    this.dom = dom;
     this.controller.syncInteractions(dom);
     this.trash.use(this.controller);
     this.trash.use(
@@ -823,6 +861,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   }
 
   onupdate({dom}: m.VnodeDOM<TimelinePageAttrs>) {
+    this.dom = dom;
     this.controller.syncInteractions(dom);
   }
 

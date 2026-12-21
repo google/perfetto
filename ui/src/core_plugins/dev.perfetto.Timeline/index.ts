@@ -18,17 +18,20 @@ import type {AppImpl} from '../../core/app_impl';
 import type {TraceImpl} from '../../core/trace_impl';
 import type {Flag} from '../../public/feature_flag';
 import type {PerfettoPlugin} from '../../public/plugin';
-import {TimelinePage} from './timeline_page';
+import type {Setting} from '../../public/settings';
+import {TimelinePage, VIRTUAL_TRACK_SCROLLING_SETTING} from './timeline_page';
 import {
   DEFAULT_TRACK_MIN_HEIGHT_PX,
   MINIMUM_TRACK_MIN_HEIGHT_PX,
   TRACK_MIN_HEIGHT_SETTING,
 } from './track_view';
+import type {TrackTreeVirtualization} from './views/track_tree';
 
 export default class TimelinePlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Timeline';
   static readonly description = 'The main timeline view';
   private static minimapFlag: Flag;
+  private static virtualTrackScrolling: Setting<TrackTreeVirtualization>;
 
   static onActivate(app: AppImpl): void {
     // This setting is referenced in the track view by name
@@ -39,6 +42,16 @@ export default class TimelinePlugin implements PerfettoPlugin {
         'Minimum height of tracks in the trace viewer page, in pixels.',
       schema: z.number().int().min(MINIMUM_TRACK_MIN_HEIGHT_PX),
       defaultValue: DEFAULT_TRACK_MIN_HEIGHT_PX,
+    });
+
+    TimelinePlugin.virtualTrackScrolling = app.settings.register({
+      id: VIRTUAL_TRACK_SCROLLING_SETTING,
+      name: 'Virtual track scrolling',
+      description: `Controls how off-screen tracks are virtualized in the timeline view:
+        'none' renders all tracks in full, 'lite' renders minimal shells for off-screen tracks,
+        and 'full' omits off-screen tracks from the DOM.`,
+      defaultValue: 'full',
+      schema: z.enum(['none', 'lite', 'full']),
     });
 
     TimelinePlugin.minimapFlag = app.featureFlags.register({
@@ -56,6 +69,7 @@ export default class TimelinePlugin implements PerfettoPlugin {
         return m(TimelinePage, {
           trace,
           showMinimap: TimelinePlugin.minimapFlag.get(),
+          virtualization: TimelinePlugin.virtualTrackScrolling.get(),
         });
       },
     });

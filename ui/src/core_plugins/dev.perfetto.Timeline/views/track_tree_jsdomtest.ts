@@ -55,6 +55,9 @@ function renderTree(
     readonly virtualization?: TrackTreeVirtualization;
     readonly rowPropsById?: ReadonlyMap<string, TrackTreeRowProps>;
     readonly renderShell?: (item: TrackTreeItem) => m.Children;
+    readonly scrollToTrackId?: string;
+    readonly onScrolledToTrack?: (id: string) => void;
+    readonly emptyState?: m.Children;
   } = {},
 ) {
   m.render(
@@ -62,6 +65,9 @@ function renderTree(
     m(TrackTree, {
       tracks,
       virtualization: opts.virtualization ?? 'none',
+      scrollToTrackId: opts.scrollToTrackId,
+      onScrolledToTrack: opts.onScrolledToTrack,
+      emptyState: opts.emptyState,
       getRowProps: opts.rowPropsById
         ? (item) => opts.rowPropsById!.get(item.id)
         : undefined,
@@ -87,8 +93,6 @@ describe('TrackTree', () => {
 
     const parentHeader = container.querySelector('#parent > .pf-track__header');
     expect(parentHeader?.getAttribute('data-owner')).toBe('com.example.Parent');
-    // Children may belong to other plugins, so they must not inherit the
-    // parent's label.
     expect(container.querySelector('#child')?.closest('[data-owner]')).toBe(
       null,
     );
@@ -163,5 +167,44 @@ describe('TrackTree', () => {
     const sibling = container.querySelector('#sibling') as HTMLElement | null;
     expect(sibling?.style.getPropertyValue('--top')).toBe('90');
     expect(sibling?.style.getPropertyValue('--subtree-height')).toBe('25');
+  });
+
+  test('omits off-screen tracks from DOM in full virtualization mode while keeping total height', () => {
+    const tracks: ReadonlyArray<TrackTreeItem> = [
+      {id: 'a', liteLabel: 'A', heightPx: 20},
+      {id: 'b', liteLabel: 'B', heightPx: 30},
+      {id: 'c', liteLabel: 'C', heightPx: 50},
+    ];
+    const onScrolled = vi.fn();
+
+    renderTree(tracks, {
+      virtualization: 'full',
+      emptyState: m('.empty-marker', 'Empty'),
+    });
+
+    // No empty state should be rendered when tracks exist, even if none are
+    // currently mounted in the DOM.
+    expect(container.querySelector('.empty-marker')).toBe(null);
+    expect(container.querySelectorAll('.pf-track').length).toBe(0);
+
+    const inner = container.querySelector(
+      '.pf-track-tree__container',
+    ) as HTMLElement | null;
+    expect(inner?.style.getPropertyValue('--total-height')).toBe('100');
+
+    // scrollToTrackId works even when the track is not mounted in the DOM.
+    const scroller = container.querySelector('.pf-track-tree') as HTMLElement;
+    Object.defineProperty(scroller, 'clientHeight', {
+      configurable: true,
+      value: 20,
+    });
+    renderTree(tracks, {
+      virtualization: 'full',
+      scrollToTrackId: 'c',
+      onScrolledToTrack: onScrolled,
+    });
+    expect(onScrolled).toHaveBeenCalledWith('c');
+    // top=50, height=50, viewport=20 -> 50 - (20 - 50)/2 = 65
+    expect(scroller.scrollTop).toBe(65);
   });
 });

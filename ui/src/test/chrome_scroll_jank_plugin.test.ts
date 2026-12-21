@@ -65,10 +65,7 @@ async function selectPluginSlice(
 }
 
 test('event_latency_track', async () => {
-  const trk = pth.locateTrack(
-    'Chrome Scroll Jank/Chrome Scroll Input Latencies',
-  );
-  await trk.scrollIntoViewIfNeeded();
+  await pth.scrollToTrack('Chrome Scroll Jank/Chrome Scroll Input Latencies');
   await pth.waitForIdleAndScreenshot('track.png', {
     locator: page.locator('.pf-timeline-page__timeline'),
   });
@@ -76,7 +73,7 @@ test('event_latency_track', async () => {
   // Select the 'RendererCompositorQueueingDelay' stage within the first
   // janky EventLatency.
   await selectPluginSlice(EVENT_LATENCY_TRACK, 25012);
-  await trk.scrollIntoViewIfNeeded();
+  await pth.scrollToTrack('Chrome Scroll Jank/Chrome Scroll Input Latencies');
   await pth.waitForIdleAndScreenshot('details_panel_stage.png', {
     locator: page.locator('.pf-timeline-page'),
   });
@@ -106,8 +103,7 @@ test('event_latency_track', async () => {
 });
 
 test('scroll_timeline_track', async () => {
-  const trk = pth.locateTrack('Chrome Scroll Jank/Chrome Scroll Timeline');
-  await trk.scrollIntoViewIfNeeded();
+  await pth.scrollToTrack('Chrome Scroll Jank/Chrome Scroll Timeline');
   await pth.waitForIdleAndScreenshot('track.png', {
     locator: page.locator('.pf-timeline-page__timeline'),
   });
@@ -115,7 +111,7 @@ test('scroll_timeline_track', async () => {
   // Select the 'GenerationToBrowserMain' stage within the first inertial scroll
   // update.
   await selectPluginSlice(SCROLL_TIMELINE_TRACK, 2456);
-  await trk.scrollIntoViewIfNeeded();
+  await pth.scrollToTrack('Chrome Scroll Jank/Chrome Scroll Timeline');
   await pth.waitForIdleAndScreenshot('details_panel_stage.png', {
     locator: page.locator('.pf-timeline-page'),
   });
@@ -148,8 +144,7 @@ test('scroll_timeline_track', async () => {
 });
 
 test('scroll_timeline_v4_track', async () => {
-  const trk = pth.locateTrack('Chrome Scroll Jank/Chrome Scroll Timeline v4');
-  await trk.scrollIntoViewIfNeeded();
+  await pth.scrollToTrack('Chrome Scroll Jank/Chrome Scroll Timeline v4');
   await pth.waitForIdleAndScreenshot('scroll_timeline_v4_track.png', {
     locator: page.locator('.pf-timeline-page__timeline'),
   });
@@ -157,7 +152,7 @@ test('scroll_timeline_v4_track', async () => {
   // Select the 'Real scroll update input generation' stage within the second
   // janky frame.
   await selectPluginSlice(SCROLL_TIMELINE_V4_TRACK, 291);
-  await trk.scrollIntoViewIfNeeded();
+  await pth.scrollToTrack('Chrome Scroll Jank/Chrome Scroll Timeline v4');
   await pth.waitForIdleAndScreenshot(
     'scroll_timeline_v4_details_panel_stage.png',
     {locator: page.locator('.pf-timeline-page')},

@@ -19,7 +19,8 @@
  *   double-click to reset)
  * - Main scrolling pane via `vnode.children` (typically a `TrackTree` with
  *   class `pf-timeline__scrolling`)
- * - Optional `overlay` slot
+ * - Optional `overlay` slot (e.g. a `TrackSearchBox`)
+ * - Optional `hotkeys` scoped to the timeline via `HotkeyContext`
  * - Horizontal track-shell-width resize handle managing `--track-shell-width`
  */
 
@@ -28,6 +29,10 @@ import m from 'mithril';
 import {classNames} from '../../../base/classnames';
 import {findRef} from '../../../base/dom_utils';
 import {OWNER_ATTRIBUTE} from '../../../base/owner_attribute';
+import {
+  type HotkeyConfig,
+  HotkeyContext,
+} from '../../../widgets/hotkey_context';
 import {ResizeHandle} from '../../../widgets/resize_handle';
 import {DEFAULT_TRACK_SHELL_WIDTH_PX} from './track_tree';
 
@@ -48,6 +53,9 @@ export interface TimelineAttrs {
   readonly onShellWidthChange?: (widthPx: number) => void;
   readonly resizeHandleOwner?: string;
 
+  // Optional hotkeys scoped to the timeline container.
+  readonly hotkeys?: ReadonlyArray<HotkeyConfig>;
+
   // Layout slots.
   readonly header?: m.Children;
   readonly pinned?: m.Children;
@@ -65,6 +73,7 @@ export class Timeline implements m.ClassComponent<TimelineAttrs> {
       pinnedClassName,
       minShellWidthPx = DEFAULT_MIN_SHELL_WIDTH_PX,
       maxShellWidthPx = DEFAULT_MAX_SHELL_WIDTH_PX,
+      hotkeys = [],
       header,
       pinned,
       overlay,
@@ -86,66 +95,70 @@ export class Timeline implements m.ClassComponent<TimelineAttrs> {
         className: classNames(className),
         style: {'--track-shell-width': `${shellWidthPx}px`},
       },
-      header,
-      hasPinned && [
-        m(
-          '.pf-timeline__pinned',
-          {
-            ref: PINNED_PANE_REF,
-            className: classNames(pinnedClassName),
-            style:
-              this.pinnedTracksHeight === 'auto'
-                ? {maxHeight: '40%'}
-                : {height: `${this.pinnedTracksHeight}px`},
-          },
-          pinned,
-        ),
-        m(ResizeHandle, {
-          onResize: (deltaPx: number) => {
-            if (this.pinnedTracksHeight === 'auto' && this.dom) {
-              const pinnedEl = findRef(this.dom, PINNED_PANE_REF);
-              if (pinnedEl) {
-                this.pinnedTracksHeight =
-                  pinnedEl.getBoundingClientRect().height;
+      m(
+        HotkeyContext,
+        {hotkeys: [...hotkeys], fillHeight: true},
+        header,
+        hasPinned && [
+          m(
+            '.pf-timeline__pinned',
+            {
+              ref: PINNED_PANE_REF,
+              className: classNames(pinnedClassName),
+              style:
+                this.pinnedTracksHeight === 'auto'
+                  ? {maxHeight: '40%'}
+                  : {height: `${this.pinnedTracksHeight}px`},
+            },
+            pinned,
+          ),
+          m(ResizeHandle, {
+            onResize: (deltaPx: number) => {
+              if (this.pinnedTracksHeight === 'auto' && this.dom) {
+                const pinnedEl = findRef(this.dom, PINNED_PANE_REF);
+                if (pinnedEl) {
+                  this.pinnedTracksHeight =
+                    pinnedEl.getBoundingClientRect().height;
+                }
               }
-            }
-            if (typeof this.pinnedTracksHeight === 'number') {
-              this.pinnedTracksHeight = Math.max(
-                0,
-                this.pinnedTracksHeight + deltaPx,
-              );
+              if (typeof this.pinnedTracksHeight === 'number') {
+                this.pinnedTracksHeight = Math.max(
+                  0,
+                  this.pinnedTracksHeight + deltaPx,
+                );
+                m.redraw();
+              }
+            },
+            ondblclick: () => {
+              this.pinnedTracksHeight = 'auto';
+            },
+          }),
+        ],
+        children,
+        m(ResizeHandle, {
+          direction: 'horizontal',
+          [OWNER_ATTRIBUTE]: attrs.resizeHandleOwner,
+          style: {
+            position: 'absolute',
+            left: `${shellWidthPx}px`,
+            top: '0',
+            bottom: '0',
+          },
+          onResizeAbsolute: (positionPx: number) => {
+            const clamped = Math.max(
+              minShellWidthPx,
+              Math.min(maxShellWidthPx, positionPx),
+            );
+            if (attrs.onShellWidthChange) {
+              attrs.onShellWidthChange(clamped);
+            } else {
+              this.internalShellWidthPx = clamped;
               m.redraw();
             }
           },
-          ondblclick: () => {
-            this.pinnedTracksHeight = 'auto';
-          },
         }),
-      ],
-      children,
-      m(ResizeHandle, {
-        direction: 'horizontal',
-        [OWNER_ATTRIBUTE]: attrs.resizeHandleOwner,
-        style: {
-          position: 'absolute',
-          left: `${shellWidthPx}px`,
-          top: '0',
-          bottom: '0',
-        },
-        onResizeAbsolute: (positionPx: number) => {
-          const clamped = Math.max(
-            minShellWidthPx,
-            Math.min(maxShellWidthPx, positionPx),
-          );
-          if (attrs.onShellWidthChange) {
-            attrs.onShellWidthChange(clamped);
-          } else {
-            this.internalShellWidthPx = clamped;
-            m.redraw();
-          }
-        },
-      }),
-      overlay,
+        overlay,
+      ),
     );
   }
 

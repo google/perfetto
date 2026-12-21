@@ -44,6 +44,7 @@ import {
   type TimelineSpan,
 } from './timeline_header';
 import {TrackCrashButton} from './track_crash_button';
+import {TrackSearchController} from './track_search_box';
 import {TrackShell} from './track_shell';
 import {
   TrackTree,
@@ -676,9 +677,13 @@ function makeLargeTimelineFixture(
   const spec = buildHugeTimelineSpec(processCount);
   const collapsedIds = new Set<string>(spec.initialCollapsed);
   const controller = new TimelineController();
+  const search = new TrackSearchController();
+  let rootDom: Element | undefined;
   let showHeadless = args.showHeadless === 'true';
   let virtualization: TrackTreeVirtualization =
-    args.virtualization === 'none' ? 'none' : 'lite';
+    args.virtualization === 'lite' || args.virtualization === 'none'
+      ? args.virtualization
+      : 'full';
   let cachedTracks = applyCollapsed(spec.tracks, collapsedIds);
   let visibleWindow = new HighPrecisionTimeSpan(
     HighPrecisionTime.ZERO,
@@ -791,6 +796,31 @@ function makeLargeTimelineFixture(
         },
       });
 
+      search.update({
+        panes: [
+          {pane: 'pinned', tracks: pinnedTracks},
+          {pane: 'main', tracks: cachedTracks},
+        ],
+        showHeadless,
+        matchesQuery: (pane, item, needle) => {
+          const meta =
+            pane === 'pinned'
+              ? pinnedMetaById.get(item.id)
+              : spec.metaById.get(item.id);
+          if (!meta) return false;
+          return (
+            meta.title.toLowerCase().includes(needle) ||
+            (meta.subtitle !== undefined &&
+              meta.subtitle.toLowerCase().includes(needle))
+          );
+        },
+        onExpand: (_pane, item) => {
+          collapsedIds.delete(item.id);
+          rebuild();
+        },
+        getRootElement: () => rootDom,
+      });
+
       return m(
         '',
         {
@@ -852,9 +882,20 @@ function makeLargeTimelineFixture(
                     .value as TrackTreeVirtualization;
                 },
               },
+              m('option', {value: 'full'}, 'full'),
               m('option', {value: 'lite'}, 'lite'),
               m('option', {value: 'none'}, 'none'),
             ),
+          ),
+          m(
+            'span',
+            {
+              style: {
+                marginLeft: 'auto',
+                color: 'var(--pf-color-text-muted)',
+              },
+            },
+            'Click timeline & press Mod+F to search tracks',
           ),
         ),
         m(
@@ -863,6 +904,8 @@ function makeLargeTimelineFixture(
           m(
             Timeline,
             {
+              hotkeys: search.hotkeys(),
+              overlay: search.renderOverlay(),
               header: makeStandardHeader(controller, bounds, {
                 toolbar: makeToolbar(label, () => {
                   visibleWindow = new HighPrecisionTimeSpan(
@@ -898,6 +941,9 @@ function makeLargeTimelineFixture(
                   onRenderTrack: renderTrack,
                 }),
                 tracks: pinnedTracks,
+                scrollToTrackId: search.scrollToTrackId,
+                onScrolledToTrack: search.onScrolledToTrack,
+                highlightedTrackId: search.activeMatchId,
                 renderShell: (item, state) =>
                   renderDemoShell(pinnedMetaById.get(item.id), state),
               }),
@@ -910,6 +956,9 @@ function makeLargeTimelineFixture(
               tracks: cachedTracks,
               showHeadless,
               virtualization,
+              scrollToTrackId: search.scrollToTrackId,
+              onScrolledToTrack: search.onScrolledToTrack,
+              highlightedTrackId: search.activeMatchId,
               getRowProps: (item) =>
                 getDemoRowProps(spec.metaById.get(item.id)),
               renderShell: (item, state) =>
@@ -939,8 +988,14 @@ function makeLargeTimelineFixture(
         ),
       );
     },
-    oncreate: ({dom}) => controller.syncInteractions(dom),
-    onupdate: ({dom}) => controller.syncInteractions(dom),
+    oncreate: ({dom}) => {
+      rootDom = dom;
+      controller.syncInteractions(dom);
+    },
+    onupdate: ({dom}) => {
+      rootDom = dom;
+      controller.syncInteractions(dom);
+    },
     onremove: () => controller[Symbol.dispose](),
   };
 }
@@ -988,6 +1043,8 @@ export default {
   interactive: (args) => {
     const bounds = new TimeSpan(Time.ZERO, Time.fromRaw(2_000n * MS));
     const controller = new TimelineController();
+    const search = new TrackSearchController();
+    let rootDom: Element | undefined;
     let visibleWindow = new HighPrecisionTimeSpan(
       HighPrecisionTime.ZERO,
       1_000_000_000,
@@ -1121,12 +1178,38 @@ export default {
           },
         });
 
+        const pinnedTracks: ReadonlyArray<TrackTreeItem> = [
+          {id: 'pin-cpu-0', liteLabel: 'CPU 0 (pinned)', heightPx: 24},
+        ];
+        const tracks = buildTracks();
+        search.update({
+          panes: [
+            {pane: 'pinned', tracks: pinnedTracks},
+            {pane: 'main', tracks},
+          ],
+          matchesQuery: (_pane, item, needle) => {
+            const meta = metaById.get(item.id);
+            if (!meta) return false;
+            return (
+              meta.title.toLowerCase().includes(needle) ||
+              (meta.subtitle !== undefined &&
+                meta.subtitle.toLowerCase().includes(needle))
+            );
+          },
+          onExpand: (_pane, item) => {
+            collapsed.delete(item.id);
+          },
+          getRootElement: () => rootDom,
+        });
+
         return m(
           '',
           {style: frameStyle(args)},
           m(
             Timeline,
             {
+              hotkeys: search.hotkeys(),
+              overlay: search.renderOverlay(),
               header: makeStandardHeader(controller, bounds, {
                 toolbar: makeToolbar('Pure Timeline', () => {
                   visibleWindow = new HighPrecisionTimeSpan(
@@ -1161,9 +1244,10 @@ export default {
                 ...controller.paneBindings('pinned', {
                   onRenderTrack: renderTrack,
                 }),
-                tracks: [
-                  {id: 'pin-cpu-0', liteLabel: 'CPU 0 (pinned)', heightPx: 24},
-                ],
+                tracks: pinnedTracks,
+                scrollToTrackId: search.scrollToTrackId,
+                onScrolledToTrack: search.onScrolledToTrack,
+                highlightedTrackId: search.activeMatchId,
                 renderShell: (item, state) =>
                   renderDemoShell(metaById.get(item.id), state),
               }),
@@ -1173,7 +1257,10 @@ export default {
                 onRenderTrack: renderTrack,
               }),
               className: 'pf-timeline__scrolling',
-              tracks: buildTracks(),
+              tracks,
+              scrollToTrackId: search.scrollToTrackId,
+              onScrolledToTrack: search.onScrolledToTrack,
+              highlightedTrackId: search.activeMatchId,
               getRowProps: (item) => getDemoRowProps(metaById.get(item.id)),
               renderShell: (item, state) =>
                 renderDemoShell(metaById.get(item.id), state),
@@ -1190,12 +1277,23 @@ export default {
           ),
         );
       },
-      oncreate: ({dom}) => controller.syncInteractions(dom),
-      onupdate: ({dom}) => controller.syncInteractions(dom),
+      oncreate: ({dom}) => {
+        rootDom = dom;
+        controller.syncInteractions(dom);
+      },
+      onupdate: ({dom}) => {
+        rootDom = dom;
+        controller.syncInteractions(dom);
+      },
       onremove: () => controller[Symbol.dispose](),
     };
   },
 
+  // Massive interactive timeline (~5,173 tracks by default via ?processes=120)
+  // with pinned tracks, notes, stacked sticky summary groups, 6-level nesting,
+  // mixed summary/non-summary nesting, headless wrappers, empty groups, full
+  // virtualization toggle, pan/zoom, area selection, snapping, and Mod+F track
+  // search.
   huge_nested: (args) => makeLargeTimelineFixture(args, 120, 'Huge Timeline'),
 
   massive_100k: (args) => makeLargeTimelineFixture(args, 2326, '100k Timeline'),
