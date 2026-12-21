@@ -82,7 +82,7 @@ Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
   for (uint32_t i = 0; i < r.count; ++i) {
     uint32_t row = rows[i];
     rows[kept] = row;
-    kept += (data[row].type == Variant::Type::kNull) == nulls;
+    kept += data[row].type.Is<Null>() == nulls;
   }
   r.count = kept;
   return r;
@@ -115,7 +115,7 @@ Rows KeepFlatNulls(const BitVector& validity,
 PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
                                   bool nulls,
                                   Rows r) {
-  if (column.kind() == ColumnView::Kind::kVariant) {
+  if (column.kind().Is<ColumnView::VariantColumn>()) {
     return KeepVariantNulls(column, nulls, r);
   }
   if (const BitVector* validity = column.validity()) {
@@ -372,21 +372,22 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
     r.count = 0;
     return r;
   }
-  if (lent.kind() == ColumnView::Kind::kVariant || lent.validity() != nullptr) {
+  if (lent.kind().Is<ColumnView::VariantColumn>() ||
+      lent.validity() != nullptr) {
     r = KeepNulls(lent, /*nulls=*/false, r);
   }
   if (cast.validity != filter::CastFilterValueResult::kValid || r.count == 0) {
     return r;
   }
   ColumnView column = lent;
-  if (lent.kind() == ColumnView::Kind::kSparse) {
+  if (lent.kind().Is<ColumnView::SparseColumn>()) {
     auto* values = reinterpret_cast<uint8_t*>(sparse_values);
     auto gathered = ValueWidth(lent.type()) == sizeof(uint32_t)
                         ? GatherSparse<sizeof(uint32_t)>(lent, r, values)
                         : GatherSparse<sizeof(uint64_t)>(lent, r, values);
     column = gathered.first;
     r = gathered.second;
-  } else if (lent.kind() == ColumnView::Kind::kSequence) {
+  } else if (lent.kind().Is<ColumnView::SequenceColumn>()) {
     column =
         GatherSequence(lent, r, reinterpret_cast<uint32_t*>(sparse_values));
   }
@@ -453,7 +454,7 @@ PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
     if (PERFETTO_UNLIKELY(c.op.IsAnyOf<NullOp>())) {
       r = KeepNulls(column, c.op.Is<IsNull>(), r);
     } else {
-      PERFETTO_DCHECK(column.kind() != ColumnView::Kind::kVariant);
+      PERFETTO_DCHECK(!column.kind().Is<ColumnView::VariantColumn>());
       PERFETTO_DCHECK(c.param < s.context().params().size());
       const ParamValue& cast = values[c.param];
       // A dense nullable flat column's null slots hold values, so a number
@@ -465,7 +466,7 @@ PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
                          !c.op.Is<Ne>();
       if (PERFETTO_UNLIKELY(
               cast.validity != filter::CastFilterValueResult::kValid ||
-              column.kind() != ColumnView::Kind::kFlat || nulls_first)) {
+              !column.kind().Is<ColumnView::FlatColumn>() || nulls_first)) {
         r = ApplySlow(column, c.op, cast, *pool_, s.sparse_values.data(), r);
       } else {
         CompareFn fn = kCompareTable[c.op.index()][column.type().index()];

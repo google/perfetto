@@ -65,7 +65,7 @@ class TreeAccumulate final : public PlanOperation {
 
   const OperationRegistration& registration() const override;
 
-  TreeDirection direction_ = TreeDirection::kUp;
+  TreeDirection direction_ = TreeUp{};
   // The logical id/parent_id columns describing the input tree.
   ColumnId node_column_ = 0;
   ColumnId parent_column_ = 0;
@@ -126,7 +126,7 @@ class GraphTree final : public PlanOperation {
   void Serialize(PlanCodec&) override;
   const OperationRegistration& registration() const override;
 
-  core::exec::GraphTreeSpec::Kind kind_ = core::exec::GraphTreeSpec::Kind::kBfs;
+  core::exec::GraphTreeSpec::Kind kind_ = core::exec::GraphTreeSpec::Bfs{};
   ColumnId node_ = 0;
   // The node columns passed on to the rows out, in the nodes' order.
   std::vector<ColumnId> carried_;

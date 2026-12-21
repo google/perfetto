@@ -138,16 +138,16 @@ void Sizes(benchmark::internal::Benchmark* b) {
 
 void BM_StepsScanOnly(benchmark::State& state) {
   Run(
-      state, false, ReadDirection::kForwards,
-      [] { return FlexVector<Pipeline::Step>(); }, nullptr);
+      state, false, Forwards{}, [] { return FlexVector<Pipeline::Step>(); },
+      nullptr);
 }
 BENCHMARK(BM_StepsScanOnly)->Apply(Sizes);
 
 // Rows in ascending id order, read in descending id order.
 void BM_StepsScanBackwards(benchmark::State& state) {
   Run(
-      state, false, ReadDirection::kBackwards,
-      [] { return FlexVector<Pipeline::Step>(); }, nullptr);
+      state, false, Backwards{}, [] { return FlexVector<Pipeline::Step>(); },
+      nullptr);
 }
 BENCHMARK(BM_StepsScanBackwards)->Apply(Sizes);
 
@@ -155,8 +155,7 @@ BENCHMARK(BM_StepsScanBackwards)->Apply(Sizes);
 void BM_StepsSortDescending(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
-      [] { return FlexVector<Pipeline::Step>(); },
+      state, false, Forwards{}, [] { return FlexVector<Pipeline::Step>(); },
       arena.New<Sort>(SortSpec{{{kId, true}}}));
 }
 BENCHMARK(BM_StepsSortDescending)->Apply(Sizes);
@@ -164,7 +163,7 @@ BENCHMARK(BM_StepsSortDescending)->Apply(Sizes);
 void BM_StepsTreeNumberNodes(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
@@ -177,7 +176,7 @@ BENCHMARK(BM_StepsTreeNumberNodes)->Apply(Sizes);
 void BM_StepsTreeAccumulateDown(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
@@ -192,7 +191,7 @@ BENCHMARK(BM_StepsTreeAccumulateDown)->Apply(Sizes);
 void BM_StepsTreeAccumulateUp(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, true, ReadDirection::kForwards,
+      state, true, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
@@ -207,7 +206,7 @@ BENCHMARK(BM_StepsTreeAccumulateUp)->Apply(Sizes);
 void BM_StepsTreeKeyPaths(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
@@ -223,7 +222,7 @@ BENCHMARK(BM_StepsTreeKeyPaths)->Apply(Sizes);
 void BM_StepsAssertTypeAsIs(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(
@@ -238,7 +237,7 @@ BENCHMARK(BM_StepsAssertTypeAsIs)->Apply(Sizes);
 void BM_StepsAssertTypeWiden(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(

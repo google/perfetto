@@ -91,14 +91,14 @@ base::Status ReadKeys(const ColumnView& column,
   // Locals: the keys written could otherwise alias them.
   uint32_t start = column.start();
   Selection::Local rows = selection.local();
-  if (column.kind() == ColumnView::Kind::kVariant) {
+  if (column.kind().Is<ColumnView::VariantColumn>()) {
     const auto* cells = column.Values<Variant>();
     for (uint32_t i = 0; i < count; ++i) {
       const Variant& cell = cells[rows[i]];
-      if (cell.type == Variant::Type::kDouble) {
+      if (cell.type.Is<Double>()) {
         return base::ErrStatus("an id cannot be a float");
       }
-      if (cell.type == Variant::Type::kNull && !nullable) {
+      if (cell.type.Is<Null>() && !nullable) {
         return base::ErrStatus("a row has no id");
       }
       keys[i] = cell;
@@ -107,7 +107,7 @@ base::Status ReadKeys(const ColumnView& column,
   }
 
   StorageType type = column.type();
-  if (column.kind() == ColumnView::Kind::kSequence) {
+  if (column.kind().Is<ColumnView::SequenceColumn>()) {
     SequenceKeys(column, selection, keys);
   } else if (type.Is<Uint32>()) {
     KeysOf<uint32_t>(column, selection, keys);
@@ -146,9 +146,9 @@ bool ParentsInOrder(const ColumnView& ids,
                     const Selection& selection,
                     uint32_t start,
                     uint32_t* out) {
-  if (ids.kind() != ColumnView::Kind::kSequence || ids.validity() ||
+  if (!ids.kind().Is<ColumnView::SequenceColumn>() || ids.validity() ||
       !selection.prefix() || ids.start() != start ||
-      parents.kind() == ColumnView::Kind::kVariant ||
+      parents.kind().Is<ColumnView::VariantColumn>() ||
       !parents.type().Is<Uint32>()) {
     return false;
   }
@@ -181,9 +181,8 @@ OperatorState* TreeNumberNodes::MakeState(Context& context) const {
 }
 
 uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
-  Key key = id.type == Variant::Type::kString
-                ? Key{id.AsString().raw_id(), true}
-                : Key{id.AsInt64(), false};
+  Key key = id.type.Is<String>() ? Key{id.AsString().raw_id(), true}
+                                 : Key{id.AsInt64(), false};
   if (s.dense) {
     if (!key.is_string) {
       // Every integer id below `numbered` was handed out in order.
@@ -273,7 +272,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
     // Written at the batch's rows, as every column of it is.
     uint32_t row = rows[i];
     nodes[row] = node;
-    if (parents[i].type == Variant::Type::kNull) {
+    if (parents[i].type.Is<Null>()) {
       parent_nodes[row] = kNoNode;
       continue;
     }

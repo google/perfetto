@@ -543,9 +543,9 @@ class ExprEvaluator {
   PERFETTO_NO_INLINE void LoadColumn(const ColumnView& column,
                                      const ColumnBuffer& buffer,
                                      Register& out) {
-    PERFETTO_CHECK(column.kind() != ColumnView::Kind::kVariant);
+    PERFETTO_CHECK(!column.kind().Is<ColumnView::VariantColumn>());
     StorageType type = column.type();
-    if (column.kind() == ColumnView::Kind::kFlat &&
+    if (column.kind().Is<ColumnView::FlatColumn>() &&
         (type.Is<Int64>() || type.Is<Double>() || type.Is<String>())) {
       out.data = column.data();
       out.validity = column.validity();
@@ -554,7 +554,7 @@ class ExprEvaluator {
       return;
     }
     int64_t* o = Alloc<int64_t>(out);
-    if (column.kind() == ColumnView::Kind::kSequence) {
+    if (column.kind().Is<ColumnView::SequenceColumn>()) {
       Sequence(column.start(), o, rows_);
     } else if (type.Is<Uint32>()) {
       Convert(column.Values<uint32_t>(), o, rows_);

@@ -117,8 +117,8 @@ std::vector<Row> Rows(JoinSpec::Kind kind,
   return result.rows;
 }
 
-constexpr JoinSpec::Kind kInner = JoinSpec::Kind::kInner;
-constexpr JoinSpec::Kind kLeft = JoinSpec::Kind::kLeft;
+constexpr JoinSpec::Kind kInner = JoinSpec::Inner{};
+constexpr JoinSpec::Kind kLeft = JoinSpec::Left{};
 
 // A key with several build rows is output once with each. A left join
 // outputs a row without a match once.

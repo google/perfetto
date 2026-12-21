@@ -55,7 +55,7 @@ PERFETTO_ALWAYS_INLINE void WriteLayoutColumn(const ColumnView& column,
   uint32_t start = column.start();
   const BitVector* validity = column.validity();
   Selection::Local kept = selection.local();
-  if (column.kind() == ColumnView::Kind::kSparse) {
+  if (column.kind().Is<ColumnView::SparseColumn>()) {
     const uint32_t* popcount = column.popcount();
     RowLayout::Write<T>(
         slot, selection.size(),

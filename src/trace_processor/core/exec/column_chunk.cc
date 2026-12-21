@@ -242,7 +242,7 @@ void CopyIndexed(const ColumnView& view,
   uint8_t* dest = chunk.Values<uint8_t>() + uint64_t{offset} * kWidth;
   if constexpr (kWidth == sizeof(uint32_t)) {
     // A sequence column has no storage: each value is where it is stored.
-    if (view.kind() == ColumnView::Kind::kSequence) {
+    if (view.kind().Is<ColumnView::SequenceColumn>()) {
       for (uint32_t i = 0; i < count; ++i) {
         uint32_t value = index(i);
         memcpy(dest + i * kWidth, &value, kWidth);
@@ -331,7 +331,7 @@ void ColumnChunk::CopyFrom(const RowBatch& batch,
     return;
   }
   // The rows kept are the window's first: one run of values.
-  if (view.kind() == ColumnView::Kind::kSequence) {
+  if (view.kind().Is<ColumnView::SequenceColumn>()) {
     uint32_t* dest = Values<uint32_t>() + offset;
     for (uint32_t i = 0; i < count; ++i) {
       dest[i] = start + i;
@@ -392,7 +392,7 @@ void ColumnChunk::GrowValidity() {
 }
 
 ColumnView ColumnChunk::View(const ColumnView& source, bool nullable) const {
-  if (source.kind() == ColumnView::Kind::kVariant) {
+  if (source.kind().Is<ColumnView::VariantColumn>()) {
     return ColumnView::Variants(Values<Variant>());
   }
   return ColumnView::Reference(source.type(), storage.data(),

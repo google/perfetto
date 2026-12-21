@@ -26,6 +26,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/common/op_types.h"
@@ -69,7 +70,7 @@ struct LentWindows {
 //
 // Every column is lent where it lies, so moving the window costs nothing. A
 // column storing values only for its non-null rows is lent as a sparse view
-// (see ColumnView::Kind::kSparse), which an Expand lays out later. A window
+// (see ColumnView::SparseColumn), which an Expand lays out later. A window
 // may start at any row.
 class DataframeWindows {
  public:
@@ -109,11 +110,10 @@ class DataframeWindows {
 };
 
 // Which way a range of a dataframe's rows is read.
-enum class ReadDirection : uint8_t {
-  kForwards,
-  // From the last row to the first.
-  kBackwards,
-};
+struct Forwards {};
+// From the last row to the first.
+struct Backwards {};
+using ReadDirection = base::TypeSet<Forwards, Backwards>;
 
 // Reads a range of a dataframe's rows a batch at a time, for the sources
 // which find the rows they read as a range.
@@ -127,12 +127,12 @@ class RangeReader {
   void Start(Range range, ReadDirection direction) {
     range_ = range;
     direction_ = direction;
-    next_ = direction == ReadDirection::kBackwards ? range.e : range.b;
+    next_ = direction.Is<Backwards>() ? range.e : range.b;
   }
 
   // Points `out` at the next batch of the range. False once all are read.
   PERFETTO_ALWAYS_INLINE bool Read(RowBatch& out) {
-    if (PERFETTO_UNLIKELY(direction_ == ReadDirection::kBackwards)) {
+    if (PERFETTO_UNLIKELY(direction_.Is<Backwards>())) {
       return ReadBackwards(out);
     }
     if (next_ == range_.e) {
@@ -152,7 +152,7 @@ class RangeReader {
   LentWindows windows_;
   Range range_{0, 0};
   uint32_t next_ = 0;
-  ReadDirection direction_ = ReadDirection::kForwards;
+  ReadDirection direction_ = Forwards{};
 };
 
 // Reads a list of a dataframe's rows, in list order, a batch at a time. Each
@@ -239,7 +239,7 @@ class DataframeScan final : public Source {
 
   FlexVector<const dataframe::Column*> columns_;
   uint32_t row_count_;
-  ReadDirection direction_;
+  ReadDirection direction_{Forwards{}};
 };
 
 // Searches of a dataframe's sorted columns. Each narrows a contiguous range of
@@ -248,17 +248,16 @@ class DataframeScan final : public Source {
 class SortedSearches {
  public:
   struct Search {
-    enum class Kind : uint8_t {
-      // Binary search of an ascending column; an Id column needs no search.
-      kBinarySearch,
-      // = on a Uint32 column sorted by SetId.
-      kSetIdEq,
-      // = on a column with SmallValueEq storage.
-      kSmallValueEq,
-    };
+    // Binary search of an ascending column; an Id column needs no search.
+    struct BinarySearch {};
+    // = on a Uint32 column sorted by SetId.
+    struct SetIdEq {};
+    // = on a column with SmallValueEq storage.
+    struct SmallValueEq {};
+    using Kind = base::TypeSet<BinarySearch, SetIdEq, SmallValueEq>;
     const dataframe::Column* column = nullptr;
-    Kind kind = Kind::kBinarySearch;
-    // One of =, <, <=, >, >=. Only = for kSetIdEq and kSmallValueEq.
+    Kind kind{BinarySearch{}};
+    // One of =, <, <=, >, >=. Only = for SetIdEq and SmallValueEq.
     Op op{Eq{}};
     // Index into the run's params.
     uint32_t param = 0;
@@ -326,7 +325,7 @@ class SortedScan final : public Source {
   FlexVector<const dataframe::Column*> columns_;
   uint32_t row_count_;
   SortedSearches searches_;
-  ReadDirection direction_;
+  ReadDirection direction_{Forwards{}};
 };
 
 // Reads the rows of a dataframe which an index finds for equalities on its

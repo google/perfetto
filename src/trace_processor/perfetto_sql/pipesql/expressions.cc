@@ -648,7 +648,7 @@ base::Status TranslateExprNode(Translator* t,
 
 base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
   ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
-  if (!value || value->type != Literal::Type::kInt64) {
+  if (!value || !value->type.Is<core::Int64>()) {
     return t->Unsupported(expr, "a value other than an integer literal");
   }
   return value->int_value;

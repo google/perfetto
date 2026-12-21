@@ -34,18 +34,19 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-const char* Name(Variant::Type type) {
-  switch (type) {
-    case Variant::Type::kNull:
+const char* Name(ValueType type) {
+  switch (type.index()) {
+    case ValueType::GetTypeIndex<Null>():
       return "a null";
-    case Variant::Type::kInt64:
+    case ValueType::GetTypeIndex<Int64>():
       return "an integer";
-    case Variant::Type::kDouble:
+    case ValueType::GetTypeIndex<Double>():
       return "a float";
-    case Variant::Type::kString:
+    case ValueType::GetTypeIndex<String>():
       return "a string";
+    default:
+      PERFETTO_FATAL("Unreachable");
   }
-  return "something";
 }
 
 const char* Name(StorageType type) {
@@ -156,7 +157,7 @@ bool Fill(const ColumnView& column,
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t row = rows[i];
     Variant cell = cells[row];
-    if (cell.type == Variant::Type::kNull) {
+    if (cell.type.Is<Null>()) {
       out[row] = To{};
       continue;
     }
@@ -186,7 +187,7 @@ bool AssertType::Widen(const ColumnView& column,
   StorageType from = column.type();
   if (type_.Is<Int64>()) {
     PERFETTO_DCHECK((from.IsAnyOf<base::TypeSet<Id, Uint32, Int32>>()));
-    if (!column.validity() && column.kind() == ColumnView::Kind::kFlat) {
+    if (!column.validity() && column.kind().Is<ColumnView::FlatColumn>()) {
       // No row is null, so widen every row, selected or not. That's one loop
       // that vectorizes, instead of a row at a time through the selection.
       uint32_t rows = selection.prefix() ? selection.size() : selection.rows();
@@ -223,13 +224,14 @@ bool AssertType::Widen(const ColumnView& column,
 
 bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   const ColumnView& column = batch.column(column_);
-  if (column.kind() != ColumnView::Kind::kVariant && column.type() == type_) {
+  if (!column.kind().Is<ColumnView::VariantColumn>() &&
+      column.type() == type_) {
     return true;
   }
   ColumnBuffer buffer = state.context().TakeBuffer(ValueWidth(type_));
   ColumnChunk& chunk = buffer.chunk();
   chunk.SizeValidity();
-  if (column.kind() != ColumnView::Kind::kVariant) {
+  if (!column.kind().Is<ColumnView::VariantColumn>()) {
     bool widen = column.type().IsAnyOf<IntegerType>() &&
                  (type_.Is<Int64>() || type_.Is<Double>());
     if (!widen) {
@@ -256,7 +258,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
       ok = Fill(
           column, selection,
           [&](const Variant& cell, int64_t* out) {
-            if (cell.type != Variant::Type::kInt64) {
+            if (!cell.type.Is<Int64>()) {
               return mismatch(cell);
             }
             *out = cell.AsInt64();
@@ -268,11 +270,11 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
       ok = Fill(
           column, selection,
           [&](const Variant& cell, double* out) {
-            if (cell.type == Variant::Type::kDouble) {
+            if (cell.type.Is<Double>()) {
               *out = cell.AsDouble();
               return true;
             }
-            if (cell.type != Variant::Type::kInt64) {
+            if (!cell.type.Is<Int64>()) {
               return mismatch(cell);
             }
             return ExactDouble(cell.AsInt64(), out) || NotExact(name_, &state);
@@ -283,7 +285,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
       ok = Fill(
           column, selection,
           [&](const Variant& cell, StringPool::Id* out) {
-            if (cell.type != Variant::Type::kString) {
+            if (!cell.type.Is<String>()) {
               return mismatch(cell);
             }
             *out = cell.AsString();

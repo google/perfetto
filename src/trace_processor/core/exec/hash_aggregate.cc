@@ -96,14 +96,14 @@ void Gather(const ColumnView& column,
 
 }  // namespace
 
-std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
-                                                 const Selection& selection,
-                                                 uint32_t k,
-                                                 uint32_t count) {
+std::optional<ValueType> GroupTable::Load(const ColumnView& column,
+                                          const Selection& selection,
+                                          uint32_t k,
+                                          uint32_t count) {
   int64_t* keys = Keys(k);
-  Kind kind;
-  if (column.kind() == ColumnView::Kind::kSequence) {
-    kind = Kind::kInteger;
+  std::optional<ValueType> kind;
+  if (column.kind().Is<ColumnView::SequenceColumn>()) {
+    kind = Int64{};
     if (selection.prefix()) {
       uint32_t start = column.start();
       for (uint32_t row = 0; row < count; ++row) {
@@ -114,21 +114,21 @@ std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
         keys[row] = column.Index(selection[row]);
       }
     }
-  } else if (column.kind() != ColumnView::Kind::kFlat) {
+  } else if (!column.kind().Is<ColumnView::FlatColumn>()) {
     return std::nullopt;
   } else if (column.type().Is<Uint32>()) {
-    kind = Kind::kInteger;
+    kind = Int64{};
     Gather<uint32_t>(column, selection, count, keys);
   } else if (column.type().Is<Int32>()) {
-    kind = Kind::kInteger;
+    kind = Int64{};
     Gather<int32_t>(column, selection, count, keys);
   } else if (column.type().Is<Int64>()) {
-    kind = Kind::kInteger;
+    kind = Int64{};
     Gather<int64_t>(column, selection, count, keys);
   } else if (column.type().Is<Double>()) {
     // A double is compared by its bits, made the same for equal values such
     // as 0.0 and -0.0.
-    kind = Kind::kDouble;
+    kind = Double{};
     const auto* data = static_cast<const double*>(column.data());
     if (selection.prefix()) {
       const auto* src = data + column.start();
@@ -143,7 +143,7 @@ std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
     }
   } else if (column.type().Is<String>()) {
     // A string is compared by its interned id, and the null id is null.
-    kind = Kind::kString;
+    kind = String{};
     Gather<uint32_t>(column, selection, count, keys);
     uint64_t null_bit = uint64_t{1} << k;
     for (uint32_t row = 0; row < count; ++row) {
@@ -208,8 +208,9 @@ std::optional<uint32_t> GroupTable::Lookup(const RowBatch& batch,
   memset(nulls_.data(), 0, count * sizeof(uint64_t));
   bool first = kinds_.empty();
   for (uint32_t k = 0; k < columns.size(); ++k) {
-    std::optional<Kind> kind = Load(batch.column(columns[k]), rows, k, count);
-    if (!kind || (!first && kinds_[k] != *kind)) {
+    std::optional<ValueType> kind =
+        Load(batch.column(columns[k]), rows, k, count);
+    if (!kind || (!first && !(kinds_[k] == *kind))) {
       // Only keep the first batch's kinds if every column is a valid key.
       if (first) {
         kinds_.clear();

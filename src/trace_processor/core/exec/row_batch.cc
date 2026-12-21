@@ -148,7 +148,7 @@ void Context::Fail(base::Status status) {
 void RowBatch::AddNullColumnLike(const ColumnShape* like,
                                  StorageType fallback,
                                  Context& context) {
-  if (like && like->kind == ColumnView::Kind::kVariant) {
+  if (like && like->kind.Is<ColumnView::VariantColumn>()) {
     // Zeroed, the null buffer's values are null Variants.
     const ColumnBuffer& nulls = context.NullBuffer();
     AddColumn(ColumnView::Variants(nulls.chunk().Values<Variant>()), nulls);

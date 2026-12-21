@@ -283,8 +283,8 @@ void BM_ExtractArg_SortedScan(benchmark::State& state) {
       arena.New<SortedScan>(Columns(*a.df, {kArgId, kKey}), a.df->row_count(),
                             FlexVector<SortedScan::Search>{
                                 {&a.df->column(kArgSetId),
-                                 SortedScan::Search::Kind::kSetIdEq, Eq{}, 0}},
-                            &a.pool, ReadDirection::kForwards));
+                                 SortedScan::Search::SetIdEq{}, Eq{}, 0}},
+                            &a.pool, Forwards{}));
 }
 BENCHMARK(BM_ExtractArg_SortedScan);
 
@@ -378,13 +378,13 @@ void BM_IdEq_SortedScan(benchmark::State& state) {
   for (uint32_t c = 0; c < k; ++c) {
     cols.push_back(&w.df->column(c));
   }
-  ExecLookup lookup(arena.New<SortedScan>(
-                        std::move(cols), w.df->row_count(),
-                        FlexVector<SortedScan::Search>{
-                            {&w.df->column(kWideCols),
-                             SortedScan::Search::Kind::kBinarySearch, Eq{}, 0}},
-                        &w.pool, ReadDirection::kForwards),
-                    SparseExpands(arena, k), {{Uint32{}, Eq{}}}, &w.pool);
+  ExecLookup lookup(
+      arena.New<SortedScan>(std::move(cols), w.df->row_count(),
+                            FlexVector<SortedScan::Search>{
+                                {&w.df->column(kWideCols),
+                                 SortedScan::Search::BinarySearch{}, Eq{}, 0}},
+                            &w.pool, Forwards{}),
+      SparseExpands(arena, k), {{Uint32{}, Eq{}}}, &w.pool);
   uint32_t i = 0;
   int64_t sum = 0;
   for (auto _ : state) {
@@ -473,15 +473,15 @@ void BM_TsRange_SortedScan(benchmark::State& state) {
   ObjectArena arena;
   const Slices s;
   auto span = static_cast<uint32_t>(state.range(0));
-  ExecLookup lookup(arena.New<SortedScan>(
-                        Columns(*s.df, {kDur}), s.df->row_count(),
-                        FlexVector<SortedScan::Search>{
-                            {&s.df->column(kTs),
-                             SortedScan::Search::Kind::kBinarySearch, Ge{}, 0},
-                            {&s.df->column(kTs),
-                             SortedScan::Search::Kind::kBinarySearch, Lt{}, 1}},
-                        &s.pool, ReadDirection::kForwards),
-                    {}, {{Int64{}, Ge{}}, {Int64{}, Lt{}}}, &s.pool);
+  ExecLookup lookup(
+      arena.New<SortedScan>(
+          Columns(*s.df, {kDur}), s.df->row_count(),
+          FlexVector<SortedScan::Search>{
+              {&s.df->column(kTs), SortedScan::Search::BinarySearch{}, Ge{}, 0},
+              {&s.df->column(kTs), SortedScan::Search::BinarySearch{}, Lt{},
+               1}},
+          &s.pool, Forwards{}),
+      {}, {{Int64{}, Ge{}}, {Int64{}, Lt{}}}, &s.pool);
   uint32_t i = 0;
   int64_t sum = 0;
   int64_t rows = 0;

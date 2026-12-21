@@ -237,7 +237,7 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   df.Finalize();
 
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   Context context;
   OperatorState* scan_state = scan.MakeState(context);
   // The scan lends the nullable parents sparse, so they are laid out first.
@@ -564,7 +564,7 @@ TEST(TreeOrderTest, DownThenUpOverAnImplicitIdColumn) {
   df.Finalize();
 
   DataframeScan scan({&df.column(0), &df.column(1), &df.column(2)},
-                     df.row_count(), ReadDirection::kForwards);
+                     df.row_count(), Forwards{});
   auto ops = Number(arena);
   ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
   test::AfterBreaker order(scan, std::move(ops),

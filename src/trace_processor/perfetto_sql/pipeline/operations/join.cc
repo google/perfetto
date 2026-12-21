@@ -59,14 +59,14 @@ std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
   if (!IsRightColumn(column)) {
     return 0;
   }
-  if (def_.kind == ex::JoinSpec::Kind::kInner) {
+  if (def_.kind.Is<ex::JoinSpec::Inner>()) {
     return 1;
   }
   return std::nullopt;
 }
 
 std::vector<ColumnId> Join::RejectedNulls() const {
-  if (def_.kind != ex::JoinSpec::Kind::kInner) {
+  if (!def_.kind.Is<ex::JoinSpec::Inner>()) {
     return {};
   }
   std::vector<ColumnId> out = def_.keys[0];
@@ -77,7 +77,7 @@ std::vector<ColumnId> Join::RejectedNulls() const {
 void Join::RejectNulls(ColumnId column) {
   // A left join's unmatched rows have nulls in every right column.
   if (IsRightColumn(column)) {
-    def_.kind = ex::JoinSpec::Kind::kInner;
+    def_.kind = ex::JoinSpec::Inner{};
   }
 }
 
@@ -136,7 +136,7 @@ void Join::Rewrite(BoundPlan* bound,
 void Join::ChooseBuildInput(BoundPlan* bound, PlanNodeId self) const {
   PlannedNode& planned = bound->planned[self];
   planned.build_input = 1;
-  if (def_.kind != ex::JoinSpec::Kind::kInner) {
+  if (!def_.kind.Is<ex::JoinSpec::Inner>()) {
     return;
   }
   const std::vector<PlanNodeId>& children =
@@ -157,7 +157,7 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   OutputProperties out;
   // Rounds keep the probe's order and uniqueness only if each key has one row.
   bool fans_out = !build.AnyUnique(def_.keys[build_side]);
-  if (def_.kind == ex::JoinSpec::Kind::kLeft) {
+  if (def_.kind.Is<ex::JoinSpec::Left>()) {
     // A left join outputs a batch's unmatched rows after its matched ones, so
     // the output has no known order.
     out.columns = probe.columns;
@@ -206,7 +206,7 @@ std::optional<core::RowModel> Join::Estimate(
   if (left.AnyUnique(def_.keys[0])) {
     max = std::min(max, r.max());
   }
-  if (def_.kind == ex::JoinSpec::Kind::kLeft) {
+  if (def_.kind.Is<ex::JoinSpec::Left>()) {
     max = right_unique ? l.max() : max + l.max();
   }
   return core::RowModel(max, std::min(rows, max));

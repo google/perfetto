@@ -37,53 +37,48 @@
 namespace perfetto::trace_processor::core::exec {
 
 // One value of a column whose type is per row rather than per column.
+// Trivially copyable, so that chunks of them are allocated as whole arrays
+// without being written. A zeroed one is null.
 struct alignas(8) Variant {
-  enum class Type : uint8_t { kNull, kInt64, kDouble, kString };
-
   static Variant Null() {
-    Variant v;
-    v.type = Type::kNull;
+    Variant v(core::Null{});
     v.int64_ = 0;
     return v;
   }
   static Variant Int64(int64_t value) {
-    Variant v;
-    v.type = Type::kInt64;
+    Variant v(core::Int64{});
     v.int64_ = value;
     return v;
   }
   static Variant Double(double value) {
-    Variant v;
-    v.type = Type::kDouble;
+    Variant v(core::Double{});
     v.double_ = value;
     return v;
   }
   static Variant String(StringPool::Id value) {
-    Variant v;
-    v.type = Type::kString;
+    Variant v(core::String{});
     v.string_ = value;
     return v;
   }
 
   int64_t AsInt64() const {
-    PERFETTO_DCHECK(type == Type::kInt64);
+    PERFETTO_DCHECK(type.Is<core::Int64>());
     return int64_;
   }
   double AsDouble() const {
-    PERFETTO_DCHECK(type == Type::kDouble);
+    PERFETTO_DCHECK(type.Is<core::Double>());
     return double_;
   }
   StringPool::Id AsString() const {
-    PERFETTO_DCHECK(type == Type::kString);
+    PERFETTO_DCHECK(type.Is<core::String>());
     return string_;
   }
 
-  // Deliberately carries no initializer: chunks of Variant are allocated as
-  // whole arrays without being written, which needs trivial construction. Use
-  // Null() for an initialized null value.
-  Type type;
+  ValueType type;
 
  private:
+  explicit Variant(ValueType t) : type(t) {}
+
   union {
     int64_t int64_;
     double double_;
@@ -91,25 +86,22 @@ struct alignas(8) Variant {
   };
 };
 
-// See the comment on `type`.
-static_assert(std::is_trivially_constructible_v<Variant>);
-
 // One column of a RowBatch: a window onto storage the batch does not own.
 // Row `row` of the batch is the value at `start() + row`, and so is its bit
 // in the validity: moving the window moves both.
 class ColumnView {
  public:
-  enum class Kind : uint8_t {
-    kFlat,
-    // No storage: the value is where it would be stored. Always Uint32.
-    kSequence,
-    // `data()` is a Variant array and `type()` is meaningless.
-    kVariant,
-    // Values only for the rows `validity()` has set, stored in row order: a
-    // row's value is at the count of set bits before it (see popcount()). Only
-    // Expand reads one.
-    kSparse,
-  };
+  struct FlatColumn {};
+  // No storage: the value is where it would be stored. Always Uint32.
+  struct SequenceColumn {};
+  // `data()` is a Variant array and `type()` is meaningless.
+  struct VariantColumn {};
+  // Values only for the rows `validity()` has set, stored in row order: a row's
+  // value is at the count of set bits before it (see popcount()). Only Expand
+  // reads one.
+  struct SparseColumn {};
+  using Kind =
+      base::TypeSet<FlatColumn, SequenceColumn, VariantColumn, SparseColumn>;
 
   ColumnView() = default;
 
@@ -122,7 +114,7 @@ class ColumnView {
     PERFETTO_DCHECK(!type.Is<Id>());
     ColumnView view;
     view.type_ = type;
-    view.kind_ = Kind::kFlat;
+    view.kind_ = FlatColumn{};
     view.data_ = data;
     view.validity_ = validity;
     view.start_ = start;
@@ -134,7 +126,7 @@ class ColumnView {
   static ColumnView Sequence(const BitVector* validity, uint32_t start) {
     ColumnView view;
     view.type_ = Uint32{};
-    view.kind_ = Kind::kSequence;
+    view.kind_ = SequenceColumn{};
     view.validity_ = validity;
     view.start_ = start;
     return view;
@@ -143,7 +135,7 @@ class ColumnView {
   // A column carrying a type per row rather than one for the whole column.
   static ColumnView Variants(const Variant* data, uint32_t start = 0) {
     ColumnView view;
-    view.kind_ = Kind::kVariant;
+    view.kind_ = VariantColumn{};
     view.data_ = data;
     view.start_ = start;
     return view;
@@ -158,7 +150,7 @@ class ColumnView {
                            const uint32_t* popcount) {
     ColumnView view;
     view.type_ = type;
-    view.kind_ = Kind::kSparse;
+    view.kind_ = SparseColumn{};
     view.data_ = data;
     view.validity_ = validity;
     view.popcount_ = popcount;
@@ -183,13 +175,13 @@ class ColumnView {
     uint32_t index = start_ + row;
     // Sequences are Uint32, so are only read as uint32_t.
     if constexpr (std::is_same_v<T, uint32_t>) {
-      if (kind_ == Kind::kSequence) {
+      if (kind_.Is<SequenceColumn>()) {
         return index;
       }
     } else {
-      PERFETTO_DCHECK(kind_ != Kind::kSequence);
+      PERFETTO_DCHECK(!kind_.Is<SequenceColumn>());
     }
-    PERFETTO_DCHECK(kind_ != Kind::kSparse);
+    PERFETTO_DCHECK(!kind_.Is<SparseColumn>());
     return static_cast<const T*>(data_)[index];
   }
 
@@ -198,21 +190,21 @@ class ColumnView {
     return !validity_ || validity_->is_set(start_ + row);
   }
 
-  // The values the window is onto, one per row. Not for a kSparse column.
+  // The values the window is onto, one per row. Not for a sparse column.
   const void* data() const {
-    PERFETTO_DCHECK(kind_ != Kind::kSparse);
+    PERFETTO_DCHECK(!kind_.Is<SparseColumn>());
     return data_;
   }
 
-  // The values of a kFlat or kVariant column, from the batch's first row.
+  // The values of a flat or variant column, from the batch's first row.
   template <typename T>
   const T* Values() const {
     return static_cast<const T*>(data()) + start_;
   }
 
-  // The values of a kSparse column, and its popcount.
+  // The values of a sparse column, and its popcount.
   const void* sparse_data() const {
-    PERFETTO_DCHECK(kind_ == Kind::kSparse);
+    PERFETTO_DCHECK(kind_.Is<SparseColumn>());
     return data_;
   }
   const uint32_t* popcount() const { return popcount_; }
@@ -221,7 +213,7 @@ class ColumnView {
   const BitVector* validity() const { return validity_; }
 
  private:
-  Kind kind_ = Kind::kFlat;
+  Kind kind_{FlatColumn{}};
   StorageType type_{Uint32{}};
   uint32_t start_ = 0;
   const void* data_ = nullptr;
@@ -233,7 +225,7 @@ class ColumnView {
 // FlatColumnReader reads.
 template <typename Tag>
 bool IsFlat(const ColumnView& column) {
-  return column.kind() == ColumnView::Kind::kFlat && column.type().Is<Tag>();
+  return column.kind().Is<ColumnView::FlatColumn>() && column.type().Is<Tag>();
 }
 
 // The kind and storage type of a column view. These decide whether views from
@@ -252,15 +244,15 @@ struct ColumnShape {
 // stored Uint32 hold the same values: gathering turns one into the other.
 inline bool SameLogicalType(const ColumnShape& a, const ColumnShape& b) {
   auto is_uint32 = [](const ColumnShape& shape) {
-    return (shape.kind == ColumnView::Kind::kFlat ||
-            shape.kind == ColumnView::Kind::kSequence) &&
+    return (shape.kind.Is<ColumnView::FlatColumn>() ||
+            shape.kind.Is<ColumnView::SequenceColumn>()) &&
            shape.type.Is<Uint32>();
   };
   if (is_uint32(a) && is_uint32(b)) {
     return true;
   }
   return a.kind == b.kind &&
-         (a.kind == ColumnView::Kind::kVariant || a.type == b.type);
+         (a.kind.Is<ColumnView::VariantColumn>() || a.type == b.type);
 }
 
 inline constexpr uint32_t kMaxBatchRows = 2048;
@@ -360,8 +352,8 @@ constexpr uint32_t ValueWidth(StorageType type) {
 
 // The bytes one of `view`'s values takes in a chunk.
 inline uint32_t ValueWidth(const ColumnView& view) {
-  return view.kind() == ColumnView::Kind::kVariant ? sizeof(Variant)
-                                                   : ValueWidth(view.type());
+  return view.kind().Is<ColumnView::VariantColumn>() ? sizeof(Variant)
+                                                     : ValueWidth(view.type());
 }
 
 // Where a row lives in a store of batches, packed into one uint32: the batch

@@ -25,6 +25,7 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
@@ -198,7 +199,7 @@ struct InputNeeds {
   struct TreeWalk {
     ColumnId node = 0;
     ColumnId parent = 0;
-    TreeDirection direction = TreeDirection::kUp;
+    TreeDirection direction = TreeUp{};
   };
 
   // Grouped by `grouped_by` and sorted by `sorted_by` within each group.
@@ -244,7 +245,7 @@ struct NumberTree {
 struct WalkTree {
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
-  TreeDirection direction = TreeDirection::kUp;
+  TreeDirection direction = TreeUp{};
   bool combine_first = false;
   const char* stage = "";
 };
@@ -266,25 +267,29 @@ using InputStep = std::variant<input_step::Sort,
 // The value a condition tests with, for a column of storage `type` compared by
 // `op`, as planning decides it.
 struct PlannedParam {
-  enum class State : uint8_t {
-    // Not decided yet: the column's type is not known yet, or a rewrite has
-    // not planned the condition.
-    kUnplanned,
-    // The condition takes no value: IS [NOT] NULL.
-    kNone,
-    // `value`, cast from `literals` when the plan is built. With no literals,
-    // it matches no row.
-    kConstant,
-    // Cast from `literals`, a single external literal, when the plan's caller
-    // sets its literals: once per execution.
-    kExternal,
-    // Cast by each run from `literals`, a single bound param.
-    kBound,
-    // Moved into the physical plan by lowering.
-    kTaken,
-  };
+  // Not decided yet: the column's type is not known yet, or a rewrite has not
+  // planned the condition.
+  struct UnplannedParam {};
+  // The condition takes no value: IS [NOT] NULL.
+  struct NoParam {};
+  // `value`, cast from `literals` when the plan is built. With no literals, it
+  // matches no row.
+  struct ConstantParam {};
+  // Cast from `literals`, a single external literal, when the plan's caller
+  // sets its literals: once per execution.
+  struct ExternalParam {};
+  // Cast by each run from `literals`, a single bound param.
+  struct BoundParam {};
+  // Moved into the physical plan by lowering.
+  struct TakenParam {};
+  using State = base::TypeSet<UnplannedParam,
+                              NoParam,
+                              ConstantParam,
+                              ExternalParam,
+                              BoundParam,
+                              TakenParam>;
 
-  State state = State::kUnplanned;
+  State state{UnplannedParam{}};
   core::exec::ParamValue value;
   std::vector<Literal> literals;
   core::StorageType type{core::Int64{}};
@@ -305,8 +310,7 @@ struct PlannedInput {
 struct PlannedNode {
   std::vector<PlannedInput> inputs;
   // For a scan: which way it reads its rows.
-  core::exec::ReadDirection scan_direction =
-      core::exec::ReadDirection::kForwards;
+  core::exec::ReadDirection scan_direction = core::exec::Forwards{};
   OutputProperties output;
   // The programs of the expressions it computes, if any.
   std::vector<core::exec::ExprProgram> programs;
