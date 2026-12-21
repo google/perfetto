@@ -98,7 +98,7 @@ FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
   FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(&GetAggregateFunction(call));
+    functions.push_back(call.function);
   }
   return functions;
 }
@@ -144,7 +144,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     const AggregateFunction& function = *functions[a];
     AggregateInput input;
     input.rows = count;
-    if (function.reads_input()) {
+    if (function.input()) {
       s.input.Load(batch.column(spec.aggregates[a].column), selection, nullptr,
                    count, &input);
     }

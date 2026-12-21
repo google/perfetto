@@ -17,10 +17,9 @@
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 
 #include <algorithm>
-#include <cstdint>
+#include <optional>
 #include <vector>
 
-#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -30,22 +29,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
 namespace perfetto::trace_processor::pipeline {
-namespace {
-
-// The executor's call for `agg`, with the plan's column ids as its columns.
-core::exec::AggregateCall CallOf(const Aggregate& agg) {
-  core::exec::AggregateCall call;
-  call.function = agg.function;
-  call.column = agg.column;
-  call.input = agg.input;
-  if (agg.has_arg) {
-    call.arg_column = agg.arg;
-    call.arg_input = agg.arg_input;
-  }
-  return call;
-}
-
-}  // namespace
 
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed) {
@@ -55,61 +38,49 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
                                    }),
                     aggregates->end());
   for (const Aggregate& agg : *aggregates) {
-    if (agg.reads_column()) {
+    if (agg.function->input()) {
       (*needed)[agg.column] = true;
     }
-    if (agg.has_arg) {
-      (*needed)[agg.arg] = true;
+    if (agg.arg) {
+      (*needed)[*agg.arg] = true;
     }
   }
-}
-
-core::StorageType AggregateInputType(Aggregate::Input input) {
-  switch (input) {
-    case Aggregate::Input::kInt64:
-      return core::Int64{};
-    case Aggregate::Input::kDouble:
-      return core::Double{};
-    case Aggregate::Input::kString:
-      return core::String{};
-  }
-  PERFETTO_FATAL("For GCC");
-}
-
-core::StorageType AggregateOutputType(const Aggregate& agg) {
-  return core::exec::GetAggregateFunction(CallOf(agg)).output();
 }
 
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs) {
   for (const Aggregate& agg : aggregates) {
-    if (agg.reads_column()) {
-      needs->types_then.push_back(
-          {agg.column, AggregateInputType(agg.input), false});
+    if (agg.function->input()) {
+      needs->types_then.push_back({agg.column, *agg.function->input(), false});
     }
-    if (agg.has_arg) {
-      needs->types_then.push_back(
-          {agg.arg, AggregateInputType(agg.arg_input), false});
+    if (agg.arg) {
+      needs->types_then.push_back({*agg.arg, *agg.function->arg(), false});
     }
   }
 }
 
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
-  core::exec::AggregateCall call = CallOf(agg);
-  if (agg.reads_column()) {
+  core::exec::AggregateCall call;
+  call.function = agg.function;
+  std::optional<core::StorageType> input = agg.function->input();
+  if (input) {
     call.column = c->QueryPosition(agg.column);
+    call.pool = input->Is<core::String>() ? c->context().pool : nullptr;
   }
-  if (agg.has_arg) {
-    call.arg_column = c->QueryPosition(agg.arg);
-  }
-  if (agg.input == Aggregate::Input::kString) {
-    call.pool = c->context().pool;
+  if (agg.arg) {
+    call.arg_column = c->QueryPosition(*agg.arg);
   }
   return call;
 }
 
 void SerializeAggregates(PlanCodec& c, std::vector<Aggregate>* aggregates) {
-  c.Vec(aggregates);
+  aggregates->resize(c.Count(aggregates->size()));
+  for (Aggregate& agg : *aggregates) {
+    c.OneOf(core::exec::AggregateFunctions(), &agg.function);
+    c.Pod(&agg.column);
+    c.Opt(&agg.arg);
+    c.Pod(&agg.output);
+  }
 }
 
 }  // namespace perfetto::trace_processor::pipeline

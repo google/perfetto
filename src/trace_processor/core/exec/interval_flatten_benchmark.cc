@@ -18,9 +18,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/interval_flatten.h"
@@ -67,8 +69,9 @@ void Run(benchmark::State& state, uint32_t rows, uint32_t rows_per_group = 0) {
   IntervalFlattenSpec spec;
   spec.lanes.ts_column = 0;
   spec.lanes.dur_column = 1;
-  spec.aggregates = {{AggregateCall::Function::kCountStar, 0},
-                     {AggregateCall::Function::kSum, 2}};
+  spec.aggregates = {
+      {FindAggregateOverload("COUNT", std::nullopt, std::nullopt)},
+      {FindAggregateOverload("SUM", std::nullopt, Int64{}), 2}};
   if (rows_per_group) {
     spec.lanes.key_columns = {3};
     spec.lanes.group_column = 3;

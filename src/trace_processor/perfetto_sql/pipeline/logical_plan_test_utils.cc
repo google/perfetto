@@ -29,6 +29,7 @@
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/compute.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
@@ -51,19 +52,8 @@ namespace {
 
 // An aggregate as the plan shows it, e.g. `SUM(#3)`.
 std::string AggregateString(const Aggregate& agg) {
-  switch (agg.function) {
-    case Aggregate::Function::kCountStar:
-      return "COUNT(*)";
-    case Aggregate::Function::kSum:
-      return "SUM(#" + std::to_string(agg.column) + ")";
-    case Aggregate::Function::kCount:
-      return "COUNT(#" + std::to_string(agg.column) + ")";
-    case Aggregate::Function::kMin:
-      return "MIN(#" + std::to_string(agg.column) + ")";
-    case Aggregate::Function::kMax:
-      return "MAX(#" + std::to_string(agg.column) + ")";
-  }
-  return "";
+  return agg.function->ToString("#" + std::to_string(agg.column),
+                                "#" + std::to_string(agg.arg.value_or(0)));
 }
 
 const char* TypeName(core::StorageType type) {

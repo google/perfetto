@@ -88,16 +88,12 @@ class Builder {
   };
 
   struct AggregateItem {
-    using Function = core::exec::AggregateCall::Function;
     NameId name = 0;
-    using Input = core::exec::AggregateCall::Input;
-    Function function = Function::kCountStar;
-    // Ignored for kCountStar.
+    const core::exec::AggregateFunction* function = nullptr;
+    // Read if `function` reads a column.
     ColumnId column = 0;
-    Input input = Input::kInt64;
     // The values carried with the rows, for a function which reads them.
     std::optional<ColumnId> arg = std::nullopt;
-    Input arg_input = Input::kInt64;
   };
 
   struct IntervalOperand {

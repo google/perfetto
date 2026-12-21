@@ -137,26 +137,9 @@ std::string Keys(base::Span<const SortKey> keys) {
 std::string Aggregates(base::Span<const AggregateCall> calls) {
   std::string out;
   for (const AggregateCall& call : calls) {
-    std::string arg = Column(call.column);
-    std::string text;
-    switch (call.function) {
-      case AggregateCall::Function::kCountStar:
-        text = "COUNT(*)";
-        break;
-      case AggregateCall::Function::kCount:
-        text = "COUNT(" + arg + ")";
-        break;
-      case AggregateCall::Function::kSum:
-        text = "SUM(" + arg + ")";
-        break;
-      case AggregateCall::Function::kMin:
-        text = "MIN(" + arg + ")";
-        break;
-      case AggregateCall::Function::kMax:
-        text = "MAX(" + arg + ")";
-        break;
-    }
-    out += (out.empty() ? "" : ", ") + text;
+    out += (out.empty() ? "" : ", ") +
+           call.function->ToString(Column(call.column),
+                                   Column(call.arg_column.value_or(0)));
   }
   return out;
 }

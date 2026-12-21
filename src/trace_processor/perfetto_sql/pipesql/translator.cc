@@ -33,6 +33,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
@@ -44,6 +45,22 @@ using pipeline::NamedColumn;
 using pipeline::NameId;
 using pipeline::PlanType;
 using pipeline::PreparedStatement;
+
+namespace {
+
+// The type an aggregate reads a column of `type` as. One of a type not yet
+// known is checked to hold integers when the query runs.
+core::StorageType AggregateInputType(const PlanType& type) {
+  if (type.Is<core::Double>()) {
+    return core::Double{};
+  }
+  if (type.Is<core::String>()) {
+    return core::String{};
+  }
+  return core::Int64{};
+}
+
+}  // namespace
 
 Catalog::~Catalog() = default;
 
@@ -458,7 +475,6 @@ base::StatusOr<ColumnId> Translator::ResolveColumnExpr(uint32_t expr) {
 
 base::StatusOr<Translator::TranslatedAggregates>
 Translator::TranslateAggregateList(uint32_t list_id) {
-  using Function = Builder::AggregateItem::Function;
   const auto* list = Node<SyntaqlitePerfettoAggregateList>(p_, list_id);
   uint32_t count = syntaqlite_list_count(list);
   TranslatedAggregates out;
@@ -482,42 +498,40 @@ Translator::TranslateAggregateList(uint32_t list_id) {
     if (syntaqlite_node_is_present(call.over_clause)) {
       return Unsupported(call.over_clause, "OVER");
     }
+    // Any of the functions of this name, which read as many columns.
+    const core::exec::AggregateFunction* like =
+        core::exec::FindAggregateFunction(
+            function, /*reads_column=*/!call.flags.bits.star);
+    if (!like) {
+      return core::exec::FindAggregateFunction(function, /*reads_column=*/true)
+                 ? Expected(agg->expr, "a column name, not *")
+                 : Unsupported(agg->expr, "aggregate " + function);
+    }
     Builder::AggregateItem item;
     item.name = Name(agg->name);
-    if (function == "COUNT" && call.flags.bits.star) {
-      item.function = Function::kCountStar;
-    } else {
-      if (function == "COUNT") {
-        item.function = Function::kCount;
-      } else if (function == "SUM") {
-        item.function = Function::kSum;
-      } else if (function == "MIN") {
-        item.function = Function::kMin;
-      } else if (function == "MAX") {
-        item.function = Function::kMax;
-      } else {
-        return Unsupported(agg->expr, "aggregate " + function);
+    item.function = like;
+    if (like->input()) {
+      // An arg comes before the column aggregated.
+      uint32_t want = like->arg() ? 2 : 1;
+      const auto* args = syntaqlite_node_is_present(call.args)
+                             ? Node<SyntaqliteExprList>(p_, call.args)
+                             : nullptr;
+      if (!args || syntaqlite_list_count(args) != want) {
+        return Expected(agg->expr, want == 1 ? "exactly one argument"
+                                             : "exactly two arguments");
       }
-      if (call.flags.bits.star) {
-        return Expected(agg->expr, "a column name, not *");
+      std::optional<core::StorageType> arg_type;
+      if (like->arg()) {
+        ASSIGN_OR_RETURN(item.arg,
+                         ResolveColumnExpr(syntaqlite_list_child_id(args, 0)));
+        arg_type = AggregateInputType(ColumnType(*item.arg));
       }
-      if (!syntaqlite_node_is_present(call.args)) {
-        return Expected(agg->expr, "exactly one argument");
-      }
-      const auto* args = Node<SyntaqliteExprList>(p_, call.args);
-      if (syntaqlite_list_count(args) != 1) {
-        return Expected(agg->expr, "exactly one argument");
-      }
-      uint32_t arg_id = syntaqlite_list_child_id(args, 0);
-      ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(arg_id));
-      PlanType type = ColumnType(item.column);
-      if (type.Is<core::Double>()) {
-        item.input = Builder::AggregateItem::Input::kDouble;
-      } else if (type.Is<core::String>()) {
-        item.input = Builder::AggregateItem::Input::kString;
-      }
-      if (!core::exec::CanAggregate(item.function, item.input)) {
-        return Expected(arg_id, "a number to sum, not a string");
+      uint32_t column = syntaqlite_list_child_id(args, want - 1);
+      ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(column));
+      item.function = core::exec::FindAggregateOverload(
+          function, arg_type, AggregateInputType(ColumnType(item.column)));
+      if (!item.function) {
+        return Expected(column, "a number for " + function + ", not a string");
       }
     }
     out.items.push_back(item);
