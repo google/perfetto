@@ -570,7 +570,11 @@ export class CounterTrack implements TrackRenderer {
     }
 
     const hover = this.hover;
-    if (hover !== undefined && count >= 1) {
+    if (
+      hover !== undefined &&
+      count >= 1 &&
+      Number.isFinite(hover.lastDisplayValue)
+    ) {
       ctx.fillStyle = `hsl(${hue}, 45%, 75%)`;
       ctx.strokeStyle = `hsl(${hue}, 45%, 45%)`;
 
@@ -644,7 +648,12 @@ export class CounterTrack implements TrackRenderer {
 
   onMouseMove({x, y, timescale}: TrackMouseEvent) {
     const newHover = this.findSampleAtPos({x, y}, timescale);
-    if (JSON.stringify(newHover) !== JSON.stringify(this.hover)) {
+    const prev = this.hover;
+    if (
+      newHover?.lastDisplayValue !== prev?.lastDisplayValue ||
+      newHover?.tsRel !== prev?.tsRel ||
+      newHover?.tsEndRel !== prev?.tsEndRel
+    ) {
       m.redraw();
     }
     this.hover = newHover;
@@ -993,10 +1002,33 @@ export class CounterTrack implements TrackRenderer {
       min: NUM_NULL,
       max: NUM_NULL,
     });
-    const globalLimits: Limits | undefined =
+    let globalLimits: Limits | undefined =
       limits !== undefined && limits.min !== null && limits.max !== null
         ? {min: limits.min, max: limits.max}
         : undefined;
+
+    // If any sample is +/-Infinity, exclude infinities so the Y-axis scales to
+    // the finite values instead of collapsing them to a flat line.
+    if (
+      globalLimits !== undefined &&
+      (!Number.isFinite(globalLimits.min) || !Number.isFinite(globalLimits.max))
+    ) {
+      const finiteLimitsQuery = await this.engine.query(`
+        SELECT MIN(value) AS min, MAX(value) AS max
+        FROM (${this.getMipmapSourceQuery(sqlSource)})
+        WHERE value > -9e999 AND value < 9e999
+      `);
+      const finiteLimits = finiteLimitsQuery.maybeFirstRow({
+        min: NUM_NULL,
+        max: NUM_NULL,
+      });
+      globalLimits =
+        finiteLimits !== undefined &&
+        finiteLimits.min !== null &&
+        finiteLimits.max !== null
+          ? {min: finiteLimits.min, max: finiteLimits.max}
+          : undefined;
+    }
 
     return {
       tableName: table.name,
@@ -1072,11 +1104,18 @@ export class CounterTrack implements TrackRenderer {
     for (let row = 0; row < numRows; row++) {
       const rowMin = minCol[row];
       const rowMax = maxCol[row];
-      if (rowMin !== undefined && !Number.isNaN(rowMin)) {
+      const rowLast = lastCol[row];
+      if (rowMin !== undefined && Number.isFinite(rowMin)) {
         min = Math.min(min, rowMin);
+        max = Math.max(max, rowMin);
       }
-      if (rowMax !== undefined && !Number.isNaN(rowMax)) {
+      if (rowMax !== undefined && Number.isFinite(rowMax)) {
+        min = Math.min(min, rowMax);
         max = Math.max(max, rowMax);
+      }
+      if (rowLast !== undefined && Number.isFinite(rowLast)) {
+        min = Math.min(min, rowLast);
+        max = Math.max(max, rowLast);
       }
     }
     const limits: Limits | undefined = min <= max ? {min, max} : undefined;

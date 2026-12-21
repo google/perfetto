@@ -15,7 +15,12 @@
 import {Time, type duration, type time} from '../../base/time';
 import type {Engine} from '../../trace_processor/engine';
 import type {Trace} from '../../public/trace';
-import {LONG, LONG_NULL, NUM_NULL} from '../../trace_processor/query_result';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+} from '../../trace_processor/query_result';
 import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import m from 'mithril';
 import {DetailsShell} from '../../widgets/details_shell';
@@ -50,6 +55,9 @@ interface CounterDetails {
   // The rate: (F(N+1) - F(N)) / dt, or null if this or the next sample is
   // NULL, or if the samples share the same timestamp.
   rate: number | null;
+
+  // Whether the next sample (used for delta/rate) is NULL.
+  nextIsNull: boolean;
 
   args?: ArgsDict;
 }
@@ -97,9 +105,10 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
     if (info.rate !== null) {
       return this.formatWithUnit(info.rate, 'rate');
     }
-    return info.delta === null
-      ? 'N/A (next sample is NULL)'
-      : 'N/A (next sample has same timestamp)';
+    if (info.delta === null) {
+      return info.nextIsNull ? 'N/A (next sample is NULL)' : 'N/A';
+    }
+    return 'N/A (next sample has same timestamp)';
   }
 
   private renderValueNodes(info: CounterDetails): m.Children {
@@ -119,7 +128,9 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
         left: 'Delta',
         right:
           info.delta === null
-            ? 'N/A (next sample is NULL)'
+            ? info.nextIsNull
+              ? 'N/A (next sample is NULL)'
+              : 'N/A'
             : this.formatWithUnit(info.delta, 'delta'),
       }),
       m(TreeNode, {
@@ -193,6 +204,7 @@ async function loadCounterDetails(
         value,
         ${deltaExpr} as delta,
         ${rateExpr} as rate,
+        lead(value, 1, value) over (order by ts) is null as nextIsNull,
         arg_set_id
       FROM (${sqlSource})
     ),
@@ -212,6 +224,7 @@ async function loadCounterDetails(
       value,
       delta,
       rate,
+      nextIsNull,
       arg_set_id as argSetId,
       (SELECT ts FROM NEXT) as rightTs
     FROM CURRENT
@@ -222,6 +235,7 @@ async function loadCounterDetails(
     value: NUM_NULL,
     delta: NUM_NULL,
     rate: NUM_NULL,
+    nextIsNull: NUM,
     leftTs: LONG,
     rightTs: LONG_NULL,
     argSetId: NUM_NULL,
@@ -237,6 +251,7 @@ async function loadCounterDetails(
     value: row.value,
     delta: row.delta,
     rate: row.rate,
+    nextIsNull: row.nextIsNull !== 0,
     duration,
     args,
   };

@@ -79,13 +79,15 @@ function createStepAreaProgram(gl: WebGL2RenderingContext): StepAreaProgram {
     uniform float u_bottom;
 
     void main() {
-      bool hasY = !isnan(a_y);
-      bool hasRange = !isnan(a_minY) && !isnan(a_maxY);
+      bool hasY = !isnan(a_y) && !isinf(a_y);
+      bool hasMin = !isnan(a_minY) && !isinf(a_minY);
+      bool hasMax = !isnan(a_maxY) && !isinf(a_maxY);
+      bool hasRange = !isnan(a_minY) && !isnan(a_maxY) && (hasMin || hasMax);
       int flags = (hasY ? FLAG_HAS_Y : 0) | (hasRange ? FLAG_HAS_RANGE : 0);
       v_flags = flags;
 
-      // Pure gap segment: collapse quad offscreen and zero float varyings so
-      // NaNs never enter mediump in the fragment shader.
+      // Pure gap segment (NaN or +/-Inf): collapse quad offscreen and zero float
+      // varyings so non-finite values never enter mediump in the fragment shader.
       if (flags == 0) {
         gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
         v_fill = 0.0;
@@ -122,8 +124,19 @@ function createStepAreaProgram(gl: WebGL2RenderingContext): StepAreaProgram {
       float pixelMinY = pixelY;
       float pixelMaxY = pixelY;
       if (hasRange) {
-        float cssMinY = a_minY * u_dataScale.y + u_dataOffset.y;
-        float cssMaxY = a_maxY * u_dataScale.y + u_dataOffset.y;
+        // When one bound is +/-Infinity (mixed bucket), fall back to the
+        // remaining finite extrema so the vertical range stroke isn't dropped.
+        float minY = a_minY;
+        float maxY = a_maxY;
+        if (hasMin && !hasMax) {
+          minY = hasY ? min(a_minY, a_y) : a_minY;
+          maxY = hasY ? max(a_minY, a_y) : a_minY;
+        } else if (!hasMin && hasMax) {
+          minY = hasY ? min(a_maxY, a_y) : a_maxY;
+          maxY = hasY ? max(a_maxY, a_y) : a_maxY;
+        }
+        float cssMinY = minY * u_dataScale.y + u_dataOffset.y;
+        float cssMaxY = maxY * u_dataScale.y + u_dataOffset.y;
         pixelMinY = floor(u_dprOffset.y + cssMinY * u_dprScale.y + 0.5);
         pixelMaxY = floor(u_dprOffset.y + cssMaxY * u_dprScale.y + 0.5);
       }

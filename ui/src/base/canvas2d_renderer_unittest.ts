@@ -181,4 +181,57 @@ describe('Canvas2DRenderer.drawStepArea', () => {
       {op: 'lineTo', x: 30, y: 7},
     ]);
   });
+
+  it('skips pure +/-Infinity segments as gaps', () => {
+    const {ctx, rects, pathOps} = makeRecordingCtx();
+    new Canvas2DRenderer(ctx).drawStepArea(
+      {
+        xs: new Float32Array([10, 20]),
+        xnext: new Float32Array([20, 30]),
+        ys: new Float32Array([Infinity, -Infinity]),
+        minYs: new Float32Array([Infinity, -Infinity]),
+        maxYs: new Float32Array([Infinity, Infinity]),
+        fillAlpha: new Float32Array([0.5, 0.5]),
+        count: 2,
+      },
+      Transform2D.Identity,
+      color,
+    );
+
+    expect(rects).toEqual([]);
+    expect(pathOps).toEqual([]);
+  });
+
+  it('preserves finite vertical range stroke when one bound is +/-Infinity', () => {
+    const {ctx, rects, pathOps} = makeRecordingCtx();
+    new Canvas2DRenderer(ctx).drawStepArea(
+      {
+        xs: new Float32Array([10, 20, 30]),
+        xnext: new Float32Array([20, 30, 40]),
+        ys: new Float32Array([20, Infinity, -Infinity]),
+        minYs: new Float32Array([10, 10, -Infinity]),
+        maxYs: new Float32Array([Infinity, Infinity, 50]),
+        fillAlpha: new Float32Array([0.5, 0.5, 0.5]),
+        count: 3,
+      },
+      Transform2D.Identity,
+      color,
+    );
+
+    // Only segment 0 has a finite y and gets filled.
+    expect(rects).toEqual([{x: 10, y: 20, w: 10, h: -20}]);
+    expect(pathOps).toEqual([
+      // Segment 0: min=10, max=+Inf, last=20 -> range [10, 20] + step at 20.
+      {op: 'moveTo', x: 10, y: 20},
+      {op: 'lineTo', x: 10, y: 10},
+      {op: 'moveTo', x: 10, y: 20},
+      {op: 'lineTo', x: 20, y: 20},
+      // Segment 1: min=10, max=+Inf, last=+Inf -> 1px mark at 10.
+      {op: 'moveTo', x: 20, y: 9.5},
+      {op: 'lineTo', x: 20, y: 10.5},
+      // Segment 2: min=-Inf, max=50, last=-Inf -> 1px mark at 50.
+      {op: 'moveTo', x: 30, y: 49.5},
+      {op: 'lineTo', x: 30, y: 50.5},
+    ]);
+  });
 });

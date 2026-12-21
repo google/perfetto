@@ -263,13 +263,28 @@ export class Canvas2DRenderer implements Renderer {
       const rawY = ys[i];
       const rawMinY = minYs[i];
       const rawMaxY = maxYs[i];
-      const hasY = rawY !== undefined && !Number.isNaN(rawY);
+      const hasY = rawY !== undefined && Number.isFinite(rawY);
+      const hasMin = rawMinY !== undefined && Number.isFinite(rawMinY);
+      const hasMax = rawMaxY !== undefined && Number.isFinite(rawMaxY);
       const hasRange =
         rawMinY !== undefined &&
         rawMaxY !== undefined &&
         !Number.isNaN(rawMinY) &&
-        !Number.isNaN(rawMaxY);
+        !Number.isNaN(rawMaxY) &&
+        (hasMin || hasMax);
       if (!hasY && !hasRange) continue;
+
+      // When one bound is +/-Infinity (mixed bucket), fall back to the
+      // remaining finite extrema so the vertical range stroke isn't dropped.
+      let rangeMinY = rawMinY ?? 0;
+      let rangeMaxY = rawMaxY ?? 0;
+      if (hasMin && !hasMax) {
+        rangeMinY = hasY ? Math.min(rawMinY, rawY) : rawMinY;
+        rangeMaxY = hasY ? Math.max(rawMinY, rawY) : rawMinY;
+      } else if (!hasMin && hasMax) {
+        rangeMinY = hasY ? Math.min(rawMaxY, rawY) : rawMaxY;
+        rangeMaxY = hasY ? Math.max(rawMaxY, rawY) : rawMaxY;
+      }
 
       // Draws a sideways T (range indicator) at the transition x:
       //
@@ -291,14 +306,14 @@ export class Canvas2DRenderer implements Renderer {
         }
 
         if (hasRange) {
-          ctx.moveTo(x, ty(rawMaxY));
-          ctx.lineTo(x, ty(rawMinY));
+          ctx.moveTo(x, ty(rangeMaxY));
+          ctx.lineTo(x, ty(rangeMinY));
         }
         ctx.moveTo(x, y);
         ctx.lineTo(nextX, y);
       } else if (hasRange) {
-        const y0 = ty(rawMaxY);
-        const y1 = ty(rawMinY);
+        const y0 = ty(rangeMaxY);
+        const y1 = ty(rangeMinY);
         if (Math.abs(y1 - y0) < 1) {
           // A zero-length subpath draws nothing with the default 'butt'
           // lineCap. Extend to 1px so single-value buckets followed by a NULL
