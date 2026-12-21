@@ -20,6 +20,16 @@ from python.generators.diff_tests.testing import TestSuite
 
 
 class MemoryMetrics(TestSuite):
+
+  def test_android_ion(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r""),
+        query=Metric('android_ion'),
+        out=TextProto(r"""
+        android_ion {
+        }
+        """))
+
   # DMA-BUF heap Metric
   def test_android_dma_heap_stat(self):
     return DiffTestBlueprint(

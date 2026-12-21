@@ -162,8 +162,8 @@ message TraceMetrics {
   // Package list.
   optional AndroidPackageList android_package_list = 12;
 
-  // ion buffer memory metrics.
-  optional AndroidIonMetric android_ion = 9;
+  // Deprecated: Android ION support has been removed.
+  optional AndroidIonMetric android_ion = 9 [deprecated = true];
 
   // fastrpc subsystem memory metrics.
   optional AndroidFastrpcMetric android_fastrpc = 31;
