@@ -43,6 +43,9 @@ export interface TraceUrlSource {
   readonly type: 'URL';
   readonly url: string;
   readonly title?: string;
+  // Permalink hash (?s=...) when loaded via loadPermalink(), so trace loading
+  // and navigation can keep the shareable permalink URL in the address bar.
+  readonly permalinkId?: string;
 }
 
 export interface TraceStreamSource {

@@ -28,6 +28,10 @@ import {taskTracker} from './task_tracker';
 import {AppImpl} from '../core/app_impl';
 import type {Route} from '../public/app';
 
+let permalinkLoadSeq = 0;
+let inFlightPermalink: {readonly id: string; readonly seq: number} | undefined =
+  undefined;
+
 function getCurrentTraceUrl(): undefined | string {
   const source = AppImpl.instance.trace?.traceInfo.source;
   if (source && source.type === 'URL') {
@@ -36,11 +40,48 @@ function getCurrentTraceUrl(): undefined | string {
   return undefined;
 }
 
+function getCurrentPermalinkId(): undefined | string {
+  const source = AppImpl.instance.trace?.traceInfo.source;
+  if (source && source.type === 'URL') {
+    return source.permalinkId;
+  }
+  return undefined;
+}
+
+function cancelPendingPermalink(): void {
+  permalinkLoadSeq++;
+  inFlightPermalink = undefined;
+}
+
+function maybeLoadPermalink(permalinkId: string): void {
+  if (inFlightPermalink?.id === permalinkId) {
+    return;
+  }
+  const seq = ++permalinkLoadSeq;
+  inFlightPermalink = {id: permalinkId, seq};
+  const isStale = () => seq !== permalinkLoadSeq;
+  void loadPermalink(permalinkId, isStale)
+    .catch((e) => {
+      if (!isStale()) {
+        reportError(e);
+      }
+    })
+    .finally(() => {
+      if (inFlightPermalink?.seq === seq) {
+        inFlightPermalink = undefined;
+      }
+    });
+}
+
 export function maybeOpenTraceFromRoute(route: Route) {
   if (route.args.s) {
     // /?s=xxxx for permalinks.
-    loadPermalink(route.args.s);
-    return;
+    if (route.args.s === getCurrentPermalinkId()) {
+      cancelPendingPermalink();
+    } else {
+      maybeLoadPermalink(route.args.s);
+      return;
+    }
   }
 
   const url = route.args.url;
@@ -48,12 +89,14 @@ export function maybeOpenTraceFromRoute(route: Route) {
     // /?url=https://example.com/path/to/trace.pftrace
     // Works with any public HTTPS URL. The service worker firewall enforces
     // that only GET requests without query strings are allowed.
+    cancelPendingPermalink();
     loadTraceFromUrl(url);
     return;
   }
 
   if (route.args.openFromAndroidBugTool) {
     // Handles interaction with the Android Bug Tool extension. See b/163421158.
+    cancelPendingPermalink();
     openTraceFromAndroidBugTool();
     return;
   }
@@ -68,6 +111,7 @@ export function maybeOpenTraceFromRoute(route: Route) {
 
   if (route.args.local_cache_key) {
     // Handles the case of loading traces from the cache storage.
+    cancelPendingPermalink();
     maybeOpenCachedTrace(route.args.local_cache_key);
     return;
   }
@@ -141,8 +185,13 @@ async function maybeOpenCachedTrace(traceUuid: string) {
   // a dialog informing the user about the cache miss.
   const maybeTrace = await tryGetTrace(traceUuid);
 
+  const curPermalinkId = getCurrentPermalinkId();
   const navigateToOldTraceUuid = () =>
-    Router.navigate(`#!/viewer?local_cache_key=${curCacheUuid}`);
+    Router.navigate(
+      curPermalinkId
+        ? `#!/viewer?s=${encodeURIComponent(curPermalinkId)}`
+        : `#!/viewer?local_cache_key=${curCacheUuid}`,
+    );
 
   if (!maybeTrace) {
     showModal({
