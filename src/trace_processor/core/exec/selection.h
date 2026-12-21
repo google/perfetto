@@ -59,6 +59,16 @@ class Selection {
     return indices_;
   }
 
+  // As operator[], but a copy. For loops which write: what they write could
+  // alias the selection, which would then be read again for every row.
+  struct Local {
+    PERFETTO_ALWAYS_INLINE uint32_t operator[](uint32_t i) const {
+      return indices ? indices[i] : i;
+    }
+    const uint16_t* indices;
+  };
+  Local local() const { return {prefix_ ? nullptr : indices_}; }
+
   // Keeps all of `rows` rows.
   void Reset(uint32_t rows) {
     PERFETTO_DCHECK(rows <= kMaxBatchRows);

@@ -560,12 +560,10 @@ class ExprEvaluator {
     if (column.kind() == ColumnView::Kind::kSequence) {
       Sequence(column.start(), o, rows_);
     } else if (type.Is<Uint32>()) {
-      Convert(static_cast<const uint32_t*>(column.data()) + column.start(), o,
-              rows_);
+      Convert(column.Values<uint32_t>(), o, rows_);
     } else {
       PERFETTO_CHECK(type.Is<Int32>());
-      Convert(static_cast<const int32_t*>(column.data()) + column.start(), o,
-              rows_);
+      Convert(column.Values<int32_t>(), o, rows_);
     }
     Register in;
     in.validity = column.validity();

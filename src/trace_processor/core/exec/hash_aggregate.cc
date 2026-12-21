@@ -27,6 +27,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/operator.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -113,8 +114,7 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     row_groups = s.row_groups.data();
     if (std::optional<uint32_t> bad =
             s.groups.FindOrCreate(in, spec_.key_columns, row_groups)) {
-      s.Fail(base::ErrStatus(
-          "AGGREGATE: key %u must be a column holding one type", *bad + 1));
+      s.Fail(KeyTypeError("AGGREGATE", *bad));
       return false;
     }
     if (s.key_types.empty()) {
@@ -128,7 +128,7 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
   s.aggregates.Update(in, /*rows=*/nullptr, rows, row_groups, Groups(s),
                       /*reused=*/false, &overflow);
   if (overflow) {
-    s.Fail(base::ErrStatus("AGGREGATE: integer overflow"));
+    s.Fail(OverflowError("AGGREGATE"));
     return false;
   }
 

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <optional>
 
@@ -58,9 +59,9 @@ void AppendStrings(const ColumnView& column,
   const uint32_t* popcount = sparse ? column.popcount() : nullptr;
   uint32_t start = column.start();
   uint32_t count = selection.size();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  Selection::Local rows = selection.local();
   for (uint32_t row = 0; row < count; ++row) {
-    uint32_t index = start + (indices ? indices[row] : row);
+    uint32_t index = start + rows[row];
     bool valid = !validity || validity->is_set(index);
     if (valid && sparse) {
       index =
@@ -305,17 +306,7 @@ void SortedRows::EndRun(uint64_t kept) {
 }
 
 void SortedRows::Clear() {
-  types_.clear();
-  strings_.clear();
-  ranks_.Clear();
-  pool_ = nullptr;
-  keys_.clear();
-  rows_.Clear();
-  order_.clear();
-  in_place_.batches.clear();
-  placed_ = false;
-  in_place_.batch.clear();
-  in_place_.row.clear();
+  EndRun(std::numeric_limits<uint64_t>::max());
 }
 
 }  // namespace perfetto::trace_processor::core::exec

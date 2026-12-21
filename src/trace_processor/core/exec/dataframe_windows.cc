@@ -41,32 +41,6 @@ namespace perfetto::trace_processor::core::exec {
 
 namespace {
 
-bool IsSparse(const dataframe::NullStorage& nulls) {
-  const auto& n = nulls.nullability();
-  return n.Is<SparseNull>() || n.Is<SparseNullWithPopcountAlways>() ||
-         n.Is<SparseNullWithPopcountUntilFinalization>();
-}
-
-// Lends `column` where it lies: a flat view onto its storage, or, for a
-// column without a slot per row, a sparse view with its prefix popcount.
-template <typename T>
-ColumnView Lend(const dataframe::Column& column,
-                StorageType type,
-                const uint32_t* popcount) {
-  const T* data =
-      column.storage
-          .template unchecked_data<typename core::TypeTagFor<T>::type>();
-  const auto& nulls = column.null_storage;
-  if (nulls.nullability().template Is<core::NonNull>()) {
-    return ColumnView::Reference(type, data, nullptr);
-  }
-  const BitVector& bits = nulls.GetNullBitVector();
-  if (nulls.nullability().template Is<core::DenseNull>()) {
-    return ColumnView::Reference(type, data, &bits);
-  }
-  return ColumnView::Sparse(type, data, &bits, popcount);
-}
-
 // Copies the values of `view` at `rows` into `chunk`, as bytes, and returns
 // which are there: the chunk's validity, or null if they all are. A null row's
 // value is zero.
@@ -121,47 +95,48 @@ const BitVector* GatherColumn(const ColumnView& view,
 
 }  // namespace
 
-DataframeWindows::DataframeWindows() = default;
-DataframeWindows::~DataframeWindows() = default;
-
-const uint32_t* DataframeWindows::PopcountOf(const dataframe::Column& column) {
-  const auto& nulls = column.null_storage;
-  if (nulls.nullability().Is<SparseNullWithPopcountAlways>()) {
+const uint32_t* PrefixPopcountOf(const dataframe::NullStorage& nulls,
+                                 Slab<uint32_t>* built) {
+  const auto& nullability = nulls.nullability();
+  if (nullability.Is<SparseNullWithPopcountAlways>()) {
     return nulls.unchecked_get<SparseNull>()
         .prefix_popcount_for_cell_get.data();
   }
-  popcounts_.push_back(nulls.GetNullBitVector().PrefixPopcount());
-  return popcounts_.back().data();
+  if (!nullability.Is<SparseNull>() &&
+      !nullability.Is<SparseNullWithPopcountUntilFinalization>()) {
+    return nullptr;
+  }
+  *built = nulls.GetNullBitVector().PrefixPopcount();
+  return built->data();
 }
+
+DataframeWindows::DataframeWindows() = default;
+DataframeWindows::~DataframeWindows() = default;
 
 void DataframeWindows::Init(
     base::Span<const dataframe::Column* const> columns) {
   PERFETTO_DCHECK(lent_.empty());
   lent_.resize(columns.size());
   buffers_.resize(columns.size());
+  popcounts_.resize(columns.size());
   for (uint32_t i = 0; i < columns.size(); ++i) {
     const dataframe::Column& column = *columns[i];
     StorageType type = column.storage.type();
-    const auto& nulls = column.null_storage;
-    bool sparse = IsSparse(nulls);
-    const uint32_t* popcount = sparse ? PopcountOf(column) : nullptr;
-    if (type.Is<Id>()) {
-      // An id column stores no values: each is its row, or for a sparse one
-      // its slot.
-      lent_[i] = sparse
-                     ? ColumnView::Sparse(StorageType{Uint32{}}, nullptr,
-                                          &nulls.GetNullBitVector(), popcount)
-                     : ColumnView::Sequence(nulls.MaybeGetNullBitVector(), 0);
-    } else if (type.Is<Uint32>()) {
-      lent_[i] = Lend<uint32_t>(column, type, popcount);
-    } else if (type.Is<Int32>()) {
-      lent_[i] = Lend<int32_t>(column, type, popcount);
-    } else if (type.Is<Int64>()) {
-      lent_[i] = Lend<int64_t>(column, type, popcount);
-    } else if (type.Is<Double>()) {
-      lent_[i] = Lend<double>(column, type, popcount);
+    bool id = type.Is<Id>();
+    const BitVector* nulls = column.null_storage.MaybeGetNullBitVector();
+    const uint32_t* popcount =
+        PrefixPopcountOf(column.null_storage, &popcounts_[i]);
+    // An id column stores no values: each is its row, or for a sparse one its
+    // slot.
+    if (popcount) {
+      lent_[i] = ColumnView::Sparse(
+          id ? StorageType{Uint32{}} : type,
+          id ? nullptr : column.storage.untyped_data(), nulls, popcount);
+    } else if (id) {
+      lent_[i] = ColumnView::Sequence(nulls, 0);
     } else {
-      lent_[i] = Lend<StringPool::Id>(column, type, popcount);
+      lent_[i] =
+          ColumnView::Reference(type, column.storage.untyped_data(), nulls);
     }
   }
 }

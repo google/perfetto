@@ -42,12 +42,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-// A flat column's values, starting at the column's first row.
-template <typename T>
-const T* Values(const ColumnView& column) {
-  return static_cast<const T*>(column.data()) + column.start();
-}
-
 constexpr uint32_t kNoBuildRow = GroupTable::kNoGroup;
 
 bool IsInteger(const ColumnView& column) {
@@ -66,13 +60,13 @@ PERFETTO_ALWAYS_INLINE auto WithIntegerReader(const ColumnView& column, Fn fn) {
     return fn([values](uint32_t row) { return int64_t{values[row]}; });
   };
   if (column.type().Is<Int64>()) {
-    return read(Values<int64_t>(column));
+    return read(column.Values<int64_t>());
   }
   if (column.type().Is<Int32>()) {
-    return read(Values<int32_t>(column));
+    return read(column.Values<int32_t>());
   }
   PERFETTO_DCHECK((column.type().IsAnyOf<base::TypeSet<Id, Uint32>>()));
-  return read(Values<uint32_t>(column));
+  return read(column.Values<uint32_t>());
 }
 
 int64_t IntegerAt(const ColumnView& column, uint32_t row) {
@@ -255,9 +249,7 @@ base::Status JoinBuild::Hash(const RowBatch& in,
   b.groups.resize(in.size());
   if (std::optional<uint32_t> bad =
           FindGroups(b.table, true, in, keys, b.groups.data())) {
-    return base::ErrStatus(
-        "JOIN: key %u of the right side must be a column holding one type",
-        *bad + 1);
+    return KeyTypeError("JOIN", *bad);
   }
   Chain(b.table, b.groups.data(), in.size(), first, &b.before, &b.repeats);
   return base::OkStatus();

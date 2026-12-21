@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -54,8 +55,7 @@ base::StackString<128> Prefix(const IntervalInputName& name) {
 
 base::Status LaneBatch::ErrorOf(Result result, const IntervalInputName& name) {
   if (result == Result::kOverflow) {
-    return base::ErrStatus("%.*s: integer overflow",
-                           static_cast<int>(name.op.size()), name.op.data());
+    return OverflowError(name.op);
   }
   PERFETTO_DCHECK(result == Result::kNegative);
   return base::ErrStatus("%s has a row whose ts or dur is below zero",
@@ -184,11 +184,7 @@ void CollectedLanes::EndRun(uint64_t kept) {
 }
 
 void CollectedLanes::Clear() {
-  reader_.Reset();
-  intervals_.clear();
-  ranges_.clear();
-  by_number_.clear();
-  rows_.Clear();
+  EndRun(std::numeric_limits<uint64_t>::max());
 }
 
 base::Status LaneKeys::Hold(const RowBatch& in, Context& context) {

@@ -591,9 +591,7 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
     const uint32_t* rows = s.gather_rows[i];
     RowBatch& gathered = *s.gathered[i];
     s.lanes[i]->rows().Gather(&gathered, {rows, rows + serving}, s.context());
-    for (uint32_t c = 0; c < gathered.column_count(); ++c) {
-      out.AddColumn(gathered.column(c), gathered.buffer(c));
-    }
+    out.AddColumns(gathered);
   }
   out.SetRowCount(serving);
   return true;
