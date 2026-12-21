@@ -755,11 +755,10 @@ Compaction then sets `wr_` and `used_size_` to the total size of the remaining
 chunks so the next writes append there.
 As a result, incomplete chunks can remain until later writes overwrite them.
 
-Bytes beyond the old `used_size_` are already zero, so compaction clears only
-`[new used_size_, old used_size_)` with `memset`.
-This keeps the entire unused tail zero-filled.
-If no live chunk remains, the zeroed header at offset 0 is an empty padding
-chunk, so the reader needs no special case.
+Reads and overwrites stop at `used_size_`, so compaction does not zero
+`[new used_size_, old used_size_)`.
+If no live chunk remains, it zeroes the header at offset 0 as an empty
+padding chunk so the reader needs no special case.
 
 To reduce page faults, compaction uses the previous written extent to estimate
 how much capacity later writes will need.
