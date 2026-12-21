@@ -347,7 +347,8 @@ class SearchScansDiffTest : public ::testing::Test {
       steps.push_back(arena_.New<Expand>(std::move(sparse)));
     }
     if (!conditions.empty()) {
-      steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_));
+      steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_,
+                                         std::vector<ExprProgram>()));
     }
     out.pipeline = arena_.New<Pipeline>(*out.scan, std::move(steps));
     return out;

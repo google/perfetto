@@ -261,8 +261,8 @@ BENCHMARK(BM_ExtractArg_Interpreter);
 void RunExtractArg(benchmark::State& state, const Args& a, const Source* scan) {
   ObjectArena arena;
   FlexVector<Pipeline::Step> steps;
-  steps.push_back(
-      arena.New<Filter>(FlexVector<Filter::Condition>{{1, Eq{}, 1}}, &a.pool));
+  steps.push_back(arena.New<Filter>(FlexVector<Filter::Condition>{{1, Eq{}, 1}},
+                                    &a.pool, std::vector<ExprProgram>()));
   ExecLookup lookup(scan, std::move(steps),
                     {{Uint32{}, Eq{}}, {String{}, Eq{}}}, &a.pool);
   uint32_t i = 0;

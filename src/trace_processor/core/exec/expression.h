@@ -96,7 +96,7 @@ struct ExprStep {
   double double_value = 0;
 };
 
-inline ExprStep MakeStep(ExprStep::Op op, uint32_t a = 0, uint32_t b = 0) {
+inline ExprStep MakeStep(ExprStep::Op op, uint32_t a, uint32_t b) {
   ExprStep step;
   step.op = op;
   step.a = a;

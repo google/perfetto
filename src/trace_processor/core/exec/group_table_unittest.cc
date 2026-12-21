@@ -34,7 +34,7 @@ namespace {
 std::vector<uint32_t> Groups(GroupTable& table,
                              std::vector<ColumnView> columns,
                              uint32_t count,
-                             bool create = true) {
+                             bool create) {
   RowBatch batch;
   std::vector<uint32_t> keys;
   for (ColumnView& column : columns) {
@@ -54,13 +54,13 @@ TEST(GroupTableTest, NumbersKeysInTheOrderFirstSeen) {
   std::vector<int64_t> keys = {7, 3, 7, 9, 3};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())},
-             5),
+             5, /*create=*/true),
       testing::ElementsAre(0, 1, 0, 2, 1));
   // A later batch gets the same numbers for keys seen in an earlier one.
   std::vector<int64_t> more = {9, 11};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, more.data())},
-             2),
+             2, /*create=*/true),
       testing::ElementsAre(2, 3));
   EXPECT_EQ(table.size(), 4u);
 }
@@ -73,12 +73,12 @@ TEST(GroupTableTest, WhichKeysAgree) {
     GroupTable table;
     std::vector<int64_t> wide = {5, 6};
     std::vector<uint32_t> narrow = {6, 5};
-    Groups(table, {ColumnView::Reference(StorageType{Int64{}}, wide.data())},
-           2);
+    Groups(table, {ColumnView::Reference(StorageType{Int64{}}, wide.data())}, 2,
+           /*create=*/true);
     EXPECT_THAT(
         Groups(table,
-               {ColumnView::Reference(StorageType{Uint32{}}, narrow.data())},
-               2),
+               {ColumnView::Reference(StorageType{Uint32{}}, narrow.data())}, 2,
+               /*create=*/true),
         testing::ElementsAre(1, 0));
   }
   {
@@ -90,7 +90,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
     EXPECT_THAT(Groups(table,
                        {ColumnView::Reference(StorageType{Int64{}}, keys.data(),
                                               &valid)},
-                       4),
+                       4, /*create=*/true),
                 testing::ElementsAre(0, 1, 1, 2));
   }
   {
@@ -98,7 +98,8 @@ TEST(GroupTableTest, WhichKeysAgree) {
     std::vector<double> keys = {1.5, -0.0, 0.0, 1.5};
     EXPECT_THAT(
         Groups(table,
-               {ColumnView::Reference(StorageType{Double{}}, keys.data())}, 4),
+               {ColumnView::Reference(StorageType{Double{}}, keys.data())}, 4,
+               /*create=*/true),
         testing::ElementsAre(0, 1, 1, 0));
   }
   {
@@ -107,7 +108,8 @@ TEST(GroupTableTest, WhichKeysAgree) {
         StringPool::Id::Raw(4), StringPool::Id::Raw(2), StringPool::Id::Raw(4)};
     EXPECT_THAT(
         Groups(table,
-               {ColumnView::Reference(StorageType{String{}}, keys.data())}, 3),
+               {ColumnView::Reference(StorageType{String{}}, keys.data())}, 3,
+               /*create=*/true),
         testing::ElementsAre(0, 1, 0));
   }
   {
@@ -117,7 +119,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
     EXPECT_THAT(Groups(table,
                        {ColumnView::Reference(StorageType{Int64{}}, a.data()),
                         ColumnView::Reference(StorageType{Int64{}}, b.data())},
-                       4),
+                       4, /*create=*/true),
                 testing::ElementsAre(0, 1, 2, 0));
   }
 }
@@ -132,12 +134,12 @@ TEST(GroupTableTest, ZeroAfterNullInEarlierBatch) {
   EXPECT_THAT(
       Groups(table,
              {ColumnView::Reference(StorageType{Int64{}}, keys.data(), &valid)},
-             2),
+             2, /*create=*/true),
       testing::ElementsAre(0, 1));
   std::vector<int64_t> zero = {0, 5};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, zero.data())},
-             2),
+             2, /*create=*/true),
       testing::ElementsAre(2, 1));
 }
 
@@ -161,7 +163,8 @@ TEST(GroupTableTest, NullsAcrossWords) {
         strings
             ? ColumnView::Reference(StorageType{String{}}, ids.data(), &valid)
             : ColumnView::Reference(StorageType{Int64{}}, ints.data(), &valid);
-    std::vector<uint32_t> groups = Groups(table, {column}, kCount);
+    std::vector<uint32_t> groups =
+        Groups(table, {column}, kCount, /*create=*/true);
     // Null rows share the first group. Every other row has its own.
     uint32_t next = 1;
     for (uint32_t i = 0; i < kCount; ++i) {
@@ -179,8 +182,8 @@ TEST(GroupTableTest, GrowsPastManyGroups) {
       keys[i] = int64_t{batch * 2048 + i} * 7919;
     }
     std::vector<uint32_t> groups = Groups(
-        table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())},
-        2048);
+        table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())}, 2048,
+        /*create=*/true);
     for (uint32_t i = 0; i < 2048; ++i) {
       ASSERT_EQ(groups[i], batch * 2048 + i);
     }
@@ -189,7 +192,7 @@ TEST(GroupTableTest, GrowsPastManyGroups) {
   std::vector<int64_t> first = {0, 7919};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{Int64{}}, first.data())},
-             2),
+             2, /*create=*/true),
       testing::ElementsAre(0, 1));
 }
 
@@ -198,13 +201,13 @@ TEST(GroupTableTest, FindAddsNoGroup) {
   {
     GroupTable table;
     std::vector<int64_t> keys = {7, 3};
-    Groups(table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())},
-           2);
+    Groups(table, {ColumnView::Reference(StorageType{Int64{}}, keys.data())}, 2,
+           /*create=*/true);
     std::vector<uint32_t> probe = {3, 8, 7, 3};
     EXPECT_THAT(
         Groups(table,
                {ColumnView::Reference(StorageType{Uint32{}}, probe.data())}, 4,
-               false),
+               /*create=*/false),
         testing::ElementsAre(1, kNo, 0, 1));
     EXPECT_EQ(table.size(), 2u);
   }
@@ -216,14 +219,14 @@ TEST(GroupTableTest, FindAddsNoGroup) {
     valid.clear(0);
     Groups(table,
            {ColumnView::Reference(StorageType{Int64{}}, keys.data(), &valid)},
-           2);
+           2, /*create=*/true);
     std::vector<int64_t> probe = {0, 0, 5};
     BitVector probe_valid = BitVector::CreateWithSize(3, true);
     probe_valid.clear(1);
     EXPECT_THAT(Groups(table,
                        {ColumnView::Reference(StorageType{Int64{}},
                                               probe.data(), &probe_valid)},
-                       3, false),
+                       3, /*create=*/false),
                 testing::ElementsAre(kNo, 0, 1));
     EXPECT_EQ(table.size(), 2u);
   }
@@ -236,7 +239,7 @@ TEST(GroupTableTest, NullStringsAreNull) {
                                       StringPool::Id::Raw(4)};
   EXPECT_THAT(
       Groups(table, {ColumnView::Reference(StorageType{String{}}, keys.data())},
-             2),
+             2, /*create=*/true),
       testing::ElementsAre(0, 1));
   EXPECT_TRUE(table.HasNull(0));
   EXPECT_FALSE(table.HasNull(1));

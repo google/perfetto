@@ -99,7 +99,7 @@ std::vector<int64_t> KeptIn(const RowBatch& batch,
                             StorageType type,
                             std::vector<Value> list,
                             const StringPool& pool) {
-  Filter filter({{0, In{}, 0}}, &pool);
+  Filter filter({{0, In{}, 0}}, &pool, {});
   Context context;
   OperatorState* state = filter.MakeState(context);
   List fetcher;
@@ -150,7 +150,7 @@ class FilterTest : public ::testing::Test {
   void CastAll(base::Span<const On> on,
                std::vector<Value> values,
                std::vector<ParamValue>* cast,
-               bool match_pool = false) {
+               bool match_pool) {
     cast->resize(values.size());
     Values fetcher;
     fetcher.v = std::move(values);
@@ -182,11 +182,11 @@ class FilterTest : public ::testing::Test {
                             std::vector<Value> values,
                             const RowBatch* in = nullptr) {
     base::Span<const On> on(on_list.begin(), on_list.end());
-    Filter filter(Conditions(on), &pool_);
+    Filter filter(Conditions(on), &pool_, {});
     Context context;
     OperatorState* state = filter.MakeState(context);
     std::vector<ParamValue> cast;
-    CastAll(on, std::move(values), &cast);
+    CastAll(on, std::move(values), &cast, /*match_pool=*/false);
     context.SetParams(base::Span<const ParamValue>(cast));
     RowBatch batch;
     batch.CopyFrom(in ? *in : batch_);
@@ -233,7 +233,7 @@ TEST_F(FilterTest, KeepsTheRowsEveryConditionHoldsFor) {
 // after that is still matched.
 TEST_F(FilterTest, GlobMatchesThePoolFirst) {
   std::vector<On> on = {{1, Glob{}}};
-  Filter filter(Conditions(on), &pool_);
+  Filter filter(Conditions(on), &pool_, {});
   Context context;
   OperatorState* state = filter.MakeState(context);
   std::vector<ParamValue> cast;
@@ -299,12 +299,12 @@ TEST_F(FilterTest, KeepsTheOrderOfTheRowsKept) {
 // any length, and ones the pool does not hold, keep the right rows.
 TEST_F(FilterTest, RunsAgainWithNewValues) {
   std::vector<On> on = {{1, Lt{}, 0}, {1, Ne{}, 1}};
-  Filter filter(Conditions(on), &pool_);
+  Filter filter(Conditions(on), &pool_, {});
   Context context;
   OperatorState* state = filter.MakeState(context);
   std::vector<ParamValue> cast;
   auto run = [&](const char* lt, const char* ne) {
-    CastAll(on, {lt, ne}, &cast);
+    CastAll(on, {lt, ne}, &cast, /*match_pool=*/false);
     context.SetParams(base::Span<const ParamValue>(cast));
     RowBatch batch;
     batch.CopyFrom(batch_);
@@ -321,12 +321,12 @@ TEST_F(FilterTest, RunsAgainWithNewValues) {
 // replaces the last.
 TEST_F(FilterTest, RunsAgainWithANewPattern) {
   std::vector<On> on = {{1, Regex{}, 0}};
-  Filter filter(Conditions(on), &pool_);
+  Filter filter(Conditions(on), &pool_, {});
   Context context;
   OperatorState* state = filter.MakeState(context);
   std::vector<ParamValue> cast;
   auto run = [&](const char* pattern) {
-    CastAll(on, {pattern}, &cast);
+    CastAll(on, {pattern}, &cast, /*match_pool=*/false);
     context.SetParams(base::Span<const ParamValue>(cast));
     RowBatch batch;
     batch.CopyFrom(batch_);
@@ -343,7 +343,7 @@ TEST_F(FilterTest, RunsAgainWithANewPattern) {
 // starts, and is compared as any Uint32 column is.
 TEST(FilterIdTest, ComparesIdsByWhereTheyAre) {
   StringPool pool;
-  Filter filter({{0, Ge{}, 0}}, &pool);
+  Filter filter({{0, Ge{}, 0}}, &pool, {});
   Context context;
   OperatorState* state = filter.MakeState(context);
   Values fetcher;
@@ -414,7 +414,7 @@ TEST(FilterNullTest, ReadsVariantColumns) {
                         Variant::Null()};
   int64_t numbers[] = {10, 20, 30, 40};
   auto kept = [&](Op op) {
-    Filter filter({{0, op}}, &pool);
+    Filter filter({{0, op}}, &pool, {});
     Context context;
     OperatorState* state = filter.MakeState(context);
     RowBatch batch;
@@ -442,7 +442,7 @@ TEST(FilterNullTest, FindsTheOnlyNullOfABatch) {
   auto kept = [&](Op op, uint32_t null_at) {
     BitVector validity = BitVector::CreateWithSize(strings.size(), true);
     validity.clear(null_at);
-    Filter filter({{0, op, 0}}, &pool);
+    Filter filter({{0, op, 0}}, &pool, {});
     Context context;
     OperatorState* state = filter.MakeState(context);
     ParamValue cast[1];
@@ -491,7 +491,7 @@ TEST(FilterNullTest, DenseNullDropsMatchingNullSlots) {
   validity.clear(3);
 
   auto run = [&](ColumnView col, StorageType type, Op op, Value v) {
-    Filter filter({{0, op, 0}}, &pool);
+    Filter filter({{0, op, 0}}, &pool, {});
     Context context;
     OperatorState* state = filter.MakeState(context);
     Values fetcher;
@@ -597,19 +597,21 @@ TEST_F(FilterProgramTest, KeepsWhatSqlDoesWithNulls) {
   auto gt2 = [](uint32_t column) {
     return [column](B& p) {
       uint32_t c = p.Column(column);
-      return p.Binary(ExprOp::kGt, c, p.Int(2));
+      return p.Binary(ExprOp::kGt, c, p.Int(2), ExprType::kInt64);
     };
   };
   auto op = [](ExprOp o, Build x, Build y) {
     return [o, x, y](B& p) {
       uint32_t l = x(p);
-      return p.Binary(o, l, y ? y(p) : 0);
+      return p.Binary(o, l, y ? y(p) : 0, ExprType::kInt64);
     };
   };
   auto negate = [&](Build x) { return Build(op(ExprOp::kNot, x, nullptr)); };
   Build a2 = gt2(0);
   Build b2 = gt2(1);
-  Build a_null = [](B& p) { return p.Binary(ExprOp::kIsNull, p.Column(0), 0); };
+  Build a_null = [](B& p) {
+    return p.Binary(ExprOp::kIsNull, p.Column(0), 0, ExprType::kInt64);
+  };
   Build both = op(ExprOp::kAnd, a2, b2);
   Build either = op(ExprOp::kOr, a2, b2);
   Build null_or_b2 = op(ExprOp::kOr, a_null, b2);

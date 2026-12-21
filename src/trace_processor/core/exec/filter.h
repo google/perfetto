@@ -58,7 +58,7 @@ class Filter final : public Transform {
   // the filter.
   Filter(FlexVector<Condition> conditions,
          const StringPool* pool,
-         std::vector<ExprProgram> programs = {});
+         std::vector<ExprProgram> programs);
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;

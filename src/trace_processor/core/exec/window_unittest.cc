@@ -93,17 +93,11 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
         batch_valid.change(i, valid.is_set(at + i));
       }
       in.Reset();
-      test::AddCopy(context,
-                    std::vector<int64_t>(values.begin() + at,
-                                         values.begin() + at + count),
+      test::AddCopy(context, base::MakeSpan(values).subspan(at, count),
                     &batch_valid, &in);
-      test::AddCopy(context,
-                    std::vector<uint32_t>(groups.begin() + at,
-                                          groups.begin() + at + count),
-                    nullptr, &in);
-      test::AddCopy(context,
-                    std::vector<int64_t>(defaults.begin() + at,
-                                         defaults.begin() + at + count),
+      test::AddCopy(context, base::MakeSpan(groups).subspan(at, count), nullptr,
+                    &in);
+      test::AddCopy(context, base::MakeSpan(defaults).subspan(at, count),
                     nullptr, &in);
       in.SetRowCount(count);
       if (odd_only) {

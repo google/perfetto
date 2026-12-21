@@ -105,7 +105,7 @@ OpResult IntervalFlatten::Execute(const RowBatch& in,
   if (s.failed()) {
     return OpResult::kError;
   }
-  LaneBatch lanes(in, spec_.lanes);
+  LaneBatch lanes(in, spec_.lanes, /*lanes=*/nullptr);
   // A full output batch can interrupt consumption of the same input. Keep its
   // keys in place until all rows have been consumed.
   if (!s.input_pending) {

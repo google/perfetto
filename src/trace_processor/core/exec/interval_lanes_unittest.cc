@@ -73,7 +73,7 @@ TEST(LaneBatchTest, ReadsEachKindOfRow) {
       Batch(context, {10, 0, 5, 10, std::numeric_limits<int64_t>::max()},
             {5, 0, kNull, -1, 1}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0});
   IntervalInputName name{"OP", "operand", 2};
-  LaneBatch lanes(batch, spec);
+  LaneBatch lanes(batch, spec, /*lanes=*/nullptr);
   int64_t start;
   int64_t end;
   ASSERT_EQ(lanes.Read(0, &start, &end), Result::kOk);
@@ -109,7 +109,7 @@ TEST(LaneReaderTest, NumbersLanes) {
   IntervalLaneSpec spec = Spec();
   Context context;
   RowBatch own = Batch(context, {0, 0}, {1, 1}, {7, 3}, {0, 1});
-  LaneBatch lanes(own, spec);
+  LaneBatch lanes(own, spec, /*lanes=*/nullptr);
   EXPECT_EQ(lanes.lane(0), 0u);
   EXPECT_EQ(lanes.lane(1), 1u);
 

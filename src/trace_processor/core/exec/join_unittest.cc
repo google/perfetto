@@ -55,9 +55,8 @@ RowBatch Batch(std::vector<ColumnView> columns, uint32_t count) {
   return batch;
 }
 
-ColumnView Ints(base::Span<const int64_t> values,
-                const BitVector* validity = nullptr) {
-  return ColumnView::Reference(StorageType{Int64{}}, values.data(), validity);
+ColumnView Ints(base::Span<const int64_t> values) {
+  return ColumnView::Reference(StorageType{Int64{}}, values.data());
 }
 
 struct Result {
@@ -67,21 +66,18 @@ struct Result {
   uint32_t largest = 0;
 };
 
-// Joins `probe` to `build`, whose batches each have `key_count` keys then an
-// Int64 value. Outputs each probe row's value and the build row's value.
+// Joins `probe` to `build`, whose batches each have a key then an Int64 value.
+// Outputs each probe row's value and the build row's value.
 Result RunJoin(JoinSpec::Kind kind,
                std::vector<const RowBatch*> build,
-               std::vector<const RowBatch*> probe,
-               uint32_t key_count = 1) {
+               std::vector<const RowBatch*> probe) {
   ObjectArena arena;
   Pipelines pipelines;
   test::BatchesSource build_source(std::move(build));
   FlexVector<uint32_t> keys;
-  BitVector unread = BitVector::CreateWithSize(key_count + 1, true);
-  unread.clear(key_count);
-  for (uint32_t k = 0; k < key_count; ++k) {
-    keys.push_back(k);
-  }
+  keys.push_back(0);
+  BitVector unread = BitVector::CreateWithSize(2, true);
+  unread.clear(1);
   JoinBuild sink(FlexVector<uint32_t>::CopyOf(keys), std::move(unread));
   uint32_t id = pipelines.Add(
       arena.New<Pipeline>(build_source, FlexVector<Pipeline::Step>()), &sink);
@@ -89,7 +85,7 @@ Result RunJoin(JoinSpec::Kind kind,
   spec.kind = kind;
   spec.probe_keys = std::move(keys);
   spec.build = id;
-  spec.outputs.push_back({key_count, StorageType{Int64{}}});
+  spec.outputs.push_back({1, StorageType{Int64{}}});
   Join join(std::move(spec));
   test::BatchesSource probe_source(std::move(probe));
   FlexVector<Pipeline::Step> steps;
@@ -105,10 +101,10 @@ Result RunJoin(JoinSpec::Kind kind,
     result.largest = std::max(result.largest, batch.size());
     for (uint32_t i = 0; i < batch.size(); ++i) {
       std::optional<int64_t> right;
-      if (batch.IsValid(key_count + 1, i)) {
-        right = batch.Value<int64_t>(key_count + 1, i);
+      if (batch.IsValid(2, i)) {
+        right = batch.Value<int64_t>(2, i);
       }
-      result.rows.emplace_back(batch.Value<int64_t>(key_count, i), right);
+      result.rows.emplace_back(batch.Value<int64_t>(1, i), right);
     }
   }
   result.status = context.error();
@@ -118,9 +114,8 @@ Result RunJoin(JoinSpec::Kind kind,
 
 std::vector<Row> Rows(JoinSpec::Kind kind,
                       std::vector<const RowBatch*> build,
-                      std::vector<const RowBatch*> probe,
-                      uint32_t key_count = 1) {
-  Result result = RunJoin(kind, std::move(build), std::move(probe), key_count);
+                      std::vector<const RowBatch*> probe) {
+  Result result = RunJoin(kind, std::move(build), std::move(probe));
   EXPECT_TRUE(result.status.ok()) << result.status.message();
   return result.rows;
 }

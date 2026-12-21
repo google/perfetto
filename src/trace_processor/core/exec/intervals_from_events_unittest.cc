@@ -69,7 +69,7 @@ struct Output {
 Output RunOp(const IntervalsFromEvents& op,
              base::Span<const Event> input,
              uint32_t chunk,
-             bool keep_odd = false) {
+             bool keep_odd) {
   Context context;
   OperatorState* state = op.MakeState(context);
   Output run;

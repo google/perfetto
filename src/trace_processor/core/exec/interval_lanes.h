@@ -95,7 +95,7 @@ class EventBatch {
   EventBatch(const RowBatch& batch,
              uint32_t ts_column,
              std::optional<uint32_t> group_column,
-             const uint32_t* lanes = nullptr)
+             const uint32_t* lanes)
       : ts_(batch, ts_column),
         indices_(batch.selection().prefix() ? nullptr
                                             : batch.selection().indices()),
@@ -137,7 +137,7 @@ class LaneBatch : public EventBatch {
 
   LaneBatch(const RowBatch& batch,
             const IntervalLaneSpec& spec,
-            const uint32_t* lanes = nullptr)
+            const uint32_t* lanes)
       : EventBatch(batch,
                    spec.ts_column,
                    spec.key_columns.empty()
