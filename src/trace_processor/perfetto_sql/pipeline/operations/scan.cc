@@ -214,6 +214,11 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
   }
   const std::optional<Bindings::Dataframe>& data =
       c.bound().bindings.dataframes[c.self()];
+  for (uint32_t i = 0; data && i < columns_.size(); ++i) {
+    if (data->columns[i]->duplicate_state.Is<core::NoDuplicates>()) {
+      out.unique.push_back(columns_[i].id);
+    }
+  }
   // An index is read in its own order, not the table's.
   if (search_ && search_->kind == ScanSearch::Kind::kIndex) {
     return out;

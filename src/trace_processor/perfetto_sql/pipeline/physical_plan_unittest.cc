@@ -261,8 +261,10 @@ TEST_F(PhysicalPlanTest, RowsAlreadyInOrderAreNotSortedAgain) {
             "HashAggregate(keys: #1; COUNT(*)) / Served | Sort(#0) / Served");
 }
 
-// An inner join keeps the order of the rows it keeps. A left join outputs a
-// batch's unmatched rows after its matched ones, so its rows are sorted again.
+// An inner join on a right side key known to be unique keeps the order of the
+// rows it keeps. A left join outputs a batch's unmatched rows after its matched
+// ones, and a key with several right side rows outputs its rows a round at a
+// time, so those rows are sorted again.
 TEST_F(PhysicalPlanTest, AnInnerJoinKeepsTheOrderOfItsInput) {
   Exec("CREATE TABLE t(ts INTEGER, dur INTEGER, cpu INTEGER)");
   Exec("INSERT INTO t VALUES (5, 10, 1), (0, 10, 0), (7, 1, 1), (2, 1, 0)");
@@ -275,14 +277,21 @@ TEST_F(PhysicalPlanTest, AnInnerJoinKeepsTheOrderOfItsInput) {
   };
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> JOIN u ON u.id = cpu "
                  "|> ORDER BY cpu"),
-            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "side: DataframeScan\n"
             "main: DataframeScan | Sort(#2) / Served | "
             "Join(inner; #2 = build 0)");
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> LEFT JOIN u ON u.id = cpu "
                  "|> ORDER BY cpu"),
-            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "side: DataframeScan\n"
             "main: DataframeScan | Sort(#2) / Served | "
             "Join(left; #2 = build 0) | CombineBatches | Sort(#2) / Served");
+  Exec("CREATE TABLE v(k INTEGER, name STRING)");
+  Exec("INSERT INTO v VALUES (0, 'a'), (0, 'b')");
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> JOIN v ON v.k = cpu "
+                 "|> ORDER BY cpu"),
+            "side: DataframeScan\n"
+            "main: DataframeScan | Sort(#2) / Served | "
+            "Join(inner; #2 = build 0) | CombineBatches | Sort(#2) / Served");
 }
 
 // Rows a scan keeps sorted by a column are read backwards to sort them the
@@ -1039,7 +1048,7 @@ TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
   auto plan = Plan("FROM t |> JOIN u ON u.id = t.id |> SELECT t.id, v");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
   EXPECT_EQ(PhysicalPlanToString(**plan),
-            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "side: DataframeScan\n"
             "main: DataframeScan | Join(inner; #0 = build 0) | Expand(#1)");
   auto rows = Run(**plan, "v");
   ASSERT_TRUE(rows.ok()) << rows.status().message();

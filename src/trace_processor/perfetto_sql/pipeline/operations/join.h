@@ -22,6 +22,7 @@
 #include <optional>
 #include <vector>
 
+#include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -30,11 +31,10 @@ namespace perfetto::trace_processor::pipeline {
 class Lowering;
 class PlanNode;
 
-// Joins each input row to the row of the build relation with the same key.
-// For now the join must be on a single column, and the build relation's keys
-// must be consecutive, as a table's ids are.
+// Joins each input row to every row of the right side whose keys are equal to
+// its own, column by column.
 //
-// The node has two children: the input, then the build relation.
+// Children: the input, then the right side.
 class Join final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
@@ -43,16 +43,17 @@ class Join final : public PlanOperation {
   friend class Builder;
 
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
-  InputNeeds Needs(uint32_t input) const override;
+  std::vector<std::vector<InputColumn>> CommonTypes() const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;
   const OperationRegistration& registration() const override;
 
-  bool left_ = false;
-  ColumnId probe_key_ = 0;
-  ColumnId build_key_ = 0;
-  // The columns of the build relation to output, after the input's columns.
+  core::exec::JoinSpec::Kind kind_ = core::exec::JoinSpec::Kind::kInner;
+  // By input, its key columns: each is compared to the other input's key at
+  // the same index.
+  std::vector<ColumnId> keys_[2];
+  // The columns of the right side to output. All of the input's are.
   std::vector<ColumnId> outputs_;
 };
 
