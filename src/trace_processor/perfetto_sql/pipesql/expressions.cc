@@ -146,6 +146,15 @@ base::Status TranslateExprNode(Translator* t,
                                uint32_t depth,
                                Draft* e);
 
+// Translates an operand of an expression at `depth`. Returns its node.
+base::StatusOr<uint32_t> TranslateOperand(Translator* t,
+                                          uint32_t at,
+                                          uint32_t depth,
+                                          Draft* e) {
+  RETURN_IF_ERROR(TranslateExprNode(t, at, depth + 1, e));
+  return static_cast<uint32_t>(e->nodes.size() - 1);
+}
+
 // A column read, unless `copy`, else a column computed in a stage of its own.
 base::StatusOr<ColumnId> ColumnFor(Translator* t,
                                    uint32_t expr,
@@ -367,8 +376,7 @@ base::Status TranslateIn(Translator* t,
     return base::OkStatus();
   }
   const SyntaqliteExprList& list = source->expr_list;
-  RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-  auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
+  ASSIGN_OR_RETURN(uint32_t operand, TranslateOperand(t, n.operand, depth, e));
   ex::ExprStep in =
       ex::MakeStep(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
   bool nulls = false;
@@ -429,8 +437,9 @@ base::Status TranslateFunction(Translator* t,
   }
   std::vector<uint32_t> values;
   for (uint32_t i = 0; i < args.count; ++i) {
-    RETURN_IF_ERROR(TranslateExprNode(t, args.children[i], depth + 1, e));
-    values.push_back(static_cast<uint32_t>(e->nodes.size() - 1));
+    ASSIGN_OR_RETURN(uint32_t value,
+                     TranslateOperand(t, args.children[i], depth, e));
+    values.push_back(value);
   }
   // They choose between their arguments, so are CASEs, as in SQL: iif's
   // value after its condition, else the first argument which is not null.
@@ -454,8 +463,7 @@ base::Status TranslateCase(Translator* t,
                            Draft* e) {
   std::optional<uint32_t> subject;
   if (syntaqlite_node_is_present(n.operand)) {
-    RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-    subject = static_cast<uint32_t>(e->nodes.size() - 1);
+    ASSIGN_OR_RETURN(subject, TranslateOperand(t, n.operand, depth, e));
   }
   const auto& whens =
       Node<SyntaqliteNode>(t->parser(), n.whens)->case_when_list;
@@ -463,18 +471,18 @@ base::Status TranslateCase(Translator* t,
   for (uint32_t i = 0; i < whens.count; ++i) {
     const auto& when =
         Node<SyntaqliteNode>(t->parser(), whens.children[i])->case_when;
-    RETURN_IF_ERROR(TranslateExprNode(t, when.when_expr, depth + 1, e));
-    auto condition = static_cast<uint32_t>(e->nodes.size() - 1);
+    ASSIGN_OR_RETURN(uint32_t condition,
+                     TranslateOperand(t, when.when_expr, depth, e));
     if (subject) {
       condition = Push(e, ex::MakeStep(Op::kEq, *subject, condition));
     }
-    RETURN_IF_ERROR(TranslateExprNode(t, when.then_expr, depth + 1, e));
-    branches.push_back({condition, static_cast<uint32_t>(e->nodes.size() - 1)});
+    ASSIGN_OR_RETURN(uint32_t value,
+                     TranslateOperand(t, when.then_expr, depth, e));
+    branches.push_back({condition, value});
   }
   uint32_t otherwise;
   if (syntaqlite_node_is_present(n.else_expr)) {
-    RETURN_IF_ERROR(TranslateExprNode(t, n.else_expr, depth + 1, e));
-    otherwise = static_cast<uint32_t>(e->nodes.size() - 1);
+    ASSIGN_OR_RETURN(otherwise, TranslateOperand(t, n.else_expr, depth, e));
   } else {
     otherwise = PushNull(e);
   }
@@ -518,8 +526,9 @@ base::Status TranslateExprNode(Translator* t,
     case SYNTAQLITE_NODE_UNARY_EXPR: {
       const SyntaqliteUnaryExpr& n = node->unary_expr;
       if (n.op == SYNTAQLITE_UNARY_OP_NOT) {
-        RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-        PushNot(e, static_cast<uint32_t>(e->nodes.size() - 1));
+        ASSIGN_OR_RETURN(uint32_t operand,
+                         TranslateOperand(t, n.operand, depth, e));
+        PushNot(e, operand);
         return base::OkStatus();
       }
       if (n.op != SYNTAQLITE_UNARY_OP_PLUS &&
@@ -537,12 +546,11 @@ base::Status TranslateExprNode(Translator* t,
         PushConstant(e, literal);
         return base::OkStatus();
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+      ASSIGN_OR_RETURN(uint32_t x, TranslateOperand(t, n.operand, depth, e));
       if (n.op == SYNTAQLITE_UNARY_OP_PLUS) {
         return base::OkStatus();
       }
       // As in SQLite, -x is x * -1 (overflows only at INT64_MIN, -0.0 kept).
-      auto x = static_cast<uint32_t>(e->nodes.size() - 1);
       Push(e, ex::MakeStep(Op::kMul, x, PushConstant(e, Literal::Int64(-1))));
       return base::OkStatus();
     }
@@ -552,8 +560,8 @@ base::Status TranslateExprNode(Translator* t,
       if (!glob && n.keyword != SYNTAQLITE_LIKE_KEYWORD_REGEXP) {
         return t->Unsupported(at, "this operator");
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
+      ASSIGN_OR_RETURN(uint32_t operand,
+                       TranslateOperand(t, n.operand, depth, e));
       ASSIGN_OR_RETURN(std::optional<Literal> pattern,
                        TranslateConstant(t, n.pattern, depth + 1));
       if (!pattern || !pattern->is_string()) {
@@ -583,8 +591,7 @@ base::Status TranslateExprNode(Translator* t,
     case SYNTAQLITE_NODE_IS_EXPR: {
       const SyntaqliteIsExpr& n = node->is_expr;
       ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n, depth));
-      RETURN_IF_ERROR(TranslateExprNode(t, n.left, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
+      ASSIGN_OR_RETURN(uint32_t operand, TranslateOperand(t, n.left, depth, e));
       Push(e, ex::MakeStep(null ? Op::kIsNull : Op::kIsNotNull, operand));
       return base::OkStatus();
     }
@@ -594,10 +601,8 @@ base::Status TranslateExprNode(Translator* t,
       if (!op) {
         return t->Unsupported(at, "this operator");
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.left, depth + 1, e));
-      auto a = static_cast<uint32_t>(e->nodes.size() - 1);
-      RETURN_IF_ERROR(TranslateExprNode(t, n.right, depth + 1, e));
-      auto b = static_cast<uint32_t>(e->nodes.size() - 1);
+      ASSIGN_OR_RETURN(uint32_t a, TranslateOperand(t, n.left, depth, e));
+      ASSIGN_OR_RETURN(uint32_t b, TranslateOperand(t, n.right, depth, e));
       Push(e, ex::MakeStep(*op, a, b));
       return base::OkStatus();
     }
@@ -606,17 +611,12 @@ base::Status TranslateExprNode(Translator* t,
     case SYNTAQLITE_NODE_BETWEEN_EXPR: {
       // `x >= low AND x <= high`, reading x once.
       const SyntaqliteBetweenExpr& n = node->between_expr;
-      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      RETURN_IF_ERROR(TranslateExprNode(t, n.low, depth + 1, e));
-      uint32_t low =
-          Push(e, ex::MakeStep(Op::kGe, operand,
-                               static_cast<uint32_t>(e->nodes.size() - 1)));
-      RETURN_IF_ERROR(TranslateExprNode(t, n.high, depth + 1, e));
-      uint32_t high =
-          Push(e, ex::MakeStep(Op::kLe, operand,
-                               static_cast<uint32_t>(e->nodes.size() - 1)));
-      uint32_t both = Push(e, ex::MakeStep(Op::kAnd, low, high));
+      ASSIGN_OR_RETURN(uint32_t x, TranslateOperand(t, n.operand, depth, e));
+      ASSIGN_OR_RETURN(uint32_t low, TranslateOperand(t, n.low, depth, e));
+      uint32_t above = Push(e, ex::MakeStep(Op::kGe, x, low));
+      ASSIGN_OR_RETURN(uint32_t high, TranslateOperand(t, n.high, depth, e));
+      uint32_t below = Push(e, ex::MakeStep(Op::kLe, x, high));
+      uint32_t both = Push(e, ex::MakeStep(Op::kAnd, above, below));
       if (n.negated) {
         PushNot(e, both);
       }

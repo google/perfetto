@@ -164,14 +164,13 @@ class Typer {
 
   // Types `e` as a condition: its last step an integer, true unless zero.
   base::Status RunCondition(const Expr& e) {
-    ASSIGN_OR_RETURN(Kind kind, Run(e));
-    if (kind == Kind::kString) {
-      return base::ErrStatus("a number as a condition, not a string");
-    }
+    RETURN_IF_ERROR(Run(e).status());
+    auto last = static_cast<uint32_t>(e.nodes.size() - 1);
+    RETURN_IF_ERROR(CheckIsCondition(last));
     if (!rows_) {
       return base::OkStatus();
     }
-    EndWith(AddCondition(static_cast<uint32_t>(e.nodes.size() - 1)));
+    EndWith(AddCondition(last));
     return base::OkStatus();
   }
 
@@ -308,11 +307,7 @@ class Typer {
   base::StatusOr<Kind> TypeComparison(const ex::ExprStep& node, uint32_t* reg) {
     Kind a = kinds_[node.a];
     Kind b = kinds_[node.b];
-    if ((a == Kind::kString && IsNumber(b)) ||
-        (b == Kind::kString && IsNumber(a))) {
-      return base::ErrStatus(
-          "values of one kind to compare, but got a number and a string");
-    }
+    RETURN_IF_ERROR(CheckOneKind(a, b, "compare"));
     // A comparison with NULL is NULL.
     if (a == Kind::kNull || b == Kind::kNull) {
       return Kind::kNull;
@@ -367,9 +362,8 @@ class Typer {
   base::StatusOr<Kind> TypeCase(const ex::ExprStep& node, uint32_t* reg) {
     const ex::ExprStep* whens = &expr_->nodes[node.a];
     for (uint32_t k = 0; k < node.b; ++k) {
-      if (whens[k].a != ex::ExprStep::kPresent &&
-          kinds_[whens[k].a] == Kind::kString) {
-        return base::ErrStatus("numbers, not strings, as conditions");
+      if (whens[k].a != ex::ExprStep::kPresent) {
+        RETURN_IF_ERROR(CheckIsCondition(whens[k].a));
       }
     }
     Kind kind = Kind::kNull;
@@ -380,40 +374,31 @@ class Typer {
         unknown = true;
         continue;
       }
-      if (value == Kind::kNull || value == kind) {
-        continue;
-      }
+      RETURN_IF_ERROR(CheckOneKind(kind, value, "choose from"));
       if (kind == Kind::kNull) {
         kind = value;
-        continue;
+      } else if (value != Kind::kNull && value != kind) {
+        kind = Kind::kDouble;
       }
-      if (kind == Kind::kString || value == Kind::kString) {
-        return base::ErrStatus(
-            "values of one kind to choose from, but got a number and a "
-            "string");
-      }
-      kind = Kind::kDouble;
     }
     if (unknown && kind == Kind::kNull) {
       kind = Kind::kUnknown;
     }
-    if (!rows_) {
+    if (!rows_ || kind == Kind::kNull) {
       return kind;
     }
-    // A result which is only ever NULL is a column of Int64 nulls.
-    Kind typed = kind == Kind::kNull ? Kind::kInt64 : kind;
     std::vector<ex::ExprStep> branches;
     for (uint32_t k = 0; k < node.b; ++k) {
       ex::ExprStep when = ex::MakeStep(Op::kWhen);
-      when.type = TypeOf(typed);
+      when.type = TypeOf(kind);
       when.a = whens[k].a == ex::ExprStep::kPresent ? ex::ExprStep::kPresent
                                                     : AddCondition(whens[k].a);
-      when.b = Materialize(whens[k].b, typed);
+      when.b = Materialize(whens[k].b, kind);
       branches.push_back(when);
     }
     ex::ExprStep step = ex::MakeStep(Op::kCase);
-    step.type = TypeOf(typed);
-    step.c = Materialize(node.c, typed);
+    step.type = TypeOf(kind);
+    step.c = Materialize(node.c, kind);
     step.b = node.b;
     for (const ex::ExprStep& when : branches) {
       uint32_t at = Add(when);
@@ -441,9 +426,9 @@ class Typer {
   // than making the result NULL: `NULL OR 1` is 1.
   base::StatusOr<Kind> TypeLogic(const ex::ExprStep& node, uint32_t* reg) {
     bool unary = node.op == Op::kNot;
-    if (kinds_[node.a] == Kind::kString ||
-        (!unary && kinds_[node.b] == Kind::kString)) {
-      return base::ErrStatus("numbers, not strings, as conditions");
+    RETURN_IF_ERROR(CheckIsCondition(node.a));
+    if (!unary) {
+      RETURN_IF_ERROR(CheckIsCondition(node.b));
     }
     if (rows_) {
       uint32_t a = AddCondition(node.a);
@@ -460,10 +445,8 @@ class Typer {
     Kind a = kinds_[node.a];
     for (uint32_t i = 0; i < node.c; ++i) {
       bool string = expr_->literals[node.b + i].is_string();
-      if ((string && IsNumber(a)) || (!string && a == Kind::kString)) {
-        return base::ErrStatus(
-            "values of one kind to compare, but got a number and a string");
-      }
+      RETURN_IF_ERROR(
+          CheckOneKind(a, string ? Kind::kString : Kind::kInt64, "compare"));
     }
     // `NULL IN (...)` is NULL.
     if (a == Kind::kNull) {
@@ -523,12 +506,28 @@ class Typer {
     return kind == Kind::kInt64 || kind == Kind::kDouble;
   }
 
+  base::Status CheckIsCondition(uint32_t i) const {
+    return kinds_[i] == Kind::kString
+               ? base::ErrStatus("numbers, not strings, as conditions")
+               : base::OkStatus();
+  }
+
+  // Fails if one of `a` and `b`, values to `use` together, is a number and
+  // the other a string.
+  static base::Status CheckOneKind(Kind a, Kind b, const char* use) {
+    if ((a == Kind::kString && IsNumber(b)) ||
+        (b == Kind::kString && IsNumber(a))) {
+      return base::ErrStatus(
+          "values of one kind to %s, but got a number and a string", use);
+    }
+    return base::OkStatus();
+  }
+
   const LogicalPlan* plan_ = nullptr;
   const OutputProperties* rows_ = nullptr;
   ex::ExprProgram* program_ = nullptr;
   StringPool* pool_ = nullptr;
   const Expr* expr_ = nullptr;
-  // By node, whether computing it can fail.
   // By node, its kind and the register holding it.
   std::vector<Kind> kinds_;
   std::vector<uint32_t> regs_;

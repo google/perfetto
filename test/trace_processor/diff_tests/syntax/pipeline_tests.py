@@ -1470,7 +1470,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
         FROM t |> WHERE s;
         """,
-        out=ExpectedError('expected a number as a condition, not a string'))
+        out=ExpectedError('expected numbers, not strings, as conditions'))
 
   # DISTINCT compares the columns a bare name finds, so two rows of `a`
   # meeting `b` over one region give one row.
@@ -2616,7 +2616,8 @@ class PerfettoPipeline(TestSuite):
         iif(a, b, id) AS c4, iif(b, a, b) AS c5, iif(a, s, t) AS c6,
         iif(a, NULL, b) AS c7, iif(d, e, 0.5) AS c8, a IS NULL AS c9,
         a IS NOT NULL AS c10, s GLOB '*7' AS c11, a != b AS c12, a > b AS c13,
-        a >= b AS c14, s != t AS c15
+        a >= b AS c14, s != t AS c15, coalesce(id, a) AS c16,
+        coalesce(a, id, b) AS c17
         """
     return DiffTestBlueprint(
         trace=TextProto(r''),

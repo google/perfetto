@@ -39,6 +39,7 @@
 #include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/match.h"
@@ -490,12 +491,10 @@ class ExprEvaluator {
 
   // The register's own validity, sized for any batch. Call after Alloc.
   static BitVector* AllocValidity(Register& out) {
-    BitVector& validity = out.buffer.chunk().validity;
-    if (validity.size() != kMaxBatchRows) {
-      validity.resize(kMaxBatchRows);
-    }
-    out.validity = &validity;
-    return &validity;
+    ColumnChunk& chunk = out.buffer.chunk();
+    chunk.SizeValidity();
+    out.validity = &chunk.validity;
+    return &chunk.validity;
   }
 
   // Sets `out` present where `a` and, if given, `b` are, and for a division
@@ -737,11 +736,12 @@ class ExprEvaluator {
       const ExprStep& when = whens[k];
       const Register& value = regs_[when.b];
       if (when.a == ExprStep::kPresent) {
-        if (value.validity) {
-          BitsToBools(*value.validity, value.start, take, rows_);
-        } else {
-          Fill(take, int64_t{1});
+        if (!value.validity) {
+          // Every row takes it.
+          current = value;
+          continue;
         }
+        BitsToBools(*value.validity, value.start, take, rows_);
       } else {
         const Register& condition = regs_[when.a];
         if (condition.validity) {
