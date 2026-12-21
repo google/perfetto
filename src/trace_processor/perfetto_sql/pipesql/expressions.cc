@@ -34,6 +34,7 @@
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -296,6 +297,31 @@ base::StatusOr<std::optional<Literal>> TranslateConstant(Translator* t,
   return t->Unsupported(at, "a value other than a literal");
 }
 
+// Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
+base::StatusOr<bool> TranslateIsNull(Translator* t,
+                                     uint32_t expr,
+                                     const SyntaqliteIsExpr& node,
+                                     uint32_t depth) {
+  switch (static_cast<int>(node.op)) {
+    case SYNTAQLITE_IS_OP_IS_NULL:
+      return true;
+    case SYNTAQLITE_IS_OP_NOT_NULL:
+    case SYNTAQLITE_IS_OP_NOT_NULL_SPACED:
+      return false;
+    case SYNTAQLITE_IS_OP_IS:
+    case SYNTAQLITE_IS_OP_IS_NOT: {
+      base::StatusOr<std::optional<Literal>> right =
+          TranslateConstant(t, node.right, depth + 1);
+      if (!right.ok() || *right) {
+        return t->Unsupported(expr, "IS other than IS [NOT] NULL");
+      }
+      return node.op == SYNTAQLITE_IS_OP_IS;
+    }
+    default:
+      return t->Unsupported(expr, "IS other than IS [NOT] NULL");
+  }
+}
+
 // `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
 // SQL: null where it is not true.
 base::Status TranslateIn(Translator* t,
@@ -546,44 +572,11 @@ base::Status TranslateExprNode(Translator* t,
 }  // namespace
 
 base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
-  ASSIGN_OR_RETURN(Literal value, TranslateLiteral(t, expr));
-  if (value.type != Literal::Type::kInt64) {
+  ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
+  if (!value || value->type != Literal::Type::kInt64) {
     return t->Unsupported(expr, "a value other than an integer literal");
   }
-  return value.int_value;
-}
-
-base::StatusOr<pipeline::Literal> TranslateLiteral(Translator* t,
-                                                   uint32_t expr) {
-  ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
-  if (!value) {
-    return t->Unsupported(expr, "NULL as a value here");
-  }
-  return *value;
-}
-
-base::StatusOr<bool> TranslateIsNull(Translator* t,
-                                     uint32_t expr,
-                                     const SyntaqliteIsExpr& node,
-                                     uint32_t depth) {
-  switch (static_cast<int>(node.op)) {
-    case SYNTAQLITE_IS_OP_IS_NULL:
-      return true;
-    case SYNTAQLITE_IS_OP_NOT_NULL:
-    case SYNTAQLITE_IS_OP_NOT_NULL_SPACED:
-      return false;
-    case SYNTAQLITE_IS_OP_IS:
-    case SYNTAQLITE_IS_OP_IS_NOT: {
-      base::StatusOr<std::optional<Literal>> right =
-          TranslateConstant(t, node.right, depth + 1);
-      if (!right.ok() || *right) {
-        return t->Unsupported(expr, "IS other than IS [NOT] NULL");
-      }
-      return node.op == SYNTAQLITE_IS_OP_IS;
-    }
-    default:
-      return t->Unsupported(expr, "IS other than IS [NOT] NULL");
-  }
+  return value->int_value;
 }
 
 bool IsColumnRef(Translator* t, uint32_t expr) {
