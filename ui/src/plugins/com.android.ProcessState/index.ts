@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import {HSLColor} from '../../base/color';
-import {Time} from '../../base/time';
+import {Time, type time} from '../../base/time';
 import {getOrCreate} from '../../base/utils';
 import {createAggregationTab} from '../../components/aggregation_adapter';
 import {
@@ -38,6 +38,10 @@ import {
 } from '../../trace_processor/query_result';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import {
+  bindsToPeerTrackUri,
+  bindsToTrackUri,
+  boundByPeerTrackUri,
+  boundByTrackUri,
   CAPABILITY_RESIDENCY,
   FREEZER_RESIDENCY,
   FreezerTransitionsAggregator,
@@ -49,6 +53,8 @@ import {
   ProcessStateTransitionsAggregator,
   processTrackUri,
   ResidencyAggregator,
+  TAG_BINDS_TO_TRACK,
+  TAG_BOUND_BY_TRACK,
   TAG_CAPABILITY_TRACK,
   TAG_COUNT_TRACK,
   TAG_FREEZER_COUNT_TRACK,
@@ -56,7 +62,10 @@ import {
   TAG_OOM_SCORE_TRACK,
   TAG_PROCESS_TRACK,
 } from './aggregators';
-import {ProcessStateDetailsPanel} from './details_panel';
+import {
+  ProcessStateDetailsPanel,
+  ServiceBindingDetailsPanel,
+} from './details_panel';
 import {OomScoreTrack} from './oom_score_track';
 import {ProcessStateCountTrack} from './state_count_track';
 
@@ -113,6 +122,28 @@ const CAPABILITY_SCHEMA = {
   process_name: STR_NULL,
   capability: STR,
 } as const;
+
+const SERVICE_BINDING_SCHEMA = {
+  id: NUM,
+  ts: LONG,
+  dur: LONG,
+  bind_id: NUM,
+  bind_start_ts: LONG_NULL,
+  host_upid: NUM,
+  host_pid: NUM_NULL,
+  host_process_name: STR_NULL,
+  client_upid: NUM,
+  client_pid: NUM_NULL,
+  client_process_name: STR_NULL,
+  component_name: STR,
+  bind_flags: STR_NULL,
+} as const;
+
+interface BindingPeer {
+  readonly peerUpid: number;
+  readonly peerPid: number | null;
+  readonly peerName: string | null;
+}
 
 const SLATE = makeColorScheme(new HSLColor([210, 18, 48]));
 
@@ -238,8 +269,8 @@ export default class ProcessState implements PerfettoPlugin {
   static readonly id = 'com.android.ProcessState';
   static readonly description =
     'Visualizes Android framework process states: per-state and freezer ' +
-    'concurrency counters, and per-process state, freezer, OOM score, and ' +
-    'capability timelines.';
+    'concurrency counters, and per-process state, freezer, OOM score, ' +
+    'capability, and service binding timelines.';
   static readonly dependencies = [ProcessThreadGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
@@ -247,6 +278,7 @@ export default class ProcessState implements PerfettoPlugin {
       return;
     }
 
+    const hasServiceBindings = await this.hasServiceBindingData(ctx);
     await ctx.engine.query(`
       INCLUDE PERFETTO MODULE android.process_state;
       INCLUDE PERFETTO MODULE android.freezer;
@@ -260,6 +292,9 @@ export default class ProcessState implements PerfettoPlugin {
       )
       |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS concurrency;
     `);
+    if (hasServiceBindings) {
+      await this.createServiceBindingTables(ctx);
+    }
 
     ctx.selection.registerAreaSelectionTab(
       createAggregationTab(
@@ -300,7 +335,7 @@ export default class ProcessState implements PerfettoPlugin {
       isSummary: true,
     });
     group.addChildLast(await this.createConcurrencyTracks(ctx));
-    group.addChildLast(await this.createProcessTracks(ctx));
+    group.addChildLast(await this.createProcessTracks(ctx, hasServiceBindings));
     ctx.defaultWorkspace.addChildInOrder(group);
   }
 
@@ -312,6 +347,88 @@ export default class ProcessState implements PerfettoPlugin {
       `SELECT count() AS cnt FROM __intrinsic_android_process_state`,
     );
     return result.ok && result.value.firstRow({cnt: NUM}).cnt > 0;
+  }
+
+  private async hasServiceBindingData(ctx: Trace): Promise<boolean> {
+    const result = await ctx.engine.tryQuery(
+      `SELECT count() AS cnt FROM __intrinsic_android_service_connection_state`,
+    );
+    return result.ok && result.value.firstRow({cnt: NUM}).cnt > 0;
+  }
+
+  // Live service bindings, and their per-process counts for the counter tracks.
+  private async createServiceBindingTables(ctx: Trace): Promise<void> {
+    await ctx.engine.query(`
+      INCLUDE PERFETTO MODULE android.service_state;
+
+      -- Connections whose service died while the client still holds them are
+      -- left out.
+      CREATE PERFETTO VIEW _android_process_service_bindings AS
+      SELECT
+        id,
+        ts,
+        dur,
+        bind_id,
+        bind_start_ts,
+        host_upid,
+        host_pid,
+        host_uid,
+        host_process_name,
+        component_name,
+        client_upid,
+        client_pid,
+        client_uid,
+        client_process_name,
+        bind_flags
+      FROM _android_service_connection_intervals
+      WHERE dur != 0
+        AND coalesce(service_dead, 0) = 0
+        AND host_upid IS NOT NULL
+        AND client_upid IS NOT NULL;
+
+      -- Open intervals (dur = -1) run to the end of the trace. The weight-0
+      -- background row per (direction, upid) makes INTERVAL FLATTEN emit 0
+      -- across gaps after the first binding.
+      CREATE PERFETTO TABLE _android_process_service_binding_counts AS
+      FROM (
+        WITH
+          intervals AS (
+            SELECT
+              ts,
+              iif(dur < 0, trace_end() - ts, dur) AS dur,
+              'bound_by' AS direction,
+              host_upid AS upid
+            FROM _android_process_service_bindings
+            WHERE iif(dur < 0, trace_end() - ts, dur) > 0
+            UNION ALL
+            SELECT
+              ts,
+              iif(dur < 0, trace_end() - ts, dur) AS dur,
+              'binds_to' AS direction,
+              client_upid AS upid
+            FROM _android_process_service_bindings
+            WHERE iif(dur < 0, trace_end() - ts, dur) > 0
+          )
+        SELECT ts, dur, direction, upid, 1 AS n
+        FROM intervals
+        UNION ALL
+        SELECT
+          min(ts) AS ts,
+          trace_end() - min(ts) AS dur,
+          direction,
+          upid,
+          0 AS n
+        FROM intervals
+        GROUP BY direction, upid
+      )
+      |> INTERVAL FLATTEN PER direction, upid
+        AGGREGATE SUM(n) AS count
+      |> SELECT ts, direction, upid, count
+      |> ORDER BY ts;
+
+      CREATE PERFETTO INDEX _android_process_service_binding_counts_idx
+        ON _android_process_service_binding_counts(upid);
+    `);
   }
 
   // The alive process count as the group's own track, then one counter per
@@ -399,10 +516,13 @@ export default class ProcessState implements PerfettoPlugin {
     return summary;
   }
 
-  // One timeline per process, with its freezer, OOM score, and capability
-  // timelines as children when present. Grouped by package, then user, by
-  // default, with a command to group by user first.
-  private async createProcessTracks(ctx: Trace): Promise<TrackNode> {
+  // One timeline per process, with its freezer, OOM score, capability, and
+  // service binding timelines as children when present. Grouped by package,
+  // then user, by default, with a command to group by user first.
+  private async createProcessTracks(
+    ctx: Trace,
+    hasServiceBindings: boolean,
+  ): Promise<TrackNode> {
     const byProcessUri = `${ProcessState.id}#by_process`;
     // Not a summary node, so its state lane stays visible when expanded.
     const byProcess = new TrackNode({name: 'By process', uri: byProcessUri});
@@ -442,6 +562,70 @@ export default class ProcessState implements PerfettoPlugin {
       it.next()
     ) {
       getOrCreate(capabilitiesByUpid, it.upid, () => []).push(it.capability);
+    }
+
+    const boundByPeersByUpid = new Map<number, BindingPeer[]>();
+    const bindsToPeersByUpid = new Map<number, BindingPeer[]>();
+    if (hasServiceBindings) {
+      const collectPeers = async (
+        sql: string,
+        out: Map<number, BindingPeer[]>,
+      ) => {
+        const res = await ctx.engine.query(sql);
+        for (
+          const it = res.iter({
+            upid: NUM,
+            peer_upid: NUM,
+            peer_pid: NUM_NULL,
+            peer_name: STR_NULL,
+          });
+          it.valid();
+          it.next()
+        ) {
+          getOrCreate(out, it.upid, () => []).push({
+            peerUpid: it.peer_upid,
+            peerPid: it.peer_pid,
+            peerName: it.peer_name,
+          });
+        }
+      };
+
+      await collectPeers(
+        `
+          SELECT
+            host_upid AS upid,
+            client_upid AS peer_upid,
+            client_pid AS peer_pid,
+            client_process_name AS peer_name
+          FROM _android_process_service_bindings
+          GROUP BY host_upid, client_upid
+          ORDER BY
+            host_upid,
+            client_uid NULLS LAST,
+            client_process_name NULLS LAST,
+            min(ts),
+            client_pid
+        `,
+        boundByPeersByUpid,
+      );
+      await collectPeers(
+        `
+          SELECT
+            client_upid AS upid,
+            host_upid AS peer_upid,
+            host_pid AS peer_pid,
+            host_process_name AS peer_name
+          FROM _android_process_service_bindings
+          GROUP BY client_upid, host_upid
+          ORDER BY
+            client_upid,
+            host_uid NULLS LAST,
+            host_process_name NULLS LAST,
+            min(ts),
+            host_pid
+        `,
+        bindsToPeersByUpid,
+      );
     }
 
     const processTracks: ProcessTrack[] = [];
@@ -666,6 +850,44 @@ export default class ProcessState implements PerfettoPlugin {
         groupNode.addChildLast(groupCapabilitiesNode);
       }
 
+      const boundByPeers = boundByPeersByUpid.get(upid);
+      if (boundByPeers !== undefined) {
+        this.attachBindingTracks(ctx, processGroup, overviewNode, groupNode, {
+          upid,
+          endTs: Time.fromRaw(endTs ?? undefined),
+          direction: 'bound_by',
+          rootUri: boundByTrackUri(upid),
+          rootName: 'Bound by',
+          tag: TAG_BOUND_BY_TRACK,
+          rootDescription: `Number of active incoming service bindings to ${name} (${pid}) over time.`,
+          selfCol: 'host_upid',
+          peerCol: 'client_upid',
+          peers: boundByPeers,
+          peerUri: (clientUpid) => boundByPeerTrackUri(upid, clientUpid),
+          peerDescription: (peerLabel) =>
+            `Incoming service bindings from ${peerLabel} to ${name} (${pid}).`,
+        });
+      }
+
+      const bindsToPeers = bindsToPeersByUpid.get(upid);
+      if (bindsToPeers !== undefined) {
+        this.attachBindingTracks(ctx, processGroup, overviewNode, groupNode, {
+          upid,
+          endTs: Time.fromRaw(endTs ?? undefined),
+          direction: 'binds_to',
+          rootUri: bindsToTrackUri(upid),
+          rootName: 'Binds to',
+          tag: TAG_BINDS_TO_TRACK,
+          rootDescription: `Number of active outgoing service bindings from ${name} (${pid}) over time.`,
+          selfCol: 'client_upid',
+          peerCol: 'host_upid',
+          peers: bindsToPeers,
+          peerUri: (hostUpid) => bindsToPeerTrackUri(upid, hostUpid),
+          peerDescription: (peerLabel) =>
+            `Outgoing service bindings from ${name} (${pid}) to ${peerLabel}.`,
+        });
+      }
+
       processTracks.push({
         node: overviewNode,
         userId: it.userId ?? undefined,
@@ -882,6 +1104,102 @@ export default class ProcessState implements PerfettoPlugin {
           `Empty while none of them is alive.${warning}`,
       });
     }
+  }
+
+  private attachBindingTracks(
+    ctx: Trace,
+    processGroup: TrackNode | undefined,
+    overviewParent: TrackNode,
+    groupParent: TrackNode,
+    opts: {
+      upid: number;
+      endTs: time | undefined;
+      direction: 'bound_by' | 'binds_to';
+      rootUri: string;
+      rootName: string;
+      tag: string;
+      rootDescription: string;
+      selfCol: 'host_upid' | 'client_upid';
+      peerCol: 'client_upid' | 'host_upid';
+      peers: ReadonlyArray<BindingPeer>;
+      peerUri: (peerUpid: number) => string;
+      peerDescription: (peerLabel: string) => string;
+    },
+  ): void {
+    const overviewRootUri = this.registerProcessTrack(ctx, processGroup, {
+      uri: opts.rootUri,
+      tag: opts.tag,
+      upid: opts.upid,
+      description: opts.rootDescription,
+      create: (trackUri) =>
+        CounterTrack.create({
+          trace: ctx,
+          uri: trackUri,
+          endTs: opts.endTs,
+          sqlSource: `
+            SELECT ts, count AS value
+            FROM _android_process_service_binding_counts
+            WHERE direction = '${opts.direction}'
+              AND upid = ${opts.upid}
+          `,
+        }),
+    });
+    const overviewRootNode = new TrackNode({
+      uri: overviewRootUri,
+      name: opts.rootName,
+    });
+    const groupRootNode = new TrackNode({
+      uri: opts.rootUri,
+      name: opts.rootName,
+    });
+
+    for (const peer of opts.peers) {
+      const peerLabel =
+        peer.peerName !== null && peer.peerPid !== null
+          ? `${peer.peerName} ${peer.peerPid}`
+          : (peer.peerName ?? `${peer.peerPid ?? peer.peerUpid}`);
+      const childUri = opts.peerUri(peer.peerUpid);
+      const overviewChildUri = this.registerProcessTrack(ctx, processGroup, {
+        uri: childUri,
+        tag: opts.tag,
+        upid: opts.upid,
+        description: opts.peerDescription(peerLabel),
+        create: (trackUri, ownerUri) =>
+          SliceTrack.create({
+            trace: ctx,
+            uri: trackUri,
+            dataset: new SourceDataset({
+              schema: SERVICE_BINDING_SCHEMA,
+              src: `
+                SELECT *
+                FROM _android_process_service_bindings
+                WHERE ${opts.selfCol} = ${opts.upid}
+              `,
+              filter: {col: opts.peerCol, eq: peer.peerUpid},
+            }),
+            sliceLayout: COMPACT_SLICES,
+            sliceName: (row) => row.component_name || 'service',
+            colorizer: (row) =>
+              getColorForSlice(row.component_name || 'service'),
+            detailsPanel: (row) =>
+              new ServiceBindingDetailsPanel(
+                ctx,
+                row,
+                opts.direction,
+                ownerUri,
+              ),
+          }),
+      });
+      overviewRootNode.addChildLast(
+        new TrackNode({uri: overviewChildUri, name: peerLabel}),
+      );
+      groupRootNode.addChildLast(
+        new TrackNode({uri: childUri, name: peerLabel}),
+      );
+    }
+
+    overviewParent.addChildLast(overviewRootNode);
+    groupParent.addChildLast(groupRootNode);
   }
 
   // Registers a process-scoped track. The process group owns it when there is
