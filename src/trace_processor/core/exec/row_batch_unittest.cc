@@ -20,8 +20,7 @@
 #include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "test/gtest_and_gmock.h"
 

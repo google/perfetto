@@ -22,9 +22,9 @@
 #include <utility>
 
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 

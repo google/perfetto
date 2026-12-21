@@ -21,12 +21,10 @@
 #include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 
 // Flattening intervals about five deep, counting and summing them. Compare

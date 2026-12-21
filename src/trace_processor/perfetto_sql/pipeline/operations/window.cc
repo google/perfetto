@@ -21,9 +21,10 @@
 #include <utility>
 #include <vector>
 
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/window.h"
-#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/object_arena.h"
+#include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
@@ -108,6 +109,64 @@ void Window::Serialize(PlanCodec& c) {
   c.Opt(&call_.default_column);
   SerializeLiteral(c, &constant_);
   c.Pod(&value_);
+}
+
+constexpr OperationRegistration WindowAggregate::kRegistration{
+    18, &MakeOperation<WindowAggregate>};
+
+std::optional<uint32_t> WindowAggregate::Prune(std::vector<bool>* needed) {
+  PruneAggregates(&aggregates_, needed);
+  if (aggregates_.empty()) {
+    return 0;
+  }
+  for (ColumnId key : partition_) {
+    (*needed)[key] = true;
+  }
+  for (const SortKey& key : order_) {
+    (*needed)[key.column] = true;
+  }
+  return std::nullopt;
+}
+
+InputNeeds WindowAggregate::Needs(uint32_t) const {
+  InputNeeds needs;
+  needs.stage = "OVER";
+  needs.arranged = OutputProperties::Arrangement{partition_, order_};
+  needs.group_numbers = true;
+  AddAggregateNeeds(aggregates_, &needs);
+  return needs;
+}
+
+OutputProperties WindowAggregate::Derive(DeriveContext& c) const {
+  OutputProperties out = c.input(0);
+  AddAggregateColumns(aggregates_, c, &out);
+  // Its order has been read, so it can no longer be undone.
+  out.open_sort.reset();
+  out.full_batches = false;
+  return out;
+}
+
+void WindowAggregate::Lower(Lowering* c, const PlanNode& node) const {
+  c->LowerInput(node, 0);
+  core::exec::WindowSpec spec;
+  spec.group_column = c->QueryGroupNumbers(partition_);
+  for (const SortKey& key : order_) {
+    spec.order_columns.push_back(c->QueryPosition(key.column));
+  }
+  for (const Aggregate& agg : aggregates_) {
+    spec.aggregates.push_back(LowerAggregate(c, agg));
+  }
+  c->AddOperator(c->New<core::exec::Window>(std::move(spec)));
+}
+
+const OperationRegistration& WindowAggregate::registration() const {
+  return kRegistration;
+}
+
+void WindowAggregate::Serialize(PlanCodec& c) {
+  c.Vec(&partition_);
+  c.Vec(&order_);
+  SerializeAggregates(c, &aggregates_);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

@@ -24,14 +24,12 @@
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_memory.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
-class Context;
 struct RowsInPlace;
 
 // How a step uses the columns of the batches it is given: what every

@@ -21,7 +21,8 @@
 #include <optional>
 #include <vector>
 
-#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -55,6 +56,30 @@ class Window final : public PlanOperation {
   // The constant argument given, which its function is bound to once planned.
   std::optional<Literal> constant_;
   ColumnId value_ = 0;
+};
+
+class Lowering;
+class PlanNode;
+
+// Each row with aggregates of the rows of its partition, up to and including
+// those which tie with it on order_: of all of them without an order_.
+class WindowAggregate final : public PlanOperation {
+ public:
+  static const OperationRegistration kRegistration;
+
+ private:
+  friend class Builder;
+
+  std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
+  InputNeeds Needs(uint32_t input) const override;
+  OutputProperties Derive(DeriveContext&) const override;
+  void Lower(Lowering*, const PlanNode&) const override;
+  void Serialize(PlanCodec&) override;
+  const OperationRegistration& registration() const override;
+
+  std::vector<ColumnId> partition_;
+  std::vector<SortKey> order_;
+  std::vector<Aggregate> aggregates_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline
