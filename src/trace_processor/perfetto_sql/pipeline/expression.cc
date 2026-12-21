@@ -497,6 +497,7 @@ class Typer {
       step.a = regs_[node.a];
       step.b = static_cast<uint32_t>(program_->patterns.size());
       program_->patterns.push_back(expr_->literals[node.b].text);
+      program_->match_pool = rows_->ShouldMatchPool(*pool_);
       *reg = Add(step);
     }
     return Kind::kInt64;

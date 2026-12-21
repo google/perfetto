@@ -305,6 +305,7 @@ void RunGlob(benchmark::State& state, const char* pattern, bool nulls) {
   uint32_t x = Read(&p, kStringA, ExprType::kString);
   Apply(&p, Op::kGlob, ExprType::kInt64, x, 0);
   p.patterns.push_back(pattern);
+  p.match_pool = true;
   RunProgram(state, std::move(p), nulls);
 }
 
@@ -318,7 +319,7 @@ void BM_ExprGlobSuffixNullable(benchmark::State& state) {
 }
 BENCHMARK(BM_ExprGlobSuffixNullable);
 
-// Every string new to the evaluator, so nothing it remembers helps.
+// Every string read once, matched a row at a time.
 void BM_ExprGlobNoRepeats(benchmark::State& state) {
   constexpr uint32_t kRuns = 32;
   StringPool pool;

@@ -1115,6 +1115,60 @@ TEST_F(PhysicalPlanTest, StagesEstimateTheirRows) {
             "8/1024");
 }
 
+// A GLOB matches the whole pool first only if at least as many rows as it has
+// strings are expected to reach it.
+TEST_F(PhysicalPlanTest, GlobMatchesThePoolIfEnoughRowsAreExpected) {
+  Exec("CREATE TABLE t(id INTEGER, k INTEGER, name TEXT)");
+  Exec(
+      "WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM s "
+      "WHERE i < 1023) INSERT INTO t SELECT i, i % 8, 'n' || (i % 4) FROM s");
+  for (uint32_t i = 0; i < 200; ++i) {
+    pool_.InternString(base::StringView("other" + std::to_string(i)));
+  }
+  auto planned = [this](const std::string& sql) {
+    auto plan = Compile(sql);
+    PERFETTO_CHECK(plan.ok());
+    auto bound = BindReadingSql(std::move(*plan));
+    PERFETTO_CHECK(bound.ok());
+    return std::move(bound->planned[bound->plan.root()]);
+  };
+  EXPECT_TRUE(planned("FROM t |> WHERE name GLOB 'n*'").params[0].match_pool);
+  EXPECT_FALSE(planned("FROM t |> LIMIT 10 |> WHERE name GLOB 'n*'")
+                   .params[0]
+                   .match_pool);
+
+  // The literal the plan runs with holds the results.
+  auto lowered = Plan("FROM t |> WHERE name GLOB 'n*'");
+  ASSERT_TRUE(lowered.ok()) << lowered.status().message();
+  const core::exec::GlobMatch* glob = (*lowered)->params()[0].glob();
+  ASSERT_NE(glob, nullptr);
+  EXPECT_GT(glob->matched_below, 0u);
+
+  // Only the conditions before it keep rows from it.
+  PlannedNode after = planned("FROM t |> WHERE k = 5 AND name GLOB 'n*'");
+  EXPECT_FALSE(after.params[1].match_pool);
+  PlannedNode before = planned("FROM t |> WHERE name GLOB 'n*' AND k = 5");
+  EXPECT_TRUE(before.params[0].match_pool);
+
+  // So does a GLOB inside an expression.
+  EXPECT_TRUE(planned("FROM t |> WHERE name GLOB 'n*' OR k = 5")
+                  .programs[0]
+                  .match_pool);
+  EXPECT_FALSE(planned("FROM t |> LIMIT 10 |> EXTEND name GLOB 'n*' AS g")
+                   .programs[0]
+                   .match_pool);
+
+  // An expression runs after the conditions which are not, wherever it is.
+  EXPECT_TRUE(
+      planned("FROM t |> WHERE NOT name GLOB 'n*'").programs[0].match_pool);
+  EXPECT_FALSE(planned("FROM t |> WHERE k = 5 AND NOT name GLOB 'n*'")
+                   .programs[0]
+                   .match_pool);
+  EXPECT_FALSE(planned("FROM t |> WHERE NOT name GLOB 'n*' AND k = 5")
+                   .programs[0]
+                   .match_pool);
+}
+
 // A join estimates its rows from its keys' domains: a foreign key into a
 // unique key keeps the share of rows the filtered dimension keeps.
 TEST_F(PhysicalPlanTest, JoinsEstimateTheirRowsFromTheirKeys) {

@@ -156,36 +156,27 @@ InputNeeds Where::Needs(uint32_t) const {
 OutputProperties Where::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   out.DropRows();
-  for (const Expr& conjunct : conjuncts_) {
-    if (std::optional<WherePredicate> p = MatchPredicate(conjunct)) {
-      out.EstimateCondition(p->column, p->op, LiteralsOf(*p, conjunct));
-    } else if (out.estimate) {
-      out.estimate->ApplyNonEqualityFilter();
-    }
-  }
   for (OutputProperties::ColumnStats& s : out.stats) {
     s.sequence = false;
   }
   std::vector<PlannedParam>& values = c.params();
   values.resize(conjuncts_.size());
-  std::vector<ex::ExprProgram> programs;
+  // Filter runs the predicates before the other conjuncts, so each is planned
+  // for the rows left by those which run before it.
+  std::vector<const Expr*> expressions;
   for (uint32_t i = 0; i < conjuncts_.size(); ++i) {
     const Expr& conjunct = conjuncts_[i];
     std::optional<WherePredicate> p = MatchPredicate(conjunct);
     if (!p) {
       values[i].state = PlannedParam::State::kNone;
-      base::StatusOr<ex::ExprProgram> program =
-          TypeCondition(c.input(0), conjunct, c.context().pool);
-      if (!program.ok()) {
-        c.Fail(base::ErrStatus("WHERE: expected %s",
-                               program.status().c_message()));
-        return out;
-      }
-      programs.push_back(std::move(*program));
+      expressions.push_back(&conjunct);
       continue;
     }
+    bool match_pool = out.ShouldMatchPool(*c.context().pool);
+    out.EstimateCondition(p->column, p->op, LiteralsOf(*p, conjunct));
     // A rewrite may have planned it already.
     if (values[i].state != PlannedParam::State::kUnplanned) {
+      values[i].match_pool = match_pool;
       continue;
     }
     if (p->op.IsAnyOf<core::NullOp>()) {
@@ -213,6 +204,21 @@ OutputProperties Where::Derive(DeriveContext& c) const {
       return out;
     }
     values[i] = PlanValue(*p, conjunct, *type, *c.context().pool);
+    values[i].match_pool = match_pool;
+  }
+  std::vector<ex::ExprProgram> programs;
+  for (const Expr* expression : expressions) {
+    base::StatusOr<ex::ExprProgram> program =
+        TypeCondition(out, *expression, c.context().pool);
+    if (!program.ok()) {
+      c.Fail(
+          base::ErrStatus("WHERE: expected %s", program.status().c_message()));
+      return out;
+    }
+    programs.push_back(std::move(*program));
+    if (out.estimate) {
+      out.estimate->ApplyNonEqualityFilter();
+    }
   }
   if (!programs.empty()) {
     c.SetPrograms(std::move(programs));

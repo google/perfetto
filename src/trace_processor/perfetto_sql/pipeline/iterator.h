@@ -159,6 +159,7 @@ struct BoundParamSpec {
   uint32_t value_index;
   uint32_t param_index;
   bool is_external;
+  bool match_pool;
 };
 
 struct ParamBindingLayout {
@@ -215,7 +216,7 @@ class ParamBindings {
     for (const Binding& b : external_literals_) {
       b.cast(fetcher, b.value_index, *pool_, &params_[b.param_index]);
       if (b.glob) {
-        core::exec::AttachGlob(&params_[b.param_index]);
+        core::exec::AttachGlob(&params_[b.param_index], *pool_, b.match_pool);
       }
     }
   }
@@ -243,7 +244,8 @@ class ParamBindings {
       Binding binding{s.op.Is<core::In>()
                           ? core::exec::GetParamListCaster<Fetcher>(s.type)
                           : core::exec::GetParamCaster<Fetcher>(s.type, s.op),
-                      s.value_index, s.param_index, s.op.Is<core::Glob>()};
+                      s.value_index, s.param_index, s.op.Is<core::Glob>(),
+                      s.match_pool};
       if (s.is_external) {
         external_literals_.push_back(binding);
       } else {
@@ -257,6 +259,7 @@ class ParamBindings {
     uint32_t value_index;
     uint32_t param_index;
     bool glob;
+    bool match_pool;
   };
 
   const StringPool* pool_ = nullptr;

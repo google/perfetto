@@ -528,6 +528,14 @@ if any literal is one. `IS [NOT] NULL` reads any column, including one carrying
 a type per row. `Filter` compares with the same kernels as the dataframe's own
 filters and narrows each batch's selection, so nothing is copied.
 
+A `GLOB` runs its pattern on each row's string, or first on every string in the
+pool, after which each row is a bit test. Matching the pool first costs less
+when there are more rows than strings, so planning chooses it when at least as
+many rows are expected to reach the `GLOB` as the pool has strings
+(`OutputProperties::ShouldMatchPool`). A string interned after the pool was
+matched is matched when read. A `GLOB` inside an expression chooses the same
+way.
+
 A bound pass (`SearchScans`) moves into each scan a `WHERE` reads directly the
 conditions the scan can answer by searching, choosing as the dataframe's own
 planner does (`SortedFilterStrategy`, `GetBestIndexForFilterSpecs`):
