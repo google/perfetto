@@ -68,9 +68,9 @@ const DRAG_INSIDE_CLASS = 'pf-track__shell--drag-inside';
 const DRAG_AFTER_CLASS = 'pf-track__shell--drag-after';
 
 export type TrackTreeMovePosition = 'before' | 'inside' | 'after';
-export type TrackTreeVirtualization = 'none' | 'lite';
+export type TrackTreeVirtualization = 'none' | 'lite' | 'full';
 
-export type TrackTreeShellAttrs = Pick<HTMLAttrs, 'onclick'> & {
+export type TrackTreeShellAttrs = Pick<HTMLAttrs, 'onclick' | 'className'> & {
   readonly draggable?: boolean;
   readonly ondragstart?: (e: DragEvent) => void;
   readonly ondragover?: (e: DragEvent) => void;
@@ -250,8 +250,21 @@ export interface TrackTreeAttrs {
   // - 'lite': off-screen tracks render as bare transparent-label shells (keeps
   //   native Find on Page working while skipping `renderShell`, `renderContent`,
   //   `getRowProps`, event handlers, and `data-owner`).
+  // - 'full': off-screen tracks are omitted from the DOM entirely; only visible
+  //   tracks and their ancestors (for sticky headers) are mounted, while
+  //   `--total-height` and `--subtree-height` preserve scroll geometry.
   // Defaults to 'lite'.
   readonly virtualization?: TrackTreeVirtualization;
+
+  // When set to a track ID present in this tree, scrolls the container so that
+  // track is centered in the viewport (works even when off-screen under
+  // `virtualization: 'full'`). Calls `onScrolledToTrack` once scrolled.
+  readonly scrollToTrackId?: string;
+  readonly onScrolledToTrack?: (trackId: string) => void;
+
+  // Optional ID of a track to highlight in addition to `track.highlight`
+  // (e.g. active find-in-timeline match) without cloning the tracks array.
+  readonly highlightedTrackId?: string;
 
   // Enable WebGL rendering on the underlying VirtualOverlayCanvas. Defaults to
   // false.
@@ -382,6 +395,8 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
   private mouseDownPos?: Vector2D;
   private selectionOccurred = false;
   private scrollIntoViewTrackId?: string;
+  private layoutById = new Map<string, LaidOutTrack>();
+  private hasTracks = false;
 
   view({attrs}: m.CVnode<TrackTreeAttrs>): m.Children {
     const {
@@ -402,6 +417,8 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
     } = attrs;
 
     const layoutItems: LaidOutTrack[] = [];
+    const layoutById = new Map<string, LaidOutTrack>();
+    const trackVisibility = virtualization !== 'none';
     let top = 0;
     let hoveredTrack: TrackTreeItem | undefined;
     let hoveredRowProps: TrackTreeRowProps | undefined;
@@ -438,15 +455,14 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
       };
       top += heightPx;
 
-      const isTrackOnScreen =
-        virtualization === 'lite'
-          ? (this.canvasRect?.overlaps({
-              left: 0,
-              right: 1,
-              top: verticalBounds.top,
-              bottom: verticalBounds.bottom,
-            }) ?? false)
-          : true;
+      const isTrackOnScreen = trackVisibility
+        ? (this.canvasRect?.overlaps({
+            left: 0,
+            right: 1,
+            top: verticalBounds.top,
+            bottom: verticalBounds.bottom,
+          }) ?? false)
+        : true;
 
       const layoutIndex = layoutItems.length;
       const baseShouldRenderCanvas =
@@ -524,12 +540,16 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           shouldRenderCanvas,
         };
       }
+      layoutById.set(track.id, layoutItems[layoutIndex]!);
 
       if (track.id === this.hoveredTrackId) {
         hoveredTrack = track;
         hoveredRowProps = rowProps;
       }
 
+      if (virtualization === 'full' && !isVisible) {
+        return false;
+      }
       const topPx = trackTop - parentChildrenTop;
       const subtreeHeightPx = top - trackTop;
       const scrollToOnCreate = track.scrollToOnCreate ?? scrollToNewTracks;
@@ -556,7 +576,10 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
       layoutTrack(track, 0, 0, 0, rootVnodes);
     }
 
-    if (rootVnodes.length === 0) {
+    this.layoutById = layoutById;
+    this.hasTracks = layoutItems.length > 0;
+
+    if (layoutItems.length === 0) {
       return emptyState ?? null;
     }
 
@@ -581,7 +604,7 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         onCanvasRedraw: (drawCtx) => {
           this.drawCanvas(drawCtx, attrs, layoutItems);
 
-          if (virtualization === 'lite') {
+          if (trackVisibility) {
             if (
               this.canvasRect === undefined ||
               !this.canvasRect.equals(drawCtx.canvasRect)
@@ -603,6 +626,32 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
       hoveredTrack !== undefined &&
         this.renderTooltip(hoveredTrack, hoveredRowProps, attrs),
     );
+  }
+
+  oncreate(vnode: m.VnodeDOM<TrackTreeAttrs>): void {
+    this.handleScrollToTrack(vnode);
+  }
+
+  onupdate(vnode: m.VnodeDOM<TrackTreeAttrs>): void {
+    this.handleScrollToTrack(vnode);
+  }
+
+  private handleScrollToTrack({attrs, dom}: m.VnodeDOM<TrackTreeAttrs>): void {
+    const targetId = attrs.scrollToTrackId;
+    if (
+      targetId === undefined ||
+      !this.hasTracks ||
+      !(dom instanceof Element)
+    ) {
+      return;
+    }
+    const item = this.layoutById.get(targetId);
+    if (!item) return;
+    const {top, bottom} = item.verticalBounds;
+    const trackHeight = bottom - top;
+    const viewportHeight = dom.clientHeight;
+    dom.scrollTop = Math.max(0, top - (viewportHeight - trackHeight) / 2);
+    attrs.onScrolledToTrack?.(targetId);
   }
 
   private renderTrackRow(
@@ -667,7 +716,16 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
           ),
         },
         lite
-          ? m('.pf-track__shell.pf-track__shell--lite', track.liteLabel ?? '')
+          ? m(
+              '.pf-track__shell.pf-track__shell--lite',
+              {
+                className: classNames(
+                  track.id === attrs.highlightedTrackId &&
+                    'pf-track__shell--highlight',
+                ),
+              },
+              track.liteLabel ?? '',
+            )
           : attrs.renderShell(track, state),
         !lite && this.renderRowContent(track, attrs, state, rowProps),
       ),
@@ -722,12 +780,14 @@ export class TrackTree implements m.ClassComponent<TrackTreeAttrs> {
         }
       : EMPTY_SHELL_ATTRS;
 
-    if (!attrs.onShellClick && !reorderable) {
+    const highlighted = track.id === attrs.highlightedTrackId;
+    if (!attrs.onShellClick && !reorderable && !highlighted) {
       return EMPTY_SHELL_ATTRS;
     }
 
     return {
       ...dragHandlers,
+      className: highlighted ? 'pf-track__shell--highlight' : undefined,
       onclick: attrs.onShellClick
         ? (e: MouseEvent) => {
             attrs.onShellClick?.(track, state, e);

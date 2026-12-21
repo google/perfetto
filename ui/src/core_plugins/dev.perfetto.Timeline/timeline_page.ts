@@ -50,10 +50,13 @@ import type {CanvasColors} from '../../public/canvas_colors';
 import {TimestampFormat} from '../../public/timeline';
 import type {TrackBounds} from '../../public/track';
 import type {TrackNode} from '../../public/workspace';
+import {Anchor} from '../../widgets/anchor';
 import {Button, ButtonVariant} from '../../widgets/button';
+import {Callout} from '../../widgets/callout';
 import {Chip} from '../../widgets/chip';
 import {Intent} from '../../widgets/common';
 import {EmptyState} from '../../widgets/empty_state';
+import {HotkeyGlyphs} from '../../widgets/hotkey_glyphs';
 import {Stack} from '../../widgets/stack';
 import {Minimap} from './minimap';
 import {SearchOverviewTrack} from './search_overview_track';
@@ -85,6 +88,7 @@ import {
   type TimelineTheme,
 } from './views/timeline_header';
 import {TrackCrashButton} from './views/track_crash_button';
+import {TrackSearchController} from './views/track_search_box';
 import {TrackShell} from './views/track_shell';
 import {
   TrackTree,
@@ -97,13 +101,10 @@ import {KeyboardNavigationHandler} from './wasd_navigation_handler';
 const MIN_TRACK_SHELL_WIDTH = 100;
 const MAX_TRACK_SHELL_WIDTH = 1000;
 
-const VIRTUAL_TRACK_SCROLLING = featureFlags.register({
-  id: 'virtualTrackScrolling',
-  name: 'Virtual track scrolling',
-  description: `[Experimental] Use virtual scrolling in the timeline view to
-    improve performance on large traces.`,
-  defaultValue: true,
-});
+export const VIRTUAL_TRACK_SCROLLING_SETTING = 'virtualTrackScrolling';
+export const DEFAULT_VIRTUAL_SCROLL_TRACK_THRESHOLD = 2000;
+
+export type VirtualTrackScrollingMode = 'never' | 'auto' | 'always';
 
 const WEBGL_RENDERING = featureFlags.register({
   id: 'webglRendering',
@@ -306,11 +307,65 @@ function* iterTraceNotes(trace: TraceImpl): Iterable<TimelineNote> {
 interface TimelinePageAttrs {
   readonly trace: TraceImpl;
   readonly showMinimap: boolean;
+  readonly virtualScrollingMode: VirtualTrackScrollingMode;
+  readonly virtualScrollingThreshold: number;
+  readonly virtualScrollCalloutDismissed: boolean;
+  readonly onDismissVirtualScrollCallout: () => void;
+}
+
+// Counts the number of tracks currently rendered in a track tree (excluding
+// collapsed subtrees and filtered-out tracks), stopping once `limit` is
+// reached.
+function countVisibleTracksUpTo(
+  rootNode: TrackNode,
+  limit: number,
+  trackFilter: ((track: TrackNode) => boolean) | undefined,
+  showHeadless: boolean,
+): number {
+  let count = 0;
+
+  function filterMatches(node: TrackNode): boolean {
+    if (!trackFilter) return true;
+    if (trackFilter(node)) return true;
+    return node.children.some(filterMatches);
+  }
+
+  function visit(node: TrackNode): void {
+    if (count >= limit) return;
+    if (!filterMatches(node)) return;
+
+    if (node.headless && !showHeadless) {
+      for (const child of node.children) {
+        visit(child);
+        if (count >= limit) return;
+      }
+      return;
+    }
+
+    count++;
+    if (count >= limit) return;
+
+    if (node.expanded && node.hasChildren) {
+      for (const child of node.children) {
+        visit(child);
+        if (count >= limit) return;
+      }
+    }
+  }
+
+  for (const child of rootNode.children) {
+    visit(child);
+    if (count >= limit) break;
+  }
+
+  return count;
 }
 
 export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private readonly trash = new DisposableStack();
   private readonly controller = new TimelineController();
+  private readonly search = new TrackSearchController();
+  private dom?: Element;
   private timelineBounds?: Rect2D;
   private perfStatsEnabled = false;
   private readonly trackPerfStats = new WeakMap<TrackNode, PerfStats>();
@@ -318,14 +373,94 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private readonly mainPerf = createPanePerfState();
 
   view({attrs}: m.CVnode<TimelinePageAttrs>) {
-    const {trace} = attrs;
+    const {
+      trace,
+      virtualScrollingMode,
+      virtualScrollingThreshold,
+      virtualScrollCalloutDismissed,
+      onDismissVirtualScrollCallout,
+    } = attrs;
+    const virtualScrollingEnabled = this.isVirtualScrollingEnabled(
+      trace,
+      virtualScrollingMode,
+      virtualScrollingThreshold,
+    );
+    const showVirtualScrollCallout =
+      virtualScrollingMode === 'auto' &&
+      virtualScrollingEnabled &&
+      !virtualScrollCalloutDismissed;
+
     return m(
       '.pf-timeline-page',
       m(
         TabPanel,
         {trace},
+        showVirtualScrollCallout &&
+          this.renderVirtualScrollCallout(onDismissVirtualScrollCallout),
         attrs.showMinimap && this.renderMinimap(trace),
-        this.renderTimeline(trace),
+        this.renderTimeline(trace, virtualScrollingEnabled),
+      ),
+    );
+  }
+
+  private isVirtualScrollingEnabled(
+    trace: TraceImpl,
+    mode: VirtualTrackScrollingMode,
+    threshold: number,
+  ): boolean {
+    switch (mode) {
+      case 'never':
+        return false;
+      case 'always':
+        return true;
+      case 'auto': {
+        if (AppImpl.instance.isLoadingTrace) return false;
+        const showHeadless = SHOW_HEADLESS_TRACKS.get();
+        const filtersApplied = trace.tracks.filters.areFiltersSet();
+        const trackFilter = filtersApplied
+          ? (track: TrackNode) => trackMatchesFilter(trace, track)
+          : undefined;
+        const limit = threshold + 1;
+        let count = countVisibleTracksUpTo(
+          trace.currentWorkspace.pinnedTracksNode,
+          limit,
+          undefined,
+          showHeadless,
+        );
+        if (count > threshold) return true;
+        count += countVisibleTracksUpTo(
+          trace.currentWorkspace.tracks,
+          limit - count,
+          trackFilter,
+          showHeadless,
+        );
+        return count > threshold;
+      }
+      default:
+        assertUnreachable(mode);
+    }
+  }
+
+  private renderVirtualScrollCallout(onDismiss: () => void): m.Children {
+    return m(
+      Callout,
+      {
+        className: 'pf-timeline-page__virtual-scroll-callout',
+        icon: Icons.Info,
+        dismissible: true,
+        onDismiss,
+      },
+      'This page has been optimized for a large number of tracks. ' +
+        'Some browser features (like Find on Page) may not work as expected. ' +
+        'Use ',
+      m(HotkeyGlyphs, {hotkey: 'Mod+P'}),
+      ' to search for tracks. ',
+      m(
+        Anchor,
+        {
+          href: `#!/settings/${encodeURIComponent(VIRTUAL_TRACK_SCROLLING_SETTING)}`,
+        },
+        'Configure in settings',
       ),
     );
   }
@@ -337,7 +472,10 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     });
   }
 
-  private renderTimeline(trace: TraceImpl): m.Children {
+  private renderTimeline(
+    trace: TraceImpl,
+    virtualScrollingEnabled: boolean,
+  ): m.Children {
     const {start, end} = trace.traceInfo;
     const bounds = new TimeSpan(start, end);
     const timeAxisOrigin = trace.timeline.getTimeAxisOrigin();
@@ -346,7 +484,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
     const minTrackHeightPx = getTrackMinHeightPx();
     const workspace = trace.currentWorkspace;
     const filtersApplied = false;
-    const virtualization = VIRTUAL_TRACK_SCROLLING.get() ? 'lite' : 'none';
+    const virtualization = virtualScrollingEnabled ? 'full' : 'lite';
     const enableWebGL = WEBGL_RENDERING.get();
 
     const pinned = isLoading
@@ -444,6 +582,37 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
       },
     });
 
+    this.search.update({
+      panes: [
+        {pane: 'pinned', tracks: pinned.tracks},
+        {pane: 'main', tracks: main.tracks},
+      ],
+      showHeadless: showHeadlessTracks,
+      matchesQuery: (pane, item, needle) => {
+        const node = getEntry(pane, item.id)?.node;
+        if (!node) return false;
+        if (node.name.toLowerCase().includes(needle)) return true;
+        return (
+          node.subtitle !== undefined &&
+          node.subtitle.toLowerCase().includes(needle)
+        );
+      },
+      onExpand: (pane, item) => {
+        getEntry(pane, item.id)?.node.expand();
+      },
+      getRootElement: () => this.dom,
+    });
+
+    const requestedScrollToTrackId = trace.tracks.scrollToTrackNodeId;
+    const effectiveScrollToTrackId =
+      requestedScrollToTrackId ?? this.search.scrollToTrackId;
+    const handleScrolledToTrack = (id: string) => {
+      if (trace.tracks.scrollToTrackNodeId === id) {
+        trace.tracks.scrollToTrackNodeId = undefined;
+      }
+      this.search.onScrolledToTrack(id);
+    };
+
     const searchOverview = getOrCreate(
       searchOverviewByTrace,
       trace,
@@ -527,6 +696,9 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
         shellWidthPx: TRACK_SHELL_WIDTH,
         reorderable: opts.reorderable,
         scrollToNewTracks: opts.scrollToNewTracks,
+        scrollToTrackId: effectiveScrollToTrackId,
+        onScrolledToTrack: handleScrolledToTrack,
+        highlightedTrackId: this.search.activeMatchId,
         showHeadless: showHeadlessTracks,
         virtualization,
         enableWebGL,
@@ -721,7 +893,9 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           setTrackShellWidth(widthPx);
           raf.scheduleFullRedraw();
         },
+        hotkeys: this.search.hotkeys(),
         header,
+        overlay: this.search.renderOverlay(),
         pinned:
           pinned.tracks.length > 0
             ? renderPane('pinned', pinned.tracks, {
@@ -774,6 +948,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   }
 
   oncreate({attrs, dom}: m.VnodeDOM<TimelinePageAttrs>) {
+    this.dom = dom;
     this.controller.syncInteractions(dom);
     this.trash.use(this.controller);
     this.trash.use(
@@ -823,6 +998,7 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   }
 
   onupdate({dom}: m.VnodeDOM<TimelinePageAttrs>) {
+    this.dom = dom;
     this.controller.syncInteractions(dom);
   }
 

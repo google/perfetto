@@ -98,7 +98,7 @@ export function mapTrackNodes(
     entriesById.set(node.id, {node, descriptor, renderer});
 
     let children: TrackTreeItem[] | undefined;
-    if ((node.expanded || filtersApplied) && node.hasChildren) {
+    if (node.hasChildren) {
       children = [];
       for (const child of node.children) {
         const mapped = mapNode(child);
@@ -107,12 +107,6 @@ export function mapTrackNodes(
       if (children.length === 0) {
         children = undefined;
       }
-    }
-
-    let scrollIntoView = false;
-    if (trace.tracks.scrollToTrackNodeId === node.id) {
-      trace.tracks.scrollToTrackNodeId = undefined;
-      scrollIntoView = true;
     }
 
     return {
@@ -129,7 +123,7 @@ export function mapTrackNodes(
       headless: node.headless,
       sticky: node.isSummary,
       liteLabel: node.name,
-      scrollToOnCreate: scrollToNewTracks || scrollIntoView,
+      scrollToOnCreate: scrollToNewTracks,
     };
   };
 

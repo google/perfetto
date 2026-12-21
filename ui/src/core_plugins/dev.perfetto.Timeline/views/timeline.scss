@@ -27,8 +27,15 @@
     flex-shrink: 0;
   }
 
-  > .pf-resize-handle--horizontal {
-    z-index: 10;
+  > .pf-hotkey-context {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+
+    > .pf-resize-handle--horizontal {
+      z-index: 10;
+    }
   }
 
   &__pinned {
@@ -49,5 +56,12 @@
     flex: 1 1 auto;
     min-height: 0;
     scrollbar-gutter: stable;
+  }
+
+  &__search {
+    position: absolute;
+    top: 64px;
+    right: 20px;
+    z-index: 20;
   }
 }
