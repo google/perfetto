@@ -183,6 +183,23 @@ class PhysicalPlanTest : public ::testing::Test {
            std::to_string(static_cast<int64_t>(e->max()));
   }
 
+  base::StatusOr<std::vector<std::vector<std::optional<int64_t>>>> RunAll(
+      const std::string& sql) {
+    ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> plan, Plan(sql));
+    std::vector<std::vector<std::optional<int64_t>>> out;
+    RowCursor cursor(plan->source(), plan->pipelines());
+    for (bool row = cursor.Open(plan->params()); row; row = cursor.Next()) {
+      std::vector<std::optional<int64_t>> values;
+      for (const PhysicalPlan::Column& column : plan->columns()) {
+        values.push_back(IntAt(cursor, column.index));
+      }
+      out.push_back(std::move(values));
+    }
+    RETURN_IF_ERROR(cursor.status());
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
   std::vector<std::string> Names(const PhysicalPlan& plan) {
     std::vector<std::string> names;
     for (const PhysicalPlan::Column& column : plan.columns()) {
@@ -1211,6 +1228,90 @@ TEST_F(PhysicalPlanTest, JoinsOnACompositeKeyDivideByItsValues) {
             "2560/40960");
 }
 
+// A LEFT JOIN whose unmatched rows a condition above drops becomes an inner
+// join; one whose unmatched rows a condition keeps, or can't see, stays.
+TEST_F(PhysicalPlanTest, LeftJoinsWhoseNullsAreDroppedBecomeInner) {
+  catalog_.AddTable("fact", {"id", "dim"}, {{0, 1}, {1, 2}, {2, 9}});
+  catalog_.AddTable("dim", {"dim_id", "name"}, {{1, 10}, {2, std::nullopt}});
+  auto kind = [&](const std::string& sql) -> std::string {
+    auto plan = Plan(sql);
+    if (!plan.ok()) {
+      return plan.status().message();
+    }
+    std::string str = PhysicalPlanToString(**plan);
+    std::string kinds;
+    for (size_t i = str.find("Join("); i != std::string::npos;
+         i = str.find("Join(", i + 1)) {
+      kinds += (kinds.empty() ? "" : " ") +
+               str.substr(i + 5, str.find(';', i) - i - 5);
+    }
+    return kinds;
+  };
+  const char* kJoin = "FROM fact |> LEFT JOIN dim ON dim_id = dim ";
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name > 3"), "inner");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> ORDER BY id |> WHERE dim_id = 1"),
+            "inner");
+  EXPECT_EQ(kind("FROM fact AS f |> JOIN (FROM fact |> LEFT JOIN dim ON "
+                 "dim_id = dim) AS j ON j.dim_id = f.id"),
+            "inner inner");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name > id"), "inner");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name IS NULL"), "left");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name > 3 OR id = 2"), "left");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> LIMIT 2 |> WHERE name > 3"), "left");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> EXTEND name + 1 AS n |> WHERE n > 3"),
+            "left");
+
+  // The rows are those of the LEFT JOIN, with the condition applied.
+  auto rows = RunAll(std::string(kJoin) + "|> WHERE name > 3 |> SELECT id");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_EQ(*rows, (std::vector<std::vector<std::optional<int64_t>>>{{0}}));
+}
+
+// A chain of joins is reordered to join the dimension a filter makes small
+// first, and the fact table probes the result.
+TEST_F(PhysicalPlanTest, JoinsAreReorderedToJoinSelectiveTablesFirst) {
+  std::vector<std::vector<std::optional<int64_t>>> facts;
+  for (int64_t i = 0; i < 1000; ++i) {
+    facts.push_back({i, i % 100});
+  }
+  catalog_.AddTable("fact", {"id", "mid"}, facts);
+  std::vector<std::vector<std::optional<int64_t>>> mids;
+  for (int64_t i = 0; i < 100; ++i) {
+    mids.push_back({i, i % 10});
+  }
+  catalog_.AddTable("mid", {"mid_id", "dim"}, mids);
+  catalog_.AddTable("dim", {"dim_id", "name"},
+                    {{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}});
+  const char* kSql =
+      "FROM fact |> JOIN mid ON mid_id = mid |> JOIN dim ON dim_id = dim "
+      "|> WHERE name = 3 |> SELECT id, name";
+  auto plan = [&]() -> std::string {
+    auto lowered = Plan(kSql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan(),
+            "side: SortedScan\n"
+            "side: DataframeScan | Join(inner; #1 = build 0)\n"
+            "main: DataframeScan | Join(inner; #1 = build 1)");
+  auto rows = RunAll(kSql);
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_EQ(rows->size(), 100u);
+
+  // An inner join moves below a LEFT JOIN which doesn't read it.
+  catalog_.AddTable("note", {"note_id", "text"}, {{0, 1}, {5, 2}});
+  auto left = Plan(
+      "FROM fact |> LEFT JOIN note ON note_id = id |> JOIN mid ON mid_id = mid "
+      "|> JOIN dim ON dim_id = dim |> WHERE name = 3 |> SELECT id, text");
+  ASSERT_TRUE(left.ok()) << left.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**left),
+            "side: SortedScan\n"
+            "side: DataframeScan | Join(inner; #1 = build 0)\n"
+            "side: DataframeScan\n"
+            "main: DataframeScan | Join(inner; #1 = build 1) | "
+            "Join(left; #0 = build 2)");
+}
+
 // A WHERE moves below every stage it commutes with, so a condition reaching a
 // scan searches it. A condition on a column a stage computes stays above it.
 TEST_F(PhysicalPlanTest, WhereMovesBelowStagesItCommutesWith) {
@@ -1263,7 +1364,7 @@ TEST_F(PhysicalPlanTest, WhereMovesBelowStagesItCommutesWith) {
 
 // A condition on either side of an inner join filters that side before it is
 // joined. A left join outputs each input row whatever its right side holds, so
-// a condition on a right side column stays above it.
+// a condition on a right side column which keeps nulls stays above it.
 TEST_F(PhysicalPlanTest, WhereMovesToTheSideOfAJoinItReads) {
   catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, 2}, {2, 3}, {5, 4}});
   catalog_.AddTable("u", {"id", "w"}, {{0, 10}, {1, 20}, {2, 30}});
@@ -1279,12 +1380,12 @@ TEST_F(PhysicalPlanTest, WhereMovesToTheSideOfAJoinItReads) {
   EXPECT_THAT(*rows, ElementsAre(Pair(1, 20)));
 
   auto left = Plan(
-      "FROM t |> LEFT JOIN u ON u.id = t.id |> WHERE w = 20 |> WHERE v > 1 "
-      "|> SELECT t.id, w");
+      "FROM t |> LEFT JOIN u ON u.id = t.id |> WHERE w IS NULL "
+      "|> WHERE v > 1 |> SELECT t.id, w");
   ASSERT_TRUE(left.ok()) << left.status().message();
   EXPECT_EQ(PhysicalPlanToString(**left),
             "side: DataframeScan\n"
-            "main: SortedScan | Join(left; #0 = build 0) | Filter(#2 = ?1)");
+            "main: SortedScan | Join(left; #0 = build 0) | Filter(#2 IS NULL)");
 
   // A condition of any shape moves if all its columns come from one side; one
   // reading both sides stays above the join.

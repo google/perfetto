@@ -121,6 +121,11 @@ struct OutputProperties {
   bool IsUnique(ColumnId column) const;
   bool AnyUnique(base::Span<const ColumnId> ids) const;
 
+  // Whether `column` is known to be a sequence (see ColumnStats).
+  bool IsSequence(ColumnId column) const;
+
+  std::vector<ColumnId> ColumnIds() const;
+
   const ColumnStats* StatsOf(ColumnId column) const;
 
   // The distinct values of `column`, or 0 if not known.
@@ -307,6 +312,8 @@ struct PlannedNode {
   std::vector<core::exec::ExprProgram> programs;
   // By condition, the value it tests with.
   std::vector<PlannedParam> params;
+  // For a join: which input it builds.
+  uint32_t build_input = 1;
   // The columns it added to the plan, which planning it again reuses.
   std::vector<ColumnId> new_columns;
   size_t new_columns_used = 0;
