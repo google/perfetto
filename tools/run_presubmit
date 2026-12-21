@@ -732,7 +732,9 @@ def CheckCoreRules(changed_files: List[str]) -> List[str]:
       changed_files,
       files_to_check=[
           'src/trace_processor/core/exec/*.h',
-          'src/trace_processor/core/exec/*.cc', tool_rel_path
+          'src/trace_processor/core/exec/*.cc',
+          'src/trace_processor/perfetto_sql/pipesql/*.h',
+          'src/trace_processor/perfetto_sql/pipesql/*.cc', tool_rel_path
       ])
   if not files:
     return []

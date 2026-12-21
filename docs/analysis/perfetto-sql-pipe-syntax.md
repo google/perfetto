@@ -342,6 +342,11 @@ Diagram(Choice(0,
   type. A condition is true if it is a number other than zero. Every branch is
   computed for every row, so integer arithmetic in a branch can overflow and fail
   the query on a row which does not take it.
+- `max(<expr>, <expr>, ...)` and `min(<expr>, <expr>, ...)`, the largest and
+  smallest of two or more numbers on one row, or null if any of them is. If any
+  is a floating-point value so is the result. Strings are not supported yet. With
+  one argument they are aggregates, for [`AGGREGATE`](#aggregate) and
+  [`OVER`](#window-functions).
 
 Anything else, such as calling another function, is not supported yet.
 

@@ -35,8 +35,10 @@
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/expression.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
+#include "src/trace_processor/perfetto_sql/pipesql/builtin_function.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -294,28 +296,6 @@ base::StatusOr<bool> TranslateIsNull(Translator* t,
   }
 }
 
-// A branch of a CASE: its condition, or ExprStep::kPresent to take the rows
-// where its value is not null, and its value.
-struct Branch {
-  uint32_t condition;
-  uint32_t value;
-};
-
-// The CASE of `branches`, else `otherwise`. Its kWhens come together, before
-// it.
-uint32_t PushCase(Draft* e,
-                  base::Span<const Branch> branches,
-                  uint32_t otherwise) {
-  auto first = static_cast<uint32_t>(e->nodes.size());
-  for (const Branch& branch : branches) {
-    Push(e, ex::MakeStep(Op::kWhen, branch.condition, branch.value));
-  }
-  ex::ExprStep node =
-      ex::MakeStep(Op::kCase, first, static_cast<uint32_t>(branches.size()));
-  node.c = otherwise;
-  return Push(e, node);
-}
-
 // `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
 // SQL: null where it is not true.
 base::Status TranslateIn(Translator* t,
@@ -467,9 +447,10 @@ base::Status TranslateFunction(Translator* t,
     return TranslateWindowCall(t, at, n, e);
   }
   std::string name = base::ToLower(SpanText(t->parser(), n.func_name));
-  bool iif = name == "iif";
-  bool ifnull = name == "ifnull";
-  if (!iif && !ifnull && name != "coalesce") {
+  const BuiltinFunction* builtin = FindBuiltinFunction(name);
+  const ex::ScalarFunction* scalar =
+      builtin ? nullptr : ex::FindScalarFunction(name);
+  if (!builtin && !scalar) {
     return t->Unsupported(at, "calling this function");
   }
   if (n.flags.bits.distinct || n.flags.bits.star ||
@@ -478,14 +459,12 @@ base::Status TranslateFunction(Translator* t,
     return t->Unsupported(at, "this form of " + name);
   }
   const auto& args = Node<SyntaqliteNode>(t->parser(), n.args)->expr_list;
-  if (iif && args.count != 3) {
-    return t->Expected(at, "iif to have 3 arguments");
-  }
-  if (ifnull && args.count != 2) {
-    return t->Expected(at, "ifnull to have 2 arguments");
-  }
-  if (args.count < 2) {
-    return t->Expected(at, "coalesce to have at least 2 arguments");
+  uint32_t min = builtin ? builtin->min_arguments() : scalar->min_arguments();
+  std::optional<uint32_t> max =
+      builtin ? builtin->max_arguments() : scalar->max_arguments();
+  if (args.count < min || (max && args.count > *max)) {
+    return t->Expected(at, name + " to have " + (max ? "" : "at least ") +
+                               std::to_string(min) + " arguments");
   }
   std::vector<uint32_t> values;
   for (uint32_t i = 0; i < args.count; ++i) {
@@ -493,17 +472,18 @@ base::Status TranslateFunction(Translator* t,
                      TranslateOperand(t, args.children[i], depth, e));
     values.push_back(value);
   }
-  // They choose between their arguments, so are CASEs, as in SQL: iif's
-  // value after its condition, else the first argument which is not null.
-  std::vector<Branch> branches;
-  if (iif) {
-    branches.push_back({values[0], values[1]});
-  } else {
-    for (uint32_t i = 0; i + 1 < args.count; ++i) {
-      branches.push_back({ex::ExprStep::kPresent, values[i]});
-    }
+  if (builtin) {
+    builtin->Expand(values, &e->nodes);
+    return base::OkStatus();
   }
-  PushCase(e, branches, values.back());
+  // A kCall reads its kArguments from consecutive steps.
+  auto first = static_cast<uint32_t>(e->nodes.size());
+  for (uint32_t value : values) {
+    Push(e, ex::MakeStep(Op::kArgument, value, 0));
+  }
+  ex::ExprStep call = ex::MakeStep(Op::kCall, first, args.count);
+  call.function = scalar;
+  Push(e, call);
   return base::OkStatus();
 }
 
@@ -519,7 +499,7 @@ base::Status TranslateCase(Translator* t,
   }
   const auto& whens =
       Node<SyntaqliteNode>(t->parser(), n.whens)->case_when_list;
-  std::vector<Branch> branches;
+  std::vector<CaseBranch> branches;
   for (uint32_t i = 0; i < whens.count; ++i) {
     const auto& when =
         Node<SyntaqliteNode>(t->parser(), whens.children[i])->case_when;
@@ -538,8 +518,24 @@ base::Status TranslateCase(Translator* t,
   } else {
     otherwise = PushNull(e);
   }
-  PushCase(e, branches, otherwise);
+  AddCase(branches, otherwise, &e->nodes);
   return base::OkStatus();
+}
+
+// TRUE or FALSE, which parse as a column's name. None for a column.
+std::optional<bool> BoolConstant(Translator* t,
+                                 const SyntaqliteColumnRef& ref) {
+  if (IsSpanPresent(ref.table) || IsSpanPresent(ref.schema)) {
+    return std::nullopt;
+  }
+  std::string word = base::ToLower(SpanText(t->parser(), ref.column));
+  if (word == "true") {
+    return true;
+  }
+  if (word == "false") {
+    return false;
+  }
+  return std::nullopt;
 }
 
 base::Status TranslateExprNode(Translator* t,
@@ -553,10 +549,8 @@ base::Status TranslateExprNode(Translator* t,
   switch (static_cast<int>(node->tag)) {
     case SYNTAQLITE_NODE_COLUMN_REF: {
       // TRUE and FALSE are 1 and 0, as comparisons make them.
-      if (!IsColumnRef(t, at)) {
-        std::string name =
-            base::ToLower(SpanText(t->parser(), node->column_ref.column));
-        PushConstant(e, Literal::Int64(name == "true"));
+      if (std::optional<bool> value = BoolConstant(t, node->column_ref)) {
+        PushConstant(e, Literal::Int64(*value));
         return base::OkStatus();
       }
       ASSIGN_OR_RETURN(ColumnId column, t->ResolveColumnExpr(at));
@@ -695,15 +689,8 @@ base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
 
 bool IsColumnRef(Translator* t, uint32_t expr) {
   const auto* node = Node<SyntaqliteNode>(t->parser(), expr);
-  if (node->tag != SYNTAQLITE_NODE_COLUMN_REF) {
-    return false;
-  }
-  const SyntaqliteColumnRef& ref = node->column_ref;
-  if (IsSpanPresent(ref.table) || IsSpanPresent(ref.schema)) {
-    return true;
-  }
-  std::string name = base::ToLower(SpanText(t->parser(), ref.column));
-  return name != "true" && name != "false";
+  return node->tag == SYNTAQLITE_NODE_COLUMN_REF &&
+         !BoolConstant(t, node->column_ref);
 }
 
 base::Status TranslateExpr(Translator* t, uint32_t expr, pipeline::Expr* out) {

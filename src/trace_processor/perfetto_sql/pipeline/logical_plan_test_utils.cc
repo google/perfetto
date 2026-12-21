@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 
 #include <cstddef>
@@ -250,6 +251,15 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
                                                : std::to_string(l.int_value));
       }
       return list + "))";
+    }
+    case Op::kArgument:
+      return ExprString(e, node.a);
+    case Op::kCall: {
+      std::string text(node.function->name());
+      for (uint32_t k = 0; k < node.b; ++k) {
+        text += (k ? ", " : "(") + ExprString(e, node.a + k);
+      }
+      return text + ")";
     }
     case Op::kToDouble:
     case Op::kConstantWherePresent:

@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/expression.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -77,17 +78,17 @@ class ExprBuilder {
   }
   uint32_t Double(double value) {
     ExprStep step = MakeStep(Op::kConstant, 0, 0);
-    step.type = ExprType::kDouble;
+    step.type = core::Double{};
     step.double_value = value;
     return Add(step);
   }
   uint32_t Null() { return Add(MakeStep(Op::kNull, 0, 0)); }
   uint32_t ToDouble(uint32_t a) {
     ExprStep step = MakeStep(Op::kToDouble, a, 0);
-    step.type = ExprType::kDouble;
+    step.type = core::Double{};
     return Add(step);
   }
-  uint32_t Binary(Op op, uint32_t a, uint32_t b, ExprType type) {
+  uint32_t Binary(Op op, uint32_t a, uint32_t b, StorageType type) {
     ExprStep step = MakeStep(op, a, b);
     step.type = type;
     return Add(step);
@@ -95,6 +96,20 @@ class ExprBuilder {
   uint32_t Case(uint32_t first_when, uint32_t whens, uint32_t otherwise) {
     ExprStep step = MakeStep(Op::kCase, first_when, whens);
     step.c = otherwise;
+    return Add(step);
+  }
+  uint32_t Call(const ScalarFunction* function,
+                std::initializer_list<uint32_t> arguments) {
+    auto first = static_cast<uint32_t>(program_.steps.size());
+    uint32_t count = 0;
+    for (uint32_t argument : arguments) {
+      ExprStep step = MakeStep(Op::kArgument, argument, 0);
+      step.type = function->argument(count++);
+      Add(step);
+    }
+    ExprStep step = MakeStep(Op::kCall, first, count);
+    step.type = function->output();
+    step.function = function;
     return Add(step);
   }
   ExprProgram Take() { return std::move(program_); }

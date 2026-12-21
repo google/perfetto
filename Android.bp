@@ -18328,6 +18328,7 @@ filegroup {
         "src/trace_processor/core/exec/expand.cc",
         "src/trace_processor/core/exec/expression.cc",
         "src/trace_processor/core/exec/filter.cc",
+        "src/trace_processor/core/exec/functions.cc",
         "src/trace_processor/core/exec/graph_tree.cc",
         "src/trace_processor/core/exec/group_table.cc",
         "src/trace_processor/core/exec/grouped_sort.cc",
@@ -19735,6 +19736,7 @@ filegroup {
 filegroup {
     name: "perfetto_src_trace_processor_perfetto_sql_pipesql_pipesql",
     srcs: [
+        "src/trace_processor/perfetto_sql/pipesql/builtin_function.cc",
         "src/trace_processor/perfetto_sql/pipesql/expressions.cc",
         "src/trace_processor/perfetto_sql/pipesql/interval_stages.cc",
         "src/trace_processor/perfetto_sql/pipesql/projection_stages.cc",
