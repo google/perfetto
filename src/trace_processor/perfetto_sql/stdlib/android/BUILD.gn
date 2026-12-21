@@ -68,6 +68,7 @@ perfetto_sql_source_set("android") {
     "render_thread.sql",
     "screen_state.sql",
     "screenshots.sql",
+    "service_state.sql",
     "services.sql",
     "slices.sql",
     "standby_bucket.sql",
