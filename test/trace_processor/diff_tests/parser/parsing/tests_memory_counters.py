@@ -112,36 +112,6 @@ class ParsingMemoryCounters(TestSuite):
         22241165839708,2696392704.000000,"MemAvailable"
         """))
 
-  def test_ion_stat(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r"""
-        packet {
-          ftrace_events {
-            cpu: 4
-            event {
-              timestamp: 1234
-              pid: 4321
-              ion_stat {
-                buffer_id: 101010
-                len: 100
-                total_allocated: 200
-              }
-            }
-          }
-        }
-        """),
-        query="""
-        SELECT t.name, c.ts, c.value
-        FROM counter c
-        JOIN track t ON c.track_id = t.id
-        WHERE t.name GLOB 'mem.ion*';
-        """,
-        out=Csv("""
-        "name","ts","value"
-        "mem.ion",1234,200.000000
-        "mem.ion_change",1234,100.000000
-        """))
-
   def test_slab_info(self):
     return DiffTestBlueprint(
         trace=DataPath('poll_slabinfo.pb'),

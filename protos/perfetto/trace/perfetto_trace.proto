@@ -4835,8 +4835,8 @@ enum MeminfoCounters {
   MEMINFO_GPU = 34;
   MEMINFO_ZRAM = 35;
   MEMINFO_MISC = 36;
-  MEMINFO_ION_HEAP = 37;
-  MEMINFO_ION_HEAP_POOL = 38;
+  MEMINFO_ION_HEAP = 37 [deprecated = true];
+  MEMINFO_ION_HEAP_POOL = 38 [deprecated = true];
 }
 
 // Counter definitions for Linux's /proc/vmstat.
@@ -4935,7 +4935,7 @@ enum VmstatCounters {
   VMSTAT_UNEVICTABLE_PGS_CLEARED = 91;
   VMSTAT_UNEVICTABLE_PGS_STRANDED = 92;
   VMSTAT_NR_ZSPAGES = 93;
-  VMSTAT_NR_ION_HEAP = 94;
+  VMSTAT_NR_ION_HEAP = 94 [deprecated = true];
   VMSTAT_NR_GPU_HEAP = 95;
   VMSTAT_ALLOCSTALL_DMA = 96;
   VMSTAT_ALLOCSTALL_MOVABLE = 97;
@@ -4944,7 +4944,7 @@ enum VmstatCounters {
   VMSTAT_COMPACT_DAEMON_MIGRATE_SCANNED = 100;
   VMSTAT_NR_FASTRPC = 101;
   VMSTAT_NR_INDIRECTLY_RECLAIMABLE = 102;
-  VMSTAT_NR_ION_HEAP_POOL = 103;
+  VMSTAT_NR_ION_HEAP_POOL = 103 [deprecated = true];
   VMSTAT_NR_KERNEL_MISC_RECLAIMABLE = 104;
   VMSTAT_NR_SHADOW_CALL_STACK_BYTES = 105;
   VMSTAT_NR_SHMEM_HUGEPAGES = 106;
@@ -10960,16 +10960,6 @@ message SmbusReplyFtraceEvent {
 
 // End of protos/perfetto/trace/ftrace/i2c.proto
 
-// Begin of protos/perfetto/trace/ftrace/ion.proto
-
-message IonStatFtraceEvent {
-  optional uint32 buffer_id = 1;
-  optional int64 len = 2;
-  optional uint64 total_allocated = 3;
-}
-
-// End of protos/perfetto/trace/ftrace/ion.proto
-
 // Begin of protos/perfetto/trace/ftrace/ipi.proto
 
 message IpiEntryFtraceEvent {
@@ -11124,84 +11114,6 @@ message IommuSecPtblMapRangeStartFtraceEvent {
   optional int32 sec_id = 4;
   optional uint64 va = 5;
 }
-message IonAllocBufferEndFtraceEvent {
-  optional string client_name = 1;
-  optional uint32 flags = 2;
-  optional string heap_name = 3;
-  optional uint64 len = 4;
-  optional uint32 mask = 5;
-}
-message IonAllocBufferFailFtraceEvent {
-  optional string client_name = 1;
-  optional int64 error = 2;
-  optional uint32 flags = 3;
-  optional string heap_name = 4;
-  optional uint64 len = 5;
-  optional uint32 mask = 6;
-}
-message IonAllocBufferFallbackFtraceEvent {
-  optional string client_name = 1;
-  optional int64 error = 2;
-  optional uint32 flags = 3;
-  optional string heap_name = 4;
-  optional uint64 len = 5;
-  optional uint32 mask = 6;
-}
-message IonAllocBufferStartFtraceEvent {
-  optional string client_name = 1;
-  optional uint32 flags = 2;
-  optional string heap_name = 3;
-  optional uint64 len = 4;
-  optional uint32 mask = 5;
-}
-message IonCpAllocRetryFtraceEvent {
-  optional int32 tries = 1;
-}
-message IonCpSecureBufferEndFtraceEvent {
-  optional uint64 align = 1;
-  optional uint64 flags = 2;
-  optional string heap_name = 3;
-  optional uint64 len = 4;
-}
-message IonCpSecureBufferStartFtraceEvent {
-  optional uint64 align = 1;
-  optional uint64 flags = 2;
-  optional string heap_name = 3;
-  optional uint64 len = 4;
-}
-message IonPrefetchingFtraceEvent {
-  optional uint64 len = 1;
-}
-message IonSecureCmaAddToPoolEndFtraceEvent {
-  optional uint32 is_prefetch = 1;
-  optional uint64 len = 2;
-  optional int32 pool_total = 3;
-}
-message IonSecureCmaAddToPoolStartFtraceEvent {
-  optional uint32 is_prefetch = 1;
-  optional uint64 len = 2;
-  optional int32 pool_total = 3;
-}
-message IonSecureCmaAllocateEndFtraceEvent {
-  optional uint64 align = 1;
-  optional uint64 flags = 2;
-  optional string heap_name = 3;
-  optional uint64 len = 4;
-}
-message IonSecureCmaAllocateStartFtraceEvent {
-  optional uint64 align = 1;
-  optional uint64 flags = 2;
-  optional string heap_name = 3;
-  optional uint64 len = 4;
-}
-message IonSecureCmaShrinkPoolEndFtraceEvent {
-  optional uint64 drained_size = 1;
-  optional uint64 skipped_size = 2;
-}
-message IonSecureCmaShrinkPoolStartFtraceEvent {
-  optional uint64 drained_size = 1;
-  optional uint64 skipped_size = 2;
-}
 message KfreeFtraceEvent {
   optional uint64 call_site = 1;
   optional uint64 ptr = 2;
@@ -11292,24 +11204,6 @@ message RssStatFtraceEvent {
   optional int64 size = 2;
   optional uint32 curr = 3;
   optional uint32 mm_id = 4;
-}
-message IonHeapShrinkFtraceEvent {
-  optional string heap_name = 1;
-  optional uint64 len = 2;
-  optional int64 total_allocated = 3;
-}
-message IonHeapGrowFtraceEvent {
-  optional string heap_name = 1;
-  optional uint64 len = 2;
-  optional int64 total_allocated = 3;
-}
-message IonBufferCreateFtraceEvent {
-  optional uint64 addr = 1;
-  optional uint64 len = 2;
-}
-message IonBufferDestroyFtraceEvent {
-  optional uint64 addr = 1;
-  optional uint64 len = 2;
 }
 message MmAllocContigMigrateRangeInfoFtraceEvent {
   optional uint64 start = 1;
@@ -13309,22 +13203,20 @@ message FtraceEvent {
     IommuMapRangeFtraceEvent iommu_map_range = 281;
     IommuSecPtblMapRangeEndFtraceEvent iommu_sec_ptbl_map_range_end = 282;
     IommuSecPtblMapRangeStartFtraceEvent iommu_sec_ptbl_map_range_start = 283;
-    IonAllocBufferEndFtraceEvent ion_alloc_buffer_end = 284;
-    IonAllocBufferFailFtraceEvent ion_alloc_buffer_fail = 285;
-    IonAllocBufferFallbackFtraceEvent ion_alloc_buffer_fallback = 286;
-    IonAllocBufferStartFtraceEvent ion_alloc_buffer_start = 287;
-    IonCpAllocRetryFtraceEvent ion_cp_alloc_retry = 288;
-    IonCpSecureBufferEndFtraceEvent ion_cp_secure_buffer_end = 289;
-    IonCpSecureBufferStartFtraceEvent ion_cp_secure_buffer_start = 290;
-    IonPrefetchingFtraceEvent ion_prefetching = 291;
-    IonSecureCmaAddToPoolEndFtraceEvent ion_secure_cma_add_to_pool_end = 292;
-    IonSecureCmaAddToPoolStartFtraceEvent ion_secure_cma_add_to_pool_start =
-        293;
-    IonSecureCmaAllocateEndFtraceEvent ion_secure_cma_allocate_end = 294;
-    IonSecureCmaAllocateStartFtraceEvent ion_secure_cma_allocate_start = 295;
-    IonSecureCmaShrinkPoolEndFtraceEvent ion_secure_cma_shrink_pool_end = 296;
-    IonSecureCmaShrinkPoolStartFtraceEvent ion_secure_cma_shrink_pool_start =
-        297;
+    // removed field with id 284;
+    // removed field with id 285;
+    // removed field with id 286;
+    // removed field with id 287;
+    // removed field with id 288;
+    // removed field with id 289;
+    // removed field with id 290;
+    // removed field with id 291;
+    // removed field with id 292;
+    // removed field with id 293;
+    // removed field with id 294;
+    // removed field with id 295;
+    // removed field with id 296;
+    // removed field with id 297;
     KfreeFtraceEvent kfree = 298;
     KmallocFtraceEvent kmalloc = 299;
     KmallocNodeFtraceEvent kmalloc_node = 300;
@@ -13341,8 +13233,8 @@ message FtraceEvent {
     MmPageFreeBatchedFtraceEvent mm_page_free_batched = 311;
     MmPagePcpuDrainFtraceEvent mm_page_pcpu_drain = 312;
     RssStatFtraceEvent rss_stat = 313;
-    IonHeapShrinkFtraceEvent ion_heap_shrink = 314;
-    IonHeapGrowFtraceEvent ion_heap_grow = 315;
+    // removed field with id 314;
+    // removed field with id 315;
     FenceInitFtraceEvent fence_init = 316;
     FenceDestroyFtraceEvent fence_destroy = 317;
     FenceEnableSignalFtraceEvent fence_enable_signal = 318;
@@ -13362,9 +13254,9 @@ message FtraceEvent {
     GpuFrequencyFtraceEvent gpu_frequency = 332;
     SdeTracingMarkWriteFtraceEvent sde_tracing_mark_write = 333;
     MarkVictimFtraceEvent mark_victim = 334;
-    IonStatFtraceEvent ion_stat = 335;
-    IonBufferCreateFtraceEvent ion_buffer_create = 336;
-    IonBufferDestroyFtraceEvent ion_buffer_destroy = 337;
+    // removed field with id 335;
+    // removed field with id 336;
+    // removed field with id 337;
     ScmCallStartFtraceEvent scm_call_start = 338;
     ScmCallEndFtraceEvent scm_call_end = 339;
     GpuMemTotalFtraceEvent gpu_mem_total = 340;

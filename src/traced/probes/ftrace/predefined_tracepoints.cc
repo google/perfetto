@@ -103,12 +103,6 @@ base::FlatSet<GroupAndName> GenerateGfxTracePoints(
   return events;
 }
 
-base::FlatSet<GroupAndName> GenerateIonTracePoints() {
-  base::FlatSet<GroupAndName> events;
-  InsertEvent("kmem", "ion_alloc_buffer_start", &events);
-  return events;
-}
-
 base::FlatSet<GroupAndName> GenerateSchedTracePoints(
     const ProtoTranslationTable* table) {
   base::FlatSet<GroupAndName> events;
@@ -365,10 +359,6 @@ base::FlatSet<GroupAndName> GenerateMemoryTracePoints(Tracefs* ftrace) {
   } else {
     InsertEvent("kmem", "rss_stat", &events);
   }
-  InsertEvent("kmem", "ion_heap_grow", &events);
-  InsertEvent("kmem", "ion_heap_shrink", &events);
-  // ion_stat supersedes ion_heap_grow / shrink for kernel 4.19+
-  InsertEvent("ion", "ion_stat", &events);
   InsertEvent("mm_event", "mm_event_record", &events);
   InsertEvent("dmabuf_heap", "dma_heap_stat", &events);
   InsertEvent("gpu_mem", "gpu_mem_total", &events);
@@ -401,7 +391,6 @@ GeneratePredefinedTracePoints(const ProtoTranslationTable* table,
   std::map<std::string, base::FlatSet<GroupAndName>> tracepoints;
 
   tracepoints["gfx"] = GenerateGfxTracePoints(table);
-  tracepoints["ion"] = GenerateIonTracePoints();
   tracepoints["sched"] = GenerateSchedTracePoints(table);
   tracepoints["irq"] = GenerateIrqTracePoints(table);
   tracepoints["irqoff"] = GenerateIrqOffTracePoints();

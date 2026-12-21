@@ -99,11 +99,6 @@ base::Status PopulateAllowlists::Build(Context* context) const {
   //    HAL process). We drop them for now as we don't have the required
   //    attribution info in the trace.
   //
-  //    ION events (e.g. kIonBufferCreateFieldNumber, kIonHeapGrowFieldNumber,
-  //    etc.) are global events are not emitted within a process context (they
-  //    are centrally allocated by the HAL process). We drop them for now as we
-  //    don't have the required attribution info in the trace.
-  //
   //    TODO(vaage): kSchedBlockedReasonFieldNumber contains two pids, an outer
   //    and inner pid. A primitive is needed to further redact these events.
 

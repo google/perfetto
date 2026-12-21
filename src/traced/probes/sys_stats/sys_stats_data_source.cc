@@ -123,6 +123,10 @@ SysStatsDataSource::SysStatsDataSource(
       PERFETTO_DFATAL("Meminfo counter out of bounds %u", counter);
     }
   }
+  meminfo_counters_enabled.reset(
+      protos::pbzero::MeminfoCounters::MEMINFO_ION_HEAP);
+  meminfo_counters_enabled.reset(
+      protos::pbzero::MeminfoCounters::MEMINFO_ION_HEAP_POOL);
   for (size_t i = 0; i < base::ArraySize(kMeminfoKeys); i++) {
     const auto& k = kMeminfoKeys[i];
     if (meminfo_counters_enabled[static_cast<size_t>(k.id)])
@@ -141,6 +145,10 @@ SysStatsDataSource::SysStatsDataSource(
       PERFETTO_DFATAL("Vmstat counter out of bounds %u", counter);
     }
   }
+  vmstat_counters_enabled.reset(
+      protos::pbzero::VmstatCounters::VMSTAT_NR_ION_HEAP);
+  vmstat_counters_enabled.reset(
+      protos::pbzero::VmstatCounters::VMSTAT_NR_ION_HEAP_POOL);
   for (size_t i = 0; i < base::ArraySize(kVmstatKeys); i++) {
     const auto& k = kVmstatKeys[i];
     if (vmstat_counters_enabled[static_cast<size_t>(k.id)])

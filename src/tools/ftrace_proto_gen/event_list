@@ -279,20 +279,20 @@ kmem/dma_alloc_contiguous_retry
 kmem/iommu_map_range
 kmem/iommu_sec_ptbl_map_range_end
 kmem/iommu_sec_ptbl_map_range_start
-kmem/ion_alloc_buffer_end
-kmem/ion_alloc_buffer_fail
-kmem/ion_alloc_buffer_fallback
-kmem/ion_alloc_buffer_start
-kmem/ion_cp_alloc_retry
-kmem/ion_cp_secure_buffer_end
-kmem/ion_cp_secure_buffer_start
-kmem/ion_prefetching
-kmem/ion_secure_cma_add_to_pool_end
-kmem/ion_secure_cma_add_to_pool_start
-kmem/ion_secure_cma_allocate_end
-kmem/ion_secure_cma_allocate_start
-kmem/ion_secure_cma_shrink_pool_end
-kmem/ion_secure_cma_shrink_pool_start
+removed kmem/ion_alloc_buffer_end
+removed kmem/ion_alloc_buffer_fail
+removed kmem/ion_alloc_buffer_fallback
+removed kmem/ion_alloc_buffer_start
+removed kmem/ion_cp_alloc_retry
+removed kmem/ion_cp_secure_buffer_end
+removed kmem/ion_cp_secure_buffer_start
+removed kmem/ion_prefetching
+removed kmem/ion_secure_cma_add_to_pool_end
+removed kmem/ion_secure_cma_add_to_pool_start
+removed kmem/ion_secure_cma_allocate_end
+removed kmem/ion_secure_cma_allocate_start
+removed kmem/ion_secure_cma_shrink_pool_end
+removed kmem/ion_secure_cma_shrink_pool_start
 kmem/kfree
 kmem/kmalloc
 kmem/kmalloc_node
@@ -309,8 +309,8 @@ kmem/mm_page_free
 kmem/mm_page_free_batched
 kmem/mm_page_pcpu_drain
 kmem/rss_stat
-kmem/ion_heap_shrink
-kmem/ion_heap_grow
+removed kmem/ion_heap_shrink
+removed kmem/ion_heap_grow
 fence/fence_init
 fence/fence_destroy
 fence/fence_enable_signal
@@ -329,9 +329,9 @@ systrace/0
 power/gpu_frequency
 sde/tracing_mark_write
 oom/mark_victim
-ion/ion_stat
-kmem/ion_buffer_create
-kmem/ion_buffer_destroy
+removed ion/ion_stat
+removed kmem/ion_buffer_create
+removed kmem/ion_buffer_destroy
 scm/scm_call_start
 scm/scm_call_end
 gpu_mem/gpu_mem_total

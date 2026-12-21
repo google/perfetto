@@ -239,11 +239,6 @@ export const SLICE_TRACK_SCHEMAS: ReadonlyArray<SliceTrackTypeSchema> = [
     group: 'Funcgraph',
   },
   {
-    type: 'android_ion_allocations',
-    topLevelGroup: 'MEMORY',
-    group: 'ION',
-  },
-  {
     type: 'android_fs',
     topLevelGroup: 'IO',
     group: undefined,
