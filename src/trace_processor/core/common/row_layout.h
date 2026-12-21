@@ -143,9 +143,8 @@ class RowLayout {
   }
   // -0.0 sorts as 0.0, and every NaN after every number.
   PERFETTO_ALWAYS_INLINE static uint64_t Encode(double x) {
-    auto bits = static_cast<int64_t>(base::CanonicalFloatBits(x));
-    bits ^= static_cast<int64_t>(static_cast<uint64_t>(bits >> 63) >> 1);
-    return Encode(bits);
+    return Encode(base::OrderedFloatBits(
+        static_cast<int64_t>(base::CanonicalFloatBits(x))));
   }
 
   FlexVector<Slot> slots_;

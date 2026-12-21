@@ -80,7 +80,7 @@ ColumnView WriteKeys(const GroupTable& groups,
 
 HashAggregate::HashAggregate(HashAggregateSpec spec) : spec_(std::move(spec)) {
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call.function));
+    functions_.push_back(&GetAggregateFunction(call));
     offsets_.push_back(state_words_);
     state_words_ += functions_.back()->state_words();
   }
@@ -148,6 +148,7 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
                    nullptr, rows, &input);
     }
     GroupStates states{payloads + offsets_[a], stride};
+    states.pool = spec_.aggregates[a].pool;
     if (function.tracks_seen()) {
       states.seen = s.seen[a]->For(GroupCount(s), input.valid != nullptr);
     }
@@ -190,6 +191,7 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
   int64_t* payloads = StateBase(s, &stride);
   for (uint32_t a = 0; a < functions_.size(); ++a) {
     GroupStates states{payloads + offsets_[a], stride};
+    states.pool = spec_.aggregates[a].pool;
     if (functions_[a]->tracks_seen()) {
       // Without keys there is always one group, even with no rows. In that
       // case it has no value.
@@ -199,7 +201,7 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
         FinalizeToBuffer(s.context(), *functions_[a], states, rows, count);
     // Take the view before moving the buffer, since argument evaluation order
     // is unspecified.
-    ColumnView view = ResultView(buffer);
+    ColumnView view = ResultView(*functions_[a], buffer);
     out.AddColumn(view, std::move(buffer));
   }
   out.SetRowCount(count);

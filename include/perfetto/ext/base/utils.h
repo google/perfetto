@@ -153,6 +153,12 @@ inline uint32_t CanonicalFloatBits(float value) {
   return bits;
 }
 
+// Flips every bit but the sign of a negative double's `bits`, so that the bits
+// of doubles order as integers do. Undoes itself.
+inline int64_t OrderedFloatBits(int64_t bits) {
+  return bits ^ static_cast<int64_t>(static_cast<uint64_t>(bits >> 63) >> 1);
+}
+
 // Adds `a` and `b`, clamping to INT64_MIN / INT64_MAX on overflow instead of
 // wrapping (which is UB and can flip the sign of the result).
 inline int64_t SaturatingAdd(int64_t a, int64_t b) {

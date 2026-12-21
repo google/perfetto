@@ -35,12 +35,14 @@ class PlanCodec;
 // executor needs no stage of its own changed.
 struct Aggregate {
   using Function = core::exec::AggregateCall::Function;
+  using Input = core::exec::AggregateCall::Input;
   // Unused by COUNT(*).
   ColumnId column = 0;
   ColumnId output = 0;
   Function function = Function::kCountStar;
+  Input input = Input::kInt64;
   // Explicit, so a plan's aggregates can be copied as bytes.
-  uint8_t pad_[3] = {};
+  uint8_t pad_[2] = {};
 
   bool reads_column() const { return function != Function::kCountStar; }
 };
@@ -50,11 +52,18 @@ struct Aggregate {
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed);
 
-// The executor's call for `aggregate`, its column at its lowered position.
+// The type `input` is read as.
+core::StorageType AggregateInputType(Aggregate::Input input);
+
+// The type of what `function` gives for `input`.
+core::StorageType AggregateOutputType(Aggregate::Function function,
+                                      Aggregate::Input input);
+
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
+// The executor's call for the aggregate, its column at its lowered position.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.
