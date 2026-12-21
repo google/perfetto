@@ -22,6 +22,8 @@
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -145,6 +147,118 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
       want.push_back({at(i, group, {}), group, fallback,
                       at(i + 1, group, fallback), at(i - 3, group, {}),
                       at(i + 2500, group, fallback), at(i, group, {})});
+    }
+    EXPECT_EQ(got, want) << "odd_only " << odd_only;
+  }
+}
+
+// Two partitions of ties of 700 rows, so ties and partitions span batches,
+// every seventh value null and the first tie of each all null.
+TEST(WindowTest, AggregatesUpToEachTieAcrossBatches) {
+  constexpr uint32_t kRows = 9000;
+  constexpr uint32_t kSplit = 5000;
+  constexpr uint32_t kTie = 700;
+  auto group_of = [](uint32_t i) { return i < kSplit ? 0u : 1u; };
+  auto tie_of = [](uint32_t i) {
+    return static_cast<int64_t>((i < kSplit ? i : i - kSplit) / kTie);
+  };
+  auto is_valid = [&](uint32_t i) { return tie_of(i) != 0 && i % 7 != 0; };
+
+  WindowSpec spec;
+  spec.group_column = 1;
+  spec.order_columns.push_back(2);
+  for (const char* name : {"SUM", "MAX", "COUNT"}) {
+    spec.aggregates.push_back(test::IntAggregate(name, 0));
+  }
+  Window op(std::move(spec));
+
+  for (bool odd_only : {false, true}) {
+    Context context;
+    OperatorState* state = op.MakeState(context);
+    std::vector<std::vector<Value>> got;
+    RowBatch in, out;
+    auto collect = [&] {
+      if (out.size() == 0) {
+        return;
+      }
+      ASSERT_EQ(out.column_count(), 6u);
+      std::vector<std::vector<Value>> columns;
+      for (uint32_t c : {0u, 3u, 4u, 5u}) {
+        columns.push_back(test::ReadNullableColumn<int64_t>(out, c));
+      }
+      for (uint32_t row = 0; row < out.size(); ++row) {
+        got.emplace_back();
+        for (const auto& column : columns) {
+          got.back().push_back(column[row]);
+        }
+      }
+    };
+    std::vector<uint32_t> rows;
+    for (uint32_t at = 0; at < kRows; at += kMaxBatchRows) {
+      uint32_t count = std::min(kMaxBatchRows, kRows - at);
+      std::vector<int64_t> values, ties;
+      std::vector<uint32_t> groups, odd;
+      auto valid = BitVector::CreateWithSize(count);
+      for (uint32_t i = 0; i < count; ++i) {
+        values.push_back(at + i);
+        groups.push_back(group_of(at + i));
+        ties.push_back(tie_of(at + i));
+        valid.change(i, is_valid(at + i));
+        if (i % 2 == 1) {
+          odd.push_back(i);
+        }
+        if (!odd_only || i % 2 == 1) {
+          rows.push_back(at + i);
+        }
+      }
+      in.Reset();
+      test::AddCopy(context, base::MakeSpan(values), &valid, &in);
+      test::AddCopy(context, base::MakeSpan(groups), nullptr, &in);
+      test::AddCopy(context, base::MakeSpan(ties), nullptr, &in);
+      in.SetRowCount(count);
+      if (odd_only) {
+        in.mutable_selection().Keep(base::MakeSpan(odd));
+      }
+      OpResult result;
+      do {
+        result = op.Execute(in, out, *state);
+        collect();
+      } while (result == OpResult::kHaveMoreOutput);
+      ASSERT_EQ(result, OpResult::kNeedMoreInput);
+    }
+    OpResult result;
+    do {
+      result = op.Finish(out, *state);
+      collect();
+    } while (result == OpResult::kHaveMoreOutput);
+    ASSERT_EQ(result, OpResult::kNeedMoreInput);
+
+    // The same, computed a tie at a time.
+    std::vector<std::vector<Value>> want;
+    int64_t sum = 0;
+    int64_t count = 0;
+    Value max;
+    for (size_t from = 0; from < rows.size();) {
+      uint32_t first = rows[from];
+      if (from == 0 || group_of(rows[from - 1]) != group_of(first)) {
+        sum = count = 0;
+        max = std::nullopt;
+      }
+      size_t to = from;
+      for (; to < rows.size() && group_of(rows[to]) == group_of(first) &&
+             tie_of(rows[to]) == tie_of(first);
+           ++to) {
+        if (is_valid(rows[to])) {
+          sum += rows[to];
+          max = rows[to];
+          ++count;
+        }
+      }
+      for (; from < to; ++from) {
+        uint32_t row = rows[from];
+        want.push_back({is_valid(row) ? Value(row) : std::nullopt,
+                        count ? Value(sum) : std::nullopt, max, count});
+      }
     }
     EXPECT_EQ(got, want) << "odd_only " << odd_only;
   }

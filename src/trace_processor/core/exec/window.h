@@ -21,6 +21,7 @@
 #include <optional>
 #include <utility>
 
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/window_function.h"
@@ -33,9 +34,14 @@ struct WindowSpec {
   // Numbers each row's partition. Without one, all rows are one partition.
   std::optional<uint32_t> group_column;
   FlexVector<WindowCall> calls;
+  // Computed over the rows of the partition up to and including those which tie
+  // with each row on `order_columns`: over all of them without any.
+  FlexVector<AggregateCall> aggregates;
+  FlexVector<uint32_t> order_columns;
 };
 
-// Holds the rows of each partition, then outputs them with a column per call.
+// Holds the rows of each partition, then outputs them with a column per call,
+// then one per aggregate.
 class Window final : public Operator {
  public:
   static constexpr char kType = 0;
@@ -45,7 +51,7 @@ class Window final : public Operator {
     unread_ = std::move(unread);
   }
 
-  explicit Window(WindowSpec spec) : spec_(std::move(spec)) {}
+  explicit Window(WindowSpec spec);
 
   OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch&, RowBatch&, OperatorState&) const override;
@@ -55,10 +61,19 @@ class Window final : public Operator {
   friend class PipelineFormatter;
   struct State;
 
+  // Adds rows of the partition held into the states of their ties.
+  bool Aggregate(const RowBatch& part, State&) const;
+  // Where aggregate `a`'s states are, one for each of `ties`.
+  GroupStates States(State&, uint32_t a, uint32_t ties, bool nulls) const;
+  // Readies the partition held, now it has all its rows, to be output.
+  bool StartEmit(State&) const;
   // Outputs the next batch of the partition held. False once it is all out.
   bool Emit(RowBatch& out, State&) const;
 
   WindowSpec spec_;
+  // Each aggregate's offset in a tie's `stride_` words of state.
+  FlexVector<uint32_t> offsets_;
+  uint32_t stride_ = 0;
   BitVector unread_;
 };
 

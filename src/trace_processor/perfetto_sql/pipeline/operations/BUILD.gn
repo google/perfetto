@@ -54,6 +54,8 @@ source_set("operations") {
     "where.h",
     "window.cc",
     "window.h",
+    "window_aggregate.cc",
+    "window_aggregate.h",
   ]
   deps = [
     "..:plan",

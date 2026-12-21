@@ -379,7 +379,7 @@ TEST_F(PhysicalPlanTest, ScansBackwardsToSortTheOtherWay) {
   ASSERT_TRUE(cursor.status().ok()) << cursor.status().message();
   EXPECT_THAT(values, ElementsAre(1, 3, 2, 4));
 }
-TEST_F(PhysicalPlanTest, WindowFormsOutsideLeadAndLagAreRefused) {
+TEST_F(PhysicalPlanTest, UnsupportedWindowFormsAreRefused) {
   Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER)");
   struct Case {
     const char* expr;
@@ -391,7 +391,10 @@ TEST_F(PhysicalPlanTest, WindowFormsOutsideLeadAndLagAreRefused) {
        "a window frame"},
       {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER on a window function"},
       {"LAG(ts) OVER w", "a named window"},
-      {"SUM(ts) OVER ()", "window function SUM"},
+      {"SUM(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
+      {"SUM(DISTINCT ts) OVER ()", "DISTINCT"},
+      {"SUM(ts + 1) OVER ()", "an expression other than"},
+      {"SUM(*) OVER ()", "a column name, not *"},
       {"ROW_NUMBER() OVER ()", "window function ROW_NUMBER"},
       {"LAG(ts, cpu) OVER ()", "an offset which is an integer literal"},
       {"LAG(ts, -1) OVER ()", "an offset which is an integer literal"},
@@ -430,6 +433,11 @@ TEST_F(PhysicalPlanTest, WindowsSortOnlyRowsNotInOrder) {
             "main: DataframeScan | Sort(#1, #0) / Served | GroupedSort(#1) / "
             "Served | Window(lag #0 by 1; groups: #2; drops #2) | "
             "Compute((#0 - #3))");
+  EXPECT_EQ(plan("FROM t |> EXTEND SUM(ts) OVER (PARTITION BY cpu ORDER BY "
+                 "ts) AS total"),
+            "main: DataframeScan | GroupedSort(#1; #0) / Served | "
+            "AssertType(#0 to Int64) | Window(SUM(#0); order: #0; groups: #2; "
+            "drops #2) | Compute(#3)");
 }
 
 // INTERVALS FROM EVENTS sorts its input into lanes only if needed, and keeps

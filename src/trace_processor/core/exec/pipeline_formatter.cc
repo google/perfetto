@@ -484,7 +484,13 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
       }
       out += ", ";
     }
-    out.resize(out.size() - 2);
+    out += Aggregates(window.spec_.aggregates);
+    if (window.spec_.aggregates.empty()) {
+      out.resize(out.size() - 2);
+    }
+    if (!window.spec_.order_columns.empty()) {
+      out += "; order: " + Columns(window.spec_.order_columns);
+    }
     if (window.spec_.group_column) {
       out += "; groups: " + Column(*window.spec_.group_column);
     }
