@@ -72,6 +72,8 @@ Unreleased:
      page (`/memory`).
    * Fixed "Add debug track" failing when a query column isn't a plain name,
      e.g. an expression without AS.
+   * Constrained tall popups and popup menus to scroll within the available
+     viewport or overlay container height.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and
