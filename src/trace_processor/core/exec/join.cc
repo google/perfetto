@@ -249,11 +249,12 @@ bool JoinBuild::Continues(const RowBatch& in, Built& b) const {
 }
 
 base::Status JoinBuild::Hash(const RowBatch& in,
+                             base::Span<const uint32_t> keys,
                              Built& b,
                              uint32_t first) const {
   b.groups.resize(in.size());
   if (std::optional<uint32_t> bad =
-          FindGroups(b.table, true, in, keys_, b.groups.data())) {
+          FindGroups(b.table, true, in, keys, b.groups.data())) {
     return base::ErrStatus(
         "JOIN: key %u of the right side must be a column holding one type",
         *bad + 1);
@@ -262,10 +263,9 @@ base::Status JoinBuild::Hash(const RowBatch& in,
   return base::OkStatus();
 }
 
-void JoinBuild::HashSequence(Built& b) const {
+base::Status JoinBuild::HashSequence(Built& b) const {
   uint32_t held = b.rows.size();
   b.held.resize(kMaxBatchRows);
-  b.groups.resize(kMaxBatchRows);
   const uint32_t key = 0;
   for (uint32_t done = 0; done < held; done += kMaxBatchRows) {
     uint32_t count = std::min(kMaxBatchRows, held - done);
@@ -277,11 +277,9 @@ void JoinBuild::HashSequence(Built& b) const {
     b.replay.AddBorrowedColumn(
         ColumnView::Reference(StorageType{Int64{}}, b.held.data()));
     b.replay.SetRowCount(count);
-    std::optional<uint32_t> bad =
-        b.table.FindOrCreate(b.replay, {&key, &key + 1}, b.groups.data());
-    PERFETTO_CHECK(!bad);
-    Chain(b.table, b.groups.data(), count, done, &b.before, &b.repeats);
+    RETURN_IF_ERROR(Hash(b.replay, {&key, &key + 1}, b, done));
   }
+  return base::OkStatus();
 }
 
 base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
@@ -289,10 +287,10 @@ base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
   Built& b = state.Cast<Built>();
   if (in.size() && (b.hashed || !Continues(in, b))) {
     if (!b.hashed) {
-      HashSequence(b);
+      RETURN_IF_ERROR(HashSequence(b));
       b.hashed = true;
     }
-    RETURN_IF_ERROR(Hash(in, b, b.rows.size()));
+    RETURN_IF_ERROR(Hash(in, keys_, b, b.rows.size()));
   }
   return b.rows.Append(in, b.context());
 }
@@ -312,6 +310,8 @@ struct Join::State : OperatorState {
   // kNoBuildRow.
   uint32_t paired[kMaxBatchRows];
   uint32_t next_of[kMaxBatchRows];
+  // The group of each row kept, in the order they are read.
+  uint32_t groups[kMaxBatchRows];
 };
 
 Join::Join(JoinSpec spec) : spec_(std::move(spec)) {
@@ -377,15 +377,14 @@ bool Join::Start(const RowBatch& in, JoinBuild::Built& b, State& s) const {
     return true;
   }
   if (std::optional<uint32_t> bad =
-          FindGroups(b.table, false, in, spec_.probe_keys, s.paired)) {
+          FindGroups(b.table, false, in, spec_.probe_keys, s.groups)) {
     s.Fail(base::ErrStatus(
         "JOIN: key %u must hold the same type as the right side's", *bad + 1));
     return false;
   }
-  // Backwards, as a row's number is at least its place among kept rows.
   const Selection& selection = in.selection();
-  for (uint32_t i = selection.size(); i-- > 0;) {
-    uint32_t group = s.paired[i];
+  for (uint32_t i = 0; i < selection.size(); ++i) {
+    uint32_t group = s.groups[i];
     s.paired[selection[i]] =
         group == GroupTable::kNoGroup ? kNoBuildRow : LastOf(b.table, group);
   }

@@ -31,6 +31,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
@@ -104,33 +105,33 @@ base::Status ResolveUsingKey(Translator* t,
   return base::OkStatus();
 }
 
+// The key columns of an ON condition: equalities of a column of each side.
 base::Status ResolveOnKeys(Translator* t,
                            const Builder::ScanResult& relation,
-                           uint32_t node,
+                           uint32_t on,
                            std::vector<ColumnId>* left_keys,
                            std::vector<ColumnId>* right_keys) {
-  const auto* eq = Node<SyntaqliteBinaryExpr>(t->parser(), node);
-  if (eq->tag == SYNTAQLITE_NODE_BINARY_EXPR &&
-      eq->op == SYNTAQLITE_BINARY_OP_AND) {
-    RETURN_IF_ERROR(
-        ResolveOnKeys(t, relation, eq->left, left_keys, right_keys));
-    return ResolveOnKeys(t, relation, eq->right, left_keys, right_keys);
+  using Op = core::exec::ExprStep::Op;
+  pipeline::Expr condition;
+  RETURN_IF_ERROR(TranslateExpr(t, on, &condition));
+  for (const pipeline::Expr& conjunct : pipeline::Conjuncts(condition)) {
+    const auto& nodes = conjunct.nodes;
+    const core::exec::ExprStep& eq = nodes.back();
+    if (eq.op != Op::kEq || nodes[eq.a].op != Op::kColumn ||
+        nodes[eq.b].op != Op::kColumn) {
+      return t->Unsupported(on,
+                            "a JOIN condition other than columns equal to "
+                            "columns, joined by AND");
+    }
+    ColumnId a = nodes[eq.a].a;
+    ColumnId b = nodes[eq.b].a;
+    bool a_right = HasColumn(relation.columns, a);
+    if (a_right == HasColumn(relation.columns, b)) {
+      return t->Expected(on, "a column of each side to be equal");
+    }
+    left_keys->push_back(a_right ? b : a);
+    right_keys->push_back(a_right ? a : b);
   }
-  if (eq->tag != SYNTAQLITE_NODE_BINARY_EXPR ||
-      (eq->op != SYNTAQLITE_BINARY_OP_EQ &&
-       eq->op != SYNTAQLITE_BINARY_OP_EQ_DOUBLE)) {
-    return t->Unsupported(node,
-                          "a JOIN condition other than columns equal to "
-                          "columns, joined by AND");
-  }
-  ASSIGN_OR_RETURN(ColumnId a, t->ResolveColumnExpr(eq->left));
-  ASSIGN_OR_RETURN(ColumnId b, t->ResolveColumnExpr(eq->right));
-  bool a_right = HasColumn(relation.columns, a);
-  if (a_right == HasColumn(relation.columns, b)) {
-    return t->Expected(node, "a column of each side to be equal");
-  }
-  left_keys->push_back(a_right ? b : a);
-  right_keys->push_back(a_right ? a : b);
   return base::OkStatus();
 }
 

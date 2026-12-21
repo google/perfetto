@@ -21,6 +21,7 @@
 #include <optional>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/selection.h"
@@ -50,8 +51,11 @@ class JoinBuild final : public Sink {
 
  private:
   bool Continues(const RowBatch& in, Built& b) const;
-  base::Status Hash(const RowBatch& in, Built& b, uint32_t first) const;
-  void HashSequence(Built& b) const;
+  base::Status Hash(const RowBatch& in,
+                    base::Span<const uint32_t> keys,
+                    Built& b,
+                    uint32_t first) const;
+  base::Status HashSequence(Built& b) const;
 
   FlexVector<uint32_t> keys_;
   BitVector unread_;

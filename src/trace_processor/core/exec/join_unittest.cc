@@ -148,6 +148,22 @@ TEST(JoinTest, KeysWithSeveralBuildRows) {
                   Row{2, 20}, Row{3, 10}, Row{3, 11}, Row{3, 12}));
 }
 
+// A probe batch can keep its rows in any order, as after a sort.
+TEST(JoinTest, ProbeRowsReadBackwards) {
+  std::vector<int64_t> build_keys = {30, 10, 40};
+  std::vector<int64_t> build_values = {3, 1, 4};
+  RowBatch build = Batch({Ints(build_keys), Ints(build_values)}, 3);
+  std::vector<int64_t> keys = {10, 20, 30, 40};
+  std::vector<int64_t> values = {0, 1, 2, 3};
+  RowBatch probe = Batch({Ints(keys), Ints(values)}, 4);
+  probe.mutable_selection().Reverse();
+  EXPECT_THAT(Rows(kInner, {&build}, {&probe}),
+              ElementsAre(Row{0, 1}, Row{2, 3}, Row{3, 4}));
+  EXPECT_THAT(
+      Rows(kLeft, {&build}, {&probe}),
+      ElementsAre(Row{0, 1}, Row{1, std::nullopt}, Row{2, 3}, Row{3, 4}));
+}
+
 // A build side which starts as a sequence and later breaks it is hashed from
 // its first row, and keys repeating across batches are all found.
 TEST(JoinTest, SequenceBrokenInALaterBatch) {

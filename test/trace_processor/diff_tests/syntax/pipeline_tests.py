@@ -863,12 +863,52 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE r AS
         SELECT 1 AS id, 'main' AS thread_name, 100 AS tid
         UNION ALL SELECT 2, 'render', 200;
-        FROM l |> JOIN r ON utid = r.id AND r.thread_name = name
+        FROM l |> JOIN r ON (utid = r.id) AND ((r.thread_name) = name)
         |> SELECT utid, name, tid;
         """,
         out=Csv("""
         "utid","name","tid"
         1,"main",100
+        """))
+
+  # A sort can hand over the rows of a batch in any order.
+  def test_hash_join_after_reading_backwards(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS id, 10 AS k UNION ALL SELECT 2, 20
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 30 AS k, 'c' AS v UNION ALL SELECT 10, 'a'
+        UNION ALL SELECT 40, 'd';
+        FROM l |> ORDER BY id DESC |> JOIN r USING (k) |> SELECT id, v
+        |> ORDER BY id;
+        """,
+        out=Csv("""
+        "id","v"
+        1,"a"
+        3,"c"
+        4,"d"
+        """))
+
+  def test_hash_join_after_sorting_an_unordered_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 5 AS w, 10 AS k UNION ALL SELECT 9, 20 UNION ALL SELECT 1, 30;
+        CREATE PERFETTO TABLE r AS
+        SELECT 30 AS k, 'c' AS v UNION ALL SELECT 10, 'a';
+        FROM l |> ORDER BY w |> JOIN r USING (k) |> SELECT w, v
+        |> ORDER BY v;
+        """,
+        out=Csv("""
+        "w","v"
+        5,"a"
+        1,"c"
         """))
 
   def test_join_on_a_condition_not_an_equality_is_not_supported(self):
