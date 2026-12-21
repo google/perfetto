@@ -396,8 +396,8 @@ TEST_F(PhysicalPlanTest, IntervalsFromEventsKeepTheirLanes) {
             "IntervalsFromEvents(#0, groups: #3; close: open)");
   // Rows already in order are only numbered.
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> INTERVALS FROM EVENTS PER cpu "
-                 "CLOSING LAST AT (end_ts + 1)"),
-            "main: DataframeScan | Sort(#1, #0) / Served | Compute((#2 + 1)) | "
+                 "CLOSING LAST AT (9)"),
+            "main: DataframeScan | Sort(#1, #0) / Served | Compute(9) | "
             "AssertType(#0 to Int64) | GroupedSort(#1) / Served | "
             "IntervalsFromEvents(#0, groups: #4; close: #3)");
   EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS PER cpu CLOSING LAST AT (9) "

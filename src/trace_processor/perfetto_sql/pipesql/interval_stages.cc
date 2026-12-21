@@ -29,6 +29,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
@@ -315,11 +316,18 @@ base::Status TranslateIntervalsFromEvents(Translator* t, uint32_t stage) {
   }
   std::vector<ColumnId> keys = Translator::IdsOf(per);
 
-  // The close is computed on every row, and read on each lane's last.
+  // The close is one constant, held in a column to be read on lanes' last rows.
   std::optional<ColumnId> close;
   if (n->last == SYNTAQLITE_PERFETTO_EVENTS_LAST_CLOSE_AT) {
     pipeline::Expr expr;
     RETURN_IF_ERROR(TranslateExpr(t, n->close_at, &expr));
+    if (std::any_of(expr.nodes.begin(), expr.nodes.end(), [](const auto& step) {
+          return step.op == core::exec::ExprStep::Op::kColumn;
+        })) {
+      return t->Expected(n->close_at,
+                         "a constant to close the last interval at, not an "
+                         "expression which reads columns");
+    }
     base::StatusOr<PlanType> type = t->builder().CheckExprType(expr);
     if (!type.ok()) {
       return t->Expected(n->close_at, type.status().message());

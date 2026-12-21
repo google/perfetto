@@ -260,9 +260,8 @@ output rows are in no particular order.
 Code: `/src/trace_processor/core/exec/intervals_from_events.cc`
 
 Input is grouped by the `PER` keys and sorted by `ts` within each group, with a
-sort added only if needed. A `CLOSING LAST AT` expression is computed into a
-hidden column of every row first, as `EXTEND` would, so any expression the
-pipeline can compute works and can read the row's columns.
+sort added only if needed. `CLOSING LAST AT` takes a constant expression, and
+one which reads a column is refused. Its value is held in a hidden column.
 
 `IntervalsFromEvents` passes every row through in order, and adds a `dur`
 column laid out like the batch's other columns. Each event's `dur` is written

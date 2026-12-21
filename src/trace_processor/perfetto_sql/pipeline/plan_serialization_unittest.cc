@@ -110,7 +110,7 @@ const char* const kPipelines[] = {
     "FROM spans |> INTERVAL FILL GAPS WITH spans PER cpu",
     "FROM spans |> INTERVAL FILL GAPS WITH (SELECT ts, dur FROM spans)",
     "FROM spans |> INTERVALS FROM EVENTS PER cpu KEEPING LAST OPEN",
-    "FROM spans |> INTERVALS FROM EVENTS CLOSING LAST AT (ts + 1)",
+    "FROM spans |> INTERVALS FROM EVENTS CLOSING LAST AT (100)",
     "FROM df |> ORDER BY self DESC, id |> SELECT id",
     "FROM spans |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS n |> ORDER BY n",
     "FROM df |> SELECT parent_id |> DISTINCT",

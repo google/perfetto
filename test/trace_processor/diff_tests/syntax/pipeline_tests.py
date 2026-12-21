@@ -759,28 +759,24 @@ class PerfettoPipeline(TestSuite):
         out=ExpectedError(
             'TREE MERGE PATHS with ORDER BY is not supported yet'))
 
-  # Must match the LEAD(ts) intervals counter_leading_intervals! builds, the
-  # last of each track ending at the trace's end. Counter tracks here run to
-  # thousands of rows, so lanes cross batches.
+  # Must match intervals built with LEAD(ts), the last of each track staying
+  # open. Counter tracks here run to thousands of rows, so lanes cross batches.
   def test_intervals_from_events_matches_lead(self):
     return DiffTestBlueprint(
         trace=DataPath('example_android_trace_30s.pb'),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE events AS
-        SELECT ts, track_id, value, trace_end() AS trace_end FROM counter;
-
         CREATE PERFETTO TABLE piped AS
-        FROM events
-        |> INTERVALS FROM EVENTS PER track_id CLOSING LAST AT (trace_end);
+        FROM (SELECT ts, track_id, value FROM counter)
+        |> INTERVALS FROM EVENTS PER track_id KEEPING LAST OPEN;
 
         CREATE PERFETTO TABLE expected AS
         SELECT
           ts,
           track_id,
           value,
-          max(lead(ts, 1, trace_end()) OVER (PARTITION BY track_id ORDER BY ts)
-            - ts, 0) AS dur
+          ifnull(lead(ts) OVER (PARTITION BY track_id ORDER BY ts) - ts, -1)
+            AS dur
         FROM counter;
 
         SELECT
@@ -888,7 +884,7 @@ class PerfettoPipeline(TestSuite):
             WHERE i + 1 < {n})
           SELECT 2 * i AS ts FROM r
         )
-        |> INTERVALS FROM EVENTS CLOSING LAST AT (ts + 1);
+        |> INTERVALS FROM EVENTS CLOSING LAST AT ({2 * n - 1});
         """ for n in sizes)
     selects = '\n        UNION ALL '.join(
         f"SELECT {n} AS n, (SELECT count(*) FROM lane_{n} WHERE dur = 2) "
@@ -931,6 +927,18 @@ class PerfettoPipeline(TestSuite):
         out=ExpectedError(
             'INTERVALS FROM EVENTS: expected an integer timestamp to close '
             'the last interval at'))
+
+  def test_intervals_from_events_close_refuses_columns(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 5 AS end_ts)
+        |> INTERVALS FROM EVENTS CLOSING LAST AT (end_ts);
+        """,
+        out=ExpectedError(
+            'INTERVALS FROM EVENTS: expected a constant to close the last '
+            'interval at, not an expression which reads columns'))
 
   def test_intervals_from_events_stop_is_not_supported_yet(self):
     return DiffTestBlueprint(
