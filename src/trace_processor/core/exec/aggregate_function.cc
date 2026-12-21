@@ -49,6 +49,10 @@ void AggregateInputLoader::Load(const ColumnView& column,
     valid_.resize((count + 63) / 64);
     out->valid = valid_.data();
   }
+  if (count == 0) {
+    out->values = nullptr;
+    return;
+  }
   if (!rows && selection.prefix()) {
     // The rows are a run: their validity is read a word at a time, and
     // integers in place.
@@ -185,11 +189,8 @@ int64_t Ordered(int64_t bits) {
 // The double of `bits`' place in the order doubles compare in: -0 is 0, and
 // every NaN is one NaN, above every other number.
 int64_t DoubleKey(int64_t bits) {
-  double value = AsDouble(bits);
-  // Adding 0 turns -0 into 0.
-  value = std::isnan(value) ? std::numeric_limits<double>::quiet_NaN()
-                            : value + 0.0;
-  return Ordered(Bits(value));
+  return Ordered(
+      static_cast<int64_t>(base::CanonicalFloatBits(AsDouble(bits))));
 }
 
 // COUNT(*), how many rows a group holds, or COUNT(column), how many of them
@@ -390,13 +391,14 @@ class Sum final : public AggregateFunction {
 };
 
 // MIN or MAX of numbers, kept masked so a zeroed state is empty and the wanted
-// value is the unsigned maximum. A double's bits
-// are first made to order as integers do, with DoubleKey.
+// value is the unsigned maximum. A double's bits are first made to order as
+// integers do, with DoubleKey.
+template <bool kDoubles>
 class Extreme final : public AggregateFunction {
  public:
-  Extreme(uint64_t mask, bool doubles) : mask_(mask), doubles_(doubles) {}
+  explicit Extreme(uint64_t mask) : mask_(mask) {}
   StorageType output() const override {
-    return doubles_ ? StorageType{Double{}} : StorageType{Int64{}};
+    return kDoubles ? StorageType{Double{}} : StorageType{Int64{}};
   }
   uint32_t state_words() const override { return 1; }
   bool reads_input() const override { return true; }
@@ -462,7 +464,7 @@ class Extreme final : public AggregateFunction {
       auto value = static_cast<int64_t>(
           static_cast<uint64_t>(states.words[groups[i] * states.stride]) ^
           mask);
-      values[i] = doubles_ ? Ordered(value) : value;
+      values[i] = kDoubles ? Ordered(value) : value;
     }
     if (!states.seen) {
       valid->FillBits(0, count, true);
@@ -474,12 +476,11 @@ class Extreme final : public AggregateFunction {
   }
 
  private:
-  uint64_t Encode(int64_t value, uint64_t mask) const {
-    return static_cast<uint64_t>(doubles_ ? DoubleKey(value) : value) ^ mask;
+  static uint64_t Encode(int64_t value, uint64_t mask) {
+    return static_cast<uint64_t>(kDoubles ? DoubleKey(value) : value) ^ mask;
   }
 
   const uint64_t mask_;
-  const bool doubles_;
 };
 
 // SUM of doubles, added in arrival order, so it cannot subtract exactly.
@@ -643,8 +644,8 @@ const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
       return kCount;
     }
     case AggregateCall::Function::kMin: {
-      static const Extreme kMin(kMinMask, /*doubles=*/false);
-      static const Extreme kDoubleMin(kMinMask, /*doubles=*/true);
+      static const Extreme</*kDoubles=*/false> kMin(kMinMask);
+      static const Extreme</*kDoubles=*/true> kDoubleMin(kMinMask);
       static const StringExtreme kStringMin(/*max=*/false);
       if (call.input == Input::kString) {
         return kStringMin;
@@ -652,8 +653,8 @@ const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
       return call.input == Input::kDouble ? kDoubleMin : kMin;
     }
     case AggregateCall::Function::kMax: {
-      static const Extreme kMax(kMaxMask, /*doubles=*/false);
-      static const Extreme kDoubleMax(kMaxMask, /*doubles=*/true);
+      static const Extreme</*kDoubles=*/false> kMax(kMaxMask);
+      static const Extreme</*kDoubles=*/true> kDoubleMax(kMaxMask);
       static const StringExtreme kStringMax(/*max=*/true);
       if (call.input == Input::kString) {
         return kStringMax;

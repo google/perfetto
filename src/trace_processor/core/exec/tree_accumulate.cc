@@ -163,6 +163,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     ColumnChunk& chunk = buffer.chunk();
     int64_t* values = chunk.Values<int64_t>();
     chunk.SizeValidity();
+    chunk.validity.ClearAllBits();
     if (selection.prefix()) {
       function.Finalize(states, nodes, count, values, &chunk.validity);
       StoreResults(function, values, count);
