@@ -32,6 +32,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/regex.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
@@ -279,8 +280,8 @@ PERFETTO_NO_INLINE void CompareLoop(const T* x,
   }
 }
 
-// Eq, Lt or Le: the others come from these (see Evaluator::Compare), so that
-// there are fewer copies of the loop.
+// Eq, Lt or Le: the others come from these (see ExprEvaluator::Compare), so
+// that there are fewer copies of the loop.
 template <typename T>
 void CompareNumbers(Op op, const T* x, const T* y, int64_t* o, uint32_t rows) {
   if (op == Op::kEq) {
@@ -386,12 +387,14 @@ PERFETTO_NO_INLINE void InList(Key key,
   }
 }
 
+}  // namespace
+
 // Runs one program over batches, keeping a register per step.
-class Evaluator {
+class ExprEvaluator {
  public:
-  Evaluator(const ExprProgram& program,
-            Context& context,
-            const StringPool* pool)
+  ExprEvaluator(const ExprProgram& program,
+                Context& context,
+                const StringPool* pool)
       : program_(&program), context_(&context), pool_(pool) {
     regs_.resize(program.steps.size());
     globs_.resize(program.patterns.size());
@@ -443,6 +446,20 @@ class Evaluator {
       }
     }
     return true;
+  }
+
+  // Narrows `selection` to the rows where the result is true.
+  void KeepTrue(Selection* selection) const {
+    const Register& reg = regs_.back();
+    const int64_t* x = reg.Values<int64_t>();
+    uint32_t positions[kMaxBatchRows];
+    uint32_t kept = 0;
+    for (uint32_t k = 0; k < selection->size(); ++k) {
+      uint32_t r = (*selection)[k];
+      positions[kept] = k;
+      kept += reg.Valid(r) && x[r] != 0;
+    }
+    selection->Keep(base::Span<const uint32_t>(positions, positions + kept));
   }
 
   const Register& result() const { return regs_.back(); }
@@ -946,19 +963,39 @@ class Evaluator {
 
 struct ComputeState : OperatorState {
   explicit ComputeState(Context& context) : OperatorState(context) {}
-  FlexVector<Evaluator*>& evaluators = NewForState<FlexVector<Evaluator*>>();
+  FlexVector<ExprEvaluator*>& evaluators =
+      NewForState<FlexVector<ExprEvaluator*>>();
 };
 
-}  // namespace
+ExprEvaluator& NewExprEvaluator(OperatorState& state,
+                                const ExprProgram& program,
+                                Context& context,
+                                const StringPool* pool) {
+  return state.NewForRun<ExprEvaluator>(program, context, pool);
+}
 
-void Compute::DescribeColumns(StepColumns* out) const {
-  for (const ExprProgram& program : programs_) {
+bool KeepWhereTrue(ExprEvaluator& evaluator,
+                   RowBatch* batch,
+                   OperatorState* state) {
+  if (!evaluator.Run(*batch, state)) {
+    return false;
+  }
+  evaluator.KeepTrue(&batch->mutable_selection());
+  return true;
+}
+
+void DescribeReads(base::Span<const ExprProgram> programs, StepColumns* out) {
+  for (const ExprProgram& program : programs) {
     for (const ExprStep& step : program.steps) {
       if (step.op == ExprStep::Op::kColumn) {
         out->reads.push_back(step.a);
       }
     }
   }
+}
+
+void Compute::DescribeColumns(StepColumns* out) const {
+  DescribeReads(programs_, out);
   out->added = static_cast<uint32_t>(programs_.size());
 }
 
@@ -970,20 +1007,20 @@ OperatorState* Compute::MakeState(Context& context) const {
 
   for (const ExprProgram& program : programs_) {
     state->evaluators.push_back(
-        &state->NewForRun<Evaluator>(program, context, pool_));
+        &state->NewForRun<ExprEvaluator>(program, context, pool_));
   }
   return state;
 }
 
 bool Compute::Process(RowBatch& batch, OperatorState& state) const {
   auto& s = state.Cast<ComputeState>();
-  for (Evaluator* evaluator : s.evaluators) {
+  for (ExprEvaluator* evaluator : s.evaluators) {
     if (!evaluator->Run(batch, &s)) {
       return false;
     }
   }
   // Added only once all have run: each reads the batch as it came.
-  for (Evaluator* evaluator : s.evaluators) {
+  for (ExprEvaluator* evaluator : s.evaluators) {
     const Register& result = evaluator->result();
     batch.AddColumn(
         ColumnView::Reference(StorageFor(evaluator->result_type()), result.data,

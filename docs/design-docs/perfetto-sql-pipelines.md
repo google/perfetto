@@ -448,7 +448,15 @@ all aliases.
 
 Code: `operations/where.cc`, `/src/trace_processor/core/exec/filter.cc`
 
-`WHERE` lowers to one streaming `Filter`. Each comparison's literal, or `IN`
+A `WHERE` holds its condition as a list of conjuncts, the operands of its
+top-level `AND`s, each an expression. `BETWEEN` is two conjuncts, and `x OR
+NULL`, as an `IN` list with a `NULL` is, is `x`, since it keeps the same rows.
+A conjunct testing a column against literals, such as `x > 5`, `5 < x`,
+`x IN (1, 2)`, `x GLOB 'a*'` or `x IS NULL`, is a predicate (`MatchPredicate`).
+Every pass asks the same matcher which conjuncts are predicates, so none keeps
+a second form of them.
+
+The `WHERE` lowers to one streaming `Filter`. Each predicate's literal, or `IN`
 list, is cast to its column's type once, during lowering, and stored with the
 plan (`PhysicalPlan::filter_values()`). A string is cast to its id in the
 string pool, so `=` and `!=` compare ids, and a string no row holds matches
@@ -456,9 +464,8 @@ nothing. Casting during lowering is safe because a plan is lowered for each
 cursor, after its inputs are bound, so every string they hold is in the pool. A
 column with no known type is first converted to the literals' type, a string
 if any literal is one. `IS [NOT] NULL` reads any column, including one carrying
-a type per row. `BETWEEN` is two comparisons. `Filter` compares with the same
-kernels as the dataframe's own filters and narrows each batch's selection, so
-nothing is copied.
+a type per row. `Filter` compares with the same kernels as the dataframe's own
+filters and narrows each batch's selection, so nothing is copied.
 
 A bound pass (`SearchScans`) moves into each scan a `WHERE` reads directly the
 conditions the scan can answer by searching, choosing as the dataframe's own
@@ -475,8 +482,16 @@ planner does (`SortedFilterStrategy`, `GetBestIndexForFilterSpecs`):
   index made after a pipeline was written is still used.
 
 A `Filter` after the scan tests the rest, and a `WHERE` left with nothing to
-test is dropped. Only conditions on columns read as the table stores them are
+test is dropped. Only predicates on columns read as the table stores them are
 searched; one converted first is left to the `Filter`.
+
+The other conjuncts are each typed as a program, which the `Filter` runs after
+its predicates, one conjunct after another, through `KeepWhereTrue`
+(`expression.cc`). Each program is computed as `EXTEND` would compute it, for
+the rows the conjuncts before it kept, and keeps the rows where it is true.
+`AND`, `OR` and `NOT` follow SQL's three-valued logic, as in any expression.
+Every step of a conjunct is computed for every row it is given, so an overflow
+in one part of an `OR` fails the query even on a row the other part keeps.
 
 ---
 

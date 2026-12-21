@@ -746,23 +746,10 @@ TEST_F(PhysicalPlanTest, WhereComparesWithParametersEachRunBinds) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate k_eq;
-  k_eq.column = columns[1].id;
-  k_eq.literal_count = 1;
-  WherePredicate v_gt;
-  v_gt.column = columns[2].id;
-  v_gt.op = core::Gt{};
-  v_gt.first_literal = 1;
-  v_gt.literal_count = 1;
-  WherePredicate id_ne;
-  id_ne.column = columns[0].id;
-  id_ne.op = core::Ne{};
-  id_ne.first_literal = 2;
-  id_ne.literal_count = 1;
-  Literal four;
-  four.int_value = 4;
-  Where::AddToPlan(&plan, {k_eq, v_gt, id_ne},
-                   {Literal::Bound(0), Literal::Bound(1), four});
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Eq{}, {Literal::Bound(0)}),
+              MakePredicate(columns[2].id, core::Gt{}, {Literal::Bound(1)}),
+              MakePredicate(columns[0].id, core::Ne{}, {Literal::Int64(4)})});
   plan.output() = columns;
   BoundPlan bound(std::move(plan));
   Scan::Bind(&bound, scan, df);
@@ -789,6 +776,64 @@ TEST_F(PhysicalPlanTest, WhereComparesWithParametersEachRunBinds) {
   EXPECT_THAT(ids(6, 0), ElementsAre());
 }
 
+// Each conjunct of a WHERE stays its own test: `k = 7` is answered by searching
+// the scan's index, `d > 5` is tested by a kernel, and the OR, which is
+// neither, is computed for the rows left.
+TEST_F(PhysicalPlanTest, WhereSearchesThenTestsItsConjuncts) {
+  catalog_.AddTable("ix", {"id", "k", "v", "d"},
+                    {{0, 7, 1, 9},
+                     {1, 5, 9, 9},
+                     {2, 7, 9, 9},
+                     {3, 5, 4, 9},
+                     {4, 7, 9, 9},
+                     {5, 7, 1, 0}});
+  catalog_.AddIndex("ix", {1});
+  const dataframe::Dataframe& df = *catalog_.FindDataframe("ix");
+  LogicalPlan plan;
+  PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2, 3});
+  std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
+  using ExprOp = core::exec::ExprStep::Op;
+  auto node = [](ExprOp op, uint32_t a, uint32_t b) {
+    core::exec::ExprStep step;
+    step.op = op;
+    step.a = a;
+    step.b = b;
+    return step;
+  };
+  // `v = 1 OR id = 4`.
+  Expr either;
+  either.nodes = {node(ExprOp::kColumn, columns[2].id, 0),
+                  node(ExprOp::kConstant, 0, 0),
+                  node(ExprOp::kEq, 0, 1),
+                  node(ExprOp::kColumn, columns[0].id, 0),
+                  node(ExprOp::kConstant, 1, 0),
+                  node(ExprOp::kEq, 3, 4),
+                  node(ExprOp::kOr, 2, 5)};
+  either.literals = {Literal::Int64(1), Literal::Int64(4)};
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Eq{}, {Literal::Int64(7)}),
+              std::move(either),
+              MakePredicate(columns[3].id, core::Gt{}, {Literal::Int64(5)})});
+  plan.output() = columns;
+  BoundPlan bound(std::move(plan));
+  Scan::Bind(&bound, scan, df);
+  ASSERT_TRUE(RunBoundPasses(&bound, {&pool_}).ok());
+  std::unique_ptr<PhysicalPlan> physical = Lower(&bound, {&pool_});
+  ASSERT_TRUE(bound.status.ok()) << bound.status.message();
+  EXPECT_EQ(PhysicalPlanToString(*physical),
+            "main: IndexScan | Filter(#3 > ?1, ((#2 = 1) OR (#0 = 4)))");
+
+  RowCursor cursor(physical->source(), physical->pipelines());
+  ParamBindings<Args> params(*physical);
+  std::vector<int64_t> ids;
+  Args args;
+  for (bool row = cursor.Open(params.BindSpan(args)); row;
+       row = cursor.Next()) {
+    ids.push_back(*IntAt(cursor, physical->columns()[0].index));
+  }
+  EXPECT_THAT(ids, ElementsAre(0, 4));
+}
+
 // GLOB matches only strings, so a bound pattern still has its column read as
 // strings. A bound comparison has no value yet to give a type.
 TEST_F(PhysicalPlanTest, WhereReadsStringsForABoundGlob) {
@@ -797,16 +842,9 @@ TEST_F(PhysicalPlanTest, WhereReadsStringsForABoundGlob) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "g", {0, 1});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate glob;
-  glob.column = columns[1].id;
-  glob.op = core::Glob{};
-  glob.literal_count = 1;
-  WherePredicate gt;
-  gt.column = columns[0].id;
-  gt.op = core::Gt{};
-  gt.first_literal = 1;
-  gt.literal_count = 1;
-  Where::AddToPlan(&plan, {glob, gt}, {Literal::Bound(0), Literal::Bound(1)});
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Glob{}, {Literal::Bound(0)}),
+              MakePredicate(columns[0].id, core::Gt{}, {Literal::Bound(1)})});
 
   InputNeeds needs = plan.nodes()[plan.root()].operation().Needs(0);
   ASSERT_EQ(needs.types_first.size(), 1u);
@@ -824,16 +862,9 @@ TEST_F(PhysicalPlanTest, WhereComparesWithExternalLiteralsSetOnce) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate k_eq;
-  k_eq.column = columns[1].id;
-  k_eq.literal_count = 1;
-  WherePredicate v_gt;
-  v_gt.column = columns[2].id;
-  v_gt.op = core::Gt{};
-  v_gt.first_literal = 1;
-  v_gt.literal_count = 1;
-  Where::AddToPlan(&plan, {k_eq, v_gt},
-                   {Literal::External(0), Literal::Bound(1)});
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Eq{}, {Literal::External(0)}),
+              MakePredicate(columns[2].id, core::Gt{}, {Literal::Bound(1)})});
   plan.output() = columns;
   BoundPlan bound(std::move(plan));
   Scan::Bind(&bound, scan, df);
@@ -894,17 +925,10 @@ TEST_F(PhysicalPlanTest, WhereMatchesAGlobLiteralOncePerExecution) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, *built, "s", {0, 1});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate literal;
-  literal.column = columns[1].id;
-  literal.op = core::Glob{};
-  literal.literal_count = 1;
-  WherePredicate bound;
-  bound.column = columns[1].id;
-  bound.op = core::Glob{};
-  bound.first_literal = 1;
-  bound.literal_count = 1;
-  Where::AddToPlan(&plan, {literal, bound},
-                   {Literal::External(0), Literal::Bound(1)});
+  Where::AddToPlan(
+      &plan,
+      {MakePredicate(columns[1].id, core::Glob{}, {Literal::External(0)}),
+       MakePredicate(columns[1].id, core::Glob{}, {Literal::Bound(1)})});
   plan.output() = columns;
   BoundPlan bound_plan(std::move(plan));
   Scan::Bind(&bound_plan, scan, *built);
