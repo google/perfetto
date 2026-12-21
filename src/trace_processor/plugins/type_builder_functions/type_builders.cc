@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -478,6 +479,12 @@ struct TimestampSetAgg
   }
 };
 
+// Whether two counter values are the same, treating the NaNs that stand for
+// NULLs as equal so that runs of NULLs are collapsed like any other run.
+bool SameCounterValue(double a, double b) {
+  return std::equal_to<double>()(a, b) || (std::isnan(a) && std::isnan(b));
+}
+
 struct CounterPerTrackAgg
     : public sqlite::AggregateFunction<perfetto_sql::PartitionedCounter> {
   static constexpr char kName[] = "__intrinsic_counter_per_track_agg";
@@ -521,8 +528,8 @@ struct CounterPerTrackAgg
       // correctly too.
       const std::vector<double>& prev_vals = new_rows_track->val;
       auto size = prev_vals.size();
-      if (std::equal_to<double>()(prev_vals[size - 1], val) && size > 1 &&
-          std::equal_to<double>()(prev_vals[size - 2], val)) {
+      if (SameCounterValue(prev_vals[size - 1], val) && size > 1 &&
+          SameCounterValue(prev_vals[size - 2], val)) {
         new_rows_track->last_equal_id = id;
         new_rows_track->last_equal_ts = ts;
         new_rows_track->last_equal_val = val;

@@ -101,6 +101,34 @@ class StdlibCounterIntervals(TestSuite):
         6,60,19940,1,"[NULL]","[NULL]","[NULL]"
         """))
 
+  # A run of NULLs is collapsed like a run of any other value: the first, the
+  # last and one row merging the rest.
+  def test_intervals_counter_leading_null_run(self):
+    return DiffTestBlueprint(
+        trace=DataPath('counters.json'),
+        query="""
+        INCLUDE PERFETTO MODULE counters.intervals;
+
+          WITH data(id, ts, value, track_id) AS (
+            VALUES
+            (0, 0, 5, 1),
+            (1, 10, NULL, 1),
+            (2, 20, NULL, 1),
+            (3, 30, NULL, 1),
+            (4, 40, NULL, 1),
+            (5, 50, 7, 1)
+          )
+          SELECT * FROM counter_leading_intervals!(data);
+        """,
+        out=Csv("""
+        "id","ts","dur","track_id","value","next_value","delta_value"
+        0,0,10,1,5.000000,"[NULL]","[NULL]"
+        1,10,10,1,"[NULL]","[NULL]","[NULL]"
+        2,20,20,1,"[NULL]","[NULL]","[NULL]"
+        4,40,10,1,"[NULL]",7.000000,"[NULL]"
+        5,50,19950,1,7.000000,"[NULL]","[NULL]"
+        """))
+
   # A counter track nested under another track should expose its parent via
   # counter_track.parent_id, mirroring the track table.
   def test_counter_track_parent_id(self):
