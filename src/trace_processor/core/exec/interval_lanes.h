@@ -29,6 +29,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/interval_tree.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -367,7 +368,7 @@ class IntervalsFromEvents final : public Operator {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
-    out->keeps = StepColumns::Keeps::kAll;
+    out->keeps = StepColumns::KeepAll{};
     out->added = 1;
     out->reads.push_back(spec_.ts_column);
     if (spec_.group_column) {
@@ -476,7 +477,7 @@ class IntervalFillGaps final : public Operator {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
-    out->keeps = StepColumns::Keeps::kNone;
+    out->keeps = StepColumns::KeepNone{};
     DescribeLaneReads(spec_.input, out);
     out->reads.append(spec_.input.key_columns);
     out->reads.append(input_columns_);
@@ -495,7 +496,13 @@ class IntervalFillGaps final : public Operator {
   struct State;
 
   // Where a filler takes an output column from.
-  enum class FillerSource : uint8_t { kTs, kDur, kBackground, kLaneKey, kNull };
+  struct FillTs {};
+  struct FillDur {};
+  struct FillBackground {};
+  struct FillLaneKey {};
+  struct FillNull {};
+  using FillerSource =
+      base::TypeSet<FillTs, FillDur, FillBackground, FillLaneKey, FillNull>;
   struct FillerColumn {
     FillerSource source;
     // The background's retained column, or the index of the PER column.

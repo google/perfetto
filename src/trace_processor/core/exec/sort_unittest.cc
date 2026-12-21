@@ -281,7 +281,7 @@ TEST(SortTest, ServesSparseColumnsInPlace) {
   std::vector<uint32_t> ids;
   std::vector<std::optional<int64_t>> values;
   for (bool row = cursor.Open(); row; row = cursor.Next()) {
-    ASSERT_EQ(cursor.batch().column(1).kind(), ColumnView::Kind::kSparse);
+    ASSERT_EQ(cursor.batch().column(1).kind(), ColumnView::SparseColumn{});
     ids.push_back(cursor.Value<uint32_t>(0));
     values.push_back(SparseSource::Read(cursor));
   }

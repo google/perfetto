@@ -71,7 +71,7 @@ TEST(AssertTypeTest, TurnsVariantsIntoAFlatColumn) {
   run.input.mutable_selection().Keep(kept);
   ASSERT_TRUE(run.Process());
 
-  EXPECT_EQ(run.batch.column(0).kind(), ColumnView::Kind::kFlat);
+  EXPECT_TRUE(run.batch.column(0).kind().Is<ColumnView::FlatColumn>());
   EXPECT_TRUE(run.batch.column(0).type().Is<Int64>());
   EXPECT_THAT(
       test::ReadNullableColumn<int64_t>(run.batch, 0),

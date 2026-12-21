@@ -22,6 +22,7 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -62,7 +63,10 @@ class JoinBuild final : public Sink {
 };
 
 struct JoinSpec {
-  enum class Kind : uint8_t { kInner, kLeft };
+  struct Inner {};
+  struct Left {};
+  using Kind = base::TypeSet<Inner, Left>;
+
   // A build-side column to output. If the build side has no rows there is no
   // column to copy the type from, so its nulls get the type `fallback`.
   struct Output {
@@ -70,7 +74,7 @@ struct JoinSpec {
     StorageType fallback{Int64{}};
   };
 
-  Kind kind = Kind::kInner;
+  Kind kind{Inner{}};
   // The input columns holding the join keys, in the order of the build's.
   FlexVector<uint32_t> probe_keys;
   // Which of the plan's pipelines ends in the JoinBuild.

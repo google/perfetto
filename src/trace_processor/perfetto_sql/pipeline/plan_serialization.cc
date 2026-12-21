@@ -133,7 +133,7 @@ std::string SerializePlan(const LogicalPlan& plan, const PlanKey* key) {
   PlanCodec c(&plan, key, &out);
   SerializeContents(c);
   if (key) {
-    uint64_t stamp = key->Stamp(PlanKey::Use::kPlan, out);
+    uint64_t stamp = key->Stamp(PlanKey::PlanStamp{}, out);
     c.Pod(&stamp);
   }
   return out;
@@ -159,7 +159,7 @@ base::StatusOr<LogicalPlan> DeserializePlanBytes(std::string_view bytes,
     memcpy(&stamp, bytes.data() + bytes.size() - sizeof(stamp), sizeof(stamp));
     bytes.remove_suffix(sizeof(stamp));
   }
-  if (!stamped || key.Stamp(PlanKey::Use::kPlan, bytes) != stamp) {
+  if (!stamped || key.Stamp(PlanKey::PlanStamp{}, bytes) != stamp) {
     return base::ErrStatus("__intrinsic_pipeline: malformed plan");
   }
   LogicalPlan plan;

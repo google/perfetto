@@ -98,7 +98,7 @@ void TreeAccumulate::Rewrite(BoundPlan* bound,
   std::optional<TreeDirection> walk =
       bound->planned[below.children()[0]].output.TreeWalk(node_column_,
                                                           parent_column_);
-  if (walk && below.Cast<TreeAccumulate>().direction_ != *walk) {
+  if (walk && !(below.Cast<TreeAccumulate>().direction_ == *walk)) {
     node.SwapOperation(&below);
     PlanNodeInputs(bound, below_id, context);
   }
@@ -115,7 +115,7 @@ void TreeAccumulate::Lower(Lowering* c, const PlanNode& node) const {
   for (const Aggregate& agg : acc.aggregates_) {
     spec.aggregates.push_back(LowerAggregate(c, agg));
   }
-  if (acc.direction_ == TreeDirection::kUp) {
+  if (acc.direction_.Is<TreeUp>()) {
     c->AddOperator(c->New<ex::TreeAccumulateUp>(std::move(spec)));
   } else {
     c->AddOperator(c->New<ex::TreeAccumulateDown>(std::move(spec)));
@@ -155,7 +155,7 @@ InputNeeds TreeKeyPaths::Needs(uint32_t) const {
   InputNeeds needs;
   needs.stage = "TREE KEY PATHS";
   needs.tree_walk =
-      InputNeeds::TreeWalk{node_column_, parent_column_, TreeDirection::kDown};
+      InputNeeds::TreeWalk{node_column_, parent_column_, TreeDown{}};
   return needs;
 }
 
@@ -231,8 +231,8 @@ OutputProperties GraphTree::Derive(DeriveContext& c) const {
   OutputProperties::Column parent_number = c.NewColumn();
   out.columns.push_back(node_number);
   out.columns.push_back(parent_number);
-  out.tree = OutputProperties::Tree{node_, parent_, TreeDirection::kDown,
-                                    node_number.id, parent_number.id};
+  out.tree = OutputProperties::Tree{node_, parent_, TreeDown{}, node_number.id,
+                                    parent_number.id};
   return out;
 }
 

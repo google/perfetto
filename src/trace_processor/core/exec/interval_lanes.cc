@@ -523,16 +523,16 @@ IntervalFillGaps::IntervalFillGaps(IntervalFillGapsSpec spec)
     // ts and dur always come from the filler, not the background.
     auto key = std::find(keys.begin(), keys.end(), output.input);
     if (output.input == spec_.input.ts_column) {
-      filler_columns_.push_back({FillerSource::kTs, 0});
+      filler_columns_.push_back({FillTs{}, 0});
     } else if (output.input == spec_.input.dur_column) {
-      filler_columns_.push_back({FillerSource::kDur, 0});
+      filler_columns_.push_back({FillDur{}, 0});
     } else if (output.background != IntervalFillGapsSpec::Output::kNone) {
-      filler_columns_.push_back({FillerSource::kBackground, output.background});
+      filler_columns_.push_back({FillBackground{}, output.background});
     } else if (broadcast_ && key != keys.end()) {
       filler_columns_.push_back(
-          {FillerSource::kLaneKey, static_cast<uint32_t>(key - keys.begin())});
+          {FillLaneKey{}, static_cast<uint32_t>(key - keys.begin())});
     } else {
-      filler_columns_.push_back({FillerSource::kNull, 0});
+      filler_columns_.push_back({FillNull{}, 0});
     }
   }
 }
@@ -698,14 +698,14 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
 
   for (size_t i = 0; i < spec_.outputs.size(); ++i) {
     const FillerColumn& filler = filler_columns_[i];
-    switch (filler.source) {
-      case FillerSource::kTs:
+    switch (filler.source.index()) {
+      case FillerSource::GetTypeIndex<FillTs>():
         bounds.AddTsTo(&out);
         break;
-      case FillerSource::kDur:
+      case FillerSource::GetTypeIndex<FillDur>():
         bounds.AddDurTo(&out);
         break;
-      case FillerSource::kBackground: {
+      case FillerSource::GetTypeIndex<FillBackground>(): {
         const ColumnView& column = s.gathered.column(filler.index);
         // Lowering only converts typed columns, so untyped ones can still
         // differ between the input and the background.
@@ -720,14 +720,16 @@ OpResult IntervalFillGaps::ServeFillers(RowBatch& out, State& s) const {
         out.AddColumn(column, s.gathered.buffer(filler.index));
         break;
       }
-      case FillerSource::kLaneKey:
+      case FillerSource::GetTypeIndex<FillLaneKey>():
         out.AddColumn(s.gathered_keys.column(filler.index),
                       s.gathered_keys.buffer(filler.index));
         break;
-      case FillerSource::kNull:
+      case FillerSource::GetTypeIndex<FillNull>():
         out.AddNullColumnLike(s.shapes.empty() ? nullptr : &s.shapes[i],
                               spec_.outputs[i].fallback, s.context());
         break;
+      default:
+        PERFETTO_FATAL("Unreachable");
     }
   }
   out.SetRowCount(count);

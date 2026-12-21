@@ -50,7 +50,7 @@ class IntervalFlatten final : public Operator {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
-    out->keeps = StepColumns::Keeps::kNone;
+    out->keeps = StepColumns::KeepNone{};
     DescribeLaneReads(spec_.lanes, out);
     out->reads.append(spec_.lanes.key_columns);
     DescribeAggregateReads(spec_.aggregates, out);

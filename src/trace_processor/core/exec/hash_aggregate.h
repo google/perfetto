@@ -108,8 +108,6 @@ class GroupTable {
   bool HasNull(uint32_t group) const { return NullBits(group) != 0; }
 
  private:
-  enum class Kind : uint8_t { kInteger, kDouble, kString };
-
   uint64_t NullBits(uint32_t group) const {
     return static_cast<uint64_t>(group_rows_.data()[uint64_t{group} * stride_]);
   }
@@ -120,10 +118,10 @@ class GroupTable {
                                  uint32_t* groups);
 
   // Reads key column `k` into `Keys(k)` and sets its null bits in `nulls_`.
-  std::optional<Kind> Load(const ColumnView& column,
-                           const Selection& selection,
-                           uint32_t k,
-                           uint32_t count);
+  std::optional<ValueType> Load(const ColumnView& column,
+                                const Selection& selection,
+                                uint32_t k,
+                                uint32_t count);
   // Fast path for a single key column with no nulls. It compares the key
   // values directly.
   template <bool kCreate>
@@ -160,8 +158,8 @@ class GroupTable {
     return keys_.data() + uint64_t{k} * kMaxBatchRows;
   }
 
-  // The kind of each key column.
-  FlexVector<Kind> kinds_;
+  // The type of each key column. Integers of every width are Int64.
+  FlexVector<ValueType> kinds_;
 
   // The current batch's keys: kMaxBatchRows for each key column in turn.
   FlexVector<int64_t> keys_;
@@ -228,7 +226,7 @@ class HashAggregate final : public Breaker {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
-    out->keeps = StepColumns::Keeps::kNone;
+    out->keeps = StepColumns::KeepNone{};
     out->reads = FlexVector<uint32_t>::CopyOf(spec_.key_columns);
     DescribeAggregateReads(spec_.aggregates, out);
     out->added = static_cast<uint32_t>(spec_.key_columns.size() +

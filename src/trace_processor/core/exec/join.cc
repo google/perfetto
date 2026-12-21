@@ -43,15 +43,15 @@ namespace {
 constexpr uint32_t kNoBuildRow = GroupTable::kNoGroup;
 
 bool IsInteger(const ColumnView& column) {
-  return column.kind() == ColumnView::Kind::kSequence ||
-         (column.kind() == ColumnView::Kind::kFlat &&
+  return column.kind().Is<ColumnView::SequenceColumn>() ||
+         (column.kind().Is<ColumnView::FlatColumn>() &&
           column.type().IsAnyOf<IntegerType>());
 }
 
 // Calls `fn` with a reader of `column`'s rows as int64_t, specialized per type.
 template <typename Fn>
 PERFETTO_ALWAYS_INLINE auto WithIntegerReader(const ColumnView& column, Fn fn) {
-  if (column.kind() == ColumnView::Kind::kSequence) {
+  if (column.kind().Is<ColumnView::SequenceColumn>()) {
     return fn([&column](uint32_t row) { return int64_t{column.Index(row)}; });
   }
   auto read = [&fn](const auto* values) {
@@ -309,7 +309,7 @@ Join::Join(JoinSpec spec) : spec_(std::move(spec)) {
 }
 
 void Join::DescribeColumns(StepColumns* out) const {
-  out->keeps = StepColumns::Keeps::kAll;
+  out->keeps = StepColumns::KeepAll{};
   out->added = static_cast<uint32_t>(spec_.outputs.size());
   out->reads = FlexVector<uint32_t>::CopyOf(spec_.probe_keys);
   // Batches are passed on as they are, so sparse columns needn't be expanded.
@@ -339,7 +339,7 @@ OpResult Join::Execute(const RowBatch& in,
     // An inner join, or a left join with every row matched, has nothing to
     // add once no row has a build row left.
     if (!*more &&
-        (spec_.kind == JoinSpec::Kind::kInner || s.matched == in.size())) {
+        (spec_.kind.Is<JoinSpec::Inner>() || s.matched == in.size())) {
       s.started = false;
       return OpResult::kNeedMoreInput;
     }
@@ -435,7 +435,7 @@ void Join::FinishInput(const JoinBuild::Built& b,
                        RowBatch& out) const {
   s.started = false;
   out.CopyFrom(in);
-  if (spec_.kind == JoinSpec::Kind::kLeft) {
+  if (spec_.kind.Is<JoinSpec::Left>()) {
     out.mutable_selection().KeepMatching(s.paired, kNoBuildRow,
                                          /*equal=*/true);
   } else {

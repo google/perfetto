@@ -67,7 +67,7 @@ class DataframeScanTest : public ::testing::Test {
   void ExpandSparse(RowBatch& batch) {
     FlexVector<uint32_t> sparse;
     for (uint32_t c = 0; c < batch.column_count(); ++c) {
-      if (batch.column(c).kind() == ColumnView::Kind::kSparse) {
+      if (batch.column(c).kind().Is<ColumnView::SparseColumn>()) {
         sparse.push_back(c);
       }
     }
@@ -131,11 +131,11 @@ TEST_F(DataframeScanTest, ReadsEveryStorageType) {
 
   DataframeScan scan({&df.column(0), &df.column(1), &df.column(2),
                       &df.column(3), &df.column(4), &df.column(5)},
-                     df.row_count(), ReadDirection::kForwards);
+                     df.row_count(), Forwards{});
   OperatorState* state = scan.MakeState(context_);
   RowBatch batch;
   ASSERT_TRUE(scan.GetData(batch, *state));
-  EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSequence);
+  EXPECT_TRUE(batch.column(0).kind().Is<ColumnView::SequenceColumn>());
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_TRUE(batch.column(1).type().Is<Uint32>());
   EXPECT_TRUE(batch.column(2).type().Is<Int32>());
@@ -167,11 +167,11 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
   sparse.Finalize();
 
   DataframeScan sparse_scan({&sparse.column(0)}, sparse.row_count(),
-                            ReadDirection::kForwards);
+                            Forwards{});
   OperatorState* sparse_state = sparse_scan.MakeState(context_);
   RowBatch batch;
   ASSERT_TRUE(sparse_scan.GetData(batch, *sparse_state));
-  EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSparse);
+  EXPECT_TRUE(batch.column(0).kind().Is<ColumnView::SparseColumn>());
   ExpandSparse(batch);
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
@@ -188,11 +188,10 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
                         std::optional<std::monostate>{std::monostate{}});
   dense.Finalize();
 
-  DataframeScan dense_scan({&dense.column(0)}, dense.row_count(),
-                           ReadDirection::kForwards);
+  DataframeScan dense_scan({&dense.column(0)}, dense.row_count(), Forwards{});
   OperatorState* dense_state = dense_scan.MakeState(context_);
   ASSERT_TRUE(dense_scan.GetData(batch, *dense_state));
-  EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSequence);
+  EXPECT_TRUE(batch.column(0).kind().Is<ColumnView::SequenceColumn>());
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
               ::testing::ElementsAre(::testing::Optional(0u),
@@ -233,7 +232,7 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   RowBatch batch;
   Restart(scan, *state);
   ASSERT_TRUE(scan.GetData(batch, *state));
-  EXPECT_EQ(batch.column(1).kind(), ColumnView::Kind::kFlat);
+  EXPECT_TRUE(batch.column(1).kind().Is<ColumnView::FlatColumn>());
   EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
               ::testing::ElementsAre(kBig + 7, kBig + 7, kBig + 7));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(batch, 1),
@@ -255,7 +254,7 @@ TEST_F(DataframeScanTest, AColumnWithoutASlotPerRowSpansBatches) {
     expected.push_back(values[i].value_or(0));
   }
   dataframe::Dataframe df = Build(values);
-  DataframeScan scan({&df.column(0)}, df.row_count(), ReadDirection::kForwards);
+  DataframeScan scan({&df.column(0)}, df.row_count(), Forwards{});
   EXPECT_EQ(Drain(scan, 0), expected);
 }
 
@@ -269,7 +268,7 @@ TEST_F(DataframeScanTest, ContractRetainedSparseExpansionSurvivesAdvance) {
     }
   }
   auto df = Build(values);
-  DataframeScan scan({&df.column(0)}, df.row_count(), ReadDirection::kForwards);
+  DataframeScan scan({&df.column(0)}, df.row_count(), Forwards{});
   auto state = scan.MakeState(context_);
   RowBatch output, retained;
   ASSERT_TRUE(scan.GetData(output, *state));

@@ -128,8 +128,11 @@ class TreeKeyPaths final : public Transform {
 };
 
 struct GraphTreeSpec {
-  enum class Kind : uint8_t { kBfs, kDfs, kDominator };
-  Kind kind = Kind::kBfs;
+  struct Bfs {};
+  struct Dfs {};
+  struct Dominator {};
+  using Kind = base::TypeSet<Bfs, Dfs, Dominator>;
+  Kind kind{Bfs{}};
 
   // The nodes: one row each, with a distinct Int64 id. The retained columns
   // are what each node's row out carries.

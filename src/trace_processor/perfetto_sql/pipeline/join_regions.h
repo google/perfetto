@@ -29,7 +29,7 @@ namespace perfetto::trace_processor::pipeline {
 
 // What a JOIN node joins.
 struct JoinDef {
-  join_planner::JoinKind kind = join_planner::JoinKind::kInner;
+  join_planner::JoinKind kind = core::exec::JoinSpec::Inner{};
   // By input, its key columns: each is compared to the other input's key at
   // the same index.
   std::vector<ColumnId> keys[2];

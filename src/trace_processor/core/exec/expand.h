@@ -25,7 +25,7 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-// Lays sparse columns (see ColumnView::Kind::kSparse) out with a slot per row,
+// Lays sparse columns (see ColumnView::SparseColumn) out with a slot per row,
 // so that later steps read them as flat columns. Only the rows the batch keeps
 // are given their values; the others read as zero.
 class Expand final : public Transform {

@@ -387,7 +387,7 @@ class FlatColumnReader {
         start_(column.start()),
         validity_(column.validity()),
         indices_(selection.prefix() ? nullptr : selection.indices()) {
-    PERFETTO_DCHECK(column.kind() == ColumnView::Kind::kFlat);
+    PERFETTO_DCHECK(column.kind().Is<ColumnView::FlatColumn>());
     PERFETTO_DCHECK(column.type().Is<typename TypeTagFor<T>::type>());
   }
 

@@ -251,15 +251,16 @@ namespace {
 constexpr uint32_t kNoParent = util::GraphTree::kNoParent;
 
 const char* Name(GraphTreeSpec::Kind kind) {
-  switch (kind) {
-    case GraphTreeSpec::Kind::kBfs:
+  switch (kind.index()) {
+    case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Bfs>():
       return "GRAPH BFS TREE";
-    case GraphTreeSpec::Kind::kDfs:
+    case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Dfs>():
       return "GRAPH DFS TREE";
-    case GraphTreeSpec::Kind::kDominator:
+    case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Dominator>():
       return "GRAPH DOMINATOR TREE";
+    default:
+      PERFETTO_FATAL("Unreachable");
   }
-  PERFETTO_FATAL("For GCC");
 }
 
 // Finds a node by its id. Ids which are close to dense, as table ids are, are
@@ -412,7 +413,7 @@ base::Status GraphTree::Build(State& s) const {
 
   // A dominator tree has one root, so it grows from an extra node with an
   // edge to every seed.
-  bool dominator = spec_.kind == GraphTreeSpec::Kind::kDominator;
+  bool dominator = spec_.kind.Is<GraphTreeSpec::Dominator>();
   uint32_t graph_nodes = node_count + (dominator ? 1 : 0);
   std::vector<uint32_t> sources;
   std::vector<uint32_t> targets;
@@ -451,14 +452,14 @@ base::Status GraphTree::Build(State& s) const {
 
   util::Digraph graph = util::Digraph::FromEdges(graph_nodes, sources, targets);
 
-  switch (spec_.kind) {
-    case GraphTreeSpec::Kind::kBfs:
+  switch (spec_.kind.index()) {
+    case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Bfs>():
       s.tree = util::BreadthFirstSearch(graph, seeds);
       break;
-    case GraphTreeSpec::Kind::kDfs:
+    case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Dfs>():
       s.tree = util::DepthFirstSearch(graph, seeds);
       break;
-    case GraphTreeSpec::Kind::kDominator:
+    case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Dominator>():
       s.tree = util::DominatorTree(graph, node_count);
       s.tree.order.erase(s.tree.order.begin());
       s.tree.parent.pop_back();
@@ -468,6 +469,8 @@ base::Status GraphTree::Build(State& s) const {
         }
       }
       break;
+    default:
+      PERFETTO_FATAL("Unreachable");
   }
 
   s.position.clear();

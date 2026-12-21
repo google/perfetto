@@ -188,7 +188,7 @@ class InputPlanner {
       return false;
     }
     bound_->planned[*rows.reversible_scan].scan_direction =
-        core::exec::ReadDirection::kBackwards;
+        core::exec::Backwards{};
     backwards.reversible_scan.reset();
     if (backwards.tree) {
       backwards.tree->walk.reset();
@@ -294,7 +294,7 @@ class InputPlanner {
     }
     // Walking up holds every row, and outputs full batches. Walking down
     // outputs rows as their parents arrive, so batches can be small.
-    bool up = walk.direction == TreeDirection::kUp;
+    bool up = walk.direction.Is<TreeUp>();
     out_.steps.push_back(
         input_step::WalkTree{rows.tree->node_number, rows.tree->parent_number,
                              walk.direction, up && !rows.full_batches, stage_});

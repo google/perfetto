@@ -96,10 +96,11 @@ PlannedParam PlanValue(const WherePredicate& p,
   value.type = type;
   value.op = p.op;
   if (const Literal* given = GivenOf(p, e)) {
-    value.state = given->is_bound() ? PlannedParam::State::kBound
-                                    : PlannedParam::State::kExternal;
+    value.state = given->is_bound()
+                      ? PlannedParam::State(PlannedParam::BoundParam{})
+                      : PlannedParam::State(PlannedParam::ExternalParam{});
   } else {
-    value.state = PlannedParam::State::kConstant;
+    value.state = PlannedParam::ConstantParam{};
     value.value =
         CastLiterals(p.op, value.literals.data(), p.literal_count, type, pool);
   }
@@ -183,19 +184,19 @@ OutputProperties Where::Derive(DeriveContext& c) const {
     const Expr& conjunct = conjuncts_[i];
     std::optional<WherePredicate> p = MatchPredicate(conjunct);
     if (!p) {
-      values[i].state = PlannedParam::State::kNone;
+      values[i].state = PlannedParam::NoParam{};
       expressions.push_back(&conjunct);
       continue;
     }
     bool match_pool = out.ShouldMatchPool(*c.context().pool);
     out.EstimateCondition(p->column, p->op, LiteralsOf(*p, conjunct));
     // A rewrite may have planned it already.
-    if (values[i].state != PlannedParam::State::kUnplanned) {
+    if (!values[i].state.Is<PlannedParam::UnplannedParam>()) {
       values[i].match_pool = match_pool;
       continue;
     }
     if (p->op.IsAnyOf<core::NullOp>()) {
-      values[i].state = PlannedParam::State::kNone;
+      values[i].state = PlannedParam::NoParam{};
       continue;
     }
     std::optional<core::StorageType> type = out.TypeOf(p->column).storage();
@@ -210,7 +211,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
                             "type"));
         return out;
       }
-      values[i].state = PlannedParam::State::kConstant;
+      values[i].state = PlannedParam::ConstantParam{};
       continue;
     }
     if (std::optional<std::string> mismatch =
@@ -278,7 +279,7 @@ void Where::Rewrite(BoundPlan* bound,
     predicates.push_back(*p);
     predicate_indices.push_back(i);
     conditions.push_back({p->column, p->op,
-                          values[i].state == PlannedParam::State::kConstant
+                          values[i].state.Is<PlannedParam::ConstantParam>()
                               ? &values[i].value
                               : nullptr});
   }
