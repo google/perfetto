@@ -284,6 +284,26 @@ struct RegexComparator {
 
 }  // namespace
 
+uint32_t MatchSmallStrings(const util::GlobMatcher& matcher,
+                           const StringPool& pool,
+                           BitVector* matches) {
+  uint32_t ids = pool.MaxSmallStringId().raw_id() + 1;
+  *matches = BitVector::CreateWithSize(ids);
+  uint32_t below = 0;
+  for (auto it = pool.CreateSmallStringIterator(); it; ++it) {
+    uint32_t raw = it.StringId().raw_id();
+    // Strings interned since `ids` was read are matched one at a time.
+    if (raw >= ids) {
+      break;
+    }
+    if (matcher.Matches(it.StringView())) {
+      matches->set(raw);
+    }
+    below = raw + 1;
+  }
+  return below;
+}
+
 uint32_t* StringFilterGlob(const StringPool* string_pool,
                            const StringPool::Id* data,
                            const char* pattern,
@@ -318,15 +338,9 @@ uint32_t* StringFilterGlob(const StringPool* string_pool,
                   GlobComparator{string_pool});
   }
 
-  // Pre-compute matches for all strings in the pool.
-  auto matches =
-      BitVector::CreateWithSize(string_pool->MaxSmallStringId().raw_id());
   PERFETTO_DCHECK(!string_pool->HasLargeString());
-  for (auto it = string_pool->CreateSmallStringIterator(); it; ++it) {
-    auto id = it.StringId();
-    matches.change_assume_unset(id.raw_id(),
-                                matcher.Matches(string_pool->Get(id)));
-  }
+  BitVector matches;
+  MatchSmallStrings(matcher, *string_pool, &matches);
 
   return Filter(data, begin, end, output, matches, BitVectorComparator{});
 }
