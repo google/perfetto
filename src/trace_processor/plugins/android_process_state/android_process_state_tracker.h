@@ -78,7 +78,6 @@ class AndroidProcessStateTracker {
   // Synthesizes the per-process initial-state rows.
   void Finalize();
 
- private:
   // Returns the live process for |pid|, or std::nullopt if |pid| is <= 0 (also
   // when it is missing from the event, as it then decodes as 0) or has no live
   // process. In the latter case, records an android_track_event_process_unknown
@@ -90,6 +89,37 @@ class AndroidProcessStateTracker {
       protozero::ConstChars process_name = {},
       std::optional<int64_t> start_seq_id = std::nullopt);
 
+  // Converts a CLOCK_BOOTTIME start time written by system_server (e.g.
+  // proc_state_start_ns, frozen_start_ns, fgs_start_ns, bind_start_ns) to trace
+  // time. Returns std::nullopt if |boottime_ns| is 0 (unknown), conversion
+  // fails (the clock tracker records a stat), |boottime_ns| is negative, or the
+  // converted time is after |event_ts|. The last two cases are invalid and
+  // recorded via the android_process_state_invalid_start_ts stat and an import
+  // log.
+  std::optional<int64_t> StartNsToTraceTime(int64_t event_ts,
+                                            const char* source,
+                                            const char* field,
+                                            UniquePid upid,
+                                            int64_t boottime_ns) {
+    return StartNsToTraceTime(event_ts, source, field, std::make_optional(upid),
+                              0, boottime_ns);
+  }
+  std::optional<int64_t> StartNsToTraceTime(int64_t event_ts,
+                                            const char* source,
+                                            const char* field,
+                                            std::optional<UniquePid> upid,
+                                            int64_t raw_pid,
+                                            int64_t boottime_ns);
+
+  // Appends decoded flag entries for a single non-zero bitmask onto |inserter|.
+  void EmitDecodedFlags(ArgsInserter& inserter,
+                        StringId flat_key_id,
+                        const char* key_prefix,
+                        DescriptorPool::CachedDescriptor& cache,
+                        const char* enum_name,
+                        int32_t mask);
+
+ private:
   // Information captured for a process from dumps or delta events.
   struct ProcessStateValues {
     UniquePid upid = 0;
@@ -123,18 +153,6 @@ class AndroidProcessStateTracker {
                                    const char* source,
                                    const Decoder& event);
 
-  // Converts a CLOCK_BOOTTIME start time written by system_server (e.g.
-  // proc_state_start_ns, frozen_start_ns) to trace time. Returns std::nullopt
-  // if |boottime_ns| is 0 (unknown), conversion fails (the clock tracker
-  // records a stat), |boottime_ns| is negative, or the converted time is after
-  // |event_ts|. The last two cases are invalid and recorded via the
-  // android_process_state_invalid_start_ts stat and an import log.
-  std::optional<int64_t> StartNsToTraceTime(int64_t event_ts,
-                                            const char* source,
-                                            const char* field,
-                                            UniquePid upid,
-                                            int64_t boottime_ns);
-
   // Tracks the state before the first observed change (prev_*) for a process,
   // used to reconstruct its baseline state at trace start.
   struct EarliestDelta {
@@ -160,14 +178,6 @@ class AndroidProcessStateTracker {
   // onto row.arg_set_id using a single ArgsInserter.
   void AddFlagsArgs(tables::AndroidProcessStateTable::Id id,
                     const tables::AndroidProcessStateTable::Row& row);
-
-  // Appends decoded flag entries for a single non-zero bitmask onto |inserter|.
-  void EmitDecodedFlags(ArgsInserter& inserter,
-                        StringId flat_key_id,
-                        const char* key_prefix,
-                        DescriptorPool::CachedDescriptor& cache,
-                        const char* enum_name,
-                        int32_t mask);
 
   TraceProcessorContext* const context_;
   tables::AndroidProcessStateTable* const process_state_table_;

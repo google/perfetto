@@ -202,8 +202,190 @@ ANDROID_PROCESS_GROUP_TABLE = Table(
     ),
 )
 
+ANDROID_FGS_STATE_TABLE = Table(
+    python_module=__file__,
+    class_name='AndroidFgsStateTable',
+    sql_name='__intrinsic_android_fgs_state',
+    columns=[
+        C('ts', CppOptional(CppInt64())),
+        C('fgs_start_ts', CppOptional(CppInt64())),
+        C('upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('uid', CppOptional(CppInt32())),
+        C('component_name', CppString()),
+        C('event_name', CppOptional(CppString())),
+        C('fgs_type', CppOptional(CppInt32())),
+        C('caller_upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('caller_uid', CppOptional(CppInt32())),
+        C('arg_set_id',
+          CppOptional(CppUint32()),
+          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+        C('is_initial', CppUint32()),
+    ],
+    tabledoc=TableDoc(
+        doc='Android foreground service state events and initial snapshots.',
+        group='Android',
+        columns={
+            'ts':
+                'Timestamp of event; NULL for initial backfill row.',
+            'fgs_start_ts':
+                'Trace time at which the service entered foreground service '
+                'state, converted from CLOCK_BOOTTIME fgs_start_ns. Set on '
+                'fgs_stop, fgs_type_change, and initial backfill rows when '
+                'known; NULL otherwise.',
+            'upid':
+                'Unique process ID of the app hosting the service, or NULL if '
+                'not running or unknown.',
+            'uid':
+                'UID of the app hosting the service.',
+            'component_name':
+                'Component name of the service.',
+            'event_name':
+                'TrackEvent slice name (fgs_start, fgs_stop, fgs_type_change); '
+                'NULL for initial backfill rows.',
+            'fgs_type':
+                'Bitmask of ForegroundServiceTypeFlag.',
+            'caller_upid':
+                'Unique process ID of the caller process, if available.',
+            'caller_uid':
+                'UID of the caller app, if available.',
+            'arg_set_id':
+                ColumnDoc(
+                    'Argument set holding decoded foreground_service_type[i] '
+                    'entries.',
+                    joinable='args.arg_set_id'),
+            'is_initial':
+                '1 for synthesized initial state row, 0 for change event.',
+        },
+    ),
+)
+
+ANDROID_SERVICE_CONNECTION_STATE_TABLE = Table(
+    python_module=__file__,
+    class_name='AndroidServiceConnectionStateTable',
+    sql_name='__intrinsic_android_service_connection_state',
+    columns=[
+        C('ts', CppOptional(CppInt64())),
+        C('bind_start_ts', CppOptional(CppInt64())),
+        C('bind_id', CppInt32()),
+        C('host_upid',
+          CppOptional(CppTableId(PROCESS_TABLE)),
+          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+        C('host_uid', CppOptional(CppInt32())),
+        C('component_name', CppString()),
+        C('client_upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('client_uid', CppOptional(CppInt32())),
+        C('event_name', CppOptional(CppString())),
+        C('bind_flags_32', CppOptional(CppInt32())),
+        C('bind_flags_32_to_64', CppOptional(CppInt32())),
+        C('service_dead', CppOptional(CppUint32())),
+        C('arg_set_id',
+          CppOptional(CppUint32()),
+          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+        C('is_initial', CppUint32()),
+    ],
+    tabledoc=TableDoc(
+        doc='Android service binding connection state events and initial '
+        'snapshots.',
+        group='Android',
+        columns={
+            'ts':
+                'Timestamp of event; NULL for initial backfill row.',
+            'bind_start_ts':
+                'Trace time at which the binding was created, converted from '
+                'CLOCK_BOOTTIME bind_start_ns. Populated from any event or '
+                'initial snapshot carrying bind_start_ns; NULL otherwise.',
+            'bind_id':
+                'Unique identifier for the binding.',
+            'host_upid':
+                'Unique process ID of the app hosting the service, or NULL if '
+                'not running or unknown. Backfilled from connection or '
+                'snapshot resolution for pre-death cold binds.',
+            'host_uid':
+                'UID of the app hosting the service.',
+            'component_name':
+                'Component name of the service.',
+            'client_upid':
+                'Unique process ID of the client process holding the binding, '
+                'or NULL if not running or unknown.',
+            'client_uid':
+                'UID of the client app holding the binding.',
+            'event_name':
+                'TrackEvent slice name (service_binding, '
+                'service_connection_added, service_connection_flags_changed, '
+                'service_connection_dead, service_connection_host_died, '
+                'service_connection_removed); NULL for initial backfill rows.',
+            'bind_flags_32':
+                'Lower 32 bits of bind flags (ServiceBindFlag bitmask).',
+            'bind_flags_32_to_64':
+                'Upper 32 bits of bind flags (ServiceBindFlagLongBits '
+                'bitmask).',
+            'service_dead':
+                '1 if the service side of the binding is dead, 0 if alive, '
+                'NULL if unchanged/unspecified on the event.',
+            'arg_set_id':
+                ColumnDoc(
+                    'Argument set holding decoded bind_flags_32[i] and '
+                    'bind_flags_32_to_64[i] entries.',
+                    joinable='args.arg_set_id'),
+            'is_initial':
+                '1 for synthesized initial state row, 0 for change event.',
+        },
+    ),
+)
+
+ANDROID_SERVICE_GROUP_STATE_TABLE = Table(
+    python_module=__file__,
+    class_name='AndroidServiceGroupStateTable',
+    sql_name='__intrinsic_android_service_group_state',
+    columns=[
+        C('ts', CppOptional(CppInt64())),
+        C('upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('uid', CppOptional(CppInt32())),
+        C('component_name', CppString()),
+        C('event_name', CppOptional(CppString())),
+        C('connection_group', CppOptional(CppInt32())),
+        C('connection_importance', CppOptional(CppInt32())),
+        C('caller_upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('caller_uid', CppOptional(CppInt32())),
+        C('is_initial', CppUint32()),
+    ],
+    tabledoc=TableDoc(
+        doc='Android isolated service connection group state events and '
+        'initial snapshots.',
+        group='Android',
+        columns={
+            'ts':
+                'Timestamp of event; NULL for initial backfill row.',
+            'upid':
+                'Unique process ID of the app hosting the service, or NULL if '
+                'not running or unknown.',
+            'uid':
+                'UID of the app hosting the service.',
+            'component_name':
+                'Component name of the service.',
+            'event_name':
+                'TrackEvent slice name (service_group_changed or '
+                'service_destroy); NULL for initial backfill rows.',
+            'connection_group':
+                'Connection group of the isolated host process set by '
+                'Context.updateServiceGroup().',
+            'connection_importance':
+                'Connection importance within the connection group.',
+            'caller_upid':
+                'Unique process ID of the caller process, if available.',
+            'caller_uid':
+                'UID of the caller app, if available.',
+            'is_initial':
+                '1 for synthesized initial state row, 0 for change event.',
+        },
+    ),
+)
+
 ALL_TABLES = [
     ANDROID_PROCESS_STATE_TABLE,
     ANDROID_FREEZER_STATE_TABLE,
     ANDROID_PROCESS_GROUP_TABLE,
+    ANDROID_FGS_STATE_TABLE,
+    ANDROID_SERVICE_CONNECTION_STATE_TABLE,
+    ANDROID_SERVICE_GROUP_STATE_TABLE,
 ]
