@@ -494,8 +494,8 @@ Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
   // The handle keeps the caller from losing a reservation, but not from
   // holding two at once. The ring buffer has the same guard for its own
   // handles; this one is here so the CHECK fires at the Stream API boundary.
-  PERFETTO_CHECK(!request_in_flight_);
-  request_in_flight_ = true;
+  PERFETTO_CHECK(!reservation_open_);
+  reservation_open_ = true;
   return RequestHandle(this, rxbuf_.BeginWrite(size));
 }
 
@@ -506,8 +506,8 @@ void Rpc::Stream::EndRequest() {
 }
 
 void Rpc::Stream::CloseReservation() {
-  PERFETTO_CHECK(request_in_flight_);
-  request_in_flight_ = false;
+  PERFETTO_CHECK(reservation_open_);
+  reservation_open_ = false;
 }
 
 void Rpc::DrainStream(Stream& stream) {

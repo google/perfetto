@@ -197,7 +197,9 @@ class Rpc {
     Rpc& rpc_;
     std::unique_ptr<Outbox> outbox_;
     protozero::ProtoRingBuffer rxbuf_;
-    bool request_in_flight_ = false;
+    // A reservation is open: from BeginRequest() to EndRequest() or
+    // AbortRequest().
+    bool reservation_open_ = false;
   };
 
   // 2. TraceProcessor legacy RPC endpoints.
