@@ -48,6 +48,16 @@ std::optional<uint32_t> Join::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+std::optional<uint32_t> Join::MovesCondition(ColumnId column) const {
+  if (!Contains(outputs_, column)) {
+    return 0;
+  }
+  if (kind_ == ex::JoinSpec::Kind::kInner) {
+    return 1;
+  }
+  return std::nullopt;
+}
+
 std::vector<std::vector<InputColumn>> Join::CommonTypes() const {
   // Keys are compared across the two sides, so each pair must have one type.
   std::vector<std::vector<InputColumn>> common;

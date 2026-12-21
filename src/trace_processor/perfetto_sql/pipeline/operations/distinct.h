@@ -44,6 +44,7 @@ class Distinct final : public PlanOperation {
 
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
+  std::optional<uint32_t> MovesCondition(ColumnId column) const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;

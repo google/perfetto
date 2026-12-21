@@ -111,6 +111,22 @@ void Where::AddToPlan(LogicalPlan* plan, std::vector<Expr> conjuncts) {
   plan->AddNode(std::move(where), {plan->root()});
 }
 
+Where Where::Take(const std::function<bool(const Expr&)>& take) {
+  Where taken;
+  std::vector<Expr> kept;
+  for (Expr& conjunct : conjuncts_) {
+    (take(conjunct) ? taken.conjuncts_ : kept).push_back(std::move(conjunct));
+  }
+  conjuncts_ = std::move(kept);
+  return taken;
+}
+
+void Where::Append(Where other) {
+  for (Expr& conjunct : other.conjuncts_) {
+    conjuncts_.push_back(std::move(conjunct));
+  }
+}
+
 std::optional<uint32_t> Where::Prune(std::vector<bool>* needed) {
   for (const Expr& conjunct : conjuncts_) {
     MarkExprColumns(conjunct, needed);

@@ -48,6 +48,15 @@ std::optional<uint32_t> Compute::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+std::optional<uint32_t> Compute::MovesCondition(ColumnId column) const {
+  for (const Item& item : items_) {
+    if (item.output == column) {
+      return std::nullopt;
+    }
+  }
+  return 0;
+}
+
 OutputProperties Compute::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   std::vector<ex::ExprProgram> programs;

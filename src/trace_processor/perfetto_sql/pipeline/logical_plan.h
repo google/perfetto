@@ -74,6 +74,10 @@ class PlanOperation {
   virtual void MoveSqlSourcesToDataframeArgs(const NameTable&,
                                              std::vector<std::string>*);
 
+  // Which input a WHERE condition on `column` above this node can test
+  // instead, with the same rows coming out, if any.
+  virtual std::optional<uint32_t> MovesCondition(ColumnId column) const;
+
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
   //
@@ -242,9 +246,26 @@ class LogicalPlan {
   PlanNodeId root() const { return root_; }
   void SetRoot(PlanNodeId root) { root_ = root; }
 
+  // By node, how many nodes read it.
+  std::vector<uint32_t> ParentCounts() const;
+
   // Drops `node` from the plan: whatever read it reads its first input
   // instead. The node stays in nodes(), unread, so IDs do not change.
   void Bypass(PlanNodeId node);
+
+  // Adds `operation` between `parent` and its input `input`.
+  template <typename T,
+            typename = std::enable_if_t<std::is_base_of_v<PlanOperation, T>>>
+  PlanNodeId InsertBelow(PlanNodeId parent, uint32_t input, T operation) {
+    return InsertBelow(parent, input, arena_.New<T>(std::move(operation)));
+  }
+  PlanNodeId InsertBelow(PlanNodeId parent,
+                         uint32_t input,
+                         PlanOperation* operation);
+
+  // Renumbers the nodes so each comes after its inputs, dropping those the root
+  // does not read. The plan must have a node.
+  void SortInputsFirst();
 
   std::vector<NamedColumn>& output() { return output_; }
   base::Span<const NamedColumn> output() const { return output_; }

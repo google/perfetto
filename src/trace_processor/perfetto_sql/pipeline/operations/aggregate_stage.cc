@@ -41,6 +41,13 @@ std::optional<uint32_t> AggregateStage::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+std::optional<uint32_t> AggregateStage::MovesCondition(ColumnId column) const {
+  if (!Contains(keys_, column)) {
+    return std::nullopt;
+  }
+  return 0;
+}
+
 InputNeeds AggregateStage::Needs(uint32_t) const {
   InputNeeds needs;
   AddAggregateNeeds(aggregates_, &needs);

@@ -40,6 +40,13 @@ std::optional<uint32_t> Distinct::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+std::optional<uint32_t> Distinct::MovesCondition(ColumnId column) const {
+  if (!Contains(columns_, column)) {
+    return std::nullopt;
+  }
+  return 0;
+}
+
 OutputProperties Distinct::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   out.DropRows();

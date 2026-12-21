@@ -52,6 +52,7 @@ class Compute final : public PlanOperation {
 
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   bool IsRowWise() const override { return true; }
+  std::optional<uint32_t> MovesCondition(ColumnId column) const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;

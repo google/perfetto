@@ -23,19 +23,21 @@ Code: `/src/trace_processor/perfetto_sql/pipeline/`
    tree of `PlanNode`s, one per source or stage, each holding a
    `PlanOperation`. Names are resolved and types checked here, so errors point
    at the token at fault.
-2. **Prune.** `PruneColumns` drops what nothing reads (see
+2. **Place filters.** `PlaceFilters` moves each `WHERE` condition down past
+   the stages it commutes with (see [Filter placement](#filter-placement)).
+3. **Prune.** `PruneColumns` drops what nothing reads (see
    [Column pruning](#column-pruning)).
-3. **Serialize.** `SelectPipelineSql` writes the plan to bytes and wraps it in
+4. **Serialize.** `SelectPipelineSql` writes the plan to bytes and wraps it in
    a SQL statement calling the `__intrinsic_pipeline` table function. Each SQL
    source becomes an argument built by `__intrinsic_dataframe_agg` (see
    [`FROM`](#from)).
-4. **Lower.** When SQLite runs that statement, the plan is read back
+5. **Lower.** When SQLite runs that statement, the plan is read back
    (`DeserializePlan`), the SQL sources are bound as dataframes
    (`BindDataframeArgs`), the bound passes rewrite it (see
    [Bound passes](#bound-passes)), and `Lower` turns it into a
    `PhysicalPlan` of executor operators. A table read directly is checked to be the one the plan
    was compiled against.
-5. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
+6. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
    them row by row.
 
 Each `PlanOperation` says three things. `Needs` is what it needs of the rows of
@@ -80,6 +82,30 @@ a view over a flat array, with an optional bitvector for `NULL`s. A batch has
 one `Selection`: increasing row indices saying which rows are live. It can only
 drop rows, so filtering copies nothing. Reordering rows, as sorting does,
 copies them into new buffers (`RowStore::Gather`).
+
+### Filter placement
+
+`PlaceFilters` moves each condition of a `WHERE` down the plan, so rows are
+dropped before any work is done on them, and a condition which reaches a scan
+can be answered by searching it (see [`WHERE`](#where)). Each operation says,
+through `MovesCondition`, which of its inputs a condition on a column can be
+tested on instead, with the same rows coming out:
+
+- `ORDER BY`: always.
+- `EXTEND` and `SELECT`: a column they don't compute.
+- `AGGREGATE` and `DISTINCT`: a group key, as the condition keeps or drops
+  whole groups.
+- `JOIN`: the side the column comes from. A `LEFT JOIN` outputs every input
+  row whatever its right side holds, so a condition on a right side column
+  stays above it.
+
+Everything else, such as `LIMIT` and the interval and tree stages, keeps its
+conditions above it. Each conjunct of a `WHERE` moves on its own, whatever its
+shape, when every column it reads moves to the same input. So an `OR` of one
+side's columns moves to that side, and a comparison of columns from both sides
+stays above the join. `WHERE`s which meet are merged. A condition moved to one
+input of a join adds a node below a node added before it. `PruneColumns`, which
+runs next, renumbers the nodes inputs first (`LogicalPlan::SortInputsFirst`).
 
 ### Column pruning
 
