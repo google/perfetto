@@ -50,45 +50,31 @@ class ExprBuilder {
   using Op = ExprStep::Op;
 
   uint32_t Column(uint32_t column) {
-    ExprStep step;
-    step.op = Op::kColumn;
-    step.a = column;
-    return Add(step);
+    return Add(MakeStep(Op::kColumn, column));
   }
   uint32_t Int(int64_t value) {
-    ExprStep step;
-    step.op = Op::kConstant;
+    ExprStep step = MakeStep(Op::kConstant);
     step.int_value = value;
     return Add(step);
   }
   uint32_t Double(double value) {
-    ExprStep step;
-    step.op = Op::kConstant;
+    ExprStep step = MakeStep(Op::kConstant);
     step.type = ExprType::kDouble;
     step.double_value = value;
     return Add(step);
   }
-  uint32_t Null() {
-    ExprStep step;
-    step.op = Op::kNull;
-    return Add(step);
-  }
+  uint32_t Null() { return Add(MakeStep(Op::kNull)); }
   uint32_t ToDouble(uint32_t a) {
-    ExprStep step;
-    step.op = Op::kToDouble;
+    ExprStep step = MakeStep(Op::kToDouble, a);
     step.type = ExprType::kDouble;
-    step.a = a;
     return Add(step);
   }
   uint32_t Binary(Op op,
                   uint32_t a,
                   uint32_t b,
                   ExprType type = ExprType::kInt64) {
-    ExprStep step;
-    step.op = op;
+    ExprStep step = MakeStep(op, a, b);
     step.type = type;
-    step.a = a;
-    step.b = b;
     return Add(step);
   }
   ExprProgram Take() { return std::move(program_); }

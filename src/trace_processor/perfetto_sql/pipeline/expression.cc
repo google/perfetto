@@ -66,44 +66,41 @@ Op Flipped(Op op) {
                          : op;
 }
 
-core::Op CoreComparison(Op op) {
-  if (op == Op::kEq) {
-    return core::Eq{};
+// The steps which test one value, and the operations WHERE answers them with.
+struct PredicateOp {
+  Op step;
+  core::Op op;
+};
+constexpr PredicateOp kPredicateOps[] = {
+    {Op::kEq, core::Eq{}},
+    {Op::kNe, core::Ne{}},
+    {Op::kLt, core::Lt{}},
+    {Op::kLe, core::Le{}},
+    {Op::kGt, core::Gt{}},
+    {Op::kGe, core::Ge{}},
+    {Op::kGlob, core::Glob{}},
+    {Op::kRegexp, core::Regex{}},
+    {Op::kIsNotNull, core::IsNotNull{}},
+    {Op::kIsNull, core::IsNull{}},
+    {Op::kIn, core::In{}},
+};
+
+std::optional<core::Op> OpOfStep(Op step) {
+  for (const PredicateOp& p : kPredicateOps) {
+    if (p.step == step) {
+      return p.op;
+    }
   }
-  if (op == Op::kNe) {
-    return core::Ne{};
-  }
-  if (op == Op::kLt) {
-    return core::Lt{};
-  }
-  if (op == Op::kLe) {
-    return core::Le{};
-  }
-  if (op == Op::kGt) {
-    return core::Gt{};
-  }
-  PERFETTO_DCHECK(op == Op::kGe);
-  return core::Ge{};
+  return std::nullopt;
 }
 
-Op ExprComparison(core::Op op) {
-  if (op.Is<core::Eq>()) {
-    return Op::kEq;
+Op StepOfOp(core::Op op) {
+  for (const PredicateOp& p : kPredicateOps) {
+    if (p.op == op) {
+      return p.step;
+    }
   }
-  if (op.Is<core::Ne>()) {
-    return Op::kNe;
-  }
-  if (op.Is<core::Lt>()) {
-    return Op::kLt;
-  }
-  if (op.Is<core::Le>()) {
-    return Op::kLe;
-  }
-  if (op.Is<core::Gt>()) {
-    return Op::kGt;
-  }
-  PERFETTO_DCHECK(op.Is<core::Ge>());
-  return Op::kGe;
+  PERFETTO_FATAL("No step for this operation");
 }
 
 // -----------------------------------------------------------------------------
@@ -175,13 +172,17 @@ class Typer {
     if (!rows_) {
       return base::OkStatus();
     }
-    uint32_t root = AddCondition(static_cast<uint32_t>(e.nodes.size() - 1));
-    if (root != program_->steps.size() - 1) {
-      // The root is an earlier step, such as a bare column: repeat it last.
-      ex::ExprStep step = program_->steps[root];
-      program_->steps.push_back(step);
-    }
+    EndWith(AddCondition(static_cast<uint32_t>(e.nodes.size() - 1)));
     return base::OkStatus();
+  }
+
+  // Makes register `reg` the program's result, which is its last step.
+  void EndWith(uint32_t reg) {
+    if (reg != program_->steps.size() - 1) {
+      // An earlier step, such as a bare column: repeat it.
+      ex::ExprStep step = program_->steps[reg];
+      Add(step);
+    }
   }
 
   // The register holding node `i` as `kind`: a null of that type for a bare
@@ -347,7 +348,7 @@ class Typer {
                                 const ex::ExprStep& constant) {
     bool double_value = kinds_[value] == Kind::kDouble;
     ResolvedComparison resolved = ResolveLiteralComparison(
-        CoreComparison(op), expr_->literals[constant.a], double_value);
+        *OpOfStep(op), expr_->literals[constant.a], double_value);
     if (resolved.kind != ResolvedComparison::Kind::kCompare) {
       ex::ExprStep step = ex::MakeStep(Op::kConstantWherePresent, regs_[value]);
       step.int_value = resolved.kind == ResolvedComparison::Kind::kAlwaysTrue;
@@ -364,17 +365,9 @@ class Typer {
 
   // Whether computing `node` can fail: only integer arithmetic can.
   bool CanFail(const ex::ExprStep& node, Kind kind) const {
-    if (IsArithmetic(node.op)) {
-      return kind == Kind::kInt64 || can_fail_[node.a] || can_fail_[node.b];
-    }
-    if (IsComparison(node.op) || node.op == Op::kAnd || node.op == Op::kOr) {
-      return can_fail_[node.a] || can_fail_[node.b];
-    }
-    bool reads_a = node.op == Op::kGlob || node.op == Op::kRegexp ||
-                   node.op == Op::kNot || node.op == Op::kIn ||
-                   node.op == Op::kIsNull || node.op == Op::kIsNotNull ||
-                   node.op == Op::kCoalesce || node.op == Op::kIif;
-    return reads_a && can_fail_[node.a];
+    bool can_fail = IsArithmetic(node.op) && kind == Kind::kInt64;
+    ex::ForEachOperand(node, [&](uint32_t k) { can_fail |= can_fail_[k]; });
+    return can_fail;
   }
 
   static const char* KindName(Kind kind) {
@@ -581,13 +574,8 @@ base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
   }
   // A result which is only ever NULL is a column of Int64 nulls.
   Kind result = *kind == Kind::kNull ? Kind::kInt64 : *kind;
-  uint32_t reg =
-      typer.Materialize(static_cast<uint32_t>(e.nodes.size() - 1), result);
-  if (reg != typed.program.steps.size() - 1) {
-    // The result is an earlier step, such as a bare column: repeat it last.
-    ex::ExprStep step = typed.program.steps[reg];
-    typed.program.steps.push_back(step);
-  }
+  typer.EndWith(
+      typer.Materialize(static_cast<uint32_t>(e.nodes.size() - 1), result));
   typed.type = StorageOf(result);
   return typed;
 }
@@ -605,8 +593,7 @@ Expr Subexpr(const Expr& e, uint32_t root) {
     if (read[i]) {
       ex::ForEachOperand(e.nodes[i], [&](uint32_t k) { read[k] = true; });
     } else {
-      out.nodes[i] = ex::ExprStep();
-      out.nodes[i].op = Op::kNull;
+      out.nodes[i] = ex::MakeStep(Op::kNull);
     }
   }
   return out;
@@ -637,38 +624,33 @@ std::vector<Expr> Conjuncts(const Expr& expr) {
 std::optional<WherePredicate> MatchPredicate(const Expr& conjunct) {
   const std::vector<ex::ExprStep>& nodes = conjunct.nodes;
   const ex::ExprStep& root = nodes.back();
+  std::optional<core::Op> op = OpOfStep(root.op);
+  if (!op) {
+    return std::nullopt;
+  }
+  const ex::ExprStep& a = nodes[root.a];
   WherePredicate p;
-  p.first_literal = root.b;
-  p.literal_count = 1;
   if (IsComparison(root.op)) {
-    const ex::ExprStep& a = nodes[root.a];
     const ex::ExprStep& b = nodes[root.b];
     bool column_first = a.op == Op::kColumn && b.op == Op::kConstant;
     if (!column_first && !(a.op == Op::kConstant && b.op == Op::kColumn)) {
       return std::nullopt;
     }
     p.column = column_first ? a.a : b.a;
-    p.op = CoreComparison(column_first ? root.op : Flipped(root.op));
+    p.op = column_first ? *op : *OpOfStep(Flipped(root.op));
     p.first_literal = column_first ? b.a : a.a;
+    p.literal_count = 1;
     return p;
   }
-  if (root.op == Op::kIsNull || root.op == Op::kIsNotNull) {
-    p.op = root.op == Op::kIsNull ? core::Op(core::IsNull{})
-                                  : core::Op(core::IsNotNull{});
-    p.literal_count = 0;
-  } else if (root.op == Op::kGlob || root.op == Op::kRegexp) {
-    p.op =
-        root.op == Op::kGlob ? core::Op(core::Glob{}) : core::Op(core::Regex{});
-  } else if (root.op == Op::kIn) {
-    p.op = core::In{};
-    p.literal_count = root.c;
-  } else {
+  if (a.op != Op::kColumn) {
     return std::nullopt;
   }
-  if (nodes[root.a].op != Op::kColumn) {
-    return std::nullopt;
-  }
-  p.column = nodes[root.a].a;
+  p.column = a.a;
+  p.op = *op;
+  p.first_literal = root.b;
+  p.literal_count = op->IsAnyOf<core::NullOp>() ? 0
+                    : root.op == Op::kIn        ? root.c
+                                                : 1;
   return p;
 }
 
@@ -682,24 +664,13 @@ Expr MakePredicate(ColumnId column,
                    core::Op op,
                    std::vector<Literal> literals) {
   Expr e;
-  ex::ExprStep read;
-  read.op = Op::kColumn;
-  read.a = column;
-  e.nodes.push_back(read);
-  ex::ExprStep test = ex::MakeStep(Op::kEq, 0, 0);
-  if (op.Is<core::IsNull>() || op.Is<core::IsNotNull>()) {
-    test.op = op.Is<core::IsNull>() ? Op::kIsNull : Op::kIsNotNull;
-  } else if (op.Is<core::In>()) {
-    test.op = Op::kIn;
+  e.nodes.push_back(ex::MakeStep(Op::kColumn, column));
+  ex::ExprStep test = ex::MakeStep(StepOfOp(op));
+  if (IsComparison(test.op)) {
+    test.b = static_cast<uint32_t>(e.nodes.size());
+    e.nodes.push_back(ex::MakeStep(Op::kConstant));
+  } else if (test.op == Op::kIn) {
     test.c = static_cast<uint32_t>(literals.size());
-  } else if (op.Is<core::Glob>() || op.Is<core::Regex>()) {
-    test.op = op.Is<core::Glob>() ? Op::kGlob : Op::kRegexp;
-  } else {
-    ex::ExprStep constant;
-    constant.op = Op::kConstant;
-    e.nodes.push_back(constant);
-    test.op = ExprComparison(op);
-    test.b = 1;
   }
   e.nodes.push_back(test);
   e.literals = std::move(literals);
