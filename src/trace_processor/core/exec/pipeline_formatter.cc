@@ -472,7 +472,8 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     std::string out = "Window(";
     for (const WindowCall& call : window.spec_.calls) {
       const WindowFunction& function = GetWindowFunction(call.function);
-      out += base::ToLower(function.name()) + " " + Column(call.column);
+      out += base::ToLower(std::string(function.name())) + " " +
+             Column(call.column);
       for (WindowArgument argument : function.arguments()) {
         switch (argument) {
           case WindowArgument::kOffset:

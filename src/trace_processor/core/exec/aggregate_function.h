@@ -140,6 +140,11 @@ struct GroupMerge {
 // a call costs once a batch rather than once a row.
 class AggregateFunction {
  public:
+  AggregateFunction(const AggregateFunction&) = delete;
+  AggregateFunction& operator=(const AggregateFunction&) = delete;
+  AggregateFunction(AggregateFunction&&) = delete;
+  AggregateFunction& operator=(AggregateFunction&&) = delete;
+
   // The type of its results.
   virtual StorageType output() const = 0;
   // How many words of state each group keeps.

@@ -57,9 +57,14 @@ enum class WindowArgument : uint8_t {
 // shared.
 class WindowFunction {
  public:
+  WindowFunction(const WindowFunction&) = delete;
+  WindowFunction& operator=(const WindowFunction&) = delete;
+  WindowFunction(WindowFunction&&) = delete;
+  WindowFunction& operator=(WindowFunction&&) = delete;
+
   WindowCall::Function id() const { return id_; }
   // As written in SQL, in upper case.
-  const char* name() const { return name_; }
+  std::string_view name() const { return name_; }
   // Its arguments after the value, of which the first `required_arguments()`
   // must be given.
   base::Span<const WindowArgument> arguments() const { return arguments_; }
@@ -78,7 +83,7 @@ class WindowFunction {
 
  protected:
   WindowFunction(WindowCall::Function id,
-                 const char* name,
+                 std::string_view name,
                  base::Span<const WindowArgument> arguments,
                  uint32_t required)
       : id_(id), name_(name), arguments_(arguments), required_(required) {}
@@ -86,7 +91,7 @@ class WindowFunction {
 
  private:
   WindowCall::Function id_;
-  const char* name_;
+  std::string_view name_;
   base::Span<const WindowArgument> arguments_;
   uint32_t required_;
 };

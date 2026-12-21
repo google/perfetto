@@ -31,9 +31,8 @@ namespace {
 // LEAD and LAG: the row `offset` rows after or before.
 class Shift final : public WindowFunction {
  public:
-  Shift(WindowCall::Function id, const char* name, bool after)
-      : WindowFunction(id, name, kArguments, 0),
-        after_(after) {}
+  Shift(WindowCall::Function id, std::string_view name, bool after)
+      : WindowFunction(id, name, kArguments, 0), after_(after) {}
 
   void Rows(const WindowCall& call,
             uint64_t,
@@ -55,8 +54,10 @@ class Shift final : public WindowFunction {
 };
 
 base::Span<const WindowFunction* const> Registry() {
-  static const Shift kLead(WindowCall::Function::kLead, "LEAD", true);
-  static const Shift kLag(WindowCall::Function::kLag, "LAG", false);
+  static const Shift kLead(WindowCall::Function::kLead, "LEAD",
+                           /*after=*/true);
+  static const Shift kLag(WindowCall::Function::kLag, "LAG",
+                          /*after=*/false);
   static const WindowFunction* const kAll[] = {&kLead, &kLag};
   return kAll;
 }
