@@ -29,16 +29,21 @@ namespace perfetto::trace_processor::pipesql {
 
 class Translator;
 
-// Reads an integer literal (optionally negated) at AST node `expr`.
+// As TranslateLiteral, for an integer.
 base::StatusOr<int64_t> TranslateInt64Literal(Translator*, uint32_t expr);
 
-// Reads a number (optionally negated) or string literal at AST node `expr`.
+// Translates AST node `expr` as TranslateExpr does, and returns its value.
+// Fails unless it is one number or string constant.
 base::StatusOr<pipeline::Literal> TranslateLiteral(Translator*, uint32_t expr);
 
 // Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
 base::StatusOr<bool> TranslateIsNull(Translator*,
                                      uint32_t expr,
-                                     const SyntaqliteIsExpr& node);
+                                     const SyntaqliteIsExpr& node,
+                                     uint32_t depth);
+
+// Whether AST node `expr` reads a column: TRUE and FALSE are values.
+bool IsColumnRef(Translator*, uint32_t expr);
 
 // Translates scalar expression AST node `expr` into `out` in the builder's
 // arena.

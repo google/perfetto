@@ -122,9 +122,8 @@ uint32_t CountValid(const AggregateInput& in) {
   uint32_t count = 0;
   for (uint32_t row = 0; row < in.rows; row += 64) {
     uint32_t n = std::min(64u, in.rows - row);
-    uint64_t mask = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-    count +=
-        static_cast<uint32_t>(PERFETTO_POPCOUNT(in.valid[row / 64] & mask));
+    count += static_cast<uint32_t>(
+        PERFETTO_POPCOUNT(in.valid[row / 64] & LowBits(n)));
   }
   return count;
 }

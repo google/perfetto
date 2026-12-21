@@ -26,6 +26,7 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
+#include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -44,6 +45,10 @@ using Type = ex::ExprType;
 bool IsArithmetic(Op op) {
   return op == Op::kAdd || op == Op::kSub || op == Op::kMul || op == Op::kDiv ||
          op == Op::kMod;
+}
+
+bool IsLogic(Op op) {
+  return op == Op::kAnd || op == Op::kOr || op == Op::kNot;
 }
 
 bool IsComparison(Op op) {
@@ -78,14 +83,6 @@ core::Op CoreComparison(Op op) {
   }
   PERFETTO_DCHECK(op == Op::kGe);
   return core::Ge{};
-}
-
-ex::ExprStep Node2(Op op, uint32_t a, uint32_t b) {
-  ex::ExprStep node;
-  node.op = op;
-  node.a = a;
-  node.b = b;
-  return node;
 }
 
 // -----------------------------------------------------------------------------
@@ -183,8 +180,7 @@ class Typer {
       if (kind == Kind::kUnknown) {
         return base::ErrStatus("columns of a known type");
       }
-      ex::ExprStep step;
-      step.op = Op::kColumn;
+      ex::ExprStep step = ex::MakeStep(Op::kColumn);
       step.type = TypeOf(kind);
       step.a = *rows_->PositionOf(column);
       *reg = Add(step);
@@ -194,8 +190,7 @@ class Typer {
       const Literal& literal = expr_->literals[node.a];
       PERFETTO_DCHECK(!literal.is_given());
       if (rows_) {
-        ex::ExprStep step;
-        step.op = Op::kConstant;
+        ex::ExprStep step = ex::MakeStep(Op::kConstant);
         step.int_value = literal.int_value;
         step.double_value = literal.double_value;
         if (literal.is_string()) {
@@ -217,8 +212,14 @@ class Typer {
     if (IsComparison(node.op)) {
       return TypeComparison(node, reg);
     }
-    if (node.op == Op::kGlob) {
-      return TypeGlob(node, reg);
+    if (node.op == Op::kGlob || node.op == Op::kRegexp) {
+      return TypeMatch(node, reg);
+    }
+    if (IsLogic(node.op)) {
+      return TypeLogic(node, reg);
+    }
+    if (node.op == Op::kIn) {
+      return TypeIn(node, reg);
     }
     if (node.op == Op::kCoalesce) {
       return TypeChoice(node, "coalesce", node.a, node.b, reg);
@@ -256,8 +257,8 @@ class Typer {
     Kind kind =
         a == Kind::kDouble || b == Kind::kDouble ? Kind::kDouble : Kind::kInt64;
     if (rows_) {
-      ex::ExprStep step =
-          Node2(node.op, Materialize(node.a, kind), Materialize(node.b, kind));
+      ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
+                                       Materialize(node.b, kind));
       step.type = TypeOf(kind);
       *reg = Add(step);
     }
@@ -279,14 +280,9 @@ class Typer {
     if (a == Kind::kUnknown || b == Kind::kUnknown) {
       return Kind::kInt64;
     }
-    if (a != b) {
-      const ex::ExprStep* left = &expr_->nodes[node.a];
-      const ex::ExprStep* right = &expr_->nodes[node.b];
-      if (right->op != Op::kConstant && left->op != Op::kConstant) {
-        return base::ErrStatus(
-            "values of one type to compare, but got an integer and a double: "
-            "multiply the integer by 1.0 to compare it as a double");
-      }
+    const ex::ExprStep* left = &expr_->nodes[node.a];
+    const ex::ExprStep* right = &expr_->nodes[node.b];
+    if (a != b && (left->op == Op::kConstant || right->op == Op::kConstant)) {
       if (rows_) {
         *reg = right->op == Op::kConstant
                    ? AddLiteralComparison(node.op, node.a, *right)
@@ -294,8 +290,11 @@ class Typer {
       }
       return Kind::kInt64;
     }
+    // An integer compared with a double is widened, as arithmetic does.
     if (rows_) {
-      ex::ExprStep step = Node2(node.op, regs_[node.a], regs_[node.b]);
+      Kind kind = a == b ? a : Kind::kDouble;
+      ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
+                                       Materialize(node.b, kind));
       step.type = Type::kInt64;
       *reg = Add(step);
     }
@@ -311,18 +310,15 @@ class Typer {
     ResolvedComparison resolved = ResolveLiteralComparison(
         CoreComparison(op), expr_->literals[constant.a], double_value);
     if (resolved.kind != ResolvedComparison::Kind::kCompare) {
-      ex::ExprStep step;
-      step.op = Op::kConstantWherePresent;
-      step.a = regs_[value];
+      ex::ExprStep step = ex::MakeStep(Op::kConstantWherePresent, regs_[value]);
       step.int_value = resolved.kind == ResolvedComparison::Kind::kAlwaysTrue;
       return Add(step);
     }
-    ex::ExprStep literal;
-    literal.op = Op::kConstant;
+    ex::ExprStep literal = ex::MakeStep(Op::kConstant);
     literal.type = double_value ? Type::kDouble : Type::kInt64;
     literal.int_value = resolved.literal.int_value;
     literal.double_value = resolved.literal.double_value;
-    ex::ExprStep step = Node2(op, regs_[value], Add(literal));
+    ex::ExprStep step = ex::MakeStep(op, regs_[value], Add(literal));
     step.type = Type::kInt64;
     return Add(step);
   }
@@ -332,12 +328,13 @@ class Typer {
     if (IsArithmetic(node.op)) {
       return kind == Kind::kInt64 || can_fail_[node.a] || can_fail_[node.b];
     }
-    if (IsComparison(node.op)) {
+    if (IsComparison(node.op) || node.op == Op::kAnd || node.op == Op::kOr) {
       return can_fail_[node.a] || can_fail_[node.b];
     }
-    bool reads_a = node.op == Op::kGlob || node.op == Op::kIsNull ||
-                   node.op == Op::kIsNotNull || node.op == Op::kCoalesce ||
-                   node.op == Op::kIif;
+    bool reads_a = node.op == Op::kGlob || node.op == Op::kRegexp ||
+                   node.op == Op::kNot || node.op == Op::kIn ||
+                   node.op == Op::kIsNull || node.op == Op::kIsNotNull ||
+                   node.op == Op::kCoalesce || node.op == Op::kIif;
     return reads_a && can_fail_[node.a];
   }
 
@@ -378,8 +375,7 @@ class Typer {
     }
     // A result which is only ever NULL is a column of Int64 nulls.
     Kind typed = kind == Kind::kNull ? Kind::kInt64 : kind;
-    ex::ExprStep step;
-    step.op = node.op;
+    ex::ExprStep step = ex::MakeStep(node.op);
     step.type = TypeOf(typed);
     if (iif) {
       step.a = AddCondition(node.a);
@@ -399,17 +395,78 @@ class Typer {
     if (kinds_[i] != Kind::kDouble) {
       return Materialize(i, Kind::kInt64);
     }
-    ex::ExprStep zero;
-    zero.op = Op::kConstant;
+    ex::ExprStep zero = ex::MakeStep(Op::kConstant);
     zero.type = Type::kDouble;
-    ex::ExprStep step = Node2(Op::kNe, regs_[i], Add(zero));
+    ex::ExprStep step = ex::MakeStep(Op::kNe, regs_[i], Add(zero));
     return Add(step);
   }
 
-  base::StatusOr<Kind> TypeGlob(const ex::ExprStep& node, uint32_t* reg) {
+  // AND, OR or NOT, of numbers taken as conditions. NULL is unknown rather
+  // than making the result NULL: `NULL OR 1` is 1.
+  base::StatusOr<Kind> TypeLogic(const ex::ExprStep& node, uint32_t* reg) {
+    bool unary = node.op == Op::kNot;
+    if (kinds_[node.a] == Kind::kString ||
+        (!unary && kinds_[node.b] == Kind::kString)) {
+      return base::ErrStatus("numbers, not strings, as conditions");
+    }
+    if (rows_) {
+      uint32_t a = AddCondition(node.a);
+      ex::ExprStep step =
+          ex::MakeStep(node.op, a, unary ? 0 : AddCondition(node.b));
+      step.type = Type::kInt64;
+      *reg = Add(step);
+    }
+    return Kind::kInt64;
+  }
+
+  // A number not of `a`'s type, such as 2.5 for an integer, is not listed.
+  base::StatusOr<Kind> TypeIn(const ex::ExprStep& node, uint32_t* reg) {
+    Kind a = kinds_[node.a];
+    for (uint32_t i = 0; i < node.c; ++i) {
+      bool string = expr_->literals[node.b + i].is_string();
+      if ((string && IsNumber(a)) || (!string && a == Kind::kString)) {
+        return base::ErrStatus(
+            "values of one kind to compare, but got a number and a string");
+      }
+    }
+    // `NULL IN (...)` is NULL.
+    if (a == Kind::kNull) {
+      return Kind::kNull;
+    }
+    if (!rows_) {
+      return Kind::kInt64;
+    }
+    ex::ExprStep step = ex::MakeStep(Op::kIn, regs_[node.a]);
+    step.b = static_cast<uint32_t>(program_->values.size());
+    for (uint32_t i = 0; i < node.c; ++i) {
+      const Literal& literal = expr_->literals[node.b + i];
+      if (a == Kind::kString) {
+        program_->values.push_back(
+            pool_->InternString(base::StringView(literal.text)).raw_id());
+        continue;
+      }
+      bool doubles = a == Kind::kDouble;
+      ResolvedComparison resolved =
+          ResolveLiteralComparison(core::Eq{}, literal, doubles);
+      if (resolved.kind != ResolvedComparison::Kind::kCompare) {
+        continue;
+      }
+      program_->values.push_back(
+          doubles ? static_cast<int64_t>(
+                        base::CanonicalFloatBits(resolved.literal.double_value))
+                  : resolved.literal.int_value);
+    }
+    step.c = static_cast<uint32_t>(program_->values.size()) - step.b;
+    *reg = Add(step);
+    return Kind::kInt64;
+  }
+
+  // GLOB or REGEXP.
+  base::StatusOr<Kind> TypeMatch(const ex::ExprStep& node, uint32_t* reg) {
     Kind a = kinds_[node.a];
     if (IsNumber(a)) {
-      return base::ErrStatus("a string to match with GLOB");
+      return base::ErrStatus("a string to match with %s",
+                             node.op == Op::kGlob ? "GLOB" : "REGEXP");
     }
     // Matching NULL is NULL.
     if (a == Kind::kNull) {

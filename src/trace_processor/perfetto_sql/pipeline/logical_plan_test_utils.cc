@@ -217,12 +217,33 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
       return "iif(" + ExprString(e, node.a) + ", " + ExprString(e, node.b) +
              ", " + ExprString(e, node.c) + ")";
     case Op::kGlob:
-      return "(" + ExprString(e, node.a) + " GLOB '" + e.literals[node.b].text +
-             "')";
+    case Op::kRegexp:
+      return "(" + ExprString(e, node.a) +
+             (node.op == Op::kGlob ? " GLOB '" : " REGEXP '") +
+             e.literals[node.b].text + "')";
     case Op::kIsNull:
       return "(" + ExprString(e, node.a) + " IS NULL)";
     case Op::kIsNotNull:
       return "(" + ExprString(e, node.a) + " IS NOT NULL)";
+    case Op::kAnd:
+      op = "AND";
+      break;
+    case Op::kOr:
+      op = "OR";
+      break;
+    case Op::kNot:
+      return "(NOT " + ExprString(e, node.a) + ")";
+    case Op::kIn: {
+      std::string list = "(" + ExprString(e, node.a) + " IN (";
+      for (uint32_t k = 0; k < node.c; ++k) {
+        const Literal& l = e.literals[node.b + k];
+        list +=
+            (k ? ", " : "") + (l.is_string()   ? "'" + l.text + "'"
+                               : l.is_double() ? std::to_string(l.double_value)
+                                               : std::to_string(l.int_value));
+      }
+      return list + "))";
+    }
     case Op::kToDouble:
     case Op::kConstantWherePresent:
       PERFETTO_FATAL("Not a logical expression");

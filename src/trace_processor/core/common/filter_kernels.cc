@@ -277,7 +277,7 @@ struct BitVectorComparator {
 
 struct RegexComparator {
   bool operator()(StringPool::Id lhs, const base::Regex& r) const {
-    return r.PartialMatch(pool->Get(lhs).c_str());
+    return r.PartialMatch(pool->Get(lhs));
   }
   const StringPool* pool;
 };

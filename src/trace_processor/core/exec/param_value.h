@@ -96,7 +96,7 @@ inline void AttachGlob(ParamValue* value) {
   if (value->validity != filter::CastFilterValueResult::kValid) {
     return;
   }
-  auto glob = std::make_unique<GlobMatch>(base::StringView(value->text()));
+  auto glob = std::make_unique<GlobMatch>(value->text());
   if (!glob->matcher.IsEquality()) {
     value->EnsureExtra().glob = std::move(glob);
   }
