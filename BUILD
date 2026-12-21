@@ -2836,6 +2836,8 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/variant.h",
         "src/trace_processor/core/exec/window.cc",
         "src/trace_processor/core/exec/window.h",
+        "src/trace_processor/core/exec/window_function.cc",
+        "src/trace_processor/core/exec/window_function.h",
     ],
 )
 

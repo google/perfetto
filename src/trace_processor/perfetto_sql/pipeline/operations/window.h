@@ -21,7 +21,7 @@
 #include <optional>
 #include <vector>
 
-#include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
