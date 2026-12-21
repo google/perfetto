@@ -205,7 +205,8 @@ def compute_source_dependencies(out, system_buildtools=False):
     filename = os.path.relpath(os.path.join(out, line.strip()), repo_root())
     # Sanitizer builds may have a dependency of ignorelist.txt. Just skip it.
     # On Apple Clang 23+, the SDKSettings.json is listed as dependency
-    if filename.endswith(('gn/standalone/sanitizers/ignorelist.txt', '/SDKSettings.json')):
+    if filename.endswith(
+        ('gn/standalone/sanitizers/ignorelist.txt', '/SDKSettings.json')):
       continue
     if not line or line[0] != ' ':
       current_source = None
@@ -213,7 +214,9 @@ def compute_source_dependencies(out, system_buildtools=False):
     elif not current_source:
       # We're assuming the source file is always listed before the
       # headers.
-      assert os.path.splitext(line)[1] in ['.c', '.cc', '.cpp', '.S'], f'Unexpected source entry: {line!r}'
+      assert os.path.splitext(line)[1] in [
+          '.c', '.cc', '.cpp', '.S'
+      ], f'Unexpected source entry: {line!r}'
       current_source = filename
       deps[current_source] = []
     else:
