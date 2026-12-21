@@ -22269,6 +22269,7 @@ cc_library_static {
         ":perfetto_src_trace_processor_rpc_httpd",
         ":perfetto_src_trace_processor_rpc_lifecycle",
         ":perfetto_src_trace_processor_rpc_rpc",
+        ":perfetto_src_trace_processor_rpc_rpc_executor",
         ":perfetto_src_trace_processor_rpc_session_util",
         ":perfetto_src_trace_processor_rpc_stdiod",
         ":perfetto_src_trace_processor_rpc_unixd",

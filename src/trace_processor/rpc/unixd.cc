@@ -33,6 +33,7 @@
 #include "perfetto/ext/base/unix_socket.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/rpc/rpc.h"
+#include "src/trace_processor/rpc/rpc_executor.h"
 #include "src/trace_processor/rpc/session_lifecycle.h"
 #include "src/trace_processor/rpc/session_paths.h"
 
@@ -125,6 +126,10 @@ class UnixRpcServer : public base::UnixSocket::EventListener {
 
   ClientConn* FindConn(base::UnixSocket* self);
   void Shutdown();
+  // Busy while requests are queued or running; activity whenever bytes
+  // arrive or a request ends.
+  void UpdateReaper();
+  void OnStreamReleased(Rpc::Stream* stream);
 
   Rpc& rpc_;
   UnixServerArgs args_;
@@ -132,7 +137,13 @@ class UnixRpcServer : public base::UnixSocket::EventListener {
   base::MaybeLockFreeTaskRunner task_runner_;
   std::unique_ptr<base::UnixSocket> listen_sock_;
   std::vector<std::unique_ptr<ClientConn>> clients_;
+  // Streams of clients gone, kept until the execution thread is done with
+  // them (OnStreamReleased()).
+  std::vector<std::unique_ptr<Rpc::Stream>> closing_;
   std::unique_ptr<IdleReaper> reaper_;
+  // Runs the requests. Last, so it's destroyed first: it uses the streams and
+  // posts to the task runner.
+  std::unique_ptr<RpcExecutor> executor_;
 };
 
 // Writes the current pid to |pid_path| so `server kill` can stop the server by
@@ -249,12 +260,28 @@ base::Status UnixRpcServer::Run() {
                            args_.socket_path.c_str());
   }
 
+  // Started only now: a fork, as --daemonize does above, keeps only the thread
+  // that called it.
+  executor_ = std::make_unique<RpcExecutor>(
+      rpc_, &task_runner_, [this] { UpdateReaper(); },
+      [this](Rpc::Stream* stream) { OnStreamReleased(stream); });
+
   reaper_ =
       std::make_unique<IdleReaper>(&task_runner_, args_.idle_timeout_ms,
                                    args_.idle_start, [this] { Shutdown(); });
   reaper_->Start();
 
   task_runner_.Run();
+
+  // No drain task runs any more. Disconnect every stream, which wakes a send
+  // waiting for room in its outbox, then stop the execution thread before
+  // anything it uses goes away.
+  for (auto& conn : clients_)
+    conn->stream->Disconnect();
+  for (auto& stream : closing_)
+    stream->Disconnect();
+  executor_->Stop();
+
   remove(args_.socket_path.c_str());
   remove(pid_path_.c_str());
   return base::OkStatus();
@@ -273,20 +300,38 @@ void UnixRpcServer::OnNewIncomingConnection(
   base::UnixSocket* sock = new_conn.get();
   conn->sock = std::move(new_conn);
   conn->stream = std::make_unique<Rpc::Stream>(
-      rpc_, [sock](const void* resp, uint32_t resp_len) {
+      rpc_,
+      [sock](const void* resp, uint32_t resp_len) {
         if (resp == nullptr) {
           sock->Shutdown(/*notify=*/false);
           return;
         }
         sock->Send(resp, resp_len);
-      });
+      },
+      &task_runner_, /*request_done_fn=*/nullptr, executor_.get());
   clients_.push_back(std::move(conn));
 }
 
 void UnixRpcServer::OnDisconnect(base::UnixSocket* self) {
   for (auto it = clients_.begin(); it != clients_.end(); ++it) {
-    if ((*it)->sock.get() == self) {
-      clients_.erase(it);
+    if ((*it)->sock.get() != self)
+      continue;
+    std::unique_ptr<ClientConn> conn = std::move(*it);
+    clients_.erase(it);
+    // Nothing is written to the socket any more, so it goes now, with its fd.
+    // The stream waits until the execution thread is done with it: its
+    // queued requests still run, and their responses are dropped.
+    conn->stream->Disconnect();
+    executor_->Release(conn->stream.get());
+    closing_.push_back(std::move(conn->stream));
+    return;
+  }
+}
+
+void UnixRpcServer::OnStreamReleased(Rpc::Stream* stream) {
+  for (auto it = closing_.begin(); it != closing_.end(); ++it) {
+    if (it->get() == stream) {
+      closing_.erase(it);
       return;
     }
   }
@@ -305,12 +350,9 @@ void UnixRpcServer::OnDataAvailable(base::UnixSocket* self) {
   if (!conn)
     return;
 
-  if (reaper_)
-    reaper_->set_query_in_flight(true);
-
-  // Read straight into this connection's stream and let it dispatch whatever
-  // messages complete. The stream keeps the framing state, so a peer that
-  // stops mid-message holds up only itself.
+  // Read straight into this connection's stream, which queues whatever
+  // messages complete for the execution thread. The stream keeps the framing
+  // state, so a peer that stops mid-message holds up only itself.
   for (;;) {
     constexpr size_t kReadSize = 4096;
     Rpc::RequestHandle req = conn->stream->BeginRequest(kReadSize);
@@ -319,11 +361,14 @@ void UnixRpcServer::OnDataAvailable(base::UnixSocket* self) {
     if (rx_bytes == 0)
       break;
   }
+  UpdateReaper();
+}
 
-  if (reaper_) {
-    reaper_->set_query_in_flight(false);
-    reaper_->OnActivity();
-  }
+void UnixRpcServer::UpdateReaper() {
+  if (!reaper_)
+    return;
+  reaper_->set_query_in_flight(executor_->pending() > 0);
+  reaper_->OnActivity();
 }
 
 }  // namespace
