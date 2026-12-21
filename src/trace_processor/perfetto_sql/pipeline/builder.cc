@@ -54,6 +54,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
@@ -328,6 +329,21 @@ Builder::Relation Builder::Limit(Relation input,
                                  int64_t offset) {
   PERFETTO_CHECK(plan_ != nullptr);
   pipeline::Limit limit;
+  limit.count_ = count;
+  limit.offset_ = offset;
+  return Relation{plan_->AddNode(std::move(limit), {input.id})};
+}
+
+base::StatusOr<Builder::Relation> Builder::LimitPer(
+    Relation input,
+    base::Span<const ColumnId> keys,
+    int64_t count,
+    int64_t offset) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  PERFETTO_CHECK(!keys.empty());
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
+  pipeline::LimitPer limit;
+  limit.columns_.assign(keys.begin(), keys.end());
   limit.count_ = count;
   limit.offset_ = offset;
   return Relation{plan_->AddNode(std::move(limit), {input.id})};

@@ -1485,6 +1485,88 @@ class PerfettoPipeline(TestSuite):
         1,5
         """))
 
+  # Must keep the rows SQL numbers 2 to 4 within each track, by a window
+  # function, in the order they arrive.
+  def test_limit_per_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, track_id, dur FROM slice)
+        |> WHERE dur > 0
+        |> ORDER BY dur DESC, id
+        |> LIMIT 3 OFFSET 1 PER track_id
+        |> SELECT id;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT id FROM (
+          SELECT id, dur, row_number() OVER (
+            PARTITION BY track_id ORDER BY dur DESC, id) AS rn
+          FROM slice WHERE dur > 0)
+        WHERE rn BETWEEN 2 AND 4
+        ORDER BY dur DESC, id;
+
+        SELECT
+          (SELECT group_concat(id) FROM piped)
+            = (SELECT group_concat(id) FROM expected) AS same_order,
+          (SELECT count(*) FROM piped) > 0 AS some_rows;
+        """,
+        out=Csv("""
+        "same_order","some_rows"
+        1,1
+        """))
+
+  # Groups agree on every PER column, nulls are one group, and rows keep their
+  # order.
+  def test_limit_per_groups(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 1 AS a, 'x' AS b, 10 AS v
+          UNION ALL SELECT 1, 'y', 11
+          UNION ALL SELECT NULL, 'x', 12
+          UNION ALL SELECT 1, 'x', 13
+          UNION ALL SELECT NULL, 'x', 14
+          UNION ALL SELECT 1, 'x', 15
+          UNION ALL SELECT 1, 'y', 16)
+        |> LIMIT 2 PER a, b;
+        """,
+        out=Csv("""
+        "a","b","v"
+        1,"x",10
+        1,"y",11
+        "[NULL]","x",12
+        1,"x",13
+        "[NULL]","x",14
+        1,"y",16
+        """))
+
+  # After a join, an alias says which side's column PER reads.
+  def test_limit_per_a_qualified_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE a AS
+        SELECT 1 AS id, 7 AS g UNION ALL SELECT 2, 7 UNION ALL SELECT 3, 8;
+        CREATE PERFETTO TABLE b AS
+        SELECT 1 AS id, 5 AS g UNION ALL SELECT 2, 6 UNION ALL SELECT 3, 5;
+
+        FROM a
+        |> JOIN b USING (id)
+        |> ORDER BY id
+        |> LIMIT 1 PER b.g
+        |> SELECT id, a.g AS a_g, b.g AS b_g;
+        """,
+        out=Csv("""
+        "id","a_g","b_g"
+        1,7,5
+        2,7,6
+        """))
+
   # A string is never a number: comparing the two is a mistake to report rather
   # than a filter which keeps no rows, or every row.
   def test_where_refuses_a_string_for_a_number_column(self):
@@ -2068,6 +2150,19 @@ class PerfettoPipeline(TestSuite):
         10,20,2,2
         """))
 
+  # PER names a column of every operand, not of one.
+  def test_interval_intersection_refuses_a_qualified_per_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE a AS SELECT 0 AS ts, 30 AS dur, 2 AS cpu;
+        CREATE PERFETTO TABLE b AS SELECT 10 AS ts, 100 AS dur, 2 AS cpu;
+
+        INTERVAL INTERSECTION OF (a AS x, b AS y) PER x.cpu;
+        """,
+        out=ExpectedError('a PER column without an alias'))
+
   def test_interval_intersection_shared_column_is_ambiguous(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -2525,6 +2620,28 @@ class PerfettoPipeline(TestSuite):
         5,5,0,"idle"
         1,2,1,"sleep"
         0,4,2,"off"
+        """))
+
+  # A filler has its lane's PER value even in a column only its alias reaches.
+  def test_interval_fill_gaps_per_a_qualified_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE a AS SELECT 2 AS ts, 9 AS dur, 4 AS cpu;
+        CREATE PERFETTO TABLE b AS SELECT 0 AS ts, 5 AS dur, 4 AS cpu;
+
+        INTERVAL INTERSECTION OF (a AS x, b AS y) PER cpu
+        |> INTERVAL FILL GAPS WITH (SELECT 0 AS ts, 10 AS dur, 4 AS cpu)
+           PER y.cpu
+        |> SELECT ts, dur, y.cpu AS cpu
+        |> ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","dur","cpu"
+        0,2,4
+        2,3,4
+        5,5,4
         """))
 
   # Without input, the background is filled whole.

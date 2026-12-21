@@ -40,6 +40,8 @@ source_set("operations") {
     "join.h",
     "limit.cc",
     "limit.h",
+    "limit_per.cc",
+    "limit_per.h",
     "order_by.cc",
     "order_by.h",
     "scan.cc",

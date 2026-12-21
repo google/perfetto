@@ -85,21 +85,15 @@ base::StatusOr<std::vector<Translator::ListedColumn>> Translator::ResolveList(
   const void* node = syntaqlite_parser_node(parser(), list);
   for (uint32_t i = 0; i < syntaqlite_list_count(node); ++i) {
     uint32_t item = syntaqlite_list_child_id(node, i);
+    const auto* column = Node<SyntaqlitePerfettoPipeColumn>(parser(), item);
     std::optional<NameId> qualifier;
-    NameId name;
+    if (IsSpanPresent(column->qualifier)) {
+      qualifier = Name(column->qualifier);
+    }
+    NameId name = Name(column->name);
     std::optional<NameId> alias;
-    if (Node<SyntaqliteNode>(parser(), item)->tag ==
-        SYNTAQLITE_NODE_PERFETTO_PER_COLUMN) {
-      name = Name(Node<SyntaqlitePerfettoPerColumn>(parser(), item)->name);
-    } else {
-      const auto* column = Node<SyntaqlitePerfettoPipeColumn>(parser(), item);
-      if (IsSpanPresent(column->qualifier)) {
-        qualifier = Name(column->qualifier);
-      }
-      name = Name(column->name);
-      if (IsSpanPresent(column->alias)) {
-        alias = Name(column->alias);
-      }
+    if (IsSpanPresent(column->alias)) {
+      alias = Name(column->alias);
     }
     ASSIGN_OR_RETURN(ColumnId id, Resolve(qualifier, name, item));
     if (std::none_of(out.begin(), out.end(), [id](const ListedColumn& c) {

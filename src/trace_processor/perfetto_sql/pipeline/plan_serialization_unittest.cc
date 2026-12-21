@@ -115,6 +115,7 @@ const char* const kPipelines[] = {
     "FROM spans |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS n |> ORDER BY n",
     "FROM df |> SELECT parent_id |> DISTINCT",
     "FROM df |> ORDER BY self |> LIMIT 3 OFFSET 1 |> SELECT id",
+    "FROM df |> LIMIT 3 OFFSET 1 PER parent_id |> SELECT id",
     "FROM df |> EXTEND 'a''b' AS s, 2.5 AS d, -1 AS n |> SELECT s, d, n",
     "FROM df |> EXTEND self > 5 AS a, 2.5 < id AS b, self != id AS c",
     "FROM df |> EXTEND self IS NULL AS a, id NOTNULL AS b",

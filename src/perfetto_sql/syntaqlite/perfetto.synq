@@ -648,16 +648,18 @@ node PerfettoPipeWhere {
   fmt { group { "WHERE" nest { line child(condition) } } }
 }
 
-// `LIMIT count [OFFSET skipped]`: keeps `count` rows after skipping
-// `skipped`.
+// `LIMIT count [OFFSET skipped] [PER cols]`: keeps `count` rows after
+// skipping `skipped`, of all rows or of each group agreeing on `cols`.
 node PerfettoPipeLimit {
   count: index Expr
   offset: index Expr
+  per: index PerfettoPipeColumnList
 
   fmt {
     group {
       "LIMIT" space child(count)
       if_set(offset) { space "OFFSET" space child(offset) }
+      if_set(per) { space "PER" space child(per) }
     }
   }
 }
@@ -739,23 +741,10 @@ list PerfettoPipeSourceList {
   fmt { for_each(sep: "," line) { child(_item) } }
 }
 
-// A column named after PER, which confines an operator to each group of
-// rows agreeing on it.
-node PerfettoPerColumn {
-  name: inline SyntaqliteTextSpan
-
-  fmt { span(name) }
-}
-
-list PerfettoPerColumnList {
-  PerfettoPerColumn
-  fmt { for_each(sep: "," line) { child(_item) } }
-}
-
 // `INTERVAL FLATTEN [PER cols] AGGREGATE agg AS name, ...`: cuts overlapping
 // rows at every boundary into disjoint segments, one row per segment.
 node PerfettoIntervalFlatten {
-  per: index PerfettoPerColumnList
+  per: index PerfettoPipeColumnList
   aggregates: index PerfettoAggregateList
 
   fmt {
@@ -771,7 +760,7 @@ node PerfettoIntervalFlatten {
 // adding a row over each span of the background they do not cover.
 node PerfettoIntervalFillGaps {
   background: index PerfettoPipeSource
-  per: index PerfettoPerColumnList
+  per: index PerfettoPipeColumnList
 
   fmt {
     group {
@@ -784,7 +773,7 @@ node PerfettoIntervalFillGaps {
 // `INTERVAL KEY OVERLAPPING [PER cols] AS key`: adds the key of the unbroken
 // span of time each row is part of.
 node PerfettoIntervalKeyOverlapping {
-  per: index PerfettoPerColumnList
+  per: index PerfettoPipeColumnList
   key_name: inline SyntaqliteTextSpan
 
   fmt {
@@ -799,7 +788,7 @@ node PerfettoIntervalKeyOverlapping {
 // `INTERVAL MERGE OVERLAPPING [PER cols] AGGREGATE ...`: merges the rows of
 // each unbroken span of time.
 node PerfettoIntervalMergeOverlapping {
-  per: index PerfettoPerColumnList
+  per: index PerfettoPipeColumnList
   aggregates: index PerfettoAggregateList
 
   fmt {
@@ -817,7 +806,7 @@ enum PerfettoEventsLast { KEEP_OPEN CLOSE_AT }
 // CLOSING LAST AT (expr) }`: turns each row into an interval ending at the
 // next row in its lane, or at the next STOP event.
 node PerfettoIntervalsFromEvents {
-  per: index PerfettoPerColumnList
+  per: index PerfettoPipeColumnList
   stop: index PerfettoPipeSource
   last: inline PerfettoEventsLast
   close_at: index Expr
@@ -842,7 +831,7 @@ node PerfettoIntervalsFromEvents {
 // columns.
 node PerfettoIntervalIntersection {
   operands: index PerfettoPipeSourceList
-  per: index PerfettoPerColumnList
+  per: index PerfettoPipeColumnList
 
   fmt {
     group {

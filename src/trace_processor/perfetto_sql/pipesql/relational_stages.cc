@@ -276,7 +276,16 @@ base::Status TranslateLimit(Translator* t, uint32_t stage) {
   if (syntaqlite_node_is_present(n->offset)) {
     ASSIGN_OR_RETURN(offset, TranslateInt64Literal(t, n->offset));
   }
-  t->SetRoot(t->builder().Limit(t->root(), count, offset));
+  if (!syntaqlite_node_is_present(n->per)) {
+    t->SetRoot(t->builder().Limit(t->root(), count, offset));
+    return base::OkStatus();
+  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> per,
+                   t->ResolveList(n->per));
+  std::vector<ColumnId> keys = Translator::IdsOf(per);
+  ASSIGN_OR_RETURN(Builder::Relation limited,
+                   t->builder().LimitPer(t->root(), keys, count, offset));
+  t->SetRoot(limited);
   return base::OkStatus();
 }
 

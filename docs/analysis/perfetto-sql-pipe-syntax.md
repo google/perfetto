@@ -67,6 +67,7 @@ Diagram(Choice(0,
   Link(Terminal('DISTINCT'), '#distinct'),
   Link(Terminal('ORDER BY'), '#order-by'),
   Link(Terminal('LIMIT'), '#limit'),
+  Link(Terminal('LIMIT ... PER'), '#limit-per'),
   Link(Terminal('INTERVAL FLATTEN'), '#interval-flatten'),
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
   Link(Terminal('INTERVAL KEY OVERLAPPING'), '#interval-key-overlapping'),
@@ -156,7 +157,8 @@ Diagram(
 - At least two sources.
 - Each source has its own alias. A table name is its own alias; a subquery
   needs `AS <alias>`.
-- Every source has `ts` and `dur`, and every `PER` column.
+- Every source has `ts` and `dur`, and every `PER` column. `PER` names them
+  without an alias.
 
 #### Output
 
@@ -447,6 +449,37 @@ Diagram(
 - `<count>` and `<skipped>` are integer literals. As in SQL, a negative count
   keeps every row and a negative offset skips none.
 - Keeps all columns and aliases.
+
+### `LIMIT ... PER` {#limit-per}
+
+Keeps the first rows of each group, after skipping some of each:
+
+```railroad
+Diagram(
+  Terminal('LIMIT'), NonTerminal('count'),
+  Optional(Sequence(Terminal('OFFSET'), NonTerminal('skipped'))),
+  Terminal('PER'), OneOrMore(NonTerminal('column'), Terminal(',')))
+```
+
+- A group is the rows equal in every `PER` column. `NULL`s are equal to each
+  other, as in [`DISTINCT`](#distinct).
+- For each group, skips its first `<skipped>` rows, then keeps up to
+  `<count>` of them, in the order they arrive. Put it after
+  [`ORDER BY`](#order-by) to keep the first rows of each group by a sort.
+- `<count>` and `<skipped>` are as in [`LIMIT`](#limit).
+- Keeps all columns and aliases, and the rows kept stay in their order.
+
+For example, the three longest slices on each track:
+
+```sql
+FROM slice
+|> ORDER BY dur DESC
+|> LIMIT 3 PER track_id;
+```
+
+In SQL this needs a window function, such as keeping the rows whose
+`row_number() OVER (PARTITION BY track_id ORDER BY dur DESC)` is at most 3.
+ClickHouse spells it `LIMIT 3 BY track_id`.
 
 ### `JOIN` {#join}
 
