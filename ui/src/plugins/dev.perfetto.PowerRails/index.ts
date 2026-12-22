@@ -31,15 +31,14 @@ export default class implements PerfettoPlugin {
   static readonly dependencies = [StandardGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    ctx.selection.registerAreaSelectionTab(
-      createAggregationTab(ctx, new PowerCounterSelectionAggregator(), 200),
-    );
-
-    await this.addPowerRailCounterTracks(ctx);
+    if (await this.addPowerRailCounterTracks(ctx)) {
+      ctx.selection.registerAreaSelectionTab(
+        createAggregationTab(ctx, new PowerCounterSelectionAggregator(), 200),
+      );
+    }
   }
 
-  private async addPowerRailCounterTracks(ctx: Trace): Promise<void> {
-    const numMachines = await getMachineCount(ctx.engine);
+  private async addPowerRailCounterTracks(ctx: Trace): Promise<boolean> {
     const result = await ctx.engine.query(`
       INCLUDE PERFETTO MODULE android.power_rails;
 
@@ -55,8 +54,10 @@ export default class implements PerfettoPlugin {
     `);
 
     if (result.numRows() === 0) {
-      return;
+      return false;
     }
+
+    const numMachines = await getMachineCount(ctx.engine);
 
     const it = result.iter({
       trackId: NUM,
@@ -135,5 +136,7 @@ export default class implements PerfettoPlugin {
         powerRailsGroup.addChildInOrder(trackNode);
       }
     }
+
+    return true;
   }
 }
