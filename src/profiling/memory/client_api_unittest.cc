@@ -237,6 +237,7 @@ TEST(ClientApiTest, WrapAllocatorsSkipsFailedAllocations) {
 
   DisconnectGlobalServerSocket();
   ringbuf->SetShuttingDown();
+  EXPECT_FALSE(AHeapProfile_reportAllocation(heap_id, 1, 1));
 }
 
 }  // namespace
