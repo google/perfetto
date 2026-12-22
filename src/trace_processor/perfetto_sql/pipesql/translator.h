@@ -25,6 +25,7 @@
 
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/analysis/relation.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
@@ -52,6 +53,21 @@ using NodeSourceFn = std::function<SqlSource(uint32_t node)>;
 // Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a
 // pipeline::PreparedStatement, resolving sources and names against `catalog`.
 // What the SQL around a pipeline nested in it gives it.
+// What the SQL reading a pipeline nested in it asks of its rows, run on top of
+// the pipeline.
+struct PushedFilters {
+  // Keeps the rows whose output `output` compares by `op` with a value bound
+  // each run, the condition's bound value after the parameters'.
+  struct Condition {
+    uint32_t output = 0;
+    core::Op op{core::Eq{}};
+  };
+  std::vector<Condition> conditions;
+  // Negative keeps all rows.
+  int64_t limit = -1;
+  int64_t offset = 0;
+};
+
 struct Surroundings {
   // The dataframe argument a source is passed in as, if it is.
   std::function<std::optional<uint32_t>(uint32_t source)> passed;
@@ -61,6 +77,7 @@ struct Surroundings {
   // Those the pipeline reads, in the order it first reads them: the SQL around
   // it gives their values, as bound values.
   std::vector<pipeline::PipelineParam> params;
+  PushedFilters pushed;
 };
 
 // Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a

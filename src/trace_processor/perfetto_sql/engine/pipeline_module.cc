@@ -33,6 +33,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/containers/null_term_string_view.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/runtime_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
@@ -114,7 +115,79 @@ std::string_view TextOf(sqlite3_value* value) {
       static_cast<size_t>(sqlite3_value_bytes(value)));
 }
 
-// The slow path of Filter: loads the pipeline `argv` gives into `c`.
+// The conditions SQLite can give whose values the pipeline compares as SQLite
+// would, by their op in an idxStr.
+struct PushedOp {
+  int sqlite_op;
+  const char* text;
+  core::Op op;
+};
+const PushedOp kPushedOps[] = {
+    {SQLITE_INDEX_CONSTRAINT_EQ, "=", core::Eq{}},
+    {SQLITE_INDEX_CONSTRAINT_LT, "<", core::Lt{}},
+    {SQLITE_INDEX_CONSTRAINT_LE, "<=", core::Le{}},
+    {SQLITE_INDEX_CONSTRAINT_GT, ">", core::Gt{}},
+    {SQLITE_INDEX_CONSTRAINT_GE, ">=", core::Ge{}},
+    {SQLITE_INDEX_CONSTRAINT_EQ, " IN", core::In{}},
+};
+constexpr char kRechecked = '?';
+constexpr char kLimit[] = "LIMIT";
+constexpr char kOffset[] = "OFFSET";
+
+// Reads the idxStr BestIndex wrote: `c<output><op>[?]` per condition, `?` if
+// SQLite tests it again, then LIMIT and OFFSET if taken.
+void ParseIdxStr(const char* idx_str, PipelineModule::Cursor* c) {
+  c->idx_str = idx_str ? idx_str : "";
+  c->conditions.clear();
+  c->has_limit = c->has_offset = false;
+  for (const std::string& token : base::SplitString(c->idx_str, " ")) {
+    if (token == kLimit) {
+      c->has_limit = true;
+      continue;
+    }
+    if (token == kOffset) {
+      c->has_offset = true;
+      continue;
+    }
+    std::string op = token;
+    bool rechecked = op.back() == kRechecked;
+    if (rechecked) {
+      op.pop_back();
+    }
+    if (op == "IN") {
+      c->conditions.back().op = core::In{};
+      c->conditions.back().rechecked = rechecked;
+      continue;
+    }
+    PipelineModule::Condition condition;
+    size_t end = std::min(op.find_first_not_of("0123456789", 1), op.size());
+    condition.column = *base::StringToUInt32(op.substr(1, end - 1));
+    condition.rechecked = rechecked;
+    for (const PushedOp& pushed : kPushedOps) {
+      if (op.substr(end) == pushed.text) {
+        condition.op = pushed.op;
+        break;
+      }
+    }
+    c->conditions.push_back(condition);
+  }
+}
+
+// What the cursor runs on top of the pipeline.
+pipesql::PushedFilters PushedOf(const PipelineModule::Cursor& c) {
+  pipesql::PushedFilters pushed;
+  for (uint32_t i = 0; i < c.conditions.size(); ++i) {
+    if (c.run[i]) {
+      pushed.conditions.push_back({c.conditions[i].column, c.conditions[i].op});
+    }
+  }
+  pushed.limit = c.limit;
+  pushed.offset = c.offset;
+  return pushed;
+}
+
+// The slow path of Filter: loads the pipeline `argv` gives into `c`, with
+// the cursor's conditions and limit on top.
 PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
                             int idx_num,
                             sqlite3_value** argv) {
@@ -156,16 +229,18 @@ PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
     params = std::move(*read);
   }
   PipelineModule::Context* context = PipelineModule::GetVtab(c->pVtab)->context;
+  pipesql::PushedFilters pushed = PushedOf(*c);
   auto rows = context->connection->LoadPipeline(
-      TextOf(argv[0]), TextOf(argv[1]), list->tags, inputs, params);
+      TextOf(argv[0]), TextOf(argv[1]), list->tags, inputs, params, pushed);
   if (!rows.ok()) {
     return sqlite::utils::SetError(c->pVtab, rows.status());
   }
   c->rows.emplace(std::move(*rows));
   c->bindings.reset();
-  if (!params.empty()) {
-    c->bindings.emplace(c->rows->MakeBindings<PipelineModule::ParamFetcher>());
+  if (!params.empty() || !pushed.conditions.empty()) {
+    c->bindings.emplace(c->rows->MakeBindings<PipelineModule::ArgFetcher>());
   }
+  c->fetcher.first = static_cast<uint32_t>(params.size());
   return SQLITE_OK;
 }
 
@@ -344,7 +419,76 @@ int PipelineModule::BestIndex(sqlite3_vtab*, sqlite3_index_info* info) {
     info->aConstraintUsage[param_types].omit = true;
     info->idxNum |= kHasParams;
   }
-  info->estimatedCost = 1e9;
+
+  std::string idx_str;
+  // Whether every condition but the pipeline's arguments is taken and not
+  // tested again, so that the pipeline alone decides which rows come out.
+  bool exact = true;
+  int limit = -1;
+  int offset = -1;
+  double cost = 1e9;
+  for (int i = 0; i < info->nConstraint; ++i) {
+    const auto& constraint = info->aConstraint[i];
+    if (i == text || i == outputs || i == dataframes || i == params ||
+        i == param_types) {
+      continue;
+    }
+    if (constraint.op == SQLITE_INDEX_CONSTRAINT_LIMIT) {
+      limit = i;
+      continue;
+    }
+    if (constraint.op == SQLITE_INDEX_CONSTRAINT_OFFSET) {
+      offset = i;
+      continue;
+    }
+    bool in = constraint.op == SQLITE_INDEX_CONSTRAINT_EQ &&
+              sqlite3_vtab_in(info, i, -1);
+    const PushedOp* pushed = nullptr;
+    for (const PushedOp& op : kPushedOps) {
+      if (op.sqlite_op == constraint.op && op.op.Is<core::In>() == in) {
+        pushed = &op;
+      }
+    }
+    // A value known now is compared as SQLite would, unless a blob, which the
+    // pipeline cannot compare; others are only known when it runs.
+    sqlite3_value* rhs = nullptr;
+    bool known = !in && sqlite3_vtab_rhs_value(info, i, &rhs) == SQLITE_OK;
+    if (!constraint.usable || constraint.iColumn < kFirstOutputColumn ||
+        !pushed || strcmp(sqlite3_vtab_collation(info, i), "BINARY") != 0 ||
+        (known && sqlite3_value_type(rhs) == SQLITE_BLOB)) {
+      exact = false;
+      continue;
+    }
+    if (in) {
+      sqlite3_vtab_in(info, i, 1);
+    }
+    info->aConstraintUsage[i].argvIndex = ++argc;
+    info->aConstraintUsage[i].omit = known;
+    exact &= known;
+    idx_str += "c" + std::to_string(constraint.iColumn - kFirstOutputColumn) +
+               pushed->text + (known ? "" : std::string(1, kRechecked)) + " ";
+    cost /= pushed->op.Is<core::Eq>() || in ? 100 : 4;
+  }
+  // A LIMIT counts the rows SQLite gets, so it is only taken when SQLite drops
+  // none of them, and does not sort them.
+  if (exact && info->nOrderBy == 0) {
+    if (limit != -1) {
+      info->aConstraintUsage[limit].argvIndex = ++argc;
+      info->aConstraintUsage[limit].omit = true;
+      idx_str += std::string(kLimit) + " ";
+    }
+    if (offset != -1) {
+      info->aConstraintUsage[offset].argvIndex = ++argc;
+      info->aConstraintUsage[offset].omit = true;
+      idx_str += std::string(kOffset) + " ";
+    }
+  }
+  if (!idx_str.empty()) {
+    idx_str.pop_back();
+    info->idxStr = sqlite3_mprintf("%s", idx_str.c_str());
+    info->needToFreeIdxStr = true;
+  }
+  info->estimatedCost = cost;
   return SQLITE_OK;
 }
 
@@ -360,10 +504,29 @@ int PipelineModule::Close(sqlite3_vtab_cursor* cursor) {
 
 int PipelineModule::Filter(sqlite3_vtab_cursor* cursor,
                            int idx_num,
-                           const char*,
-                           int,
+                           const char* idx_str,
+                           int argc,
                            sqlite3_value** argv) {
   Cursor* c = GetCursor(cursor);
+  if (PERFETTO_UNLIKELY(!c->rows || c->idx_str != (idx_str ? idx_str : ""))) {
+    ParseIdxStr(idx_str, c);
+    c->rows.reset();
+  }
+  int first = 2 + ((idx_num & kHasDataframes) ? 1 : 0) +
+              ((idx_num & kHasParams) ? 2 : 0);
+  auto conditions = static_cast<uint32_t>(c->conditions.size());
+  int at = first + static_cast<int>(conditions);
+  int64_t limit = c->has_limit ? sqlite3_value_int64(argv[at++]) : -1;
+  int64_t offset = c->has_offset ? sqlite3_value_int64(argv[at++]) : 0;
+  PERFETTO_DCHECK(at == argc);
+  // The pipeline cannot compare a blob given when it runs: SQLite tests that
+  // condition alone.
+  std::vector<bool> run(conditions);
+  for (uint32_t i = 0; i < conditions; ++i) {
+    run[i] =
+        c->conditions[i].op.Is<core::In>() ||
+        sqlite3_value_type(argv[first + static_cast<int>(i)]) != SQLITE_BLOB;
+  }
   const std::vector<pipeline::Literal> no_params;
   const std::vector<pipeline::Literal>* params = &no_params;
   if (idx_num & kHasParams) {
@@ -376,16 +539,27 @@ int PipelineModule::Filter(sqlite3_vtab_cursor* cursor,
     params = &given->values;
   }
   // The statement and its dataframes are the same on every filter, so it is
-  // loaded once per cursor; each filter binds its parameters' values.
-  if (PERFETTO_UNLIKELY(!c->rows)) {
+  // loaded once per cursor, and again only if the conditions it runs or the
+  // limit change; each filter binds the values.
+  if (PERFETTO_UNLIKELY(!c->rows || c->run != run || c->limit != limit ||
+                        c->offset != offset)) {
+    c->run = std::move(run);
+    c->limit = limit;
+    c->offset = offset;
     if (int rc = Load(c, idx_num, argv); rc != SQLITE_OK) {
       return rc;
     }
   }
   if (c->bindings) {
-    PipelineModule::ParamFetcher fetcher;
-    fetcher.values = params;
-    c->eof = !c->rows->Open(c->bindings->Bind(fetcher));
+    c->fetcher.params = params;
+    c->fetcher.args.clear();
+    for (uint32_t i = 0; i < conditions; ++i) {
+      if (c->run[i]) {
+        c->fetcher.args.push_back(argv[first + static_cast<int>(i)]);
+      }
+    }
+    c->fetcher.values = c->fetcher.args;
+    c->eof = !c->rows->Open(c->bindings->Bind(c->fetcher));
   } else {
     c->eof = !c->rows->Open();
   }

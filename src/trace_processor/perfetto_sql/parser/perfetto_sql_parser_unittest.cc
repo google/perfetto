@@ -117,10 +117,11 @@ class PerfettoSqlParserTest : public ::testing::Test {
 
   // Parses a single pipeline statement and returns its plan as text.
   base::StatusOr<std::string> ParsePipeline(const std::string& sql) {
-    ASSIGN_OR_RETURN(auto statement,
-                     PerfettoSqlParser::TranslatePipelineText(
-                         SqlSource::FromExecuteQuery(sql), catalog_, {},
-                         std::vector<pipeline::PipelineParam>{}));
+    ASSIGN_OR_RETURN(
+        auto statement,
+        PerfettoSqlParser::TranslatePipelineText(
+            SqlSource::FromExecuteQuery(sql), catalog_, {},
+            std::vector<pipeline::PipelineParam>{}, pipesql::PushedFilters{}));
     return pipeline::PreparedStatementToString(statement);
   }
 
@@ -468,7 +469,8 @@ TEST_F(PerfettoSqlParserTest, PipelinePushesPruningIntoSql) {
       SqlSource::FromExecuteQuery(
           "INTERVAL INTERSECTION OF (sql_spans AS a, (SELECT * FROM sql_spans) "
           "AS b) |> SELECT ts, dur, b.utid"),
-      catalog_, {}, std::vector<pipeline::PipelineParam>{});
+      catalog_, {}, std::vector<pipeline::PipelineParam>{},
+      pipesql::PushedFilters{});
   ASSERT_TRUE(statement.ok()) << statement.status().message();
   EXPECT_THAT(
       statement->MoveSqlSourcesToArgs(0),
@@ -919,7 +921,7 @@ TEST_F(PerfettoSqlParserTest, PipelineViewsAreCompiledIn) {
   catalog_.AddPipelineView("v", "FROM slice |> WHERE id > 1");
   auto statement = PerfettoSqlParser::TranslatePipelineText(
       SqlSource::FromExecuteQuery("FROM v |> SELECT id"), catalog_, {},
-      std::vector<pipeline::PipelineParam>{});
+      std::vector<pipeline::PipelineParam>{}, pipesql::PushedFilters{});
   ASSERT_TRUE(statement.ok()) << statement.status().message();
   EXPECT_THAT(statement->MoveSqlSourcesToArgs(0), testing::IsEmpty());
 }

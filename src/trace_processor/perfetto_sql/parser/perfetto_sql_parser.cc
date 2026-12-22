@@ -808,7 +808,8 @@ struct PerfettoSqlParser::Impl {
       }
       return std::nullopt;
     };
-    pipesql::Surroundings surroundings{find, StatementParams(p), {}};
+    pipesql::Surroundings surroundings{
+        find, StatementParams(p), {}, pipesql::PushedFilters{}};
     ASSIGN_OR_RETURN(
         pipeline::PreparedStatement statement,
         TranslatePipeline(p, rb, pipeline_catalog, id, &surroundings));
@@ -1005,7 +1006,8 @@ PerfettoSqlParser::TranslatePipelineText(
     SqlSource source,
     const pipesql::Catalog& catalog,
     const std::vector<uint32_t>& passed,
-    const std::vector<pipeline::PipelineParam>& params) {
+    const std::vector<pipeline::PipelineParam>& params,
+    const pipesql::PushedFilters& pushed) {
   // The text has its macros expanded already, and is translated as it is.
   static const base::NoDestructor<base::FlatHashMap<std::string, Macro>>
       kNoMacros;
@@ -1039,7 +1041,7 @@ PerfettoSqlParser::TranslatePipelineText(
     return std::nullopt;
   };
   // It reads the parameters as the SQL around it listed them, in that order.
-  pipesql::Surroundings surroundings{find, params, params};
+  pipesql::Surroundings surroundings{find, params, params, pushed};
   return TranslatePipeline(p, rb, &catalog, root, &surroundings);
 }
 

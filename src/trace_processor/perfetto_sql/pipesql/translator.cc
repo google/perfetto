@@ -35,6 +35,8 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
@@ -605,6 +607,24 @@ std::vector<NamedColumn> Translator::VisibleColumns() const {
 
 PreparedStatement Translator::Finish() {
   std::vector<NamedColumn> visible = VisibleColumns();
+  if (surroundings_) {
+    const PushedFilters& pushed = surroundings_->pushed;
+    auto first = static_cast<uint32_t>(surroundings_->params.size());
+    std::vector<pipeline::Expr> conjuncts;
+    for (uint32_t i = 0; i < pushed.conditions.size(); ++i) {
+      const PushedFilters::Condition& c = pushed.conditions[i];
+      PERFETTO_CHECK(c.output < visible.size());
+      conjuncts.push_back(pipeline::MakePredicate(
+          visible[c.output].id, c.op, {pipeline::Literal::Bound(first + i)}));
+    }
+    // Before Finish, which moves the conditions down to the scans.
+    if (!conjuncts.empty()) {
+      root_ = builder_.Where(root_, std::move(conjuncts));
+    }
+    if (pushed.limit >= 0 || pushed.offset > 0) {
+      root_ = builder_.Limit(root_, pushed.limit, pushed.offset);
+    }
+  }
   return builder_.Finish(root_, visible);
 }
 
