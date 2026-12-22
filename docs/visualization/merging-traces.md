@@ -1,7 +1,7 @@
 # Merging traces in the UI
 
 The Perfetto UI can open several trace files at once and combine them onto a
-single shared timeline — either concurrent traces from the same run (two
+single shared timeline: either concurrent traces from the same run (two
 devices, an app trace next to a system trace) or separate runs overlaid at
 their start. The dialog analyzes each file, lets you configure how they line up
 and which machine each belongs to, and warns before opening if any events would
