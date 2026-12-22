@@ -19,7 +19,13 @@ import {
   TraceFileStream,
   TraceMultipleFilesStream,
 } from '../../core/trace_stream';
-import {NUM, STR, STR_NULL} from '../../trace_processor/query_result';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  STR,
+  STR_NULL,
+} from '../../trace_processor/query_result';
 import type {TraceStream} from '../../public/stream';
 import {BUILTIN_CLOCKS, type FileAnalysis} from './multi_trace_types';
 
@@ -96,6 +102,8 @@ async function queryFileSignals(
     builtinClockIds?: number[];
     singleMachine?: boolean;
     embeddedMachineIds?: number[];
+    startTs?: bigint;
+    traceTimeClockId?: number;
   } = {};
 
   try {
@@ -121,22 +129,47 @@ async function queryFileSignals(
     const res = await engine.query(`
       SELECT
         (SELECT COUNT(DISTINCT clock_id) FROM clock_snapshot) AS distinctClocks,
+        (SELECT COUNT(DISTINCT clock_id) FROM clock_snapshot
+           WHERE clock_id BETWEEN 1 AND 6) AS realClocks,
         (SELECT GROUP_CONCAT(DISTINCT clock_id) FROM clock_snapshot
            WHERE clock_id IN (${builtinIds})) AS builtinClockIds
     `);
     const it = res.iter({
       distinctClocks: NUM,
+      realClocks: NUM,
       builtinClockIds: STR_NULL,
     });
     if (it.valid()) {
-      // ClockSnapshots tie multiple domains; single-clock traces emit <= 1.
-      out.singleClock = it.distinctClocks <= 1;
+      // Only the builtin clocks (ids 1-6) are real clock domains; the file's
+      // own trace-file clock also appears here but is not one.
+      out.singleClock = it.realClocks <= 1;
       // No snapshot at all => only the private trace-file clock (e.g. JSON).
       out.privateClockOnly = it.distinctClocks === 0;
       out.builtinClockIds = parseClockIds(it.builtinClockIds);
     }
   } catch {
     // clock_snapshot unavailable in tokenize-only on this build.
+  }
+
+  try {
+    // Tokenize-only fills trace_bounds from the timestamps the sorter dropped.
+    const res = await engine.query(`
+      SELECT
+        start_ts,
+        end_ts,
+        (SELECT int_value FROM metadata WHERE name = 'trace_time_clock_id')
+          AS clock_id
+      FROM trace_bounds
+    `);
+    const it = res.iter({start_ts: LONG, end_ts: LONG, clock_id: LONG_NULL});
+    if (it.valid() && it.end_ts > 0n) {
+      out.startTs = it.start_ts;
+      if (it.clock_id !== null) {
+        out.traceTimeClockId = Number(it.clock_id);
+      }
+    }
+  } catch {
+    // trace_bounds unavailable on this build.
   }
 
   return out;

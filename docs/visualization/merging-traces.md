@@ -1,11 +1,11 @@
 # Merging traces in the UI
 
-The Perfetto UI can open several trace files at once and merge them onto a
-single shared timeline: traces from two devices, an app trace next to a
-system trace, or several recordings of the same scenario. The merge dialog
-analyzes each file, lets you configure how they line up and which machine
-each belongs to, and warns before opening if any events would not fit on the
-shared timeline.
+The Perfetto UI can open several trace files at once and combine them onto a
+single shared timeline: either concurrent traces from the same run (two
+devices, an app trace next to a system trace) or separate runs overlaid at
+their start. The dialog analyzes each file, lets you configure how they line up
+and which machine each belongs to, and warns before opening if any events would
+not fit on the shared timeline.
 
 For merging in scripts or CI, see
 [Merging traces from the command line](/docs/analysis/merging-traces.md).
@@ -14,8 +14,8 @@ For the underlying model, see
 
 ## When to use it
 
-Use "at the same time" merging for traces that were captured concurrently
-and belong on one timeline. Typical cases:
+Use **Combine same run** for traces that were captured concurrently and
+belong on one timeline. Typical cases:
 
 - Two devices recorded during the same scenario (phone and watch, two
   phones, host and DUT).
@@ -23,10 +23,13 @@ and belong on one timeline. Typical cases:
   from the same device.
 - Several independently recorded traces from one fleet machine.
 
-Comparing runs from different points in time (before/after a regression) is
-a different task; the dialog's "Trace Comparison" tab is not yet implemented
-and links to the tracking
-[GitHub issue](https://github.com/google/perfetto/issues/2780).
+To inspect independent runs from different points in time (before/after a
+regression) aligned at their start, use the **Overlay separate runs** tab,
+described in [Overlaying traces recorded at different times](#overlaying).
+Dedicated comparison and diffing is not yet implemented; the **Compare** tab
+links to [GitHub issue #2780](https://github.com/google/perfetto/issues/2780)
+and offers a shortcut to **Overlay separate runs**. If you simply want to view
+unrelated traces independently, open them in separate browser tabs.
 
 ## Opening multiple traces
 
@@ -48,9 +51,9 @@ or the trash icon to remove a file.
 
 ## Configuring the merge
 
-The dialog only shows controls where there is a real choice to make; a set
-of traces that align on their own just shows the green status and an **Open
-Traces** button.
+The controls below apply to the **Combine same run** tab. The dialog only shows
+controls where there is a real choice to make; a set of traces that align on
+their own just shows the green status and an **Open Traces** button.
 
 ### Align to: the shared timeline
 
@@ -69,6 +72,10 @@ Traces that carry their own clock snapshots are placed automatically and say
 so on their card. For the rest, the **Align:** dropdown offers:
 
 - **automatically**: line the trace up using its clocks.
+- **by start time**: shift the trace so its first event lines up with the
+  baseline trace's first event, for example when the two recording devices'
+  clocks are unrelated but the recordings were started together. A trace
+  that shares a clock with the baseline must be on its own machine.
 - **by a fixed offset**: enter an offset in nanoseconds relative to the
   baseline trace. A positive value moves the trace later.
 
@@ -93,7 +100,8 @@ take effect once all ids are named.
 While you configure, the dialog re-runs a dry-run merge (in the browser, on
 a debounce) and reports the verdict:
 
-- Green: "All traces line up on the shared timeline."
+- Green: "Clocks can be aligned on the shared timeline." (or, in **Overlay
+  separate runs**, "Clocks can be aligned; all traces will start together.")
 - Warning: "N events would be dropped: they cannot be placed on the shared
   timeline, either because their trace shares no clock with it or because an
   offset moves them before its start. Adjust the alignment, or check the
@@ -105,6 +113,26 @@ Blocking errors (duplicate file names, files that failed to analyze, a
 non-integer offset) disable the **Open Traces** button until fixed. Two
 files with the same name cannot be merged; rename one on disk first.
 
+## Overlaying traces recorded at different times {#overlaying}
+
+The **Overlay separate runs** tab overlays traces recorded at different times,
+such as the same workload run with an old and a new toolchain. Pick a
+**Baseline:** trace; every other trace is shifted so that its first event
+lines up with the baseline's first event. Each card shows how far it was
+shifted earlier or later relative to the baseline (computed from the traces'
+raw timeline clocks, such as `BOOTTIME`, rather than wall-clock order).
+
+![The Overlay separate runs tab with two traces aligned at their start](/docs/images/merging-traces-overlay.png)
+
+Each trace's tracks are kept separate and labelled with its file name, for
+example `main (old.pftrace)` and `main (new.pftrace)`. Pin the matching
+tracks from each trace to see them next to each other on one time axis.
+
+Overlaying works on single-machine traces with a supported timeline clock
+(including JSON, SDK, and multi-clock system traces). Multi-machine traces are
+not supported yet. A richer comparison view is tracked in the **Compare** tab
+and [GitHub issue #2780](https://github.com/google/perfetto/issues/2780).
+
 ## Opening and reading the result
 
 **Open Traces** loads the merged trace. Tracks from a named machine carry
@@ -115,9 +143,9 @@ recorded on a different machine, on one timeline:
 
 ![A merged trace: a phone app and a backend server on one timeline](/docs/images/merging-traces-merged-timeline.png)
 
-The timeline spans the union of all traces' recording windows, so two
-traces recorded minutes apart legitimately produce a long timeline with
-activity clustered at each end.
+In **Combine same run**, the timeline spans the union of all traces' recording
+windows, so two traces recorded minutes apart legitimately produce a long
+timeline with activity clustered at each end.
 
 The Trace Info page (info icon in the sidebar) breaks stats, import errors
 and data losses down per input trace and machine.

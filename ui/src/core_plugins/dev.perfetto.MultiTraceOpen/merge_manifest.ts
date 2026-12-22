@@ -34,7 +34,7 @@ import type {
 export interface ManifestClocks {
   clock?: ClockName;
   sync_to: {file: string; clock?: ClockName};
-  offset_ns?: number;
+  offset_ns?: number | bigint;
 }
 
 export interface ManifestFileEntry {
@@ -56,7 +56,7 @@ export interface PerfettoManifest {
 export interface MergeFile {
   readonly path: string;
   readonly alignMode: AlignMode;
-  readonly offsetNs?: number;
+  readonly offsetNs?: number | bigint;
   // This file's own builtin clock to relate to the reference (undefined => a
   // clockless file, whose private clock is pinned instead).
   readonly sourceClock?: ClockName;
@@ -155,12 +155,27 @@ export function isTrivialManifest(
   );
 }
 
+const BIGINT_SENTINEL = '__PF_BIGINT_NS__';
+
 export function manifestToJson(
   files: ReadonlyArray<MergeFile>,
   traceTime: TraceTimeConfig,
 ): string {
   const manifest = {perfetto_manifest: buildManifest(files, traceTime)};
-  return JSON.stringify(manifest, null, 2);
+  // Emit bigint offsets as raw JSON integers so offsets > MAX_SAFE_INTEGER
+  // (~104 days, e.g. REALTIME vs BOOTTIME) keep full nanosecond precision.
+  const json = JSON.stringify(
+    manifest,
+    (_, value) =>
+      typeof value === 'bigint'
+        ? `${BIGINT_SENTINEL}${value.toString()}${BIGINT_SENTINEL}`
+        : value,
+    2,
+  );
+  return json.replace(
+    new RegExp(`"${BIGINT_SENTINEL}(-?\\d+)${BIGINT_SENTINEL}"`, 'g'),
+    '$1',
+  );
 }
 
 export function buildManifestFile(
