@@ -63,8 +63,9 @@
       "fetch",
       "--tags",
       "--force",
+      "--",
       "https://chromium.googlesource.com/external/github.com/google/perfetto",
-      "refs/heads/main"
+      "refs/heads/upstream/main"
     ],
     "cwd": "[CACHE]\\builder\\perfetto",
     "infra_step": true,
