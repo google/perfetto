@@ -47,8 +47,7 @@ SELECT
   CAST(str_split(slice.name, ',', 2) AS LONG) AS kill_reason_raw,
   CAST(str_split(slice.name, ',', 3) AS LONG) AS oom_score_adj
 FROM slice
-JOIN process_track AS pt
-  ON slice.track_id = pt.id
+JOIN process_track AS pt ON slice.track_id = pt.id
 WHERE
   pt.name = 'lowmemorykiller'
   AND slice.name GLOB 'lmk,*'
@@ -72,9 +71,8 @@ CREATE PERFETTO TABLE _kill_one_process_events AS
 WITH
   kills AS (
     SELECT c.ts, cast_int!(c.value) AS pid
-    FROM counter AS c
-    JOIN counter_track AS ct
-      ON c.track_id = ct.id
+    FROM counter_track AS ct
+    CROSS JOIN counter AS c ON c.track_id = ct.id
     WHERE
       ct.name = 'kill_one_process'
       AND c.value > 0

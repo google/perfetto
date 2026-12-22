@@ -46,9 +46,8 @@ WITH
       t.machine_id,
       extract_arg(t.dimension_arg_set_id, 'state') AS state,
       extract_arg(t.dimension_arg_set_id, 'cpu') AS cpu
-    FROM counter AS c
-    JOIN track AS t
-      ON c.track_id = t.id
+    FROM track AS t
+    CROSS JOIN counter AS c ON c.track_id = t.id
     WHERE
       t.type = 'cpu_idle_state'
   ),

@@ -74,9 +74,8 @@ WITH
       CAST(c.value * 1e6 AS INTEGER) AS state_time_since_boot,
       CAST(lead(c.value) OVER (PARTITION BY track_id ORDER BY c.ts) * 1e6 AS INTEGER) AS state_time_since_boot_at_end,
       c.track_id
-    FROM counter AS c
-    JOIN filtered_track_info AS t
-      ON c.track_id = t.id
+    FROM filtered_track_info AS t
+    CROSS JOIN counter AS c ON c.track_id = t.id
   )
 SELECT
   id,
