@@ -86,4 +86,9 @@ export interface Embedder {
 
   // Returns the list of plugin IDs that should be enabled by default.
   readonly defaultPlugins: ReadonlyArray<string>;
+
+  // Whether agents get the skills built into the UI (default: true). An
+  // embedder that serves its own skills, e.g. from its extension server, can
+  // turn them off.
+  readonly includeBuiltinSkills?: boolean;
 }

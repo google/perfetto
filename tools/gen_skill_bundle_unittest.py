@@ -378,6 +378,30 @@ class GenSkillBundleTest(unittest.TestCase):
     (entry,) = json.loads((self.out / 'index.json').read_text())['skills']
     self.assertIn('workflows/diff.md', [f['path'] for f in entry['files']])
 
+  def test_extension_server_layout(self):
+    self._write('environment-references/ui.md', UI_ADAPTER)
+    # --extension-server-module implies --layout index.
+    self.assertEqual(
+        self._main('ui', '--extension-server-module', 'default'), 0)
+    mod = self.out / 'modules' / 'default'
+    (entry,) = json.loads((mod / 'skills').read_text())['skills']
+    self.assertEqual(entry['name'], 'demo')
+    self.assertTrue((mod / 'skill_files/demo/SKILL.md').is_file())
+    self.assertTrue((mod / 'skill_files/demo/workflows/both.md').is_file())
+    self.assertFalse((self.out / 'index.json').exists())
+    self.assertEqual(
+        self._main('ui', '--layout', 'index', '--extension-server-module',
+                   'default'), 0)
+    # Module ids are path segments of the server URL.
+    for module, rc in [('memory-tools', 0), ('a/b', 1), ('..', 1)]:
+      with self.subTest(module=module):
+        self.assertEqual(
+            self._main('ui', '--extension-server-module', module), rc)
+    # A module always has the index layout.
+    self.assertEqual(
+        self._main('ui', '--layout', 'tree', '--extension-server-module',
+                   'default'), 1)
+
   def test_read_only_source(self):
     """A read-only source, as in a build sandbox, gives a writable tree."""
     if os.geteuid() == 0:

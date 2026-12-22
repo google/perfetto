@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {loadManifest, loadServers, buildFetchRequest} from './extension_server';
+import {SkillManagerImpl} from '../../core/skill_manager';
 import type {ExtensionServer, UserInput} from './types';
 
 // =============================================================================
@@ -422,6 +423,110 @@ describe('extension_server', () => {
       // Should return empty array due to validation failure
       const {sqlPackages} = await loadServers([testExtServer()]);
       expect(sqlPackages).toEqual([]);
+    });
+  });
+
+  describe('skills', () => {
+    const manifest = {
+      name: 'Acme',
+      namespace: 'com.acme',
+      features: [{name: 'skills'}],
+      modules: [
+        {id: 'default', name: 'Default'},
+        {id: 'gpu', name: 'GPU'},
+      ],
+    };
+    const skillIndex = (name: string) => ({
+      skills: [
+        {
+          name,
+          description: `The ${name} skill.`,
+          files: [
+            {path: 'SKILL.md', bytes: 20},
+            {path: 'workflows/x.md', bytes: 5},
+          ],
+        },
+      ],
+    });
+
+    function serveSkills() {
+      const requested: string[] = [];
+      mockFetch.mockImplementation((url: string) => {
+        requested.push(url);
+        if (url.endsWith('/manifest')) return mockJsonResponse(manifest);
+        if (url.endsWith('/modules/default/skills')) {
+          return mockJsonResponse(skillIndex('perfetto'));
+        }
+        if (url.endsWith('/modules/gpu/skills')) {
+          return mockJsonResponse(skillIndex('gpu-extra'));
+        }
+        if (url.includes('/skill_files/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => `text of ${url}`,
+          } as Response);
+        }
+        return mockErrorResponse(404);
+      });
+      return requested;
+    }
+
+    // A skill manager with the skill sources of `servers`.
+    function skillsOf(servers: ExtensionServer[]) {
+      const skills = new SkillManagerImpl([]);
+      skills.addSources(loadServers(servers).then((c) => c.skillSources));
+      return skills;
+    }
+
+    test('lists server skills under the namespace, files on demand', async () => {
+      const requested = serveSkills();
+      const skills = skillsOf([
+        testExtServer({enabledModules: ['default', 'gpu']}),
+      ]);
+
+      const list = await skills.list();
+      expect(list.map((s) => s.name)).toEqual([
+        'com.acme/gpu-extra',
+        'com.acme/perfetto',
+      ]);
+      expect(requested.some((u) => u.includes('/skill_files/'))).toBe(false);
+
+      const text = await skills.readFile(
+        'com.acme/gpu-extra',
+        '$SKILL_ROOT/workflows/x.md',
+      );
+      expect(text).toBe(
+        'text of https://server.com/modules/gpu/skill_files/gpu-extra/workflows/x.md',
+      );
+    });
+
+    test('no skills when the feature is not declared', async () => {
+      mockFetch.mockImplementation((url: string) =>
+        url.endsWith('/manifest')
+          ? mockJsonResponse({...manifest, features: []})
+          : mockErrorResponse(404),
+      );
+      expect(await skillsOf([testExtServer()]).list()).toEqual([]);
+    });
+
+    test('a failed skill index is reported with the other errors', async () => {
+      mockFetch.mockImplementation((url: string) =>
+        url.endsWith('/manifest')
+          ? mockJsonResponse(manifest)
+          : mockErrorResponse(404),
+      );
+      const content = await loadServers([testExtServer()]);
+      const errors = content.results.flatMap((r) => (r.ok ? [] : [r.error]));
+      expect(errors).toEqual([
+        'Fetch failed: https://server.com/modules/default/skills returned 404',
+      ]);
+    });
+
+    test('no skill source when the manifest fails', async () => {
+      mockFetch.mockImplementation(() => mockErrorResponse(404));
+      const content = await loadServers([testExtServer()]);
+      expect(content.skillSources).toEqual([]);
     });
   });
 

@@ -109,7 +109,7 @@ export class AppImpl implements App {
   readonly analytics: AnalyticsInternal;
   readonly serviceWorkerController = new ServiceWorkerController();
   readonly taskTracker = new TaskTrackerImpl();
-  readonly skills = new SkillManagerImpl(createBuiltinSkillSource());
+  readonly skills: SkillManagerImpl;
   httpRpc = {
     newEngineMode: 'USE_HTTP_RPC_IF_AVAILABLE' as NewEngineMode,
     httpRpcAvailable: false,
@@ -183,6 +183,11 @@ export class AppImpl implements App {
       hidden: this.initialRouteArgs.hideSidebar,
     });
     this.embedder = createEmbedder(this.testingMode);
+    this.skills = new SkillManagerImpl(
+      this.embedder.includeBuiltinSkills === false
+        ? []
+        : [createBuiltinSkillSource()],
+    );
     this.plugins = new PluginManagerImpl([
       ...this.embedder.defaultPlugins,
       ...this.policy.defaultPlugins,
