@@ -145,6 +145,14 @@ export interface FileAnalysis {
   embeddedMachineIds?: ReadonlyArray<number>;
   // Timestamp of the earliest event, on the file's timeline clock.
   startTs?: bigint;
-  // The clock the file's timeline (and so startTs) is in.
+  // Timestamp of the latest event, on the file's timeline clock.
+  endTs?: bigint;
+  // The clock the file's timeline (and so startTs/endTs) is in.
   traceTimeClockId?: number;
+  // Offset (REALTIME - trace_time) in ns from the first REALTIME snapshot, so
+  // trace bounds can be projected onto wall-clock time across clocks/machines.
+  realtimeOffsetNs?: bigint;
+  // Wall-clock boot timestamp (REALTIME - BOOTTIME) in ns from a snapshot
+  // pairing both clocks. Differs across devices and across reboots.
+  bootEpochNs?: bigint;
 }

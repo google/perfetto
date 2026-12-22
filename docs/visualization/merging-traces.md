@@ -102,10 +102,15 @@ a debounce) and reports the verdict:
 
 - Green: "Clocks can be aligned on the shared timeline." (or, in **Overlay
   separate runs**, "Clocks can be aligned; all traces will start together.")
-- Warning: "N events would be dropped: they cannot be placed on the shared
-  timeline, either because their trace shares no clock with it or because an
-  offset moves them before its start. Adjust the alignment, or check the
-  manifest."
+- Warning:
+  - Dropped events: "N events would be dropped: they cannot be placed on the
+    shared timeline, either because their trace shares no clock with it or
+    because an offset moves them before its start. Adjust the alignment, or
+    check the manifest."
+  - Tab or machine mismatch: the dialog warns (without blocking open) when
+    traces in **Combine same run** do not overlap in time or appear to come
+    from different devices/boots while assigned to the same machine, or when
+    traces in **Overlay separate runs** overlap in wall-clock time.
 
 ![A fixed offset that would drop events](/docs/images/merging-traces-dropped-warning.png)
 
