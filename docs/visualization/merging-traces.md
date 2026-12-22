@@ -1,11 +1,11 @@
 # Merging traces in the UI
 
-The Perfetto UI can open several trace files at once and merge them onto a
-single shared timeline: traces from two devices, an app trace next to a
-system trace, or several recordings of the same scenario. The merge dialog
-analyzes each file, lets you configure how they line up and which machine
-each belongs to, and warns before opening if any events would not fit on the
-shared timeline.
+The Perfetto UI can open several trace files at once and combine them onto a
+single shared timeline — either concurrent traces from the same run (two
+devices, an app trace next to a system trace) or separate runs overlaid at
+their start. The dialog analyzes each file, lets you configure how they line up
+and which machine each belongs to, and warns before opening if any events would
+not fit on the shared timeline.
 
 For merging in scripts or CI, see
 [Merging traces from the command line](/docs/analysis/merging-traces.md).
@@ -26,10 +26,10 @@ belong on one timeline. Typical cases:
 To inspect independent runs from different points in time (before/after a
 regression) aligned at their start, use the **Overlay separate runs** tab,
 described in [Overlaying traces recorded at different times](#overlaying).
-Dedicated comparison and diffing lives in the **Compare** tab (tracked in
-[GitHub issue #2780](https://github.com/google/perfetto/issues/2780)). If you
-simply want to view unrelated traces independently, open them in separate
-browser tabs.
+Dedicated comparison and diffing is not yet implemented; the **Compare** tab
+links to [GitHub issue #2780](https://github.com/google/perfetto/issues/2780)
+and offers a shortcut to **Overlay separate runs**. If you simply want to view
+unrelated traces independently, open them in separate browser tabs.
 
 ## Opening multiple traces
 
@@ -51,9 +51,9 @@ or the trash icon to remove a file.
 
 ## Configuring the merge
 
-The dialog only shows controls where there is a real choice to make; a set
-of traces that align on their own just shows the green status and an **Open
-Traces** button.
+The controls below apply to the **Combine same run** tab. The dialog only shows
+controls where there is a real choice to make; a set of traces that align on
+their own just shows the green status and an **Open Traces** button.
 
 ### Align to: the shared timeline
 
@@ -118,8 +118,11 @@ files with the same name cannot be merged; rename one on disk first.
 The **Overlay separate runs** tab overlays traces recorded at different times,
 such as the same workload run with an old and a new toolchain. Pick a
 **Baseline:** trace; every other trace is shifted so that its first event
-lines up with the baseline's first event. Each card says how far apart the
-recordings were.
+lines up with the baseline's first event. Each card shows how far it was
+shifted earlier or later relative to the baseline (computed from the traces'
+raw timeline clocks, such as `BOOTTIME`, rather than wall-clock order).
+
+![The Overlay separate runs tab with two traces aligned at their start](/docs/images/merging-traces-overlay.png)
 
 Each trace's tracks are kept separate and labelled with its file name, for
 example `main (old.pftrace)` and `main (new.pftrace)`. Pin the matching
@@ -140,9 +143,9 @@ recorded on a different machine, on one timeline:
 
 ![A merged trace: a phone app and a backend server on one timeline](/docs/images/merging-traces-merged-timeline.png)
 
-The timeline spans the union of all traces' recording windows, so two
-traces recorded minutes apart legitimately produce a long timeline with
-activity clustered at each end.
+In **Combine same run**, the timeline spans the union of all traces' recording
+windows, so two traces recorded minutes apart legitimately produce a long
+timeline with activity clustered at each end.
 
 The Trace Info page (info icon in the sidebar) breaks stats, import errors
 and data losses down per input trace and machine.

@@ -67,12 +67,13 @@ Unreleased:
      page (`/memory`).
    * Fixed "Add debug track" failing when a query column isn't a plain name,
      e.g. an expression without AS.
-   * Reworked the Open Multiple Traces dialog into three intent-based tabs:
-     "Combine same run" (renamed from "At the same time"), "Overlay separate
-     runs" (new — lines up the starts of traces recorded at different times on
-     separate machines so their tracks can be pinned side by side), and
-     "Compare" (reserved for future dedicated diffing). The same start-time
-     alignment is available per file in "Combine same run" as "by start time".
+   * Reworked the Open Multiple Traces dialog into three tabs: "Combine same
+     run" (renamed from "At the same time"), "Overlay separate runs" (new —
+     lines up the starts of traces recorded at different times, placing each on
+     its own machine so their tracks stay separate and can be pinned side by
+     side), and "Compare" (placeholder for future dedicated diffing). Start-time
+     alignment is also available per file in "Combine same run" as "by start
+     time".
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and
