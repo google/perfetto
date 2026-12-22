@@ -22,6 +22,7 @@
 
 #include "perfetto/public/compiler.h"
 #include "perfetto/trace_processor/ref_counted.h"
+#include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/trace_processor/importers/common/parser_types.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -72,6 +73,23 @@ void ProtoImporterModule::RegisterForField(uint32_t field_id) {
     module_context_->modules_by_field.resize(field_id + 1);
   }
   module_context_->modules_by_field[field_id].push_back(this);
+}
+
+void ProtoImporterModule::RegisterForRawField(uint32_t field_id) {
+  using TracePacket = protos::pbzero::TracePacket;
+  if (field_id == TracePacket::kProtovmsFieldNumber) {
+    module_context_->raw_protovms_observers.push_back(this);
+    return;
+  }
+  if (field_id == TracePacket::kInternedDataFieldNumber) {
+    module_context_->raw_interned_data_observers.push_back(this);
+    return;
+  }
+  PERFETTO_DCHECK(!SelectiveTracePacketDecoder::ContainsField(field_id));
+  if (module_context_->raw_modules_by_field.size() <= field_id) {
+    module_context_->raw_modules_by_field.resize(field_id + 1);
+  }
+  module_context_->raw_modules_by_field[field_id].push_back(this);
 }
 
 void ProtoImporterModuleContext::PushFtraceEvent(uint32_t cpu,

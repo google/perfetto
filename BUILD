@@ -584,6 +584,7 @@ perfetto_cc_library(
         ":src_trace_processor_plugins_wattson_tables",
         ":src_trace_processor_plugins_wattson_wattson",
         ":src_trace_processor_plugins_window_operator_window_operator",
+        ":src_trace_processor_plugins_winscope_importer_tables",
         ":src_trace_processor_plugins_winscope_importer_winscope_importer",
         ":src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         ":src_trace_processor_plugins_winscope_proto_to_args_with_defaults_winscope_proto_to_args_with_defaults",
@@ -919,6 +920,7 @@ perfetto_cc_library(
         ":src_trace_processor_plugins_wattson_tables",
         ":src_trace_processor_plugins_wattson_wattson",
         ":src_trace_processor_plugins_window_operator_window_operator",
+        ":src_trace_processor_plugins_winscope_importer_tables",
         ":src_trace_processor_plugins_winscope_importer_winscope_importer",
         ":src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         ":src_trace_processor_plugins_winscope_proto_to_args_with_defaults_winscope_proto_to_args_with_defaults",
@@ -4398,6 +4400,7 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "src_trace_processor_perfetto_sql_stdlib_android_winscope_winscope",
     srcs = [
+        "src/trace_processor/perfetto_sql/stdlib/android/winscope/buffer_stats.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/winscope/inputmethod.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/winscope/rect.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/winscope/surfaceflinger.sql",
@@ -5903,6 +5906,22 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/plugins/window_operator/window_operator.cc",
         "src/trace_processor/plugins/window_operator/window_operator.h",
+    ],
+)
+
+# GN target: //src/trace_processor/plugins/winscope_importer:tables
+perfetto_cc_tp_tables(
+    name = "src_trace_processor_plugins_winscope_importer_tables",
+    srcs = [
+        "src/trace_processor/plugins/winscope_importer/tables.py",
+    ],
+    deps = [
+        ":src_trace_processor_tables_tables_python",
+    ],
+    outs = [
+        "src/trace_processor/plugins/winscope_importer/all_tables_fwd.h",
+        "src/trace_processor/plugins/winscope_importer/tables_fwd.h",
+        "src/trace_processor/plugins/winscope_importer/tables_py.h",
     ],
 )
 
@@ -14320,6 +14339,7 @@ perfetto_cc_library(
         ":src_trace_processor_plugins_wattson_tables",
         ":src_trace_processor_plugins_wattson_wattson",
         ":src_trace_processor_plugins_window_operator_window_operator",
+        ":src_trace_processor_plugins_winscope_importer_tables",
         ":src_trace_processor_plugins_winscope_importer_winscope_importer",
         ":src_trace_processor_plugins_winscope_proto_to_args_with_defaults_tables",
         ":src_trace_processor_plugins_winscope_proto_to_args_with_defaults_winscope_proto_to_args_with_defaults",
