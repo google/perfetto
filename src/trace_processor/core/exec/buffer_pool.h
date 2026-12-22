@@ -67,6 +67,9 @@ class ColumnBuffer {
 
   explicit operator bool() const { return block_ != nullptr; }
 
+  // Whether this is the only handle on the buffer, so no batch is onto it.
+  bool unshared() const { return block_ && block_->references == 1; }
+
   ColumnChunk& chunk() const { return block_->chunk; }
 
  private:

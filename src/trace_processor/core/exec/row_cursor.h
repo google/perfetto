@@ -65,6 +65,16 @@ class RowCursor {
     return Pull();
   }
 
+  // Ends the run, giving back what it held: at eof until the next Open().
+  void Close() {
+    context_.EndRun();
+    batch_ = nullptr;
+    index_ = 0;
+    size_ = 0;
+    in_place_ = nullptr;
+    current_ = nullptr;
+  }
+
   // Moves to the next row, pulling a new batch if this one is exhausted. At
   // eof it stays put and keeps returning false.
   PERFETTO_ALWAYS_INLINE bool Next() {
@@ -91,7 +101,13 @@ class RowCursor {
   template <typename T>
   PERFETTO_ALWAYS_INLINE T Value(uint32_t column) const {
     PERFETTO_DCHECK(index_ < size_);
-    return current_->column(column).At<T>(current_row_);
+    return columns_[column].At<T>(current_row_);
+  }
+
+  // Column `column` of batch(). Only while not at eof.
+  PERFETTO_ALWAYS_INLINE const ColumnView& column(uint32_t column) const {
+    PERFETTO_DCHECK(current_);
+    return columns_[column];
   }
 
   // The batch the current row is in. Only while not at eof.
@@ -119,9 +135,9 @@ class RowCursor {
     if (PERFETTO_UNLIKELY(in_place_ != nullptr)) {
       uint32_t at = placed_ + index_;
       current_ = in_place_->batches[in_place_->batch[at]];
+      columns_ = current_->columns();
       current_row_ = in_place_->row[at];
     } else {
-      current_ = batch_;
       current_row_ = batch_->selection()[index_];
     }
   }
@@ -139,8 +155,9 @@ class RowCursor {
   // before this batch.
   const RowsInPlace* in_place_ = nullptr;
   uint32_t placed_ = 0;
-  // Where the current row is held.
+  // Where the current row is held, and its columns.
   const RowBatch* current_ = nullptr;
+  const ColumnView* columns_ = nullptr;
   uint32_t current_row_ = 0;
   // Whether the source can serve rows in place (see Source::HasInPlace).
   bool may_be_in_place_ = false;

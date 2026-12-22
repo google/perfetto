@@ -47,6 +47,9 @@ bool RowCursor::Pull() {
       if (PERFETTO_UNLIKELY(may_be_in_place_)) {
         in_place_ = source_.InPlace(*state_);
       }
+      // Locate() moves these only for rows read in place.
+      current_ = batch_;
+      columns_ = batch_->columns();
       Locate();
       return true;
     }

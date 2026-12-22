@@ -41,8 +41,9 @@ namespace perfetto::trace_processor::core::exec {
 // Any other condition is left to a Filter after the scan. The searches run once
 // per run, on the first GetData(). The columns must be finalized.
 //
-// The rows an index finds are rarely near one another, so their values are
-// copied into each batch rather than lent: every column is flat.
+// A batch of rows in increasing order, as equal keys of an index are, is
+// lent as a window, its sparse columns lent sparse. The rows of any other
+// batch are copied: every column is flat.
 class IndexScan final : public Source {
  public:
   static constexpr char kType = 0;

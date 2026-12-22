@@ -45,6 +45,24 @@ class ColumnView {
     kSparse,
   };
 
+  // How a cell of the view is read, settled when the view is made: a flat
+  // column of each type, with or without validity, a sequence with no null
+  // rows, and anything else.
+  enum class Layout : uint8_t {
+    kUint32,
+    kInt32,
+    kInt64,
+    kDouble,
+    kString,
+    kNullableUint32,
+    kNullableInt32,
+    kNullableInt64,
+    kNullableDouble,
+    kNullableString,
+    kSequence,
+    kOther,
+  };
+
   ColumnView() = default;
 
   // Id is only a storage type for searching a sorted scan: a column read is
@@ -60,6 +78,7 @@ class ColumnView {
     view.data_ = data;
     view.validity_ = validity;
     view.start_ = start;
+    view.layout_ = FlatLayout(type, /*nullable=*/validity != nullptr);
     return view;
   }
 
@@ -71,6 +90,7 @@ class ColumnView {
     view.kind_ = Kind::kSequence;
     view.validity_ = validity;
     view.start_ = start;
+    view.layout_ = validity ? Layout::kOther : Layout::kSequence;
     return view;
   }
 
@@ -100,6 +120,7 @@ class ColumnView {
   }
 
   Kind kind() const { return kind_; }
+  Layout layout() const { return layout_; }
   StorageType type() const { return type_; }
 
   // Where the batch's rows start in `data()` and `validity()`.
@@ -149,7 +170,25 @@ class ColumnView {
   const BitVector* validity() const { return validity_; }
 
  private:
+  static Layout FlatLayout(StorageType type, bool nullable) {
+    switch (type.index()) {
+      case StorageType::GetTypeIndex<Uint32>():
+        return nullable ? Layout::kNullableUint32 : Layout::kUint32;
+      case StorageType::GetTypeIndex<Int32>():
+        return nullable ? Layout::kNullableInt32 : Layout::kInt32;
+      case StorageType::GetTypeIndex<Int64>():
+        return nullable ? Layout::kNullableInt64 : Layout::kInt64;
+      case StorageType::GetTypeIndex<Double>():
+        return nullable ? Layout::kNullableDouble : Layout::kDouble;
+      case StorageType::GetTypeIndex<String>():
+        return nullable ? Layout::kNullableString : Layout::kString;
+      default:
+        return Layout::kOther;
+    }
+  }
+
   Kind kind_ = Kind::kFlat;
+  Layout layout_ = Layout::kOther;
   StorageType type_{Uint32{}};
   uint32_t start_ = 0;
   const void* data_ = nullptr;

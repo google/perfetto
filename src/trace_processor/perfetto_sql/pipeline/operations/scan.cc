@@ -36,6 +36,7 @@
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_value_cast.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -69,10 +70,7 @@ namespace {
 std::vector<uint32_t> SparseColumns(const Bindings::Dataframe& data) {
   std::vector<uint32_t> sparse;
   for (uint32_t i = 0; i < data.columns.size(); ++i) {
-    const auto& n = data.columns[i]->null_storage.nullability();
-    if (n.Is<core::SparseNull>() ||
-        n.Is<core::SparseNullWithPopcountAlways>() ||
-        n.Is<core::SparseNullWithPopcountUntilFinalization>()) {
+    if (core::IsSparse(data.columns[i]->null_storage.nullability())) {
       sparse.push_back(i);
     }
   }
@@ -369,7 +367,7 @@ void Scan::LowerSearch(Lowering* c,
     c->SetSource(c->New<ex::IndexScan>(std::move(kept), index,
                                        std::move(equalities),
                                        std::move(searches), pool));
-    // It copies the rows it reads, so lends no sparse column.
+    c->SetSparseColumns(SparseColumns(data));
     return;
   }
   c->SetSource(c->New<ex::SortedScan>(std::move(kept), data.row_count,

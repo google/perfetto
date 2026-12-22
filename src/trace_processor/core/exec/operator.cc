@@ -49,6 +49,10 @@ void Restart(const Source& source, OperatorState& state) {
   source.Rewind(state);
 }
 
+RowBatch* Source::NextOwnBatch(OperatorState&) const {
+  PERFETTO_FATAL("Source has no batches of its own");
+}
+
 // Defined out of line so that Source's vtable is emitted in one object file.
 bool Source::HasInPlace() const {
   return false;

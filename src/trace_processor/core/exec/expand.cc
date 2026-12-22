@@ -110,7 +110,10 @@ bool Expand::Process(RowBatch& batch, OperatorState& state) const {
   Context& context = state.context();
   for (uint32_t column : columns_) {
     ColumnView view = batch.column(column);
-    PERFETTO_DCHECK(view.kind() == ColumnView::Kind::kSparse);
+    // A source may copy out some batches of a column it lends sparse.
+    if (view.kind() != ColumnView::Kind::kSparse) {
+      continue;
+    }
     if (batch.size() == 0) {
       batch.SetNullColumn(column, view.type(), context);
       continue;

@@ -51,10 +51,10 @@ class Pipeline final : public Source {
   Pipeline(Source&&, FlexVector<Step>) = delete;
 
   OperatorState* MakeState(Context& context) const override;
-  RowBatch* Next(RowBatch& scratch, OperatorState& state) const override;
-
-  // As Next(): a pipeline outputs batches it holds, so needs no scratch.
+  // As Source::Next(): a pipeline outputs batches it holds, so needs no
+  // scratch.
   RowBatch* Next(OperatorState& state) const;
+  RowBatch* Next(RowBatch&, OperatorState& state) const { return Next(state); }
   bool GetData(RowBatch& out, OperatorState& state) const override;
   void Rewind(OperatorState& state) const override;
   // The last step's rows in place, if it is an operator serving them so.
@@ -68,6 +68,8 @@ class Pipeline final : public Source {
   base::Span<const Step> steps() const { return steps_; }
 
  private:
+  RowBatch* NextOwnBatch(OperatorState& state) const override;
+
   friend class PipelineFormatter;
 
   struct Segment {

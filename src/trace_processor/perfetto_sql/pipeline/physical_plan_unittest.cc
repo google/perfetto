@@ -727,7 +727,7 @@ TEST_F(PhysicalPlanTest, WhereSearchesAroundAConditionItCannotAnswer) {
   auto plan = Plan("FROM ix |> WHERE v IS NOT NULL AND k = 7 |> SELECT id, v");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
   EXPECT_EQ(PhysicalPlanToString(**plan),
-            "main: IndexScan | Filter(#2 IS NOT NULL)");
+            "main: IndexScan | Filter(#2 IS NOT NULL) | Expand(#2)");
   auto rows = Run(**plan, "v");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
   EXPECT_THAT(*rows, ElementsAre(Pair(0, 1), Pair(2, 9), Pair(4, 9)));
