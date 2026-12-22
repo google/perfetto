@@ -172,3 +172,106 @@ class MemoryParser(TestSuite):
         "ts","dur","name","cma_nr_migrated","cma_nr_reclaimed","cma_nr_mapped"
         80000000000000,100,"mm_cma_alloc",10,1000,99
         """))
+
+  # linux.cgroup memcg values: one track per cgroup and value, with a track
+  # type per level: processes (pid level), uids and the top-level cgroups.
+  # Values missing from a packet don't produce samples.
+  # A limit set to "max" is UINT64_MAX in the trace and +inf in the counter.
+  # Event counts have no unit.
+  # The process tracks also have the subtree (the top-level cgroup, apps or
+  # system, that the cgroup is under) and the uid of the cgroup.
+  # The name only says which value it is, at every level.
+  def test_memcg_stats(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              current: 100
+              high: 18446744073709551615
+              swap_current: 0
+              events_local { oom_kill: 1 }
+              stat { anon: 10 pgsteal: 5 }
+            }
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              current: 300
+              high: 18446744073709551615
+            }
+            cgroup { android_group: GROUP_SYSTEM uid: 0 current: 50 }
+            cgroup { android_group: GROUP_SYSTEM current: 1000 }
+          }
+        }
+        packet {
+          timestamp: 2000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              current: 150
+              high: 5000
+            }
+          }
+        }
+        packet {
+          timestamp: 3000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              current: 150
+              high: 18446744073709551615
+              stat { anon: 10 pgsteal: 7 }
+            }
+            cgroup { android_group: GROUP_APPS uid: 10001 current: 300 }
+            cgroup { android_group: GROUP_SYSTEM uid: 0 current: 50 }
+            cgroup { android_group: GROUP_SYSTEM current: 1000 }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          t.type,
+          t.name,
+          t.unit,
+          EXTRACT_ARG(t.dimension_arg_set_id, 'memcg_subtree') AS memcg_subtree,
+          EXTRACT_ARG(t.dimension_arg_set_id, 'uid') AS uid,
+          p.pid,
+          c.ts,
+          c.value
+        FROM counter c
+        JOIN counter_track t ON c.track_id = t.id
+        LEFT JOIN process p
+          ON p.upid = EXTRACT_ARG(t.dimension_arg_set_id, 'upid')
+        WHERE t.name GLOB 'memcg.*'
+        ORDER BY t.type, memcg_subtree, uid, t.name, c.ts;
+        """,
+        out=Csv("""
+        "type","name","unit","memcg_subtree","uid","pid","ts","value"
+        "memcg_process","memcg.current","bytes","apps",10001,42,1000,100.000000
+        "memcg_process","memcg.current","bytes","apps",10001,42,2000,150.000000
+        "memcg_process","memcg.current","bytes","apps",10001,42,3000,150.000000
+        "memcg_process","memcg.events.local.oom_kill","[NULL]","apps",10001,42,1000,1.000000
+        "memcg_process","memcg.high","bytes","apps",10001,42,1000,inf
+        "memcg_process","memcg.high","bytes","apps",10001,42,2000,5000.000000
+        "memcg_process","memcg.high","bytes","apps",10001,42,3000,inf
+        "memcg_process","memcg.stat.anon","bytes","apps",10001,42,1000,10.000000
+        "memcg_process","memcg.stat.anon","bytes","apps",10001,42,3000,10.000000
+        "memcg_process","memcg.stat.pgsteal","[NULL]","apps",10001,42,1000,5.000000
+        "memcg_process","memcg.stat.pgsteal","[NULL]","apps",10001,42,3000,7.000000
+        "memcg_process","memcg.swap.current","bytes","apps",10001,42,1000,0.000000
+        "memcg_top","memcg.current","bytes","system","[NULL]","[NULL]",1000,1000.000000
+        "memcg_top","memcg.current","bytes","system","[NULL]","[NULL]",3000,1000.000000
+        "memcg_uid","memcg.current","bytes","apps",10001,"[NULL]",1000,300.000000
+        "memcg_uid","memcg.current","bytes","apps",10001,"[NULL]",3000,300.000000
+        "memcg_uid","memcg.high","bytes","apps",10001,"[NULL]",1000,inf
+        "memcg_uid","memcg.current","bytes","system",0,"[NULL]",1000,50.000000
+        "memcg_uid","memcg.current","bytes","system",0,"[NULL]",3000,50.000000
+        """))

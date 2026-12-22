@@ -254,3 +254,260 @@ class Startups(TestSuite):
         43698,"art_lock_contention"
         5573,"verify_class"
         """))
+
+  def test_startup_processes_partial_package_list(self):
+    # Verifies per-package fallback when android.packages_list is partially
+    # populated (e.g. via package_name_filter):
+    # 1. Listed package matches via UID even with a custom process name.
+    # 2. Unlisted package matches exact and prefix-matched subprocess names,
+    #    preserving phase durations.
+    # 3. Unlisted package sharing uid=1000 with the sole listed uid=1000
+    #    package (com.android.settings, causing android_process_metadata to
+    #    attribute it to com.android.settings) still matches via fallback.
+    # 4. Listed package does not fall back to matching a process with a
+    #    different UID solely by process name.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          system_info {
+            android_sdk_version: 35
+          }
+        }
+        packet {
+          packages_list {
+            packages {
+              name: "com.example.included"
+              uid: 10001
+            }
+            packages {
+              name: "com.android.settings"
+              uid: 1000
+            }
+            packages {
+              name: "com.example.listed_other_uid"
+              uid: 10005
+            }
+          }
+        }
+        packet {
+          process_tree {
+            processes {
+              pid: 10
+              cmdline: "system_server"
+              uid: 1000
+            }
+            processes {
+              pid: 100
+              cmdline: "com.example.custom_proc"
+              uid: 10001
+            }
+            processes {
+              pid: 200
+              cmdline: "com.example.unlisted"
+              uid: 10002
+            }
+            processes {
+              pid: 201
+              cmdline: "com.example.unlisted:sub"
+              uid: 10002
+            }
+            processes {
+              pid: 300
+              cmdline: "com.example.shared_uid"
+              uid: 1000
+            }
+            processes {
+              pid: 400
+              cmdline: "com.example.listed_other_uid"
+              uid: 10006
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 0
+            # Startup 1: listed package with custom process name.
+            event {
+              timestamp: 1000
+              pid: 10
+              print { buf: "S|10|launchingActivity#1|0\n" }
+            }
+            event {
+              timestamp: 1100
+              pid: 100
+              print { buf: "B|100|activityResume\n" }
+            }
+            event {
+              timestamp: 1200
+              pid: 100
+              print { buf: "E|100\n" }
+            }
+            event {
+              timestamp: 1500
+              pid: 10
+              print { buf: "F|10|launchingActivity#1|0\n" }
+            }
+            event {
+              timestamp: 1501
+              pid: 10
+              print { buf: "I|10|launchingActivity#1:completed-hot:com.example.included\n" }
+            }
+            # Startup 2: unlisted package (exact match).
+            event {
+              timestamp: 2000
+              pid: 10
+              print { buf: "S|10|launchingActivity#2|0\n" }
+            }
+            event {
+              timestamp: 2100
+              pid: 200
+              print { buf: "B|200|bindApplication\n" }
+            }
+            event {
+              timestamp: 2250
+              pid: 200
+              print { buf: "E|200\n" }
+            }
+            event {
+              timestamp: 2300
+              pid: 200
+              print { buf: "B|200|activityStart\n" }
+            }
+            event {
+              timestamp: 2400
+              pid: 200
+              print { buf: "E|200\n" }
+            }
+            event {
+              timestamp: 2500
+              pid: 200
+              print { buf: "B|200|activityResume\n" }
+            }
+            event {
+              timestamp: 2550
+              pid: 200
+              print { buf: "E|200\n" }
+            }
+            event {
+              timestamp: 2900
+              pid: 10
+              print { buf: "F|10|launchingActivity#2|0\n" }
+            }
+            event {
+              timestamp: 2901
+              pid: 10
+              print { buf: "I|10|launchingActivity#2:completed-cold:com.example.unlisted\n" }
+            }
+            # Startup 3: unlisted package in :sub subprocess.
+            event {
+              timestamp: 3000
+              pid: 10
+              print { buf: "S|10|launchingActivity#3|0\n" }
+            }
+            event {
+              timestamp: 3100
+              pid: 201
+              print { buf: "B|201|activityResume\n" }
+            }
+            event {
+              timestamp: 3180
+              pid: 201
+              print { buf: "E|201\n" }
+            }
+            event {
+              timestamp: 3500
+              pid: 10
+              print { buf: "F|10|launchingActivity#3|0\n" }
+            }
+            event {
+              timestamp: 3501
+              pid: 10
+              print { buf: "I|10|launchingActivity#3:completed-hot:com.example.unlisted\n" }
+            }
+            # Startup 4: unlisted shared-UID (1000) package.
+            event {
+              timestamp: 4000
+              pid: 10
+              print { buf: "S|10|launchingActivity#4|0\n" }
+            }
+            event {
+              timestamp: 4100
+              pid: 300
+              print { buf: "B|300|activityStart\n" }
+            }
+            event {
+              timestamp: 4200
+              pid: 300
+              print { buf: "E|300\n" }
+            }
+            event {
+              timestamp: 4250
+              pid: 300
+              print { buf: "B|300|activityResume\n" }
+            }
+            event {
+              timestamp: 4300
+              pid: 300
+              print { buf: "E|300\n" }
+            }
+            event {
+              timestamp: 4500
+              pid: 10
+              print { buf: "F|10|launchingActivity#4|0\n" }
+            }
+            event {
+              timestamp: 4501
+              pid: 10
+              print { buf: "I|10|launchingActivity#4:completed-warm:com.example.shared_uid\n" }
+            }
+            # Startup 5: listed package with mismatched process UID.
+            event {
+              timestamp: 5000
+              pid: 10
+              print { buf: "S|10|launchingActivity#5|0\n" }
+            }
+            event {
+              timestamp: 5100
+              pid: 400
+              print { buf: "B|400|activityResume\n" }
+            }
+            event {
+              timestamp: 5200
+              pid: 400
+              print { buf: "E|400\n" }
+            }
+            event {
+              timestamp: 5500
+              pid: 10
+              print { buf: "F|10|launchingActivity#5|0\n" }
+            }
+            event {
+              timestamp: 5501
+              pid: 10
+              print { buf: "I|10|launchingActivity#5:completed-hot:com.example.listed_other_uid\n" }
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.startup.startups;
+        SELECT
+          s.startup_id,
+          s.package,
+          p.pid,
+          p.startup_type,
+          p.bind_application_dur,
+          p.activity_start_dur,
+          p.activity_resume_dur
+        FROM android_startups AS s
+        LEFT JOIN android_startup_processes AS p USING (startup_id)
+        ORDER BY s.startup_id, p.pid;
+        """,
+        out=Csv("""
+        "startup_id","package","pid","startup_type","bind_application_dur","activity_start_dur","activity_resume_dur"
+        1,"com.example.included",100,"hot","[NULL]","[NULL]",100
+        2,"com.example.unlisted",200,"cold",150,100,50
+        3,"com.example.unlisted",201,"hot","[NULL]","[NULL]",80
+        4,"com.example.shared_uid",300,"warm","[NULL]",100,50
+        5,"com.example.listed_other_uid","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        """))

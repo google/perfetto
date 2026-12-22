@@ -19,6 +19,7 @@
 
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -34,12 +35,16 @@ class PlanCodec;
 // executor needs no stage of its own changed.
 struct Aggregate {
   using Function = core::exec::AggregateCall::Function;
+  using Input = core::exec::AggregateCall::Input;
   // Unused by COUNT(*).
   ColumnId column = 0;
+  // The values carried with the rows, if `has_arg`.
+  ColumnId arg = 0;
   ColumnId output = 0;
   Function function = Function::kCountStar;
-  // Explicit, so a plan's aggregates can be copied as bytes.
-  uint8_t pad_[3] = {};
+  Input input = Input::kInt64;
+  Input arg_input = Input::kInt64;
+  bool has_arg = false;
 
   bool reads_column() const { return function != Function::kCountStar; }
 };
@@ -49,11 +54,17 @@ struct Aggregate {
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed);
 
-// The executor's call for `aggregate`, its column at its lowered position.
+// The type `input` is read as.
+core::StorageType AggregateInputType(Aggregate::Input input);
+
+// The type of what `agg` gives.
+core::StorageType AggregateOutputType(const Aggregate& agg);
+
 // What `aggregates` need of the rows they read.
-void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
+void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
+// The executor's call for the aggregate, its column at its lowered position.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.

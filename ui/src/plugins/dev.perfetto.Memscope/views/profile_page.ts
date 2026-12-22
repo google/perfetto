@@ -24,7 +24,7 @@ import {Intent} from '../../../widgets/common';
 import {CopyToClipboardButton} from '../../../widgets/copy_to_clipboard_button';
 import {Icon} from '../../../widgets/icon';
 import {Billboard} from '../components/billboard';
-import {Callout} from '../components/callout';
+import {Callout} from '../../../widgets/callout';
 import {ProgressBar} from '../components/progress_bar';
 import {
   billboardBytes,
@@ -171,7 +171,7 @@ export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
         !attrs.isUserDebug &&
         m(
           Callout,
-          {intent: Intent.Warning},
+          {icon: 'info', intent: Intent.Warning},
           m('.pf-memscope-video-callout', [
             m('span', [
               'On user builds, display video requires running ',

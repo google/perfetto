@@ -403,11 +403,14 @@ namespace perfetto::trace_processor::stats {
       "message larger than 256 MiB or a packet larger than 4 GiB."),           \
   F(traced_buf_padding_bytes_cleared,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_padding_bytes_written,     kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
+  F(traced_buf_patches_discarded,         kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
+      "Number of out-of-band patches that fail after a DISCARD buffer fills "  \
+      "and discards new chunks."),                                             \
   F(traced_buf_patches_failed,            kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,         \
-      "The tracing service potentially lost data from one of the data sources "\
-      "writing into the given target_buffer. This entry can be ignored "       \
-      "if you're using DISCARD buffers and traced_buf_chunks_discarded is "    \
-      "nonzero, meaning that the buffer was filled."),                         \
+      "The tracing service may have lost data from a data source writing to "  \
+      "this target_buffer. But after a DISCARD buffer fills, older services "  \
+      "and TraceBufferV1 also count failed patches here instead of in "        \
+      "traced_buf_patches_discarded."),                                        \
   F(traced_buf_patches_succeeded,         kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(traced_buf_protocol_v1_writers,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
       "Number of writers that sent chunks to this buffer through the shared "  \

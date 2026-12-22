@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/string_view.h"
 #include "protos/third_party/android/art/heap_graph.pbzero.h"
 #include "src/trace_processor/core/dataframe/specs.h"
@@ -158,6 +159,82 @@ constexpr std::array<::com::android::art::tracing::pbzero::HeapGraphRoot::Type,
         ::com::android::art::tracing::pbzero::HeapGraphRoot::ROOT_JNI_GLOBAL,
         ::com::android::art::tracing::pbzero::HeapGraphRoot::ROOT_JNI_LOCAL,
 };
+
+// superclass_id comes from trace data and can form a cycle, so bound the walk.
+constexpr size_t kMaxSuperclassDepth = 128;
+
+// Few packages share a name, so a linear scan over the buckets beats a nested
+// map.
+template <typename RowNumber>
+void AddRowForPackage(HeapGraphTracker::RowsByName<RowNumber>& map,
+                      StringId name,
+                      std::optional<StringId> package,
+                      RowNumber row) {
+  auto& by_package = map[name];
+  auto it = std::find_if(
+      by_package.begin(), by_package.end(),
+      [package](const auto& entry) { return entry.package == package; });
+  if (it == by_package.end()) {
+    by_package.push_back({package, {row}});
+    return;
+  }
+  it->rows.push_back(row);
+}
+
+std::optional<StringId> ResolveProcessPackage(const TraceStorage& storage,
+                                              UniquePid upid) {
+  auto app_id = storage.process_table()[upid].android_appid();
+  if (!app_id) {
+    return std::nullopt;
+  }
+  for (auto it = storage.package_list_table().IterateRows(); it; ++it) {
+    if (it.uid() == *app_id) {
+      return it.package_name();
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<StringId> ResolveClassPackage(
+    TraceStorage* storage,
+    GlobalStatsTracker* global_stats_tracker,
+    std::optional<StringId> location_name,
+    std::optional<StringId> process_package) {
+  if (!location_name) {
+    return process_package;
+  }
+  std::optional<std::string> package_name = PackageFromLocation(
+      global_stats_tracker, storage->GetString(*location_name));
+  if (!package_name) {
+    return process_package;
+  }
+  return storage->InternString(base::StringView(*package_name));
+}
+
+// Walks superclass_id from |owner_type_id| to find the class matching
+// |declaring_class|, or returns |owner_type_id| if no match is found.
+ClassTable::Id FindDeclaringClass(const TraceStorage& storage,
+                                  ClassTable::Id owner_type_id,
+                                  base::StringView declaring_class) {
+  if (declaring_class.empty()) {
+    return owner_type_id;
+  }
+  const auto& class_table = storage.heap_graph_class_table();
+  ClassTable::Id cur_id = owner_type_id;
+  for (size_t depth = 0; depth < kMaxSuperclassDepth; ++depth) {
+    auto cls_ref = class_table[cur_id];
+    if (NormalizeTypeName(storage.GetString(cls_ref.name())) ==
+        declaring_class) {
+      return cur_id;
+    }
+    auto opt_super = cls_ref.superclass_id();
+    if (!opt_super.has_value()) {
+      break;
+    }
+    cur_id = *opt_super;
+  }
+  return owner_type_id;
+}
 
 }  // namespace
 
@@ -383,7 +460,8 @@ ReferenceTable::IdAndRow HeapGraphTracker::InsertReference(
     bool index_field) {
   auto inserted = storage_->mutable_heap_graph_reference_table()->Insert(row);
   if (index_field) {
-    IndexReferenceField(inserted.row_number, row.field_name);
+    AddRowForPackage(field_to_rows_, row.field_name, std::nullopt,
+                     inserted.row_number);
   }
   return inserted;
 }
@@ -397,19 +475,7 @@ void HeapGraphTracker::IndexClassName(ClassTable::RowNumber row,
   StringId normalized_id = normalized.size() == type_name.size()
                                ? name
                                : storage_->InternString(normalized);
-  std::vector<ClassRows>& by_package = class_to_rows_[normalized_id];
-  auto it = std::find_if(
-      by_package.begin(), by_package.end(),
-      [package](const ClassRows& c) { return c.package == package; });
-  if (it == by_package.end()) {
-    it = by_package.insert(it, ClassRows{package, {}});
-  }
-  it->rows.push_back(row);
-}
-
-void HeapGraphTracker::IndexReferenceField(ReferenceTable::RowNumber row,
-                                           StringId name) {
-  field_to_rows_[name].emplace_back(row);
+  AddRowForPackage(class_to_rows_, normalized_id, package, row);
 }
 
 ClassTable::RowReference HeapGraphTracker::GetOrInsertType(
@@ -626,14 +692,16 @@ void HeapGraphTracker::AddInternedFieldName(uint32_t seq_id,
                                         InternedField{field_name, type_name});
 
   auto it = sequence_state.references_for_field_name_id.find(intern_id);
-  if (it != sequence_state.references_for_field_name_id.end()) {
-    auto* hgr = storage_->mutable_heap_graph_reference_table();
-    for (ReferenceTable::RowNumber reference_row_num : it->second) {
-      auto row_ref = reference_row_num.ToRowReference(hgr);
-      row_ref.set_field_name(field_name);
-      row_ref.set_field_type_name(type_name);
-      IndexReferenceField(reference_row_num, field_name);
-    }
+  if (it == sequence_state.references_for_field_name_id.end()) {
+    return;
+  }
+  auto* hgr = storage_->mutable_heap_graph_reference_table();
+  // Explicit field references are indexed in FinalizeProfile once class
+  // locations and superclasses are available.
+  for (ReferenceTable::RowNumber reference_row_num : it->second) {
+    auto row_ref = reference_row_num.ToRowReference(hgr);
+    row_ref.set_field_name(field_name);
+    row_ref.set_field_type_name(type_name);
   }
 }
 
@@ -687,12 +755,17 @@ HeapGraphTracker::InternedType* HeapGraphTracker::GetSuperClass(
 
 void HeapGraphTracker::FinalizeProfile(uint32_t seq_id) {
   SequenceState& sequence_state = GetOrCreateSequence(seq_id);
+  std::optional<StringId> process_package =
+      ResolveProcessPackage(*storage_, sequence_state.current_upid);
+  base::FlatHashMap<ClassTable::Id, const InternedType*>
+      class_id_to_interned_type;
 
-  // We do this in FinalizeProfile because the interned_location_names get
-  // written at the end of the dump.
-  for (const auto& p : sequence_state.interned_types) {
+  // Resolve locations and packages for every InternedType before walking
+  // inheritance chains for deferred S+ fields, because a superclass can be
+  // interned after its subclass.
+  for (auto& p : sequence_state.interned_types) {
     uint64_t id = p.first;
-    const InternedType& interned_type = p.second;
+    InternedType& interned_type = p.second;
     std::optional<StringId> location_name;
     if (interned_type.location_id) {
       auto it = sequence_state.interned_location_names.find(
@@ -721,53 +794,6 @@ void HeapGraphTracker::FinalizeProfile(uint32_t seq_id) {
       sequence_state.deferred_size_objects_for_type_.erase(sz_obj_it);
     }
 
-    auto ref_obj_it =
-        sequence_state.deferred_reference_objects_for_type_.find(type_id);
-    if (ref_obj_it !=
-        sequence_state.deferred_reference_objects_for_type_.end()) {
-      for (ObjectTable::RowNumber obj_row_number : ref_obj_it->second) {
-        auto obj_row_ref = obj_row_number.ToRowReference(
-            storage_->mutable_heap_graph_object_table());
-        const InternedType* current_type = &interned_type;
-        if (interned_type.no_fields) {
-          continue;
-        }
-        size_t field_offset_in_cls = 0;
-        ForReferenceSet(
-            reference_cursor_, obj_row_ref.reference_set_id(),
-            [this, &current_type, &sequence_state,
-             &field_offset_in_cls](ReferenceTable::Cursor& ref) {
-              while (current_type && field_offset_in_cls >=
-                                         current_type->field_name_ids.size()) {
-                size_t prev_type_size = current_type->field_name_ids.size();
-                current_type = GetSuperClass(&sequence_state, current_type);
-                field_offset_in_cls -= prev_type_size;
-              }
-
-              if (!current_type) {
-                return false;
-              }
-
-              uint64_t field_id =
-                  current_type->field_name_ids[field_offset_in_cls++];
-              auto* ptr = sequence_state.interned_fields.Find(field_id);
-              if (!ptr) {
-                PERFETTO_DLOG("Invalid field id.");
-                global_stats_tracker_->IncrementGlobalIndexedStats(
-                    stats::heap_graph_malformed_packet,
-                    static_cast<int>(sequence_state.current_upid));
-                return true;
-              }
-              const InternedField& field = *ptr;
-              ref.set_field_name(field.name);
-              ref.set_field_type_name(field.type_name);
-              IndexReferenceField(ref.ToRowNumber(), field.name);
-              return true;
-            });
-      }
-      sequence_state.deferred_reference_objects_for_type_.erase(ref_obj_it);
-    }
-
     type_row_ref.set_name(interned_type.name);
     if (interned_type.classloader_id) {
       auto classloader_object_ref =
@@ -779,33 +805,69 @@ void HeapGraphTracker::FinalizeProfile(uint32_t seq_id) {
     }
     type_row_ref.set_kind(InternTypeKindString(interned_type.kind));
 
-    std::optional<StringId> class_package;
-    if (location_name) {
-      std::optional<std::string> package_name = PackageFromLocation(
-          global_stats_tracker_, storage_->GetString(location_name));
-      if (package_name) {
-        class_package = storage_->InternString(base::StringView(*package_name));
-      }
-    }
-    if (!class_package) {
-      auto app_id = storage_->process_table()[sequence_state.current_upid]
-                        .android_appid();
-      if (app_id) {
-        for (auto it = storage_->package_list_table().IterateRows(); it; ++it) {
-          if (it.uid() == *app_id) {
-            class_package = it.package_name();
-            break;
-          }
-        }
-      }
-    }
-
+    interned_type.package = ResolveClassPackage(storage_, global_stats_tracker_,
+                                                location_name, process_package);
     IndexClassName(type_row_ref.ToRowNumber(), interned_type.name,
-                   class_package);
+                   interned_type.package);
+    class_id_to_interned_type.Insert(type_id, &interned_type);
+  }
+
+  // Assign deferred S+ field names and index each reference under its
+  // declaring class's package.
+  auto& deferred = sequence_state.deferred_reference_objects_for_type_;
+  for (auto it = deferred.begin(); it != deferred.end();) {
+    const InternedType* const* type = class_id_to_interned_type.Find(it->first);
+    if (!type) {
+      ++it;  // Never interned. Counted as malformed below.
+      continue;
+    }
+    if ((*type)->no_fields) {
+      it = deferred.erase(it);
+      continue;
+    }
+    for (ObjectTable::RowNumber obj_row_number : it->second) {
+      auto obj_row_ref = obj_row_number.ToRowReference(
+          storage_->mutable_heap_graph_object_table());
+      const InternedType* current_type = *type;
+      size_t field_offset_in_cls = 0;
+      ForReferenceSet(
+          reference_cursor_, obj_row_ref.reference_set_id(),
+          [this, &current_type, &sequence_state,
+           &field_offset_in_cls](ReferenceTable::Cursor& ref) {
+            while (current_type &&
+                   field_offset_in_cls >= current_type->field_name_ids.size()) {
+              size_t prev_type_size = current_type->field_name_ids.size();
+              current_type = GetSuperClass(&sequence_state, current_type);
+              field_offset_in_cls -= prev_type_size;
+            }
+
+            if (!current_type) {
+              return false;
+            }
+
+            uint64_t field_id =
+                current_type->field_name_ids[field_offset_in_cls++];
+            auto* ptr = sequence_state.interned_fields.Find(field_id);
+            if (!ptr) {
+              PERFETTO_DLOG("Invalid field id.");
+              global_stats_tracker_->IncrementGlobalIndexedStats(
+                  stats::heap_graph_malformed_packet,
+                  static_cast<int>(sequence_state.current_upid));
+              return true;
+            }
+            const InternedField& field = *ptr;
+            ref.set_field_name(field.name);
+            ref.set_field_type_name(field.type_name);
+            AddRowForPackage(field_to_rows_, field.name, current_type->package,
+                             ref.ToRowNumber());
+            return true;
+          });
+    }
+    it = deferred.erase(it);
   }
 
   if (!sequence_state.deferred_size_objects_for_type_.empty() ||
-      !sequence_state.deferred_reference_objects_for_type_.empty()) {
+      !deferred.empty()) {
     global_stats_tracker_->IncrementGlobalIndexedStats(
         stats::heap_graph_malformed_packet,
         static_cast<int>(sequence_state.current_upid));
@@ -821,6 +883,8 @@ void HeapGraphTracker::FinalizeProfile(uint32_t seq_id) {
   MarkReachableObjects(sequence_state);
 
   PopulateSuperClasses(sequence_state);
+  IndexExplicitFieldReferences(sequence_state, class_id_to_interned_type,
+                               process_package);
   PopulateNativeSize(sequence_state);
 
   auto& heap_graph_table = *storage_->mutable_heap_graph_table();
@@ -854,6 +918,50 @@ void HeapGraphTracker::FinalizeProfile(uint32_t seq_id) {
   }
 
   sequence_state_.erase(seq_id);
+}
+
+void HeapGraphTracker::IndexExplicitFieldReferences(
+    const SequenceState& sequence_state,
+    const base::FlatHashMap<ClassTable::Id, const InternedType*>&
+        class_id_to_interned_type,
+    std::optional<StringId> process_package) {
+  const auto& ref_table = storage_->heap_graph_reference_table();
+  const auto& object_table = storage_->heap_graph_object_table();
+
+  for (const auto& entry : sequence_state.references_for_field_name_id) {
+    const auto& rows = entry.second;
+    StringId first_field_name =
+        rows.front().ToRowReference(ref_table).field_name();
+    if (first_field_name == StringId()) {
+      continue;
+    }
+    base::StringView field_str = storage_->GetString(first_field_name);
+    size_t dot = field_str.rfind('.');
+    base::StringView declaring_class = dot != base::StringView::npos
+                                           ? field_str.substr(0, dot)
+                                           : base::StringView();
+
+    std::optional<ClassTable::Id> cached_owner_type;
+    std::optional<StringId> cached_package;
+    for (ReferenceTable::RowNumber row_num : rows) {
+      auto row_ref = row_num.ToRowReference(ref_table);
+      StringId field_name = row_ref.field_name();
+      if (field_name == StringId()) {
+        continue;
+      }
+      ClassTable::Id owner_type_id = object_table[row_ref.owner_id()].type_id();
+      if (owner_type_id != cached_owner_type) {
+        cached_owner_type = owner_type_id;
+        ClassTable::Id declaring_id =
+            FindDeclaringClass(*storage_, owner_type_id, declaring_class);
+        const InternedType* const* declaring_type =
+            class_id_to_interned_type.Find(declaring_id);
+        cached_package =
+            declaring_type ? (*declaring_type)->package : process_package;
+      }
+      AddRowForPackage(field_to_rows_, field_name, cached_package, row_num);
+    }
+  }
 }
 
 std::optional<ObjectTable::Id> HeapGraphTracker::GetReferenceByFieldName(

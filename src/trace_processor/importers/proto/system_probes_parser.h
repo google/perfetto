@@ -20,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "perfetto/ext/base/cpu_info_features_allowlist.h"
@@ -41,6 +42,7 @@ class SystemProbesParser {
 
   void ParseProcessTree(int64_t ts, ConstBytes);
   void ParseProcessStats(int64_t ts, ConstBytes);
+  void ParseMemcgStats(int64_t ts, ConstBytes);
   void ParseSysStats(int64_t ts, ConstBytes);
   void ParseSystemInfo(ConstBytes);
   void ParseCpuInfo(ConstBytes);
@@ -53,6 +55,7 @@ class SystemProbesParser {
   void ParseProcessFds(int64_t ts, uint32_t pid, ConstBytes);
   void ParseCpuIdleStats(int64_t ts, ConstBytes);
   void ParseSlabInfo(int64_t ts, ConstBytes);
+  void InternMemcgKeys();
 
   TraceProcessorContext* const context_;
 
@@ -76,6 +79,24 @@ class SystemProbesParser {
 
   const StringId pages_per_slab_id_;
   const StringId num_slabs_id_;
+
+  // Unit of the memcg values that are sizes or limits.
+  const StringId bytes_id_;
+
+  // How to import a memcg value.
+  struct MemcgKey {
+    // The memcg_key dimension, e.g. "current" or "stat.anon".
+    StringId key;
+    // The track name, e.g. "memcg.stat.anon".
+    StringId name;
+    // Bytes for sizes and limits, null for event counts.
+    StringId unit;
+  };
+  // Keyed by where the value is in MemcgStats.Cgroup: the field number of its
+  // file's nested message (zero for single-valued files), and its own field
+  // number. Built by InternMemcgKeys() on the first MemcgStats packet, so that
+  // traces without them don't pay for it.
+  base::FlatHashMap<std::pair<uint32_t, uint32_t>, MemcgKey> memcg_keys_;
 
   std::vector<const char*> meminfo_strs_;
   std::vector<const char*> vmstat_strs_;

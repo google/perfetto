@@ -262,6 +262,106 @@ describe('findAttributionForElement', () => {
       feature: f,
     });
   });
+
+  test('nested portals inherit owner and feature through multiple hops', () => {
+    const f = featureName('nested_menu');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(
+          FeatureArea,
+          {name: f},
+          m(Portal, m('.outer', m(Portal, m('.inner')))),
+        ),
+      ),
+    );
+    expect(findAttributionForElement(document.querySelector('.inner'))).toEqual(
+      {
+        owner: 'com.example.A',
+        feature: f,
+      },
+    );
+  });
+
+  test('portal respects owner boundaries for features', () => {
+    const outerFeature = featureName('outer_feature');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          FeatureArea,
+          {name: outerFeature},
+          m('', {'data-owner': 'com.example.Inner'}, m(Portal, m('.target'))),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.Inner',
+    });
+
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          FeatureArea,
+          {name: outerFeature},
+          m(Portal, m('', {'data-owner': 'com.example.Inner'}, m('.target'))),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.Inner',
+    });
+  });
+
+  test('reflects ancestor owner and feature changes without portal re-render', () => {
+    const f1 = featureName('tab_one');
+    const f2 = featureName('tab_two');
+    m.render(
+      container,
+      m(
+        '.owner-host',
+        {'data-owner': 'com.example.A'},
+        m('.feature-host', {'data-feature': f1}, m(Portal, m('.target'))),
+      ),
+    );
+    const ownerHost = container.querySelector('.owner-host')!;
+    const featureHost = container.querySelector('.feature-host')!;
+    const target = document.querySelector('.target');
+
+    expect(findAttributionForElement(target)).toEqual({
+      owner: 'com.example.A',
+      feature: f1,
+    });
+
+    // Mutate ancestor attributes directly without re-rendering the Portal.
+    ownerHost.setAttribute('data-owner', 'com.example.B');
+    featureHost.setAttribute('data-feature', f2);
+    expect(findAttributionForElement(target)).toEqual({
+      owner: 'com.example.B',
+      feature: f2,
+    });
+
+    featureHost.removeAttribute('data-feature');
+    expect(findAttributionForElement(target)).toEqual({
+      owner: 'com.example.B',
+    });
+
+    ownerHost.removeAttribute('data-owner');
+    expect(findAttributionForElement(target)).toEqual({
+      owner: UNATTRIBUTED,
+    });
+  });
 });
 
 describe('attributionKey / parseAttributionKey / formatAttribution', () => {

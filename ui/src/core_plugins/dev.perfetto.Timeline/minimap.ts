@@ -69,6 +69,13 @@ export class Minimap implements m.ClassComponent<MinimapAttrs> {
     const timeline = ensureExists(findRef(element, MINIMAP_REF));
     const timelineWidth = timeline.getBoundingClientRect().width;
     const traceTime = trace.traceInfo;
+
+    // With zero duration there is no time to map pixels onto: grey it all out.
+    if (traceTime.end <= traceTime.start) {
+      m.render(timeline, m('.pf-minimap__shade.pf-minimap__shade--full'));
+      return;
+    }
+
     // Inset the trace bounds by a gutter at each end so the viewport box and
     // brush handles can be dragged slightly past the trace start/end, matching
     // the main timeline.

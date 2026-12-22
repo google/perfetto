@@ -22,4 +22,5 @@ pb_msg!(GpuRenderStagesConfig {
     full_loadstore: bool, primitive, 1,
     low_overhead: bool, primitive, 2,
     trace_metrics: String, primitive, 3,
+    drawcall_stages: bool, primitive, 4,
 });

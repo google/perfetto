@@ -51,7 +51,7 @@ struct IntervalFillGapsSpec {
     std::string name;
   };
 
-  // The input. A dur of -1 lasts forever.
+  // The input.
   IntervalLaneSpec input;
 
   // The background, read whole before the input. Its key columns are either
@@ -83,6 +83,7 @@ class IntervalFillGaps final : public Operator {
   void DescribeColumns(StepColumns* out) const override {
     out->keeps = StepColumns::Keeps::kNone;
     DescribeLaneReads(spec_.input, out);
+    out->reads.append(spec_.input.key_columns);
     out->reads.append(input_columns_);
     out->added = static_cast<uint32_t>(spec_.outputs.size());
   }

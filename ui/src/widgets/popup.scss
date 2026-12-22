@@ -55,7 +55,7 @@
 .pf-popup {
   background: var(--pf-color-background);
   border: solid 1px var(--pf-color-border);
-  border-radius: $border-radius;
+  border-radius: $border-radius-large;
   box-shadow: 2px 2px 16px var(--pf-color-box-shadow);
   max-width: 350px; // Sensible default width for most popups
   // Uses standalone `translate` (not `transform`) so the entrance/exit glide
@@ -99,7 +99,12 @@
     // Ensures all content is rendered above the arrow
     position: relative;
     // Default padding set to some sensible value that works for most content
-    padding: 4px;
+    padding: 8px;
+    border-radius: $border-radius-large - 1px;
+    // Trim leading above cap height / below baseline on text-only edges so
+    // equal padding looks visually balanced without affecting block/flex children.
+    text-box-trim: trim-both;
+    text-box-edge: cap alphabetic;
     overflow: hidden;
   }
 

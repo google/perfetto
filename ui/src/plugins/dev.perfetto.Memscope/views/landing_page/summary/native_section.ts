@@ -27,9 +27,9 @@ import {
   STR_NULL,
 } from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
-import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {deltaText, formatDelta, statCard} from '../mem_format';
 import {Ratio} from '../../../components/ratio';
 import {ProgressBar} from '../../../components/progress_bar';
 import {findProcessTrack, showAreaInTimelineLink} from '../process_links';
@@ -45,6 +45,7 @@ import {
   extractProcessToken,
   type FrameCategory,
 } from './frame_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Native Memory';
 const MAX_STACK_ROWS = 5;
@@ -468,7 +469,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               })
             : m('.pf-memscope-stack__empty', '(all frames hidden by filter)'),
         ),
-        formatBytes(s.unreleased),
+        formatBytesIec(s.unreleased),
         s.allocs.toLocaleString(),
         m(ProgressBar, {
           pct: profileTotal > 0 ? (s.unreleased / profileTotal) * 100 : 0,
@@ -498,6 +499,9 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Native allocations tracked by heapprofd, paired with native and ' +
+          'thread-stack RSS anon + swap from the nearest smaps snapshot.',
         controls: showAreaInTimelineLink(
           trace,
           findProcessTrack(trace, upid, (k) => k.startsWith('heap_profile:'))
@@ -511,7 +515,7 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
         m(Stack, {spacing: 'large'}, [
           m(
             Callout,
-            {intent: Intent.Warning},
+            {icon: 'info', intent: Intent.Warning},
             'The native profiler only sees allocations made ',
             m('b', 'after'),
             " tracing started - it can't explain the past. Leaks present " +
@@ -523,14 +527,20 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'RSS anon + swap',
-                  value: formatBytes(nativeRss),
+                  desc:
+                    'Total anonymous RSS + swap in native allocator mappings ' +
+                    'from the nearest smaps snapshot.',
+                  value: formatBytesIec(nativeRss),
                   sub: 'total native private footprint',
                 },
               ]),
             statCard([
               {
                 label: 'Seen by profiler',
-                value: formatBytes(seen),
+                desc:
+                  'Cumulative unreleased bytes recorded by heapprofd for ' +
+                  'allocations made after tracing started.',
+                value: formatBytesIec(seen),
                 sub:
                   comparing && baseSeen !== undefined
                     ? deltaText(
@@ -546,7 +556,11 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'Allocator overhead + unseen',
-                  value: formatBytes(overhead),
+                  desc:
+                    'Gap between smaps native RSS anon + swap and bytes seen ' +
+                    'by heapprofd — includes allocator metadata, ' +
+                    'fragmentation, and allocations made before tracing started.',
+                  value: formatBytesIec(overhead),
                   sub: 'metadata, fragmentation, pre-trace',
                 },
               ]),
@@ -554,7 +568,10 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
               statCard([
                 {
                   label: 'Thread stacks',
-                  value: formatBytes(stackBytes),
+                  desc:
+                    'Anonymous RSS + swap attributed to thread stack ' +
+                    'mappings from the nearest smaps snapshot.',
+                  value: formatBytesIec(stackBytes),
                   sub: threads !== undefined ? `${threads} threads` : undefined,
                 },
               ]),
@@ -576,6 +593,9 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
           data.stacks.length > 0
             ? topTable({
                 title: 'Top allocation call-stacks',
+                help:
+                  'App-attributed call sites ranked by net unreleased bytes ' +
+                  'captured by heapprofd in the selected window.',
                 controls: m('.pf-memscope-stack-legend', [
                   m('span.pf-memscope-stack-legend__label', 'Hide frames:'),
                   COLLAPSE_CATEGORIES.map((cat) => {
@@ -602,7 +622,14 @@ export class NativeSection implements m.ClassComponent<NativeSectionAttrs> {
                 ]),
                 cols: [
                   {label: 'Call-stack snippet'},
-                  {label: comparing ? 'Δ unreleased' : 'Unreleased', num: true},
+                  {
+                    label: comparing ? 'Δ unreleased' : 'Unreleased',
+                    num: true,
+                    help:
+                      'Bytes allocated at this call site that were not freed ' +
+                      'within the profiled window (only allocations made ' +
+                      'after tracing started).',
+                  },
                   {label: 'Allocs', num: true},
                   {label: 'Share of profiled', num: true},
                 ],

@@ -574,6 +574,7 @@ cc_library_shared {
         ":perfetto_include_perfetto_ext_base_version",
         ":perfetto_include_perfetto_ext_ipc_ipc",
         ":perfetto_include_perfetto_ext_protozero_protozero",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_ext_traced_traced",
         ":perfetto_include_perfetto_ext_tracing_core_core",
@@ -1948,6 +1949,7 @@ cc_library_static {
         ":perfetto_include_perfetto_ext_base_version",
         ":perfetto_include_perfetto_ext_ipc_ipc",
         ":perfetto_include_perfetto_ext_protozero_protozero",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_ext_traced_traced",
         ":perfetto_include_perfetto_ext_tracing_core_core",
@@ -2347,6 +2349,7 @@ cc_library_static {
         ":perfetto_include_perfetto_ext_base_version",
         ":perfetto_include_perfetto_ext_ipc_ipc",
         ":perfetto_include_perfetto_ext_protozero_protozero",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_ext_traced_traced",
         ":perfetto_include_perfetto_ext_tracing_core_core",
@@ -2837,6 +2840,11 @@ filegroup {
     name: "perfetto_include_perfetto_ext_trace_processor_trace_processor_shell",
 }
 
+// GN: //include/perfetto/ext/traced:memcg_field_defs
+filegroup {
+    name: "perfetto_include_perfetto_ext_traced_memcg_field_defs",
+}
+
 // GN: //include/perfetto/ext/traced:sys_stats_counters
 filegroup {
     name: "perfetto_include_perfetto_ext_traced_sys_stats_counters",
@@ -2962,6 +2970,7 @@ cc_test {
         ":perfetto_include_perfetto_ext_trace_processor_demangle",
         ":perfetto_include_perfetto_ext_trace_processor_export_json",
         ":perfetto_include_perfetto_ext_trace_processor_importers_memory_tracker_memory_tracker",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_ext_traced_traced",
         ":perfetto_include_perfetto_ext_tracing_core_core",
@@ -14704,6 +14713,7 @@ genrule {
         ":perfetto_protos_perfetto_trace_android_zero",
         ":perfetto_protos_perfetto_trace_chrome_zero",
         ":perfetto_protos_perfetto_trace_etw_zero",
+        ":perfetto_protos_perfetto_trace_field_options_zero",
         ":perfetto_protos_perfetto_trace_filesystem_zero",
         ":perfetto_protos_perfetto_trace_ftrace_zero",
         ":perfetto_protos_perfetto_trace_generic_kernel_zero",
@@ -14765,6 +14775,7 @@ genrule {
         ":perfetto_protos_perfetto_trace_android_zero",
         ":perfetto_protos_perfetto_trace_chrome_zero",
         ":perfetto_protos_perfetto_trace_etw_zero",
+        ":perfetto_protos_perfetto_trace_field_options_zero",
         ":perfetto_protos_perfetto_trace_filesystem_zero",
         ":perfetto_protos_perfetto_trace_ftrace_zero",
         ":perfetto_protos_perfetto_trace_generic_kernel_zero",
@@ -17173,6 +17184,22 @@ filegroup {
     ],
 }
 
+// GN: //src/profiling/unwind:proc_pid_maps
+filegroup {
+    name: "perfetto_src_profiling_unwind_proc_pid_maps",
+    srcs: [
+        "src/profiling/unwind/proc_pid_maps.cc",
+    ],
+}
+
+// GN: //src/profiling/unwind:unittests
+filegroup {
+    name: "perfetto_src_profiling_unwind_unittests",
+    srcs: [
+        "src/profiling/unwind/proc_pid_maps_unittest.cc",
+    ],
+}
+
 // GN: //src/profiling/unwind:unwind_core
 filegroup {
     name: "perfetto_src_profiling_unwind_unwind_core",
@@ -17391,6 +17418,7 @@ filegroup {
     name: "perfetto_src_protovm_unittests",
     srcs: [
         "src/protovm/test/allocator_unittest.cc",
+        "src/protovm/test/executor_unittest.cc",
         "src/protovm/test/interpreter_unittest.cc",
         "src/protovm/test/program_decoder_unittest.cc",
         "src/protovm/test/ro_cursor_unittest.cc",
@@ -18308,9 +18336,12 @@ filegroup {
         "src/trace_processor/core/exec/interval_fill_gaps.cc",
         "src/trace_processor/core/exec/interval_flatten.cc",
         "src/trace_processor/core/exec/interval_intersect.cc",
+        "src/trace_processor/core/exec/interval_key_overlapping.cc",
         "src/trace_processor/core/exec/interval_lanes.cc",
+        "src/trace_processor/core/exec/intervals_from_events.cc",
         "src/trace_processor/core/exec/join.cc",
         "src/trace_processor/core/exec/limit.cc",
+        "src/trace_processor/core/exec/limit_per.cc",
         "src/trace_processor/core/exec/operator.cc",
         "src/trace_processor/core/exec/pipeline.cc",
         "src/trace_processor/core/exec/row_batch.cc",
@@ -18326,6 +18357,8 @@ filegroup {
         "src/trace_processor/core/exec/tree_key_paths.cc",
         "src/trace_processor/core/exec/tree_number_nodes.cc",
         "src/trace_processor/core/exec/tree_order.cc",
+        "src/trace_processor/core/exec/window.cc",
+        "src/trace_processor/core/exec/window_function.cc",
     ],
 }
 
@@ -18356,7 +18389,11 @@ filegroup {
         "src/trace_processor/core/exec/interval_fill_gaps_unittest.cc",
         "src/trace_processor/core/exec/interval_flatten_unittest.cc",
         "src/trace_processor/core/exec/interval_intersect_unittest.cc",
+        "src/trace_processor/core/exec/interval_key_overlapping_unittest.cc",
         "src/trace_processor/core/exec/interval_lanes_unittest.cc",
+        "src/trace_processor/core/exec/intervals_from_events_unittest.cc",
+        "src/trace_processor/core/exec/join_unittest.cc",
+        "src/trace_processor/core/exec/limit_per_unittest.cc",
         "src/trace_processor/core/exec/limit_unittest.cc",
         "src/trace_processor/core/exec/operator_unittest.cc",
         "src/trace_processor/core/exec/row_batch_unittest.cc",
@@ -18369,6 +18406,7 @@ filegroup {
         "src/trace_processor/core/exec/tree_key_paths_unittest.cc",
         "src/trace_processor/core/exec/tree_number_nodes_unittest.cc",
         "src/trace_processor/core/exec/tree_order_unittest.cc",
+        "src/trace_processor/core/exec/window_unittest.cc",
     ],
 }
 
@@ -19618,13 +19656,17 @@ filegroup {
         "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/join.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/limit.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/order_by.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/scan.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.cc",
         "src/trace_processor/perfetto_sql/pipeline/operations/where.cc",
+        "src/trace_processor/perfetto_sql/pipeline/operations/window.cc",
     ],
 }
 
@@ -19633,6 +19675,7 @@ filegroup {
     name: "perfetto_src_trace_processor_perfetto_sql_pipeline_pipeline",
     srcs: [
         "src/trace_processor/perfetto_sql/pipeline/builder.cc",
+        "src/trace_processor/perfetto_sql/pipeline/filter_placement.cc",
         "src/trace_processor/perfetto_sql/pipeline/operation_registry.cc",
     ],
 }
@@ -19646,8 +19689,11 @@ filegroup {
         "src/trace_processor/perfetto_sql/pipeline/column_pruning.cc",
         "src/trace_processor/perfetto_sql/pipeline/expression.cc",
         "src/trace_processor/perfetto_sql/pipeline/iterator.cc",
+        "src/trace_processor/perfetto_sql/pipeline/join_planner.cc",
+        "src/trace_processor/perfetto_sql/pipeline/join_regions.cc",
         "src/trace_processor/perfetto_sql/pipeline/literal.cc",
         "src/trace_processor/perfetto_sql/pipeline/logical_plan.cc",
+        "src/trace_processor/perfetto_sql/pipeline/outer_join_simplification.cc",
         "src/trace_processor/perfetto_sql/pipeline/output_properties.cc",
         "src/trace_processor/perfetto_sql/pipeline/physical_plan.cc",
         "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.cc",
@@ -19675,6 +19721,7 @@ filegroup {
 filegroup {
     name: "perfetto_src_trace_processor_perfetto_sql_pipeline_unittests",
     srcs: [
+        "src/trace_processor/perfetto_sql/pipeline/join_planner_unittest.cc",
         "src/trace_processor/perfetto_sql/pipeline/logical_plan_unittest.cc",
         "src/trace_processor/perfetto_sql/pipeline/physical_plan_unittest.cc",
         "src/trace_processor/perfetto_sql/pipeline/pipeline_api_unittest.cc",
@@ -19823,6 +19870,7 @@ filegroup {
         "src/trace_processor/perfetto_sql/stdlib/android/memory/heap_profile/intervals.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/memory/heap_profile/summary_tree.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/memory/lmk.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/memory/memcg.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/memory/memory_breakdown.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/memory/process.sql",
         "src/trace_processor/perfetto_sql/stdlib/android/monitor_contention.sql",
@@ -21424,6 +21472,7 @@ genrule {
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6878/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_1d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6899/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SM8750/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_1d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor/cpu_1d.csv",
@@ -21452,6 +21501,7 @@ genrule {
         "src/trace_processor/plugins/wattson/data/MT6858/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6878/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/MT6897/cpu_2d.csv",
+        "src/trace_processor/plugins/wattson/data/MT6899/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/SXR2230P/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor/cpu_2d.csv",
         "src/trace_processor/plugins/wattson/data/Tensor_G4/cpu_2d.csv",
@@ -21988,6 +22038,7 @@ cc_library_static {
         ":perfetto_include_perfetto_ext_trace_processor_importers_memory_tracker_memory_tracker",
         ":perfetto_include_perfetto_ext_trace_processor_rpc_query_result_serializer",
         ":perfetto_include_perfetto_ext_trace_processor_trace_processor_shell",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_profiling_pprof_builder",
         ":perfetto_include_perfetto_protozero_protozero",
@@ -22520,7 +22571,6 @@ cc_library_static {
                 "libicu",
                 "liblog",
                 "libpcre2",
-                "libprotobuf-cpp-full",
                 "libsqlite",
                 "libutils",
                 "libz",
@@ -22978,7 +23028,10 @@ filegroup {
     name: "perfetto_src_trace_redaction_trace_redaction",
     srcs: [
         "src/trace_redaction/add_synth_threads_to_process_trees.cc",
+        "src/trace_redaction/binder_transaction_index.cc",
         "src/trace_redaction/broadphase_packet_filter.cc",
+        "src/trace_redaction/build_binder_transactions.cc",
+        "src/trace_redaction/collect_binder_transactions.cc",
         "src/trace_redaction/collect_clocks.cc",
         "src/trace_redaction/collect_frame_cookies.cc",
         "src/trace_redaction/collect_heap_dumps.cc",
@@ -22995,6 +23048,7 @@ filegroup {
         "src/trace_redaction/modify.cc",
         "src/trace_redaction/package_validation.cc",
         "src/trace_redaction/populate_allow_lists.cc",
+        "src/trace_redaction/populate_binder_anonymization.cc",
         "src/trace_redaction/process_thread_timeline.cc",
         "src/trace_redaction/proto_util.cc",
         "src/trace_redaction/prune_heap_dumps.cc",
@@ -23002,6 +23056,7 @@ filegroup {
         "src/trace_redaction/prune_package_list.cc",
         "src/trace_redaction/prune_perf_events.cc",
         "src/trace_redaction/prune_shell_packets.cc",
+        "src/trace_redaction/redact_binder_events.cc",
         "src/trace_redaction/redact_ftrace_events.cc",
         "src/trace_redaction/redact_process_events.cc",
         "src/trace_redaction/redact_sched_events.cc",
@@ -23023,6 +23078,8 @@ filegroup {
     name: "perfetto_src_trace_redaction_unittests",
     srcs: [
         "src/trace_redaction/broadphase_packet_filter_unittest.cc",
+        "src/trace_redaction/build_binder_transactions_unittest.cc",
+        "src/trace_redaction/collect_binder_transactions_unittest.cc",
         "src/trace_redaction/collect_clocks_unittest.cc",
         "src/trace_redaction/collect_frame_cookies_unittest.cc",
         "src/trace_redaction/collect_system_info_unittest.cc",
@@ -23034,12 +23091,14 @@ filegroup {
         "src/trace_redaction/merge_process_tree_unittest.cc",
         "src/trace_redaction/merge_synthetic_sched_unittest.cc",
         "src/trace_redaction/package_validation_unittest.cc",
+        "src/trace_redaction/populate_binder_anonymization_unittest.cc",
         "src/trace_redaction/process_thread_timeline_unittest.cc",
         "src/trace_redaction/proto_util_unittest.cc",
         "src/trace_redaction/prune_heap_dumps_unittest.cc",
         "src/trace_redaction/prune_missing_uid_packets_unittest.cc",
         "src/trace_redaction/prune_package_list_unittest.cc",
         "src/trace_redaction/prune_shell_packets_unittest.cc",
+        "src/trace_redaction/redact_binder_events_unittest.cc",
         "src/trace_redaction/redact_process_events_unittest.cc",
         "src/trace_redaction/redact_sched_events_unittest.cc",
         "src/trace_redaction/scrub_service_event_unittest.cc",
@@ -23453,6 +23512,7 @@ filegroup {
     name: "perfetto_src_traced_probes_ftrace_test_support",
     srcs: [
         "src/traced/probes/ftrace/test/cpu_reader_support.cc",
+        "src/traced/probes/ftrace/test/fake_tracefs.cc",
     ],
 }
 
@@ -23477,6 +23537,7 @@ filegroup {
         "src/traced/probes/ftrace/predefined_tracepoints_unittest.cc",
         "src/traced/probes/ftrace/printk_formats_parser_unittest.cc",
         "src/traced/probes/ftrace/proto_translation_table_unittest.cc",
+        "src/traced/probes/ftrace/test/fake_tracefs_unittest.cc",
         "src/traced/probes/ftrace/tracefs_unittest.cc",
         "src/traced/probes/ftrace/vendor_tracepoints_unittest.cc",
     ],
@@ -24893,6 +24954,7 @@ cc_test {
         ":perfetto_include_perfetto_ext_trace_processor_importers_memory_tracker_memory_tracker",
         ":perfetto_include_perfetto_ext_trace_processor_rpc_query_result_serializer",
         ":perfetto_include_perfetto_ext_trace_processor_trace_processor_shell",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_ext_traced_traced",
         ":perfetto_include_perfetto_ext_tracing_core_core",
@@ -25137,6 +25199,8 @@ cc_test {
         ":perfetto_src_profiling_smaps_unittests",
         ":perfetto_src_profiling_unwind_libunwindstack_libunwindstack",
         ":perfetto_src_profiling_unwind_libunwindstack_unittests",
+        ":perfetto_src_profiling_unwind_proc_pid_maps",
+        ":perfetto_src_profiling_unwind_unittests",
         ":perfetto_src_profiling_unwind_unwind_core",
         ":perfetto_src_profiling_unwind_unwind_state",
         ":perfetto_src_profiling_unwind_unwind_types",
@@ -25815,6 +25879,7 @@ cc_library_static {
         ":perfetto_include_perfetto_ext_base_version",
         ":perfetto_include_perfetto_ext_ipc_ipc",
         ":perfetto_include_perfetto_ext_protozero_protozero",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_ext_traced_traced",
         ":perfetto_include_perfetto_ext_tracing_core_core",
@@ -26297,6 +26362,7 @@ cc_library_static {
         ":perfetto_include_perfetto_ext_trace_processor_demangle",
         ":perfetto_include_perfetto_ext_trace_processor_export_json",
         ":perfetto_include_perfetto_ext_trace_processor_importers_memory_tracker_memory_tracker",
+        ":perfetto_include_perfetto_ext_traced_memcg_field_defs",
         ":perfetto_include_perfetto_ext_traced_sys_stats_counters",
         ":perfetto_include_perfetto_protozero_protozero",
         ":perfetto_include_perfetto_public_abi_base",
@@ -26851,7 +26917,6 @@ cc_binary {
                 "libicu",
                 "liblog",
                 "libpcre2",
-                "libprotobuf-cpp-full",
                 "libsqlite",
                 "libutils",
                 "libz",
@@ -26917,6 +26982,7 @@ cc_binary {
         ":perfetto_protos_perfetto_trace_android_zero_gen",
         ":perfetto_protos_perfetto_trace_chrome_zero_gen",
         ":perfetto_protos_perfetto_trace_etw_zero_gen",
+        ":perfetto_protos_perfetto_trace_field_options_zero_gen",
         ":perfetto_protos_perfetto_trace_filesystem_zero_gen",
         ":perfetto_protos_perfetto_trace_ftrace_zero_gen",
         ":perfetto_protos_perfetto_trace_generic_kernel_zero_gen",
@@ -26979,6 +27045,7 @@ cc_binary {
         "perfetto_protos_perfetto_trace_android_zero_gen_headers",
         "perfetto_protos_perfetto_trace_chrome_zero_gen_headers",
         "perfetto_protos_perfetto_trace_etw_zero_gen_headers",
+        "perfetto_protos_perfetto_trace_field_options_zero_gen_headers",
         "perfetto_protos_perfetto_trace_filesystem_zero_gen_headers",
         "perfetto_protos_perfetto_trace_ftrace_zero_gen_headers",
         "perfetto_protos_perfetto_trace_generic_kernel_zero_gen_headers",
@@ -27033,7 +27100,6 @@ cc_binary_host {
                 "libicu",
                 "liblog",
                 "libpcre2",
-                "libprotobuf-cpp-full",
                 "libsqlite",
                 "libutils",
                 "libz",

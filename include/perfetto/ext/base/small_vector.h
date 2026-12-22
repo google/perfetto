@@ -166,6 +166,11 @@ class SmallVector {
       pop_back();
   }
 
+  bool operator==(const SmallVector& other) const {
+    return std::equal(begin_, end_, other.begin_, other.end_);
+  }
+  bool operator!=(const SmallVector& other) const { return !(*this == other); }
+
  private:
   PERFETTO_NO_INLINE T* Grow(size_t desired_capacity = 0) {
     size_t cur_size = size();

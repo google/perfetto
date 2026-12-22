@@ -30,6 +30,18 @@ pb_enum!(GpuCounterDescriptorGpuCounterGroup {
     RAY_TRACING: 7,
 });
 
+pb_enum!(GpuCounterDescriptorStandardCounter {
+    STANDARD_COUNTER_UNSPECIFIED: 0,
+    STANDARD_COUNTER_ACTIVE_CYCLES: 1,
+    STANDARD_COUNTER_INPUT_PRIMITIVES: 2,
+    STANDARD_COUNTER_SHADED_FRAGMENTS: 3,
+    STANDARD_COUNTER_SHADER_ALU_UTILIZATION: 4,
+    STANDARD_COUNTER_TEXTURE_UTILIZATION: 5,
+    STANDARD_COUNTER_L2_CACHE_READ_HIT_RATIO: 6,
+    STANDARD_COUNTER_MEMORY_READ_BANDWIDTH: 7,
+    STANDARD_COUNTER_MEMORY_WRITE_BANDWIDTH: 8,
+});
+
 pb_enum!(GpuCounterDescriptorMeasureUnit {
     NONE: 0,
     BIT: 1,
@@ -72,12 +84,22 @@ pb_enum!(GpuCounterDescriptorMeasureUnit {
     KELVIN: 36,
     PERCENT: 37,
     INSTRUCTION: 40,
+    CYCLE: 41,
 });
 
 pb_enum!(GpuCounterSpecValueDirection {
     VALUE_DIRECTION_UNSPECIFIED: 0,
     VALUE_DIRECTION_BACKWARDS_LOOKING: 1,
     VALUE_DIRECTION_FORWARDS_LOOKING: 2,
+});
+
+pb_enum!(GpuCounterSpecValueType {
+    VALUE_TYPE_UNSPECIFIED: 0,
+    VALUE_TYPE_INCREMENTAL_SUM: 1,
+    VALUE_TYPE_PER_TIME_RATE: 2,
+    VALUE_TYPE_PERCENT: 3,
+    VALUE_TYPE_RATIO: 4,
+    VALUE_TYPE_INSTANTANEOUS: 5,
 });
 
 pb_msg!(GpuCounterDescriptor {
@@ -117,4 +139,7 @@ pb_msg!(GpuCounterDescriptorGpuCounterSpec {
     select_by_default: bool, primitive, 9,
     groups: GpuCounterDescriptorGpuCounterGroup, enum, 10,
     value_direction: GpuCounterSpecValueDirection, enum, 11,
+    short_description: String, primitive, 12,
+    value_type: GpuCounterSpecValueType, enum, 13,
+    standard_counter: GpuCounterDescriptorStandardCounter, enum, 14,
 });

@@ -603,6 +603,7 @@ void ProducerIPCClientImpl::InitializeV2RingBuffer(
   auto* arbiter = v2_ring_buffer_arbiter_->get();
   AttachV2RingBuffer(
       arbiter->memory(), arbiter->ring_buffer()->chunk_size(),
+      arbiter->drain_occupancy_threshold(),
       [weak_arbiter = arbiter->GetWeakPtr()](bool reader_attached) {
         // Writers already use the ring buffer, so only a rejection needs
         // handling. |weak_arbiter| is null if the endpoint was destroyed
@@ -620,6 +621,7 @@ void ProducerIPCClientImpl::InitializeV2RingBuffer(
 void ProducerIPCClientImpl::AttachV2RingBuffer(
     const std::shared_ptr<SharedMemory>& memory,
     uint32_t chunk_size_bytes,
+    uint32_t drain_occupancy_threshold,
     std::function<void(bool)> callback) {
   PERFETTO_DCHECK_THREAD(thread_checker_);
 
@@ -632,6 +634,7 @@ void ProducerIPCClientImpl::AttachV2RingBuffer(
 #if PERFETTO_TRACING_V2_IPC()
   protos::gen::AttachV2RingBufferRequest req;
   req.set_chunk_size_bytes(chunk_size_bytes);
+  req.set_drain_occupancy_threshold(drain_occupancy_threshold);
   ipc::Deferred<protos::gen::AttachV2RingBufferResponse> reply;
   reply.Bind(
       [callback = std::move(callback)](
@@ -647,6 +650,7 @@ void ProducerIPCClientImpl::AttachV2RingBuffer(
   producer_port_->AttachV2RingBuffer(req, std::move(reply), fd);
 #else
   base::ignore_result(chunk_size_bytes);
+  base::ignore_result(drain_occupancy_threshold);
   callback(false);
 #endif
 }

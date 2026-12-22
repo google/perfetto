@@ -122,11 +122,16 @@ WITH
       FROM _android_startups_raw AS l
       JOIN android_process_metadata AS p
         ON (l.package = p.package_name
-        -- If the package list data source was not enabled in the trace, nothing
-        -- will match the above constraint so also match any process whose name
-        -- is a prefix of the package name.
-        OR ((SELECT count(1) = 0 FROM package_list)
-        AND p.process_name GLOB l.package || '*'))
+        -- If the startup's package is missing from package_list (either because
+        -- android.packages_list was disabled or filtered via
+        -- package_name_filter), fall back to matching any process whose name
+        -- starts with the package name. Check package_list directly rather than
+        -- p.package_name IS NULL, because a filtered list can misattribute
+        -- shared-UID processes to an included package.
+        OR (p.process_name GLOB l.package || '*'
+        AND NOT EXISTS (
+          SELECT 1 FROM package_list WHERE package_name = l.package
+        )))
       JOIN thread AS t ON (p.upid = t.upid AND t.is_main_thread)
       JOIN thread_track AS tt ON tt.utid = t.utid
       JOIN _startup_indicator_slices AS s

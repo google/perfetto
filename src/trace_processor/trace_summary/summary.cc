@@ -896,7 +896,8 @@ base::Status Summarize(TraceProcessor* processor,
                        const TraceSummaryComputationSpec& computation,
                        const std::vector<TraceSummarySpecBytes>& specs,
                        std::vector<uint8_t>* output,
-                       const TraceSummaryOutputSpec& output_spec) {
+                       const TraceSummaryOutputSpec& output_spec,
+                       std::vector<std::string>* tables_to_drop) {
   std::vector<std::vector<uint8_t>> synthetic_protos;
   std::vector<TraceSummarySpec::Decoder> spec_decoders;
   for (uint32_t i = 0; i < specs.size(); ++i) {
@@ -1030,17 +1031,21 @@ base::Status Summarize(TraceProcessor* processor,
   }
 
   auto queries = generator.referenced_queries();
-  base::Status status = CreateQueriesAndComputeMetrics(
-      processor, pool, queries, metrics, metadata_sql, output, output_spec);
-
-  // Make sure to cleanup all the queries.
+  // The caller drops these once the summary is over (see summary.h).
   for (const auto& query : queries) {
-    auto it =
-        processor->ExecuteQuery("DROP TABLE IF EXISTS " + query.table_name);
+    tables_to_drop->push_back(query.table_name);
+  }
+  return CreateQueriesAndComputeMetrics(processor, pool, queries, metrics,
+                                        metadata_sql, output, output_spec);
+}
+
+void DropTables(TraceProcessor* processor,
+                const std::vector<std::string>& tables) {
+  for (const std::string& table : tables) {
+    auto it = processor->ExecuteQuery("DROP TABLE IF EXISTS " + table);
     PERFETTO_CHECK(!it.Next());
     PERFETTO_CHECK(it.Status().ok());
   }
-  return status;
 }
 
 }  // namespace perfetto::trace_processor::summary

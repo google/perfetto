@@ -16,7 +16,69 @@
 
 #include "src/trace_redaction/trace_redaction_framework.h"
 
+#include <algorithm>
+
 namespace perfetto::trace_redaction {
+
+std::string SyntheticProcess::ComputeThreadName(
+    const ProcessThreadTimeline::TaskLifecycle* process) {
+  if (process) {
+    std::string_view name = process->Name();
+    if (!name.empty()) {
+      return std::string(name);
+    }
+  }
+  // Fallback name when the thread's owning process cannot be resolved or has
+  // no recorded cmdline (e.g., missing ProcessTree record or UID conflict).
+  return "Unknown";
+}
+
+int32_t SyntheticProcess::ResolveOrCreateThread(
+    const ProcessThreadTimeline& timeline,
+    uint64_t target_uid,
+    int32_t tid,
+    uint64_t ts) {
+  const ProcessThreadTimeline::TaskLifecycle* process =
+      timeline.ProcessOf(tid, ts);
+  if (process && process->Uid() == target_uid) {
+    return tid;
+  }
+
+  ProcessThreadKey key{process, tid};
+  if (auto it = process_synth_tids_.find(key);
+      it != process_synth_tids_.end()) {
+    return it->second.tid;
+  }
+
+  int32_t synth_tid = AllocateSynthThread();
+  process_synth_tids_.emplace(
+      key, SyntheticThread{synth_tid, ComputeThreadName(process)});
+  return synth_tid;
+}
+
+int32_t SyntheticProcess::ResolveProcess(const ProcessThreadTimeline& timeline,
+                                         uint64_t target_uid,
+                                         int32_t pid,
+                                         uint64_t ts) const {
+  if (pid != 0 && timeline.PidConnectsToUid(ts, pid, target_uid)) {
+    return pid;
+  }
+  return tgid_;
+}
+
+std::vector<const SyntheticProcess::SyntheticThread*>
+SyntheticProcess::ProcessThreadsSortedByTid() const {
+  std::vector<const SyntheticThread*> result;
+  result.reserve(process_synth_tids_.size());
+  for (const auto& [key, thread] : process_synth_tids_) {
+    result.push_back(&thread);
+  }
+  std::sort(result.begin(), result.end(),
+            [](const SyntheticThread* lhs, const SyntheticThread* rhs) {
+              return lhs->tid < rhs->tid;
+            });
+  return result;
+}
 
 RedactionPrimitive::~RedactionPrimitive() = default;
 

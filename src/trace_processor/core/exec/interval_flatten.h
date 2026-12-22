@@ -53,6 +53,7 @@ class IntervalFlatten final : public Operator {
   void DescribeColumns(StepColumns* out) const override {
     out->keeps = StepColumns::Keeps::kNone;
     DescribeLaneReads(spec_.lanes, out);
+    out->reads.append(spec_.lanes.key_columns);
     DescribeAggregateReads(spec_.aggregates, out);
     // The bounds, the keys, the aggregates and each row's group number.
     out->added = static_cast<uint32_t>(2 + spec_.lanes.key_columns.size() +
@@ -160,6 +161,7 @@ class IntervalFlatten final : public Operator {
 
     // Scratch for one call.
     AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+    AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
     // The tree's pushes and the groups finalized, written by each call.
     FlexVector<GroupMerge>& pushes = NewScratch<FlexVector<GroupMerge>>();
     FlexVector<uint32_t>& groups = NewScratch<FlexVector<uint32_t>>();

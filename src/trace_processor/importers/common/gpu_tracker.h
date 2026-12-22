@@ -18,10 +18,14 @@
 #define SRC_TRACE_PROCESSOR_IMPORTERS_COMMON_GPU_TRACKER_H_
 
 #include <cstdint>
+#include <deque>
+#include <optional>
 #include <string_view>
 #include <vector>
 
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
+#include "src/trace_processor/importers/common/track_compressor.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -47,9 +51,30 @@ class GpuTracker {
                                   std::string_view uuid,
                                   std::string_view pci_bdf);
 
+  // Interns a slice track for a sequence-independent GPU hardware queue
+  // (InternedGpuRenderStageSpecification.hw_queue_id), splitting overlapping
+  // slices across TrackCompressor lanes. If an earlier event for the queue had
+  // no name or description and a later event supplies one, already-created
+  // lane tracks are updated to match.
+  TrackId InternGpuHwQueueTrack(uint32_t gpu_id,
+                                uint64_t hw_queue_id,
+                                int64_t ts,
+                                int64_t duration,
+                                StringId name = kNullStringId,
+                                StringId description = kNullStringId);
+
   // Registers a GPU render stage slice. Correlates it with any pending
   // event_wait_ids that reference this event_id.
   void AddGpuRenderStageSlice(uint64_t event_id, SliceId slice_id);
+
+  // Returns the most recently registered GPU render stage slice for event_id,
+  // or std::nullopt if none has been registered.
+  std::optional<SliceId> FindLatestGpuRenderStageSlice(
+      uint64_t event_id) const {
+    const auto* gpu_slices = event_id_to_gpu_slices_.Find(event_id);
+    return gpu_slices ? std::optional<SliceId>(gpu_slices->back())
+                      : std::nullopt;
+  }
 
   // Registers a track event slice as a submission point. Correlates it with
   // all GPU render stage slices (past and future) that share the same
@@ -66,10 +91,39 @@ class GpuTracker {
   void AddEventWait(uint64_t waited_event_id, SliceId slice_id);
 
  private:
+  struct HwQueueKey {
+    tables::GpuTable::Id ugpu;
+    uint64_t hw_queue_id;
+
+    bool operator==(const HwQueueKey& other) const {
+      return ugpu == other.ugpu && hw_queue_id == other.hw_queue_id;
+    }
+  };
+
+  struct HwQueueKeyHasher {
+    size_t operator()(const HwQueueKey& k) const {
+      return static_cast<size_t>(
+          base::MurmurHashCombine(k.ugpu.value, k.hw_queue_id));
+    }
+  };
+
+  struct HwQueueInfo {
+    StringId name = kNullStringId;
+    StringId description = kNullStringId;
+    std::optional<TrackCompressor::TrackFactory> factory;
+    std::vector<TrackId> tracks;
+  };
+
   TraceProcessorContext* const context_;
+  const StringId description_id_;
 
   // Maps gpu number to GpuTable::Id for the current machine.
   base::FlatHashMap<uint32_t, tables::GpuTable::Id> gpu_ids_;
+
+  // Sequence-independent hardware queues owned by core for the current machine.
+  std::deque<HwQueueInfo> hw_queues_;
+  base::FlatHashMap<HwQueueKey, HwQueueInfo*, HwQueueKeyHasher>
+      hw_queues_by_key_;
 
   // Maps event_id to GPU render stage slice IDs.
   base::FlatHashMap<uint64_t, std::vector<SliceId>> event_id_to_gpu_slices_;

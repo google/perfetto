@@ -349,23 +349,16 @@ TEST_F(CompilerTest, MergeRecursive) {
         nested_instructions {
           abort_level: SKIP_CURRENT_INSTRUCTION
           select {
+            cursor: VM_CURSOR_BOTH
+            create_if_not_exist: true
             relative_path {
               field_id: 2
             }
           }
           nested_instructions {
-            select {
-              cursor: VM_CURSOR_DST
-              create_if_not_exist: true
-              relative_path {
-                field_id: 2
-              }
-            }
-            nested_instructions {
-              merge {
-                del_if_src_empty: true
-                skip_submessages: true
-              }
+            merge {
+              del_if_src_empty: true
+              skip_submessages: true
             }
           }
         }

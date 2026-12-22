@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/exec/interval_fill_gaps.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -34,8 +35,6 @@ namespace ex = core::exec;
 
 constexpr OperationRegistration IntervalFillGaps::kRegistration{
     6, &MakeOperation<IntervalFillGaps>};
-
-namespace {}  // namespace
 
 std::optional<uint32_t> IntervalFillGaps::Prune(std::vector<bool>* needed) {
   outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(),
@@ -63,8 +62,9 @@ std::optional<uint32_t> IntervalFillGaps::Prune(std::vector<bool>* needed) {
 }
 
 InputNeeds IntervalFillGaps::Needs(uint32_t input) const {
-  return input == 0 ? IntervalLaneNeeds(ts_, dur_, keys_)
-                    : IntervalLaneNeeds(background_ts_, background_dur_,
+  const char* stage = "INTERVAL FILL GAPS";
+  return input == 0 ? IntervalLaneNeeds(stage, ts_, dur_, keys_)
+                    : IntervalLaneNeeds(stage, background_ts_, background_dur_,
                                         background_keys_);
 }
 
@@ -91,6 +91,14 @@ OutputProperties IntervalFillGaps::Derive(DeriveContext& c) const {
     out.columns.push_back(c.ColumnOf(output.column));
   }
   out.full_batches = false;
+  const std::optional<core::RowModel>& in = c.input(0).estimate;
+  const std::optional<core::RowModel>& bg = c.input(1).estimate;
+  if (in && bg) {
+    // A background interval has a filler per lane and per input row it spans.
+    double max = in->max() + bg->max() * (2 * in->max() + 1);
+    out.estimate =
+        core::RowModel(max, std::min(in->estimated() + bg->estimated(), max));
+  }
   return out;
 }
 
@@ -103,7 +111,6 @@ void IntervalFillGaps::Lower(Lowering* c, const PlanNode& node) const {
 
   ex::IntervalFillGapsSpec spec;
   spec.input = c->QueryIntervalLanes(fill.ts_, fill.dur_, fill.keys_);
-  spec.input.forever = true;
   spec.background.lanes = background.QueryIntervalLanes(
       fill.background_ts_, fill.background_dur_, fill.background_keys_);
   for (const Output& output : fill.outputs_) {
@@ -142,13 +149,7 @@ void IntervalFillGaps::Serialize(PlanCodec& c) {
   for (Output& output : outputs_) {
     c.Pod(&output.column);
     c.Pod(&output.input);
-    bool from_background = output.background.has_value();
-    c.Pod(&from_background);
-    ColumnId background = output.background.value_or(0);
-    c.Pod(&background);
-    if (from_background) {
-      output.background = background;
-    }
+    c.Opt(&output.background);
   }
 }
 

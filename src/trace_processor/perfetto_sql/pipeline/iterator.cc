@@ -71,15 +71,15 @@ ParamBindingLayout DescribeParams(const PhysicalPlan& plan) {
     const PhysicalPlan::ParamSource& s = plan.param_sources_[i];
     if (s.state == PlannedParam::State::kBound ||
         s.state == PlannedParam::State::kExternal) {
-      layout.specs.push_back(
-          BoundParamSpec{s.type, s.op, s.literals[0].bound, i,
-                         s.state == PlannedParam::State::kExternal});
+      layout.specs.push_back(BoundParamSpec{
+          s.type, s.op, s.literals[0].bound, i,
+          s.state == PlannedParam::State::kExternal, s.match_pool});
     } else if (!s.literals.empty()) {
       layout.initial_params[i] = CastLiterals(
           s.op, s.literals.data(), static_cast<uint32_t>(s.literals.size()),
           s.type, *plan.pool_);
-      if (s.op.Is<core::Glob>()) {
-        core::exec::AttachGlob(&layout.initial_params[i]);
+      if (const auto& extra = plan.params_[i].extra; extra && extra->glob) {
+        layout.initial_params[i].EnsureExtra().glob = extra->glob;
       }
     }
   }

@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <random>
@@ -41,10 +42,8 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 // A buffer from `context` holding `values`.
-ColumnBuffer Filled(Context& context, const std::vector<int64_t>& values) {
+ColumnBuffer Filled(Context& context, std::initializer_list<int64_t> values) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   std::copy(values.begin(), values.end(), buffer.chunk().Values<int64_t>());
   return buffer;
@@ -69,7 +68,8 @@ TEST(ExecutorContractTest, CopiesOfABatchHoldItsBuffers) {
   EXPECT_NE(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
   first.Reset();
   EXPECT_NE(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
-  EXPECT_THAT(test::ReadColumn<int64_t>(second, 0), ElementsAre(10, 20, 30));
+  EXPECT_THAT(test::ReadColumn<int64_t>(second, 0),
+              testing::ElementsAre(10, 20, 30));
   second.Reset();
   // The last copy gone, it is the first handed out again.
   EXPECT_EQ(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
@@ -410,7 +410,7 @@ TEST(ExecutorContractTest, EmptySourceBatchesAreNotEofWithoutOperators) {
   std::vector<int64_t> actual;
   for (bool more = cursor.Open(); more && !cursor.eof(); more = cursor.Next())
     actual.push_back(cursor.Value<int64_t>(0));
-  EXPECT_THAT(actual, ElementsAre(11, 22));
+  EXPECT_THAT(actual, testing::ElementsAre(11, 22));
   EXPECT_TRUE(cursor.status().ok());
 }
 
@@ -476,7 +476,7 @@ TEST(ExecutorContractTest, LastBatchEndsTheRunWithoutAnotherPull) {
   Pipeline pipeline(source, {});
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
-    EXPECT_THAT(ReadAll(cursor), ElementsAre(1, 2, 3));
+    EXPECT_THAT(ReadAll(cursor), testing::ElementsAre(1, 2, 3));
     EXPECT_EQ(source.pulls, 2 * run);
     EXPECT_FALSE(cursor.Next());
     EXPECT_TRUE(cursor.status().ok());
@@ -492,7 +492,7 @@ TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
-    EXPECT_THAT(ReadAll(cursor), ElementsAre(1));
+    EXPECT_THAT(ReadAll(cursor), testing::ElementsAre(1));
     EXPECT_EQ(source.pulls, 2 * run);
     EXPECT_TRUE(cursor.status().ok());
   }
@@ -529,7 +529,7 @@ TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
-    EXPECT_THAT(ReadAll(cursor), ElementsAre(1, 2));
+    EXPECT_THAT(ReadAll(cursor), testing::ElementsAre(1, 2));
     EXPECT_EQ(observed->finishes, run);
   }
 }
@@ -544,7 +544,8 @@ TEST(ExecutorContractTest, CombineBatchesKeepsOrder) {
   auto state = pipeline.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(pipeline.GetData(out, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2, 3, 4, 5));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
+              testing::ElementsAre(1, 2, 3, 4, 5));
   EXPECT_FALSE(pipeline.GetData(out, *state));
   EXPECT_TRUE(state->context().error().ok());
 }

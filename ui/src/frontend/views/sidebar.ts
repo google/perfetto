@@ -28,7 +28,6 @@ import {ServiceWorkerStatusBadge} from './service_worker_status_badge';
 import {SidebarSection} from './sidebar_section';
 import {OWNER_ATTRIBUTE} from '../../base/owner_attribute';
 import {CORE_OWNER} from '../../core/ownership';
-import {isFestiveModeEnabled} from '../festive';
 
 const GITILES_URL = 'https://github.com/google/perfetto';
 
@@ -68,29 +67,27 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
 
   private renderSidebarHeader(app: AppImpl) {
     const sidebar = app.sidebar;
-    const brandAsset = isFestiveModeEnabled(app)
-      ? 'assets/brand-festive.png'
-      : 'assets/brand.png';
+    const branding = app.embedder.branding;
+    const badge = branding?.badge;
+    const brandAsset = branding?.sidebarLogo ?? 'assets/brand.png';
     return m(
       `header.pf-sidebar__header`,
       {
         className: `pf-sidebar__header--${getCurrentChannel()}`,
       },
       m(`img[src=${assetSrc(brandAsset)}].pf-sidebar__brand`),
-      app.embedder.brandingBadge &&
+      badge &&
         m(
           'span.pf-sidebar__branding-badge',
-          {style: {color: app.embedder.brandingBadge.color}},
-          app.embedder.brandingBadge.image
-            ? m('img.pf-sidebar__branding-badge-img', {
-                src: app.embedder.brandingBadge.image,
-              })
-            : app.embedder.brandingBadge.icon &&
+          {style: {color: badge.color}},
+          badge.image
+            ? m('img.pf-sidebar__branding-badge-img', {src: badge.image})
+            : badge.icon &&
                 m(Icon, {
-                  icon: app.embedder.brandingBadge.icon,
+                  icon: badge.icon,
                   className: 'pf-sidebar__branding-badge-icon',
                 }),
-          app.embedder.brandingBadge.text,
+          badge.text,
         ),
       m(
         'button.pf-sidebar-button',

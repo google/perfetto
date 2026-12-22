@@ -504,7 +504,8 @@ void FuchsiaTraceParser::Parse(int64_t, FuchsiaRecord fr) {
               GetGlobalFlowId(static_cast<uint32_t>(tinfo.pid), correlation_id,
                               /* step_or_end = */ false);
           if (opt_resolved) {
-            context_->flow_tracker->Begin(track_id, opt_resolved->global_id);
+            context_->flow_tracker->Begin(ts, track_id,
+                                          opt_resolved->global_id);
           }
           break;
         }
@@ -523,7 +524,7 @@ void FuchsiaTraceParser::Parse(int64_t, FuchsiaRecord fr) {
               GetGlobalFlowId(static_cast<uint32_t>(tinfo.pid), correlation_id,
                               /* step_or_end = */ true);
           if (opt_resolved) {
-            context_->flow_tracker->Step(track_id, opt_resolved->global_id);
+            context_->flow_tracker->Step(ts, track_id, opt_resolved->global_id);
           }
           break;
         }
@@ -542,7 +543,7 @@ void FuchsiaTraceParser::Parse(int64_t, FuchsiaRecord fr) {
               GetGlobalFlowId(static_cast<uint32_t>(tinfo.pid), correlation_id,
                               /* step_or_end = */ true);
           if (opt_resolved) {
-            context_->flow_tracker->End(track_id, opt_resolved->global_id,
+            context_->flow_tracker->End(ts, track_id, opt_resolved->global_id,
                                         /* bind_enclosing_slice = */ true,
                                         /* close_flow = */ true);
             fuchsia_active_flows_.Erase(opt_resolved->matched_scoped);

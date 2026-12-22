@@ -76,11 +76,8 @@ base::Status MetricsSubcommand::Run(const SubcommandContext& ctx) {
   std::string trace_file;
   RETURN_IF_ERROR(ResolveTraceFileArg(ctx, "metrics", &trace_file, nullptr));
 
-  // Metric extensions and their descriptor pool are pre-populated in
-  // GlobalOptions; SetupTraceProcessor loads them into TP.
-  PERFETTO_CHECK(ctx.global->metric_descriptor_pool);
-  auto& pool = *ctx.global->metric_descriptor_pool;
-
+  // Metric extensions are pre-populated in GlobalOptions; SetupTraceProcessor
+  // loads them into TP.
   base::TimeNanos t_load{};
   ASSIGN_OR_RETURN(auto tp, CreateTraceProcessor(*ctx.global, ctx.platform,
                                                  trace_file, &t_load));
@@ -93,7 +90,7 @@ base::Status MetricsSubcommand::Run(const SubcommandContext& ctx) {
 
   // Load and run metrics.
   std::vector<MetricNameAndPath> metrics;
-  RETURN_IF_ERROR(LoadMetrics(tp.get(), metric_names_, pool, metrics));
+  RETURN_IF_ERROR(LoadMetrics(tp.get(), metric_names_, metrics));
 
   MetricV1OutputFormat format = MetricV1OutputFormat::kTextProto;
   if (metric_output_ == "binary") {

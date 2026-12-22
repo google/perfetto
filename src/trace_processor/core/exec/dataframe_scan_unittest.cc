@@ -43,23 +43,18 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-using ::testing::Eq;
-using ::testing::Optional;
-
 // Bigger than an int32, so a column holding it is stored as an int64.
 constexpr int64_t kBig = int64_t{1} << 40;
 
 class DataframeScanTest : public ::testing::Test {
  protected:
-  // A dataframe of one column, nullable where `present` says so. The values
+  // A dataframe of one column, null where `values` has no value. The values
   // are big so that the builder picks int64 and the test can read it as one.
-  dataframe::Dataframe Build(const std::vector<int64_t>& values,
-                             const std::vector<bool>& present) {
+  dataframe::Dataframe Build(base::Span<const std::optional<int64_t>> values) {
     dataframe::AdhocDataframeBuilder builder({"v"}, &pool_);
-    for (uint32_t i = 0; i < values.size(); ++i) {
-      if (present[i]) {
-        EXPECT_TRUE(builder.PushNonNull(0, values[i]));
+    for (const std::optional<int64_t>& value : values) {
+      if (value) {
+        EXPECT_TRUE(builder.PushNonNull(0, *value));
       } else {
         builder.PushNull(0);
       }
@@ -149,13 +144,18 @@ TEST_F(DataframeScanTest, ReadsEveryStorageType) {
   EXPECT_TRUE(batch.column(3).type().Is<Int64>());
   EXPECT_TRUE(batch.column(4).type().Is<Double>());
   EXPECT_TRUE(batch.column(5).type().Is<String>());
-  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0), ElementsAre(0u, 1u));
-  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 1), ElementsAre(7u, 9u));
-  EXPECT_THAT(test::ReadColumn<int32_t>(batch, 2), ElementsAre(-3, 4));
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 3), ElementsAre(kBig, kBig + 1));
-  EXPECT_THAT(test::ReadColumn<double>(batch, 4), ElementsAre(1.5, 2.5));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 0),
+              ::testing::ElementsAre(0u, 1u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(batch, 1),
+              ::testing::ElementsAre(7u, 9u));
+  EXPECT_THAT(test::ReadColumn<int32_t>(batch, 2),
+              ::testing::ElementsAre(-3, 4));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 3),
+              ::testing::ElementsAre(kBig, kBig + 1));
+  EXPECT_THAT(test::ReadColumn<double>(batch, 4),
+              ::testing::ElementsAre(1.5, 2.5));
   EXPECT_THAT(test::ReadColumn<StringPool::Id>(batch, 5),
-              ElementsAre(first, second));
+              ::testing::ElementsAre(first, second));
 }
 
 TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
@@ -177,7 +177,9 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
   ExpandSparse(batch);
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
-              ElementsAre(Optional(0u), Eq(std::nullopt), Optional(1u)));
+              ::testing::ElementsAre(::testing::Optional(0u),
+                                     ::testing::Eq(std::nullopt),
+                                     ::testing::Optional(1u)));
 
   dataframe::Dataframe dense =
       dataframe::Dataframe::CreateFromTypedSpec(kDenseId, &pool_);
@@ -195,7 +197,9 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
   EXPECT_EQ(batch.column(0).kind(), ColumnView::Kind::kSequence);
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
   EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
-              ElementsAre(Optional(0u), Eq(std::nullopt), Optional(2u)));
+              ::testing::ElementsAre(::testing::Optional(0u),
+                                     ::testing::Eq(std::nullopt),
+                                     ::testing::Optional(2u)));
 }
 
 // The rows an index finds are copied into one batch, however far apart they
@@ -233,25 +237,26 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   ASSERT_TRUE(scan.GetData(batch, *state));
   EXPECT_EQ(batch.column(1).kind(), ColumnView::Kind::kFlat);
   EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0),
-              ElementsAre(kBig + 7, kBig + 7, kBig + 7));
-  EXPECT_THAT(
-      test::ReadNullableColumn<int64_t>(batch, 1),
-      ElementsAre(Optional(kBig), Eq(std::nullopt), Optional(kBig + 5000)));
+              ::testing::ElementsAre(kBig + 7, kBig + 7, kBig + 7));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(batch, 1),
+              ::testing::ElementsAre(::testing::Optional(kBig),
+                                     ::testing::Eq(std::nullopt),
+                                     ::testing::Optional(kBig + 5000)));
   EXPECT_FALSE(scan.GetData(batch, *state));
 }
 
 // Expanding a batch at a time means finding where in the packed values the
 // batch starts, which every batch after the first depends on.
 TEST_F(DataframeScanTest, AColumnWithoutASlotPerRowSpansBatches) {
-  std::vector<int64_t> values(kMaxBatchRows * 2 + 5);
-  std::vector<bool> present(values.size());
+  std::vector<std::optional<int64_t>> values(kMaxBatchRows * 2 + 5);
   std::vector<int64_t> expected;
   for (uint32_t i = 0; i < values.size(); ++i) {
-    present[i] = i % 3 != 0;
-    values[i] = present[i] ? kBig + i : 0;
-    expected.push_back(values[i]);
+    if (i % 3 != 0) {
+      values[i] = kBig + i;
+    }
+    expected.push_back(values[i].value_or(0));
   }
-  dataframe::Dataframe df = Build(values, present);
+  dataframe::Dataframe df = Build(values);
   DataframeScan scan({&df.column(0)}, df.row_count(), ReadDirection::kForwards);
   EXPECT_EQ(Drain(scan, 0), expected);
 }
@@ -259,13 +264,13 @@ TEST_F(DataframeScanTest, AColumnWithoutASlotPerRowSpansBatches) {
 // Sparse expansion must retain both values and validity across advancement
 // and after the producer releases its buffers.
 TEST_F(DataframeScanTest, ContractRetainedSparseExpansionSurvivesAdvance) {
-  std::vector<int64_t> values(kMaxBatchRows * 2);
-  std::vector<bool> present(values.size());
+  std::vector<std::optional<int64_t>> values(kMaxBatchRows * 2);
   for (uint32_t i = 0; i < values.size(); ++i) {
-    values[i] = kBig + i;
-    present[i] = (i < kMaxBatchRows) ? i % 2 == 0 : i % 2 != 0;
+    if ((i < kMaxBatchRows) ? i % 2 == 0 : i % 2 != 0) {
+      values[i] = kBig + i;
+    }
   }
-  auto df = Build(values, present);
+  auto df = Build(values);
   DataframeScan scan({&df.column(0)}, df.row_count(), ReadDirection::kForwards);
   auto state = scan.MakeState(context_);
   RowBatch output, retained;

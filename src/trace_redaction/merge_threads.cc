@@ -34,6 +34,12 @@ void MergeThreadsPids::Modify(const Context& context,
     return;
   }
 
+  // Process synthetic threads (e.g. anonymized binder threads) already hide the
+  // real thread and must stay separate from the per-CPU threads.
+  if (IsProcessSyntheticTid(context, *pid)) {
+    return;
+  }
+
   if (context.timeline->PidConnectsToUid(ts, *pid, *context.package_uid)) {
     return;
   }

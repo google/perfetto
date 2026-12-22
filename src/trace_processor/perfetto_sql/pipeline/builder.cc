@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -25,17 +26,21 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
-#include "src/trace_processor/core/exec/distinct.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/graph_tree.h"
+#include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/join.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
+#include "src/trace_processor/perfetto_sql/pipeline/filter_placement.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
@@ -45,13 +50,18 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
+#include "src/trace_processor/perfetto_sql/pipeline/outer_join_simplification.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -67,15 +77,26 @@ std::vector<ColumnId> AddAggregates(
   out_cols.reserve(count);
   for (uint32_t i = 0; i < count; ++i) {
     const Builder::AggregateItem& item = items[i];
-    ColumnId col_id = plan->AddColumn(item.name, core::Int64{});
     Aggregate agg;
     agg.column = item.column;
-    agg.output = col_id;
     agg.function = item.function;
+    agg.input = item.input;
+    agg.has_arg = item.arg.has_value();
+    agg.arg = item.arg.value_or(0);
+    agg.arg_input = item.arg_input;
+    agg.output = plan->AddColumn(item.name, AggregateOutputType(agg));
     (*out_aggs)[i] = agg;
-    out_cols.push_back(col_id);
+    out_cols.push_back(agg.output);
   }
   return out_cols;
+}
+
+base::Status CheckKeyCount(size_t count) {
+  if (count > core::exec::GroupTable::kMaxKeys) {
+    return base::ErrStatus("more than %u key columns are not supported",
+                           core::exec::GroupTable::kMaxKeys);
+  }
+  return base::OkStatus();
 }
 
 }  // namespace
@@ -108,6 +129,11 @@ PlanType Builder::ColumnType(ColumnId column) const {
 base::StatusOr<PlanType> Builder::CheckExprType(const Expr& expr) const {
   PERFETTO_CHECK(plan_ != nullptr);
   return pipeline::CheckExprType(*plan_, expr);
+}
+
+base::Status Builder::CheckCondition(const Expr& conjunct) const {
+  PERFETTO_CHECK(plan_ != nullptr);
+  return pipeline::CheckCondition(*plan_, conjunct);
 }
 
 Literal Builder::StringLiteral(std::string_view text) {
@@ -211,29 +237,13 @@ Builder::ScanResult Builder::ScanSql(std::string_view sql,
   return {Relation{node}, std::move(out_cols)};
 }
 
-Builder::Relation Builder::Where(Relation input,
-                                 std::vector<WhereCondition> conditions) {
+Builder::Relation Builder::Where(Relation input, std::vector<Expr> conjuncts) {
   PERFETTO_CHECK(plan_ != nullptr);
-  if (conditions.empty()) {
+  if (conjuncts.empty()) {
     return input;
   }
-  uint32_t total_literals = 0;
-  for (const WhereCondition& cond : conditions) {
-    total_literals += static_cast<uint32_t>(cond.values.size());
-  }
   pipeline::Where where;
-  where.predicates_ =
-      std::vector<WherePredicate>(static_cast<uint32_t>(conditions.size()));
-  where.literals_ = std::vector<Literal>(total_literals);
-  uint32_t lit_idx = 0;
-  for (uint32_t i = 0; i < conditions.size(); ++i) {
-    const WhereCondition& cond = conditions[i];
-    where.predicates_[i] = {cond.column, cond.op, lit_idx,
-                            static_cast<uint32_t>(cond.values.size())};
-    for (const Literal& lit : cond.values) {
-      where.literals_[lit_idx++] = lit;
-    }
-  }
+  where.conjuncts_ = std::move(conjuncts);
   return Relation{plan_->AddNode(std::move(where), {input.id})};
 }
 
@@ -259,44 +269,49 @@ Builder::RelationWithColumns Builder::Compute(Relation input,
   return {Relation{node}, std::move(out_cols)};
 }
 
-Builder::Relation Builder::Distinct(Relation input,
-                                    base::Span<const ColumnId> keys) {
+base::StatusOr<Builder::Relation> Builder::Distinct(
+    Relation input,
+    base::Span<const ColumnId> keys) {
   PERFETTO_CHECK(plan_ != nullptr);
   if (keys.empty()) {
     return input;
   }
-  PERFETTO_CHECK(keys.size() <= core::exec::Distinct::kMaxColumns);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
   pipeline::Distinct distinct;
   distinct.columns_.assign(keys.begin(), keys.end());
   return Relation{plan_->AddNode(std::move(distinct), {input.id})};
 }
 
-Builder::RelationWithColumns Builder::Aggregate(
+base::StatusOr<Builder::RelationWithColumns> Builder::Aggregate(
     Relation input,
     base::Span<const ColumnId> keys,
     base::Span<const AggregateItem> aggregates) {
   PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
   AggregateStage stage;
   stage.keys_.assign(keys.begin(), keys.end());
   std::vector<ColumnId> out_cols =
       AddAggregates(plan_.get(), aggregates, &stage.aggregates_);
   PlanNodeId node = plan_->AddNode(std::move(stage), {input.id});
-  return {Relation{node}, std::move(out_cols)};
+  return RelationWithColumns{Relation{node}, std::move(out_cols)};
 }
 
-Builder::Relation Builder::Join(Relation left,
-                                Relation right,
-                                core::exec::JoinSpec::Kind kind,
-                                ColumnId probe_key,
-                                ColumnId build_key,
-                                base::Span<const ColumnId> outputs) {
+base::StatusOr<Builder::Relation> Builder::Join(
+    Relation left,
+    Relation right,
+    core::exec::JoinSpec::Kind kind,
+    base::Span<const ColumnId> left_keys,
+    base::Span<const ColumnId> right_keys,
+    base::Span<const ColumnId> outputs) {
   PERFETTO_CHECK(plan_ != nullptr);
-  pipeline::Join join;
-  join.left_ = kind == core::exec::JoinSpec::Kind::kLeft;
-  join.probe_key_ = probe_key;
-  join.build_key_ = build_key;
-  join.outputs_.assign(outputs.begin(), outputs.end());
-  return Relation{plan_->AddNode(std::move(join), {left.id, right.id})};
+  PERFETTO_CHECK(!left_keys.empty() && left_keys.size() == right_keys.size());
+  RETURN_IF_ERROR(CheckKeyCount(left_keys.size()));
+  JoinDef def{kind,
+              {{left_keys.begin(), left_keys.end()},
+               {right_keys.begin(), right_keys.end()}},
+              {outputs.begin(), outputs.end()}};
+  return Relation{
+      plan_->AddNode(pipeline::Join(std::move(def)), {left.id, right.id})};
 }
 
 Builder::Relation Builder::OrderBy(Relation input, std::vector<SortKey> keys) {
@@ -319,6 +334,21 @@ Builder::Relation Builder::Limit(Relation input,
   return Relation{plan_->AddNode(std::move(limit), {input.id})};
 }
 
+base::StatusOr<Builder::Relation> Builder::LimitPer(
+    Relation input,
+    base::Span<const ColumnId> keys,
+    int64_t count,
+    int64_t offset) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  PERFETTO_CHECK(!keys.empty());
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
+  pipeline::LimitPer limit;
+  limit.columns_.assign(keys.begin(), keys.end());
+  limit.count_ = count;
+  limit.offset_ = offset;
+  return Relation{plan_->AddNode(std::move(limit), {input.id})};
+}
+
 Builder::RelationWithColumns Builder::TreeAccumulate(
     Relation input,
     TreeDirection direction,
@@ -336,7 +366,7 @@ Builder::RelationWithColumns Builder::TreeAccumulate(
   return {Relation{node_id}, std::move(out_cols)};
 }
 
-Builder::TreeKeyPathsResult Builder::TreeKeyPaths(
+base::StatusOr<Builder::RelationWithColumns> Builder::TreeKeyPaths(
     Relation input,
     ColumnId node,
     ColumnId parent,
@@ -344,6 +374,7 @@ Builder::TreeKeyPathsResult Builder::TreeKeyPaths(
     NameId path_name,
     NameId parent_path_name) {
   PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
   pipeline::TreeKeyPaths paths;
   paths.node_column_ = node;
   paths.parent_column_ = parent;
@@ -353,11 +384,10 @@ Builder::TreeKeyPathsResult Builder::TreeKeyPaths(
   ColumnId path = paths.path_;
   ColumnId parent_path = paths.parent_path_;
   PlanNodeId node_id = plan_->AddNode(std::move(paths), {input.id});
-  return {Relation{node_id}, path, parent_path};
+  return RelationWithColumns{Relation{node_id}, {path, parent_path}};
 }
 
-Builder::GraphTreeResult Builder::GraphTree(
-    core::exec::GraphTreeSpec::Kind kind,
+Builder::RelationWithColumns Builder::GraphTree(
     Relation nodes,
     ColumnId node,
     base::Span<const ColumnId> carried,
@@ -366,7 +396,8 @@ Builder::GraphTreeResult Builder::GraphTree(
     ColumnId target,
     Relation seeds,
     ColumnId seed,
-    std::string_view parent_name) {
+    core::exec::GraphTreeSpec::Kind kind,
+    NameId parent_name) {
   PERFETTO_CHECK(plan_ != nullptr);
   pipeline::GraphTree tree;
   tree.kind_ = kind;
@@ -375,23 +406,23 @@ Builder::GraphTreeResult Builder::GraphTree(
   tree.source_ = source;
   tree.target_ = target;
   tree.seed_ = seed;
-  tree.parent_ =
-      plan_->AddColumn(plan_->names().Intern(parent_name), core::Int64{});
+  tree.parent_ = plan_->AddColumn(parent_name, core::Int64{});
   ColumnId parent = tree.parent_;
   PlanNodeId node_id =
       plan_->AddNode(std::move(tree), {nodes.id, edges.id, seeds.id});
-  return {Relation{node_id}, parent};
+  return {Relation{node_id}, {parent}};
 }
 
-Builder::IntervalIntersectResult Builder::IntervalIntersect(
-    const std::vector<IntervalOperand>& operands,
-    std::string_view ts_name,
-    std::string_view dur_name) {
-  PERFETTO_CHECK(plan_ != nullptr);
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalIntersect(
+    base::Span<const IntervalOperand> operands,
+    NameId ts_name,
+    NameId dur_name) {
+  PERFETTO_CHECK(plan_ != nullptr && !operands.empty());
+  RETURN_IF_ERROR(CheckKeyCount(operands[0].keys.size()));
   auto count = static_cast<uint32_t>(operands.size());
   pipeline::IntervalIntersect isect;
-  isect.ts_ = plan_->AddColumn(plan_->names().Intern(ts_name), core::Int64{});
-  isect.dur_ = plan_->AddColumn(plan_->names().Intern(dur_name), core::Int64{});
+  isect.ts_ = plan_->AddColumn(ts_name, core::Int64{});
+  isect.dur_ = plan_->AddColumn(dur_name, core::Int64{});
   isect.operands_ = std::vector<pipeline::IntervalIntersect::Operand>(count);
   std::vector<PlanNodeId> children;
   children.reserve(count);
@@ -402,38 +433,54 @@ Builder::IntervalIntersectResult Builder::IntervalIntersect(
         std::vector<ColumnId>(op.carried.begin(), op.carried.end())};
     children.push_back(op.relation.id);
   }
-  ColumnId ts = isect.ts_;
-  ColumnId dur = isect.dur_;
+  std::vector<ColumnId> columns = {isect.ts_, isect.dur_};
   PlanNodeId node_id = plan_->AddNode(std::move(isect), children);
-  return {Relation{node_id}, ts, dur};
+  return RelationWithColumns{Relation{node_id}, std::move(columns)};
 }
 
-Builder::IntervalFlattenResult Builder::IntervalFlatten(
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalKeyOverlapping(
+    Relation input,
+    ColumnId ts,
+    ColumnId dur,
+    base::Span<const ColumnId> keys,
+    NameId key_name) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
+  pipeline::IntervalKeyOverlapping stage;
+  stage.ts_ = ts;
+  stage.dur_ = dur;
+  stage.keys_.assign(keys.begin(), keys.end());
+  stage.key_ = plan_->AddColumn(key_name, core::Int64{});
+  ColumnId key = stage.key_;
+  PlanNodeId node_id = plan_->AddNode(std::move(stage), {input.id});
+  return RelationWithColumns{Relation{node_id}, {key}};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalFlatten(
     Relation input,
     ColumnId ts,
     ColumnId dur,
     base::Span<const ColumnId> keys,
     base::Span<const AggregateItem> aggregates,
-    std::string_view ts_name,
-    std::string_view dur_name) {
+    NameId ts_name,
+    NameId dur_name) {
   PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
   pipeline::IntervalFlatten flatten;
   flatten.ts_ = ts;
   flatten.dur_ = dur;
   flatten.keys_.assign(keys.begin(), keys.end());
   std::vector<ColumnId> agg_cols =
       AddAggregates(plan_.get(), aggregates, &flatten.aggregates_);
-  flatten.out_ts_ =
-      plan_->AddColumn(plan_->names().Intern(ts_name), core::Int64{});
-  flatten.out_dur_ =
-      plan_->AddColumn(plan_->names().Intern(dur_name), core::Int64{});
-  ColumnId out_ts = flatten.out_ts_;
-  ColumnId out_dur = flatten.out_dur_;
+  flatten.out_ts_ = plan_->AddColumn(ts_name, core::Int64{});
+  flatten.out_dur_ = plan_->AddColumn(dur_name, core::Int64{});
+  std::vector<ColumnId> columns = {flatten.out_ts_, flatten.out_dur_};
+  columns.insert(columns.end(), agg_cols.begin(), agg_cols.end());
   PlanNodeId node_id = plan_->AddNode(std::move(flatten), {input.id});
-  return {Relation{node_id}, out_ts, out_dur, std::move(agg_cols)};
+  return RelationWithColumns{Relation{node_id}, std::move(columns)};
 }
 
-Builder::RelationWithColumns Builder::IntervalFillGaps(
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalFillGaps(
     Relation input,
     ColumnId ts,
     ColumnId dur,
@@ -444,6 +491,7 @@ Builder::RelationWithColumns Builder::IntervalFillGaps(
     base::Span<const ColumnId> bg_keys,
     base::Span<const FillGapsOutput> outputs) {
   PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
   auto count = static_cast<uint32_t>(outputs.size());
   pipeline::IntervalFillGaps fill;
   fill.ts_ = ts;
@@ -463,7 +511,43 @@ Builder::RelationWithColumns Builder::IntervalFillGaps(
   }
   PlanNodeId node_id =
       plan_->AddNode(std::move(fill), {input.id, background.id});
-  return {Relation{node_id}, std::move(out_cols)};
+  return RelationWithColumns{Relation{node_id}, std::move(out_cols)};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::Window(
+    Relation input,
+    base::Span<const ColumnId> partition,
+    base::Span<const SortKey> order,
+    NameId name,
+    const core::exec::WindowCall& call) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(partition.size()));
+  pipeline::Window window;
+  window.partition_.assign(partition.begin(), partition.end());
+  window.order_.assign(order.begin(), order.end());
+  ColumnId value = plan_->AddColumn(name, ColumnType(call.column));
+  window.call_ = call;
+  window.value_ = value;
+  PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
+  return RelationWithColumns{Relation{node_id}, {value}};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::IntervalsFromEvents(
+    Relation input,
+    ColumnId ts,
+    base::Span<const ColumnId> keys,
+    std::optional<ColumnId> close,
+    NameId dur_name) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(keys.size()));
+  pipeline::IntervalsFromEvents events;
+  events.ts_ = ts;
+  events.keys_.assign(keys.begin(), keys.end());
+  events.close_ = close;
+  events.dur_ = plan_->AddColumn(dur_name, core::Int64{});
+  ColumnId dur = events.dur_;
+  PlanNodeId node_id = plan_->AddNode(std::move(events), {input.id});
+  return RelationWithColumns{Relation{node_id}, {dur}};
 }
 
 PreparedStatement Builder::Finish(Relation root,
@@ -474,22 +558,20 @@ PreparedStatement Builder::Finish(Relation root,
   for (const NamedColumn& out : outputs) {
     PERFETTO_CHECK(out.id < plan_->columns().size());
   }
+  SimplifyOuterJoins(*plan_);
+  PlaceFilters(*plan_);
   PruneColumns(*plan_);
   return PreparedStatement(std::move(plan_));
 }
 
 PreparedStatement Builder::Finish(Relation root,
                                   base::Span<const ColumnId> outputs) {
-  PERFETTO_CHECK(plan_ != nullptr);
-  plan_->SetRoot(root.id);
-  plan_->output().clear();
-  plan_->output().reserve(outputs.size());
+  std::vector<NamedColumn> named;
   for (ColumnId col : outputs) {
     PERFETTO_CHECK(col < plan_->columns().size());
-    plan_->output().push_back(NamedColumn{plan_->columns()[col].name, col});
+    named.push_back(NamedColumn{plan_->columns()[col].name, col});
   }
-  PruneColumns(*plan_);
-  return PreparedStatement(std::move(plan_));
+  return Finish(root, named);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

@@ -63,7 +63,7 @@ class HashAggregate final : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    using Breaker::State::State;
+    explicit State(Context& context) : Breaker::State(context) {}
 
     // With no keys, the aggregate state of the single group: zero again once
     // a run ends.
@@ -89,6 +89,7 @@ class HashAggregate final : public Breaker {
     // and the groups served.
     FlexVector<uint32_t>& row_groups = NewScratch<FlexVector<uint32_t>>();
     AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+    AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
     FlexVector<uint32_t>& served_rows = NewScratch<FlexVector<uint32_t>>();
   };
 

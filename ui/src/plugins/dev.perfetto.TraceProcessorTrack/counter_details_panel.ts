@@ -46,15 +46,18 @@ interface CounterDetails {
   // The delta between this sample and the next one's timestamps T(N+1) - T(N)
   duration: duration;
 
-  // The raw value F(N)
-  value: number;
+  // The raw value F(N), or null for a NULL sample (gap).
+  value: number | null;
 
-  // The delta: F(N+1) - F(N)
-  delta: number;
+  // The delta: F(N+1) - F(N), or null if this or the next sample is NULL.
+  delta: number | null;
 
-  // The rate: (F(N+1) - F(N)) / dt
-  // This can be null if the samples share the same timestamp.
+  // The rate: (F(N+1) - F(N)) / dt, or null if this or the next sample is
+  // NULL, or if the samples share the same timestamp.
   rate: number | null;
+
+  // Whether the next sample (used for delta/rate) is NULL.
+  nextIsNull: boolean;
 
   args?: ArgsDict;
 }
@@ -98,7 +101,24 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
       : value.toLocaleString();
   }
 
+  private formatRate(info: CounterDetails): string {
+    if (info.rate !== null) {
+      return this.formatWithUnit(info.rate, 'rate');
+    }
+    if (info.delta === null) {
+      return info.nextIsNull ? 'N/A (next sample is NULL)' : 'N/A';
+    }
+    return 'N/A (next sample has same timestamp)';
+  }
+
   private renderValueNodes(info: CounterDetails): m.Children {
+    if (info.value === null) {
+      return [
+        m(TreeNode, {left: 'Value', right: m('i', 'NULL')}),
+        m(TreeNode, {left: 'Delta', right: 'N/A'}),
+        m(TreeNode, {left: 'Rate', right: 'N/A'}),
+      ];
+    }
     return [
       m(TreeNode, {
         left: 'Value',
@@ -106,14 +126,16 @@ export class CounterDetailsPanel implements TrackEventDetailsPanel {
       }),
       m(TreeNode, {
         left: 'Delta',
-        right: this.formatWithUnit(info.delta, 'delta'),
+        right:
+          info.delta === null
+            ? info.nextIsNull
+              ? 'N/A (next sample is NULL)'
+              : 'N/A'
+            : this.formatWithUnit(info.delta, 'delta'),
       }),
       m(TreeNode, {
         left: 'Rate',
-        right:
-          info.rate === null
-            ? 'N/A (next sample has same timestamp)'
-            : this.formatWithUnit(info.rate, 'rate'),
+        right: this.formatRate(info),
       }),
     ];
   }
@@ -182,6 +204,7 @@ async function loadCounterDetails(
         value,
         ${deltaExpr} as delta,
         ${rateExpr} as rate,
+        lead(value, 1, value) over (order by ts) is null as nextIsNull,
         arg_set_id
       FROM (${sqlSource})
     ),
@@ -201,6 +224,7 @@ async function loadCounterDetails(
       value,
       delta,
       rate,
+      nextIsNull,
       arg_set_id as argSetId,
       (SELECT ts FROM NEXT) as rightTs
     FROM CURRENT
@@ -208,9 +232,10 @@ async function loadCounterDetails(
 
   const counter = await engine.query(query);
   const row = counter.iter({
-    value: NUM,
-    delta: NUM,
+    value: NUM_NULL,
+    delta: NUM_NULL,
     rate: NUM_NULL,
+    nextIsNull: NUM,
     leftTs: LONG,
     rightTs: LONG_NULL,
     argSetId: NUM_NULL,
@@ -226,6 +251,7 @@ async function loadCounterDetails(
     value: row.value,
     delta: row.delta,
     rate: row.rate,
+    nextIsNull: row.nextIsNull !== 0,
     duration,
     args,
   };

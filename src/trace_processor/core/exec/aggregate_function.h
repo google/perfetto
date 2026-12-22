@@ -19,8 +19,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -33,10 +36,26 @@ namespace perfetto::trace_processor::core::exec {
 // One aggregate an operator computes, as its spec names it.
 struct AggregateCall {
   enum class Function : uint8_t { kCountStar, kSum, kCount, kMin, kMax };
+  // What the column aggregated holds: integers are read as Int64.
+  enum class Input : uint8_t { kInt64, kDouble, kString };
   Function function = Function::kCountStar;
   // The column aggregated; unused by COUNT(*).
   uint32_t column = 0;
+  Input input = Input::kInt64;
+  // The strings of a kString column.
+  const StringPool* pool = nullptr;
+  // The column of values carried with the rows aggregated, for a function
+  // which reads one (see AggregateFunction::reads_arg), and what it holds.
+  std::optional<uint32_t> arg_column = std::nullopt;
+  Input arg_input = Input::kInt64;
 };
+
+// Whether `function` can read `input`: strings can't be summed.
+inline bool CanAggregate(AggregateCall::Function function,
+                         AggregateCall::Input input) {
+  return function != AggregateCall::Function::kSum ||
+         input != AggregateCall::Input::kString;
+}
 
 // Adds the columns `aggregates` read to `out`.
 inline void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
@@ -45,16 +64,23 @@ inline void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
     if (call.function != AggregateCall::Function::kCountStar) {
       out->reads.push_back(call.column);
     }
+    if (call.arg_column) {
+      out->reads.push_back(*call.arg_column);
+    }
   }
 }
 
 // What an aggregate reads of one batch: a value a row, contiguous, and
-// which rows hold one.
+// which rows hold one. A double is its bits, and a string its pool id.
 struct AggregateInput {
   const int64_t* values = nullptr;
   // Bit r set if row r holds a value; null if every row does.
   const uint64_t* valid = nullptr;
   uint32_t rows = 0;
+  // The values carried with each row, and which rows hold one, as above, for
+  // a function which reads them.
+  const int64_t* args = nullptr;
+  const uint64_t* args_valid = nullptr;
 };
 
 // Loads a batch's column at the rows it keeps into the shape AggregateInput
@@ -64,12 +90,23 @@ class AggregateInputLoader {
  public:
   // Loads `count` selected rows. If `rows` is given, it lists which selected
   // rows to load. Otherwise the first `count` are loaded. The planner
-  // guarantees the column is flat Int64.
+  // guarantees the column is flat Int64, Double or String.
   void Load(const ColumnView& column,
             const Selection& selection,
             const uint32_t* rows,
             uint32_t count,
             AggregateInput* out);
+  // As Load, into `out`'s args rather than its values.
+  void LoadArgs(const ColumnView& column,
+                const Selection& selection,
+                const uint32_t* rows,
+                uint32_t count,
+                AggregateInput* out) {
+    AggregateInput loaded;
+    Load(column, selection, rows, count, &loaded);
+    out->args = loaded.values;
+    out->args_valid = loaded.valid;
+  }
 
   // Ends a run (see NewForRun()).
   void EndRun(uint64_t kept) {
@@ -90,6 +127,8 @@ struct GroupStates {
   int64_t* words;
   uint64_t stride;
   uint8_t* seen = nullptr;
+  // The strings of a function of strings.
+  const StringPool* pool = nullptr;
 };
 
 // Keeps GroupStates::seen for one aggregate. A group exists only because a
@@ -124,10 +163,20 @@ struct GroupMerge {
 // a call costs once a batch rather than once a row.
 class AggregateFunction {
  public:
+  AggregateFunction(const AggregateFunction&) = delete;
+  AggregateFunction& operator=(const AggregateFunction&) = delete;
+  AggregateFunction(AggregateFunction&&) = delete;
+  AggregateFunction& operator=(AggregateFunction&&) = delete;
+
+  // The type of its results.
+  virtual StorageType output() const = 0;
   // How many words of state each group keeps.
   virtual uint32_t state_words() const = 0;
   // Whether Update reads an input column (COUNT(*) doesn't).
   virtual bool reads_input() const = 0;
+  // Whether Update also reads values carried with each row, from
+  // AggregateCall::arg_column into AggregateInput::args.
+  virtual bool reads_arg() const { return false; }
   // Whether the function needs GroupStates::seen.
   virtual bool tracks_seen() const = 0;
   // Adds each row of `in` into the state of its group `groups[row]`.
@@ -159,7 +208,8 @@ class AggregateFunction {
   // next's, in order. Leaves `seen` alone.
   virtual void Prefix(uint32_t count, GroupStates states, bool* overflow) const;
   // Writes the result of each of `groups` to `values`, and to `valid`
-  // whether it holds one.
+  // whether it holds one. A double is written as its bits, and a string as
+  // its pool id.
   virtual void Finalize(GroupStates states,
                         const uint32_t* groups,
                         uint32_t count,
@@ -171,8 +221,10 @@ class AggregateFunction {
   ~AggregateFunction() = default;
 };
 
-// The function `function` names. Functions hold nothing, so each is shared.
-const AggregateFunction& GetAggregateFunction(AggregateCall::Function function);
+// The function `call` names, for its inputs. `call` must name an arg column
+// exactly when the function reads one. Functions hold nothing, so each is
+// shared.
+const AggregateFunction& GetAggregateFunction(const AggregateCall& call);
 
 // Writes `function`'s result for each of `groups` into a buffer from
 // `context` and returns it. Use ResultView to get a view of the buffer.
@@ -181,7 +233,14 @@ ColumnBuffer FinalizeToBuffer(Context& context,
                               GroupStates states,
                               const uint32_t* groups,
                               uint32_t count);
-ColumnView ResultView(const ColumnBuffer& buffer);
+ColumnView ResultView(const AggregateFunction& function,
+                      const ColumnBuffer& buffer);
+
+// Rewrites `count` results Finalize wrote to `values` as values of the
+// function's output type, in place.
+void StoreResults(const AggregateFunction& function,
+                  int64_t* values,
+                  uint32_t count);
 
 }  // namespace perfetto::trace_processor::core::exec
 

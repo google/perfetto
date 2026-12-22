@@ -17,8 +17,12 @@
 #ifndef SRC_TRACE_REDACTION_PROCESS_THREAD_TIMELINE_H_
 #define SRC_TRACE_REDACTION_PROCESS_THREAD_TIMELINE_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -33,24 +37,6 @@ class ProcessThreadTimeline {
     static constexpr auto kUnknownUid = std::numeric_limits<uint64_t>::max();
 
     enum class Type { kInvalid, kOpen, kClose };
-
-    bool operator==(const Event& o) const {
-      switch (type) {
-        case Type::kOpen:
-          return o.type == Type::kOpen && ts == o.ts && pid == o.pid &&
-                 ppid == o.ppid && uid == o.uid;
-
-        case Type::kClose:
-          return o.type == Type::kClose && ts == o.ts && pid == o.pid;
-
-        case Type::kInvalid:
-          return o.type == Type::kInvalid;
-      }
-
-      return false;
-    }
-
-    bool operator!=(const Event& o) const { return !(*this == o); }
 
     bool valid() const { return type != Type::kInvalid; }
 
@@ -81,6 +67,39 @@ class ProcessThreadTimeline {
     // The package containing the subject. kUnknownUid if the package is
     // unknown. Undefined when type is kClose or kInvalid.
     uint64_t uid = kUnknownUid;
+
+    // Where an open event originated.
+    enum class Source : uint8_t {
+      // Default for direct Event::Open() calls (e.g., unit tests).
+      kUnknown,
+      // A ProcessTree packet snapshot (ProcessTree::Process or Thread).
+      kProcessTree,
+      // ftrace task_newtask: marks a task birth and splits an active
+      // TaskLifecycle on PID/TID reuse.
+      kNewTask,
+    };
+    Source source = Source::kUnknown;
+
+    // What kind of Linux task an open event describes (distinct from `type`,
+    // which is kInvalid / kOpen / kClose).
+    enum class TaskType : uint8_t {
+      // Unknown (e.g., task_newtask does not distinguish fork vs thread).
+      kUnknown,
+      // A process (ProcessTree::Process): carries uid/cmdline and stops
+      // ProcessOf().
+      kProcess,
+      // A thread (ProcessTree::Thread): carries tid -> tgid link only.
+      kThread,
+    };
+    TaskType task_type = TaskType::kUnknown;
+
+    // Process records only: index into the timeline's name table, or -1.
+    int32_t name_id = -1;
+
+    // Process records only: the record describes a pre-specialization zygote
+    // or USAP process (matched by cmdline). Ignored for TaskLifecycle::Uid()
+    // and TaskLifecycle::Name().
+    bool is_zygote = false;
   };
 
   ProcessThreadTimeline() = default;
@@ -92,6 +111,11 @@ class ProcessThreadTimeline {
 
   void Append(const Event& event);
 
+  // Appends a process record (from a process tree) with the process name
+  // (first cmdline entry). Records that identify the pre-specialization zygote
+  // are flagged and ignored by TaskLifecycle::Uid() / TaskLifecycle::Name().
+  void AppendProcessRecord(const Event& event, std::string_view name);
+
   bool empty() const { return events_.empty(); }
 
   // Must be called before Sort(). For every pid, moves its earliest open event
@@ -102,22 +126,81 @@ class ProcessThreadTimeline {
       const std::unordered_map<int32_t, uint64_t>& start_ts_by_pid,
       bool fallback_to_zero = true);
 
-  // REQUIRED: Sorts all events by pid, making it possible to locate the subset
-  // of events connected to a pid. Events are not sorted by time because the
-  // subset of events will, on average, be trivially small.
+  // REQUIRED: Sorts collected events by pid and builds disjoint TaskLifecycles
+  // indexed by pid (chronologically ordered per pid). Switches the timeline to
+  // read mode.
   void Sort();
 
   // Returns true if a process/thread is connected to a package.
   bool PidConnectsToUid(uint64_t ts, int32_t pid, uint64_t uid) const;
 
-  // Get the opening event for a pid. If pid ends at ts, an opening event will
-  // still be returned.
-  const Event* GetOpeningEvent(uint64_t ts, int32_t pid) const;
+  // Disjoint [start, end] lifetime interval for a single PID or TID. Process
+  // records apply retroactively to the full interval; threads link via `ppid`
+  // to their owning process.
+  struct TaskLifecycle {
+    // Tracks whether a single consistent non-zygote UID has been observed for
+    // this lifecycle, none has been seen yet, or conflicting UIDs were seen.
+    enum class UidState : uint8_t { kNone, kUid, kConflict };
 
-  // SELECT MAX(ts), * FROM events WHERE pid=@pid AND type=@type AND ts<=@ts
-  const Event* QueryLeftMax(uint64_t ts,
-                            int32_t pid,
-                            ProcessThreadTimeline::Event::Type type) const;
+    // Kernel task id (process PID or thread TID) this lifecycle describes.
+    int32_t pid = 0;
+    // Inclusive start timestamp of this task lifecycle (earliest open event).
+    uint64_t start = 0;
+    // Inclusive end timestamp of this task lifecycle (sched_process_free ts,
+    // next_newtask_ts - 1 on PID reuse, or UINT64_MAX if still alive).
+    uint64_t end = 0;
+    // Parent task id (owning process PID or spawning thread TID), or
+    // Event::kUnknownPid if unknown.
+    int32_t ppid = Event::kUnknownPid;
+    // Classification state of `uid` (kNone, kUid, or fail-closed kConflict).
+    UidState uid_state = UidState::kNone;
+    // True if at least one ProcessTree::Process record (zygote or non-zygote)
+    // describes this task, distinguishing a process from a thread.
+    bool has_process_record = false;
+    // True if `ppid` currently holds a task_newtask spawner tid (alive at
+    // `start`) rather than an authoritative ProcessTree::Thread tgid. Cleared
+    // if a ProcessTree::Thread record later supplies the owning process tgid.
+    bool ppid_is_spawner_tid = false;
+    // Authoritative UID when uid_state == kUid; Event::kUnknownUid otherwise.
+    uint64_t uid = Event::kUnknownUid;
+    // First non-zygote process cmdline recorded for this lifecycle, or empty
+    // if unnamed.
+    std::string name;
+
+    // Applies a process record's uid, name, and ppid to this lifecycle
+    // (ignoring pre-specialization zygote records for uid/name).
+    void ApplyProcessRecord(const Event& event,
+                            const std::vector<std::string>& names);
+
+    // Authoritative uid for this lifecycle, ignoring zygote records.
+    // std::nullopt if no uid was recorded or if records disagree (conflict).
+    std::optional<uint64_t> Uid() const {
+      return uid_state == UidState::kUid ? std::optional<uint64_t>(uid)
+                                         : std::nullopt;
+    }
+
+    // Process name (first cmdline entry) recorded for this lifecycle, ignoring
+    // zygote records. Returns empty string_view if unnamed or if UID records
+    // conflict.
+    std::string_view Name() const {
+      if (uid_state == UidState::kConflict) {
+        return {};
+      }
+      return name;
+    }
+
+    bool HasUidConflict() const { return uid_state == UidState::kConflict; }
+  };
+
+  // Returns the TaskLifecycle of `pid` (process or thread) active at `ts`,
+  // or nullptr if none.
+  const TaskLifecycle* FindTaskLifecycle(int32_t pid, uint64_t ts) const;
+
+  // Resolves a thread (or process) id to its owning process's TaskLifecycle at
+  // `ts`: walks the parent chain from `tid` to the first TaskLifecycle
+  // described by a process record (a process tree process entry). Returns
+  // nullptr if the chain cannot be resolved.
+  const TaskLifecycle* ProcessOf(int32_t tid, uint64_t ts) const;
 
  private:
   enum class Mode {
@@ -131,7 +214,32 @@ class ProcessThreadTimeline {
     kWrite
   };
 
+  // Iterates over every per-PID/per-TID island in the pid-sorted events_
+  // vector and populates task_lifecycles_by_pid_.
+  void BuildTaskLifecycles();
+
+  // Collects valid events in [island_begin, island_end) (a single PID/TID
+  // island) into `sorted_island` and stably sorts them chronologically,
+  // ordering Close before Open on equal timestamps.
+  void CollectSortedIsland(size_t island_begin,
+                           size_t island_end,
+                           std::vector<const Event*>* sorted_island) const;
+
+  // Splits a single PID/TID's chronologically sorted events (`sorted_island`)
+  // into disjoint TaskLifecycle [start, end] intervals and stores them in
+  // task_lifecycles_by_pid_[pid].
+  void BuildTaskLifecyclesForPid(
+      int32_t pid,
+      const std::vector<const Event*>& sorted_island);
+
   std::vector<Event> events_;
+
+  // Disjoint TaskLifecycles keyed by kernel task id (PID or TID), ordered
+  // chronologically by `start` within each vector.
+  std::unordered_map<int32_t, std::vector<TaskLifecycle>>
+      task_lifecycles_by_pid_;
+
+  std::vector<std::string> names_;
 
   Mode mode_ = Mode::kRead;
 };

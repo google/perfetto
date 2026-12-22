@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
@@ -72,6 +73,19 @@ class PlanOperation {
   // source with its index in that list.
   virtual void MoveSqlSourcesToDataframeArgs(const NameTable&,
                                              std::vector<std::string>*);
+
+  // Which input a WHERE condition on `column` above this node can test
+  // instead, with the same rows coming out, if any.
+  virtual std::optional<uint32_t> MovesCondition(ColumnId column) const;
+
+  // Whether the node only drops rows by conditions on its input's columns.
+  virtual bool FiltersRows() const { return false; }
+  // The columns whose nulls this node drops every row of.
+  virtual std::vector<ColumnId> RejectedNulls() const;
+
+  // Told that a node above drops every row where `column` is null, so this
+  // node can change to one that makes the same rows.
+  virtual void RejectNulls(ColumnId column);
 
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
@@ -170,10 +184,13 @@ class PlanNode {
   }
 
   std::vector<PlanNodeId>& children() { return children_; }
-  const std::vector<PlanNodeId>& children() const { return children_; }
+  base::Span<const PlanNodeId> children() const { return children_; }
 
   PlanOperation& operation() { return *operation_; }
   const PlanOperation& operation() const { return *operation_; }
+
+  // `operation` must be made in the plan's arena.
+  void SetOperation(PlanOperation* operation) { operation_ = operation; }
 
   // Swaps the operations of this node and `other`, each keeping its children.
   void SwapOperation(PlanNode* other) {
@@ -233,20 +250,37 @@ class LogicalPlan {
   core::ObjectArena& arena() { return arena_; }
 
   std::vector<PlanColumn>& columns() { return columns_; }
-  const std::vector<PlanColumn>& columns() const { return columns_; }
+  base::Span<const PlanColumn> columns() const { return columns_; }
 
   std::vector<PlanNode>& nodes() { return nodes_; }
-  const std::vector<PlanNode>& nodes() const { return nodes_; }
+  base::Span<const PlanNode> nodes() const { return nodes_; }
 
   PlanNodeId root() const { return root_; }
   void SetRoot(PlanNodeId root) { root_ = root; }
+
+  // By node, how many nodes read it.
+  std::vector<uint32_t> ParentCounts() const;
 
   // Drops `node` from the plan: whatever read it reads its first input
   // instead. The node stays in nodes(), unread, so IDs do not change.
   void Bypass(PlanNodeId node);
 
+  // Adds `operation` between `parent` and its input `input`.
+  template <typename T,
+            typename = std::enable_if_t<std::is_base_of_v<PlanOperation, T>>>
+  PlanNodeId InsertBelow(PlanNodeId parent, uint32_t input, T operation) {
+    return InsertBelow(parent, input, arena_.New<T>(std::move(operation)));
+  }
+  PlanNodeId InsertBelow(PlanNodeId parent,
+                         uint32_t input,
+                         PlanOperation* operation);
+
+  // Renumbers the nodes so each comes after its inputs, dropping those the root
+  // does not read. The plan must have a node.
+  void SortInputsFirst();
+
   std::vector<NamedColumn>& output() { return output_; }
-  const std::vector<NamedColumn>& output() const { return output_; }
+  base::Span<const NamedColumn> output() const { return output_; }
 
   NameTable& names() { return names_; }
   const NameTable& names() const { return names_; }

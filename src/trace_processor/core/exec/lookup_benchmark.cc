@@ -22,6 +22,7 @@
 #include <benchmark/benchmark.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <random>
 #include <string>
@@ -184,7 +185,7 @@ class ExecLookup {
   // `scan` and the steps must outlive it.
   ExecLookup(const Source* scan,
              FlexVector<Pipeline::Step> steps,
-             const std::vector<Condition>& conditions,
+             std::initializer_list<Condition> conditions,
              const StringPool* pool)
       : scan_(scan),
         pipeline_(*scan_, std::move(steps)),
@@ -260,8 +261,8 @@ BENCHMARK(BM_ExtractArg_Interpreter);
 void RunExtractArg(benchmark::State& state, const Args& a, const Source* scan) {
   ObjectArena arena;
   FlexVector<Pipeline::Step> steps;
-  steps.push_back(
-      arena.New<Filter>(FlexVector<Filter::Condition>{{1, Eq{}, 1}}, &a.pool));
+  steps.push_back(arena.New<Filter>(FlexVector<Filter::Condition>{{1, Eq{}, 1}},
+                                    &a.pool, std::vector<ExprProgram>()));
   ExecLookup lookup(scan, std::move(steps),
                     {{Uint32{}, Eq{}}, {String{}, Eq{}}}, &a.pool);
   uint32_t i = 0;

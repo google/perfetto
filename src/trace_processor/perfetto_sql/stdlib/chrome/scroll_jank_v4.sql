@@ -99,6 +99,12 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
   ts TIMESTAMP,
   -- The duration of the slice.
   dur DURATION,
+  -- Perfetto track ID of the 'ScrollJankV4' slice.
+  track_id JOINID(track.id),
+  -- Unique process ID of the renderer process that emitted the 'ScrollJankV4'
+  -- slice. NULL if process track metadata is missing from the trace (e.g.
+  -- due to ring-buffer eviction of the `TrackDescriptor`).
+  upid JOINID(process.id),
   -- ID of this frame's result.
   result_id LONG,
   -- Whether this frame is janky. True if and only if there's at least one row
@@ -177,6 +183,11 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
   -- (coalesced) in this frame. NULL if this frame contains no synthetic scroll
   -- updates. If not NULL, it's less than or equal to `begin_frame_ts`.
   synthetic_first_original_begin_frame_ts TIMESTAMP,
+  -- Whether any synthetic scroll update included in this frame was generated
+  -- from an inertial input (e.g. a fling). NULL if this frame contains no
+  -- synthetic scroll updates, or if the trace was recorded before the field was
+  -- added.
+  synthetic_has_inertial_input BOOL,
   -- Type of the first scroll update in this frame. Possible values:
   --
   --   * 'REAL'
@@ -222,6 +233,23 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
   --
   -- Can be joined with `chrome_event_latencies.scroll_update_id`.
   first_event_latency_id LONG,
+  -- The timestamp (in microseconds) of when the scroll begin event which
+  -- started the scroll containing this frame's scroll updates arrived in the
+  -- renderer compositor. Zero if those updates arrived before any scroll begin.
+  -- NULL if the trace was recorded before the field was added.
+  --
+  -- This value effectively serves as the ID of the scroll that this frame
+  -- belongs to and can be joined with `EventLatency.scroll_begin_arrival_us`.
+  --
+  -- Note: Intentionally typed as `LONG` (in microseconds) rather than
+  -- `TIMESTAMP` because it is recorded as a raw integer in Chrome's
+  -- `base::TimeTicks` clock domain (`CLOCK_MONOTONIC` on
+  -- Android/Linux/ChromeOS/Fuchsia; `CLOCK_BOOTTIME` on macOS/Windows), not
+  -- Perfetto's trace-time nanosecond domain (typically `CLOCK_BOOTTIME` on
+  -- Android/Linux, which diverges from `CLOCK_MONOTONIC` after suspend). Do not
+  -- compare it directly against `TIMESTAMP` columns such as `ts` or
+  -- `begin_frame_ts`.
+  scroll_begin_arrival_us LONG,
   -- Type of scroll damage in this frame. Possible values:
   --
   --   * 'DAMAGING'
@@ -268,9 +296,46 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
   --
   -- [1] As long as there's Chrome past performance to extrapolate based on.
   damage_type STRING,
-  -- The VSync interval that this frame was produced for according to the
-  -- BeginFrameArgs.
+  -- The VSync interval that was used to evaluate this frame for scroll jank.
+  -- See `vsync_interval_type`.
+  --
+  -- In older Chrome versions (before `vsync_interval_type` was added), this was
+  -- always the interval from `BeginFrameArgs`, even when the metric used a
+  -- deadline-derived interval from the previous frame.
   vsync_interval DURATION,
+  -- The type of the VSync interval that was used to evaluate this frame for
+  -- scroll jank. Possible values:
+  --
+  --   * 'CURRENT_OS_PROVIDED': VSync interval that the OS provided to Chrome
+  --     for the current frame (or most recently before the current frame),
+  --     used because neither the previous frame nor the current frame had a
+  --     deadline-derived VSync interval.
+  --   * 'PREVIOUS_DEADLINE_DERIVED': VSync interval which Chrome derived from
+  --     possible deadlines for the previous frame, used because only the
+  --     previous frame had a deadline-derived VSync interval (but the current
+  --     frame did not, which is very unlikely in practice). In Chrome
+  --     M154-M160, the previous frame's deadline-derived interval was always
+  --     used regardless of the current frame's interval.
+  --   * 'CURRENT_DEADLINE_DERIVED': VSync interval which Chrome derived from
+  --     possible deadlines for the current frame, used because only the
+  --     current frame had a deadline-derived VSync interval (e.g. the first
+  --     frame in a scroll).
+  --   * 'BOTH_DEADLINE_DERIVED_EQUAL': VSync interval which Chrome derived
+  --     from possible deadlines for both the previous and current frames,
+  --     which were equal.
+  --   * 'BOTH_DEADLINE_DERIVED_PREVIOUS_GREATER': VSync interval which Chrome
+  --     derived from possible deadlines for the previous frame, used because
+  --     both the previous and current frames had a deadline-derived VSync
+  --     interval and the previous frame's was strictly greater (e.g. a refresh
+  --     rate increase).
+  --   * 'BOTH_DEADLINE_DERIVED_CURRENT_GREATER': VSync interval which Chrome
+  --     derived from possible deadlines for the current frame, used because
+  --     both the previous and current frames had a deadline-derived VSync
+  --     interval and the current frame's was strictly greater (e.g. a refresh
+  --     rate decrease).
+  --
+  -- NULL if the trace was recorded before the field was added.
+  vsync_interval_type STRING,
   -- The begin frame timestamp, at which this frame started, according to the
   -- BeginFrameArgs.
   --
@@ -296,33 +361,40 @@ CREATE PERFETTO TABLE chrome_scroll_jank_v4_results (
 WITH
   scroll_jank_v4_slice AS MATERIALIZED (
     SELECT
-      id,
-      name,
-      ts,
-      dur,
-      extract_arg(arg_set_id, 'scroll_jank_v4.result_id') AS result_id,
-      extract_arg(arg_set_id, 'scroll_jank_v4.is_janky') AS is_janky,
-      extract_arg(arg_set_id, 'scroll_jank_v4.vsyncs_since_previous_frame') AS vsyncs_since_previous_frame,
-      extract_arg(arg_set_id, 'scroll_jank_v4.running_delivery_cutoff_us') AS running_delivery_cutoff,
-      extract_arg(arg_set_id, 'scroll_jank_v4.adjusted_delivery_cutoff_us') AS adjusted_delivery_cutoff,
-      extract_arg(arg_set_id, 'scroll_jank_v4.current_delivery_cutoff_us') AS current_delivery_cutoff,
-      extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.first_event_latency_id') AS real_first_event_latency_id,
-      extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.abs_total_raw_delta_pixels') AS real_abs_total_raw_delta_pixels,
-      extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.total_raw_delta_pixels') AS real_total_raw_delta_pixels,
-      extract_arg(arg_set_id, 'scroll_jank_v4.updates.real.max_abs_inertial_raw_delta_pixels') AS real_max_abs_inertial_raw_delta_pixels,
-      extract_arg(arg_set_id, 'scroll_jank_v4.updates.synthetic.first_event_latency_id') AS synthetic_first_event_latency_id,
-      extract_arg(arg_set_id, 'scroll_jank_v4.updates.first_scroll_update_type') AS first_scroll_update_type,
-      extract_arg(arg_set_id, 'scroll_jank_v4.damage_type') AS damage_type,
-      extract_arg(arg_set_id, 'scroll_jank_v4.vsync_interval_us') AS vsync_interval
+      slice.id,
+      slice.name,
+      slice.ts,
+      slice.dur,
+      slice.track_id,
+      process_track.upid,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.result_id') AS result_id,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.is_janky') AS is_janky,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.vsyncs_since_previous_frame') AS vsyncs_since_previous_frame,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.running_delivery_cutoff_us') AS running_delivery_cutoff,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.adjusted_delivery_cutoff_us') AS adjusted_delivery_cutoff,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.current_delivery_cutoff_us') AS current_delivery_cutoff,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.real.first_event_latency_id') AS real_first_event_latency_id,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.real.abs_total_raw_delta_pixels') AS real_abs_total_raw_delta_pixels,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.real.total_raw_delta_pixels') AS real_total_raw_delta_pixels,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.real.max_abs_inertial_raw_delta_pixels') AS real_max_abs_inertial_raw_delta_pixels,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.synthetic.first_event_latency_id') AS synthetic_first_event_latency_id,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.synthetic.has_inertial_input') AS synthetic_has_inertial_input,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.first_scroll_update_type') AS first_scroll_update_type,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.updates.scroll_begin_arrival_us') AS scroll_begin_arrival_us,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.damage_type') AS damage_type,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.vsync_interval_us') AS vsync_interval,
+      extract_arg(slice.arg_set_id, 'scroll_jank_v4.vsync_interval_type') AS vsync_interval_type
     FROM slice
+    LEFT JOIN process_track
+      ON slice.track_id = process_track.id
     WHERE
-      name = 'ScrollJankV4'
+      slice.name = 'ScrollJankV4'
       -- Filter out argument-less 'ScrollJankV4' slices (emitted by Chrome
       -- 145.0.7565.0 - 145.0.7573.0 before privacy allowlisting) and slices
       -- whose `scroll_jank_v4` args were stripped. `is_janky` has been set
       -- unconditionally on every valid 'ScrollJankV4' slice since day 1, and
       -- `extract_arg` returns NULL when `arg_set_id` is NULL.
-      AND extract_arg(arg_set_id, 'scroll_jank_v4.is_janky') IS NOT NULL
+      AND extract_arg(slice.arg_set_id, 'scroll_jank_v4.is_janky') IS NOT NULL
   ),
   has_result_id AS MATERIALIZED (
     SELECT
@@ -362,6 +434,8 @@ SELECT
   scroll_jank_v4_slice.name,
   scroll_jank_v4_slice.ts,
   scroll_jank_v4_slice.dur,
+  scroll_jank_v4_slice.track_id,
+  scroll_jank_v4_slice.upid,
   scroll_jank_v4_slice.result_id,
   scroll_jank_v4_slice.is_janky,
   scroll_jank_v4_slice.vsyncs_since_previous_frame,
@@ -377,6 +451,7 @@ SELECT
   scroll_jank_v4_slice.synthetic_first_event_latency_id,
   synthetic_first_extrapolated_input_generation_slice.ts AS synthetic_first_extrapolated_input_generation_ts,
   synthetic_first_original_begin_frame_slice.ts AS synthetic_first_original_begin_frame_ts,
+  scroll_jank_v4_slice.synthetic_has_inertial_input,
   scroll_jank_v4_slice.first_scroll_update_type,
   CASE scroll_jank_v4_slice.first_scroll_update_type
     WHEN 'REAL'
@@ -387,8 +462,10 @@ SELECT
     THEN synthetic_first_event_latency_id
     ELSE coalesce(real_first_event_latency_id, synthetic_first_event_latency_id)
   END AS first_event_latency_id,
+  scroll_jank_v4_slice.scroll_begin_arrival_us,
   scroll_jank_v4_slice.damage_type,
   scroll_jank_v4_slice.vsync_interval,
+  scroll_jank_v4_slice.vsync_interval_type,
   begin_frame_slice.ts AS begin_frame_ts,
   presentation_slice.ts AS presentation_ts
 FROM scroll_jank_v4_slice

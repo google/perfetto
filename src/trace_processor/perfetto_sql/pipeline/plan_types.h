@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PLAN_TYPES_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PLAN_TYPES_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -24,6 +25,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/schema.h"
 #include "src/trace_processor/core/common/storage_types.h"
 
@@ -34,6 +36,10 @@ using core::Schema;
 
 // Stable within a plan. Lowering assigns physical batch positions separately.
 using ColumnId = uint32_t;
+
+inline bool Contains(base::Span<const ColumnId> columns, ColumnId column) {
+  return std::find(columns.begin(), columns.end(), column) != columns.end();
+}
 
 // Whether a plan is copied to and from bytes holding Ts as their bytes, as it
 // can only be if a T has no padding, whose bytes are uninitialized. A struct

@@ -105,6 +105,14 @@ class RowStore {
   // columns can differ in kind from those of the batches shared.
   bool Place(base::Span<const uint32_t> rows, RowsInPlace* out);
 
+  // Held column `column`'s values by batch, for Gather() at RowPlace()s.
+  base::Span<const GatherSource> Sources(uint32_t column) {
+    Flush();
+    FlexVector<GatherSource>& held = sources_[stored_column_[column]];
+    return {held.data(), held.data() + held.size()};
+  }
+  uint32_t RowPlace(uint32_t row) const { return PlaceOf(row); }
+
   // Lets go of every row held.
   void Clear();
 
@@ -118,6 +126,8 @@ class RowStore {
 
  private:
   static constexpr uint32_t kNotHeld = std::numeric_limits<uint32_t>::max();
+  // A place has 32 - kPlaceRowBits bits for its batch.
+  static constexpr uint32_t kMaxHeld = 1u << (32 - kPlaceRowBits);
 
   // Decides, from the first batch appended, which of its columns are held.
   void SetShape(const RowBatch& in, Context& context);

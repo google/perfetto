@@ -18,6 +18,7 @@ import {
   OWNER_ATTRIBUTE,
   OWNER_IS_OVERLAY_ATTRIBUTE,
 } from '../../base/owner_attribute';
+import {PORTAL_ATTRIBUTE} from '../../widgets/portal';
 import {
   type Attribution,
   attributionKey,
@@ -229,13 +230,13 @@ function readOwnedBoxes(viewport: Rect2D): OwnedBox[] {
   return [...page.finish(), ...overlays];
 }
 
-// Elements marked with OWNER_IS_OVERLAY_ATTRIBUTE (and their descendants) float
-// above the rest of the app regardless of DOM order, so they are painted last
-// in page order among themselves. Overlays without an owner label are still
-// included so they cover whatever sits behind them (taking the surrounding
-// owner, or unattributed).
+// Elements marked with OWNER_IS_OVERLAY_ATTRIBUTE or PORTAL_ATTRIBUTE (and
+// their descendants) float above the rest of the app regardless of DOM order,
+// so they are painted last in page order among themselves. Overlays without an
+// owner label are still included so they cover whatever sits behind them
+// (taking the surrounding owner, or unattributed).
 function isInOverlay(el: Element): boolean {
-  return el.closest(`[${OWNER_IS_OVERLAY_ATTRIBUTE}]`) !== null;
+  return el.closest(OVERLAY_SELECTOR) !== null;
 }
 
 // Reorders boxes so `position: sticky` elements (and their descendants) are
@@ -279,8 +280,10 @@ class StickyOrder {
     }
   }
 }
+const OVERLAY_SELECTOR = `[${OWNER_IS_OVERLAY_ATTRIBUTE}], [${PORTAL_ATTRIBUTE}]`;
+
 // The elements a snapshot reads.
-const ELEMENTS_TO_READ = `[${OWNER_ATTRIBUTE}], [${FEATURE_ATTRIBUTE}], [${OWNER_IS_OVERLAY_ATTRIBUTE}]`;
+const ELEMENTS_TO_READ = `[${OWNER_ATTRIBUTE}], [${FEATURE_ATTRIBUTE}], ${OVERLAY_SELECTOR}`;
 
 // Converts areas to whole thousandths of their total that add up to 1000,
 // giving the rounding leftovers to the largest remainders. Leaves out areas

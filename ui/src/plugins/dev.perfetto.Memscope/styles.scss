@@ -64,17 +64,6 @@
   gap: 6px;
 }
 
-// Question-mark trigger for help tooltips (section headers, billboards).
-.pf-memscope-help {
-  display: inline-flex;
-  color: var(--pf-color-text-muted);
-  cursor: help;
-
-  .material-icons {
-    font-size: 14px;
-  }
-}
-
 // More specific than .pf-memscope-panel__header so the tighter padding wins.
 .pf-memscope-panel__header.pf-memscope-search-row {
   display: flex;

@@ -36,19 +36,33 @@ WITH
       )
     )
   )
-SELECT
-  ts,
-  ts AS original_ts,
-  dur,
-  name,
-  hash(name) AS name_int,
-  type,
-  next_value - value AS held_dur
+SELECT ts, dur, name, type, next_value - value AS held_dur
 FROM kernel_wakelock_counter AS c
-JOIN _kernel_wakelock_track AS t
-  ON t.id = c.track_id;
+JOIN _kernel_wakelock_track AS t ON t.id = c.track_id;
 
-CREATE VIRTUAL TABLE _android_kernel_wakelocks_joined USING span_join(_android_kernel_wakelocks_base partitioned name_int, android_suspend_state);
+-- Compute awake duration once per distinct (ts, dur) poll window rather than
+-- span-joining every wakelock track against android_suspend_state.
+CREATE PERFETTO TABLE _android_kernel_wakelocks_poll_awake AS
+INTERVAL INTERSECTION OF (
+  (
+    FROM _android_kernel_wakelocks_base
+    |> WHERE ts >= 0 AND dur > 0
+    |> SELECT ts, dur
+    |> DISTINCT
+  ) AS p,
+  (
+    FROM android_suspend_state
+    |> WHERE ts >= 0 AND dur > 0
+  ) AS s
+)
+|> EXTEND iif(s.power_state = 'awake', dur, 0) AS awake_dur
+|> AGGREGATE
+  SUM(dur) AS sum_dur,
+  SUM(awake_dur) AS awake_dur
+GROUP BY
+  p.ts AS ts,
+  p.dur AS dur
+|> ORDER BY ts, dur;
 
 -- Table of kernel (or native) wakelocks with held duration.
 --
@@ -71,28 +85,16 @@ CREATE PERFETTO TABLE android_kernel_wakelocks(
   held_ratio DOUBLE
 )
 AS
-WITH
-  base AS (
-    SELECT
-      original_ts AS ts,
-      name,
-      type,
-      held_dur,
-      sum(dur) AS dur,
-      sum(iif(power_state = 'awake', dur, 0)) AS awake_dur
-    FROM _android_kernel_wakelocks_joined
-    GROUP BY
-      original_ts,
-      name,
-      type,
-      held_dur
-  )
 SELECT
-  ts,
-  dur,
-  awake_dur,
-  name,
-  type,
-  cast_int!(held_dur) AS held_dur,
-  max(min(held_dur / awake_dur, 1.0), 0.0) AS held_ratio
-FROM base;
+  b.ts,
+  p.sum_dur AS dur,
+  p.awake_dur,
+  b.name,
+  b.type,
+  cast_int!(b.held_dur) AS held_dur,
+  max(min(b.held_dur / p.awake_dur, 1.0), 0.0) AS held_ratio
+FROM _android_kernel_wakelocks_base AS b
+JOIN _android_kernel_wakelocks_poll_awake AS p ON b.ts = p.ts AND b.dur = p.dur
+ORDER BY
+  b.ts,
+  b.name;

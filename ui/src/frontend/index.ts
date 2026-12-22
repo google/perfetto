@@ -67,7 +67,6 @@ import {
 import {type HotkeyConfig, HotkeyContext} from '../widgets/hotkey_context';
 import {sleepMs} from '../base/utils';
 import type {Route} from '../public/app';
-import {isFestiveModeEnabled} from './festive';
 
 // =============================================================================
 // UI INITIALIZATION STAGES
@@ -344,9 +343,7 @@ function main() {
   const favicon = document.head.querySelector('#favicon');
   if (favicon instanceof HTMLLinkElement) {
     favicon.href = assetSrc(
-      isFestiveModeEnabled(AppImpl.instance)
-        ? 'assets/favicon-festive.png'
-        : 'assets/favicon.png',
+      AppImpl.instance.embedder.branding?.favicon ?? 'assets/favicon.png',
     );
   }
   document.body.classList.add('pf-fonts-loading');

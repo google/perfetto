@@ -23,6 +23,8 @@ source_set("pipeline") {
   sources = [
     "builder.cc",
     "builder.h",
+    "filter_placement.cc",
+    "filter_placement.h",
     "operation_registry.cc",
   ]
   deps = [
@@ -54,11 +56,17 @@ source_set("plan") {
     "expression.h",
     "iterator.cc",
     "iterator.h",
+    "join_planner.cc",
+    "join_planner.h",
+    "join_regions.cc",
+    "join_regions.h",
     "literal.cc",
     "literal.h",
     "logical_plan.cc",
     "logical_plan.h",
     "operation_registry.h",
+    "outer_join_simplification.cc",
+    "outer_join_simplification.h",
     "output_properties.cc",
     "output_properties.h",
     "physical_plan.cc",
@@ -131,6 +139,7 @@ source_set("test_utils") {
 perfetto_unittest_source_set("unittests") {
   testonly = true
   sources = [
+    "join_planner_unittest.cc",
     "logical_plan_unittest.cc",
     "physical_plan_unittest.cc",
     "pipeline_api_unittest.cc",

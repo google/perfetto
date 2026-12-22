@@ -17,11 +17,13 @@
 #include "src/trace_processor/rpc/rpc.h"
 
 #include <cinttypes>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,6 +31,8 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/base/task_runner.h"
+#include "perfetto/base/thread_annotations.h"
 #include "perfetto/base/time.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -36,6 +40,7 @@
 #include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/base/version.h"
+#include "perfetto/ext/base/weak_runner.h"
 #include "perfetto/ext/protozero/proto_ring_buffer.h"
 #include "perfetto/ext/trace_processor/rpc/query_result_serializer.h"
 #include "perfetto/protozero/field.h"
@@ -54,26 +59,182 @@
 namespace perfetto::trace_processor {
 
 // Takes ownership of a Stream's responses and hands them to the transport's
-// RpcResponseFunction one slice at a time.
+// RpcResponseFunction one slice at a time, in order. The Stream picks one of
+// the two implementations below.
 class Rpc::Outbox {
  public:
-  explicit Outbox(RpcResponseFunction response_fn)
-      : response_fn_(std::move(response_fn)) {}
+  virtual ~Outbox();
 
-  void Send(std::vector<protozero::ScatteredHeapBuffer::Slice> slices) {
-    for (const auto& slice : slices) {
-      auto range = slice.GetUsedRange();
-      response_fn_(range.begin, static_cast<uint32_t>(range.size()));
+  virtual void Send(std::vector<protozero::ScatteredHeapBuffer::Slice>) = 0;
+
+  // Marks the end of the responses to one EndRequest(), in order with them.
+  virtual void RequestDone() = 0;
+
+  // Asks the transport to close the channel, in order with the responses.
+  virtual void Close() = 0;
+
+  // The connection is gone: what's left to write is dropped.
+  virtual void Disconnect() = 0;
+};
+
+Rpc::Outbox::~Outbox() = default;
+
+namespace {
+
+void WriteSlices(
+    const Rpc::RpcResponseFunction& response_fn,
+    const std::vector<protozero::ScatteredHeapBuffer::Slice>& slices) {
+  for (const auto& slice : slices) {
+    auto range = slice.GetUsedRange();
+    response_fn(range.begin, static_cast<uint32_t>(range.size()));
+  }
+}
+
+// Writes each response inline, on the sender's thread. For transports where
+// the thread that runs the requests may also write, like the single-threaded
+// WASM build.
+class DirectOutbox : public Rpc::Outbox {
+ public:
+  DirectOutbox(Rpc::RpcResponseFunction response_fn,
+               std::function<void()> request_done_fn)
+      : response_fn_(std::move(response_fn)),
+        request_done_fn_(std::move(request_done_fn)) {}
+
+  void Send(
+      std::vector<protozero::ScatteredHeapBuffer::Slice> slices) override {
+    WriteSlices(response_fn_, slices);
+  }
+
+  void RequestDone() override {
+    if (request_done_fn_)
+      request_done_fn_();
+  }
+
+  void Close() override { response_fn_(nullptr, 0); }
+
+  // Nothing to drop: every response was written when it was sent.
+  void Disconnect() override {}
+
+ private:
+  const Rpc::RpcResponseFunction response_fn_;
+  const std::function<void()> request_done_fn_;
+};
+
+// Hands responses to the transport thread, the one running |task_runner|, one
+// at a time.
+//
+// The transport thread creates it, disconnects it and destroys it, and is the
+// only one to call the transport's functions. Any other thread may send, while
+// the outbox is alive. A send waits while the previous response is still in
+// the outbox. A drain task takes each response out, which frees the outbox for
+// the next one, and then writes it. A transport thread that can't keep up
+// stalls the sender, instead of letting responses pile up in memory.
+class OneSlotOutbox : public Rpc::Outbox {
+ public:
+  OneSlotOutbox(Rpc::RpcResponseFunction response_fn,
+                std::function<void()> request_done_fn,
+                base::TaskRunner* task_runner)
+      : response_fn_(std::move(response_fn)),
+        request_done_fn_(std::move(request_done_fn)),
+        weak_runner_(task_runner) {}
+
+  // Drains run on the transport thread, and may still be pending: destroying
+  // it anywhere else would race with them.
+  ~OneSlotOutbox() override { PERFETTO_CHECK(OnTransportThread()); }
+
+  void Send(
+      std::vector<protozero::ScatteredHeapBuffer::Slice> slices) override {
+    Put(Item{Item::Kind::kSlices, std::move(slices)});
+  }
+
+  void RequestDone() override {
+    if (request_done_fn_)
+      Put(Item{Item::Kind::kRequestDone, {}});
+  }
+
+  void Close() override { Put(Item{Item::Kind::kClose, {}}); }
+
+  void Disconnect() override {
+    PERFETTO_CHECK(OnTransportThread());
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      disconnected_ = true;
+      // The connection is gone: don't write the waiting response either.
+      slot_.reset();
+    }
+    // Wakes a sender waiting for room.
+    cv_.notify_all();
+  }
+
+ private:
+  struct Item {
+    enum class Kind { kSlices, kRequestDone, kClose };
+    Kind kind;
+    std::vector<protozero::ScatteredHeapBuffer::Slice> slices;
+  };
+
+  // 'std::unique_lock' doesn't work well with thread annotations (see
+  // https://github.com/llvm/llvm-project/issues/63239), so the static analysis
+  // is off for this method.
+  void Put(Item item) PERFETTO_NO_THREAD_SAFETY_ANALYSIS {
+    // The transport thread would wait for a drain that only it can run.
+    PERFETTO_CHECK(!OnTransportThread());
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [this]() PERFETTO_EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
+      return !slot_ || disconnected_;
+    });
+    if (disconnected_)
+      return;
+    slot_ = std::move(item);
+    lock.unlock();
+    // Each response posts one drain, and each drain takes one response, so
+    // they are written in the order they were sent.
+    weak_runner_.PostTask([this] { Drain(); });
+  }
+
+  void Drain() {
+    PERFETTO_DCHECK(OnTransportThread());
+    std::optional<Item> item;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      // Taken out first, so that the sender can put in the next response while
+      // this one is written.
+      item = std::exchange(slot_, std::nullopt);
+    }
+    cv_.notify_one();
+    // Writing can block, while a slow client reads.
+    if (item)
+      Deliver(*item);
+  }
+
+  void Deliver(const Item& item) {
+    switch (item.kind) {
+      case Item::Kind::kSlices:
+        WriteSlices(response_fn_, item.slices);
+        break;
+      case Item::Kind::kRequestDone:
+        request_done_fn_();
+        break;
+      case Item::Kind::kClose:
+        response_fn_(nullptr, 0);
+        break;
     }
   }
 
-  void Close() { response_fn_(nullptr, 0); }
+  bool OnTransportThread() const {
+    return weak_runner_.task_runner()->RunsTasksOnCurrentThread();
+  }
 
- private:
-  RpcResponseFunction response_fn_;
+  const Rpc::RpcResponseFunction response_fn_;
+  const std::function<void()> request_done_fn_;
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::optional<Item> slot_ PERFETTO_GUARDED_BY(mutex_);
+  bool disconnected_ PERFETTO_GUARDED_BY(mutex_) = false;
+  // Drains posted through it do nothing once this outbox is gone.
+  base::WeakRunner weak_runner_;
 };
 
-namespace {
 // Writes a "Loading trace ..." update every N bytes.
 constexpr size_t kProgressUpdateBytes = 50ul * 1000 * 1000;
 using TraceProcessorRpcStream = protos::pbzero::TraceProcessorRpcStream;
@@ -85,12 +246,20 @@ using RpcProto = protos::pbzero::TraceProcessorRpc;
 constexpr auto kSliceSize =
     QueryResultSerializer::kDefaultBatchSplitThreshold + 4096;
 
+// Who a reply answers: the same for every reply to one request.
+struct ReplyContext {
+  // The request's method. Replies echo it.
+  int method;
+  // Copied onto every reply, if the client sent one.
+  std::optional<uint64_t> request_id;
+};
+
 // Holds a trace_processor::TraceProcessorRpc pbzero message. Avoids extra
 // copies by handing the fragmented heap buffer itself to the Outbox. It also
 // takes care of prefixing each message with the proto preamble and varint size.
 class Response {
  public:
-  Response(int64_t seq, int method);
+  Response(int64_t seq, const ReplyContext& reply_ctx);
   Response(const Response&) = delete;
   Response& operator=(const Response&) = delete;
   RpcProto* operator->() { return msg_; }
@@ -107,10 +276,14 @@ class Response {
   protozero::HeapBuffered<TraceProcessorRpcStream> buf_;
 };
 
-Response::Response(int64_t seq, int method) : buf_(kSliceSize, kSliceSize) {
+Response::Response(int64_t seq, const ReplyContext& reply_ctx)
+    : buf_(kSliceSize, kSliceSize) {
   msg_ = buf_->add_msg();
   msg_->set_seq(seq);
-  msg_->set_response(static_cast<RpcProto::TraceProcessorMethod>(method));
+  if (reply_ctx.request_id)
+    msg_->set_request_id(*reply_ctx.request_id);
+  msg_->set_response(
+      static_cast<RpcProto::TraceProcessorMethod>(reply_ctx.method));
 }
 
 void Response::Send(Rpc::Outbox& outbox) {
@@ -155,13 +328,13 @@ protos::pbzero::QueryResult* SetResult(Response& resp,
 // TPM_STATEMENT_STREAMING.
 PERFETTO_NO_INLINE void StreamSerializerResponses(
     QueryResultSerializer* serializer,
-    int req_type,
+    const ReplyContext& reply_ctx,
     int64_t* tx_seq_id,
     Rpc::Outbox& outbox,
     const StatementStreamHeader* header) {
   for (bool has_more = true, first = true; has_more; first = false) {
     const int64_t seq_id = (*tx_seq_id)++;
-    Response resp(seq_id, req_type);
+    Response resp(seq_id, reply_ctx);
     has_more = serializer->Serialize(SetResult(resp, header, first));
     const uint32_t resp_size = resp->Finalize();
     if (resp_size < protozero::proto_utils::kMaxMessageLength) {
@@ -177,7 +350,7 @@ PERFETTO_NO_INLINE void StreamSerializerResponses(
     // If we hit this, we have to discard `resp` because it's
     // unavoidably broken (due to have overflown the 4-bytes size) and
     // can't be parsed. Instead create a new response with the error.
-    Response err_resp(seq_id, req_type);
+    Response err_resp(seq_id, reply_ctx);
     auto* qres = SetResult(err_resp, header, first);
     qres->add_batch()->set_is_last_batch(true);
     qres->set_error("The query ended up with a response that is too big (" +
@@ -193,12 +366,12 @@ PERFETTO_NO_INLINE void StreamSerializerResponses(
 // a result set: errors detected before execution (|error| != nullptr) and the
 // no-statement-left case (|header| with statement_executed == false).
 PERFETTO_NO_INLINE void SendSingleStatementResponse(
-    int req_type,
+    const ReplyContext& reply_ctx,
     int64_t* tx_seq_id,
     Rpc::Outbox& outbox,
     const StatementStreamHeader* header,
     const char* error) {
-  Response resp((*tx_seq_id)++, req_type);
+  Response resp((*tx_seq_id)++, reply_ctx);
   auto* qres = SetStatementResult(resp, header);
   if (error)
     qres->set_error(error);
@@ -269,10 +442,25 @@ void Rpc::ResetTraceProcessorInternal(const Config& config) {
   // message numbering continues regardless of the reset.
 }
 
-Rpc::Stream::Stream(Rpc& rpc, RpcResponseFunction response_fn)
-    : rpc_(rpc), outbox_(std::make_unique<Outbox>(std::move(response_fn))) {}
+Rpc::Stream::Stream(Rpc& rpc,
+                    RpcResponseFunction response_fn,
+                    base::TaskRunner* task_runner,
+                    std::function<void()> request_done_fn)
+    : rpc_(rpc) {
+  if (task_runner) {
+    outbox_ = std::make_unique<OneSlotOutbox>(
+        std::move(response_fn), std::move(request_done_fn), task_runner);
+  } else {
+    outbox_ = std::make_unique<DirectOutbox>(std::move(response_fn),
+                                             std::move(request_done_fn));
+  }
+}
 
 Rpc::Stream::~Stream() = default;
+
+void Rpc::Stream::Disconnect() {
+  outbox_->Disconnect();
+}
 
 Rpc::RequestHandle::~RequestHandle() {
   PERFETTO_CHECK(stream_ == nullptr);
@@ -292,16 +480,14 @@ Rpc::RequestHandle& Rpc::RequestHandle::operator=(
 
 void Rpc::RequestHandle::EndRequest(size_t size_written) {
   PERFETTO_CHECK(stream_ != nullptr);
-  Stream* stream = std::exchange(stream_, nullptr);
   write_.EndWrite(size_written);
-  stream->FinishRequest();
-  stream->rpc_.DrainStream(*stream);
+  std::exchange(stream_, nullptr)->EndRequest();
 }
 
 void Rpc::RequestHandle::AbortRequest() {
   PERFETTO_CHECK(stream_ != nullptr);
   write_.AbortWrite();
-  std::exchange(stream_, nullptr)->FinishRequest();
+  std::exchange(stream_, nullptr)->CloseReservation();
 }
 
 Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
@@ -313,7 +499,13 @@ Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
   return RequestHandle(this, rxbuf_.BeginWrite(size));
 }
 
-void Rpc::Stream::FinishRequest() {
+void Rpc::Stream::EndRequest() {
+  CloseReservation();
+  rpc_.DrainStream(*this);
+  outbox_->RequestDone();
+}
+
+void Rpc::Stream::CloseReservation() {
   PERFETTO_CHECK(request_in_flight_);
   request_in_flight_ = false;
 }
@@ -393,10 +585,16 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
 
   // The static cast is to prevent that the compiler breaks future proofness.
   const int req_type = static_cast<int>(req.request());
+  // Read before the switch: TPM_APPEND_TRACE_DATA hands |message| to the
+  // parser.
+  std::optional<uint64_t> request_id;
+  if (req.has_request_id())
+    request_id = req.request_id();
+  const ReplyContext reply_ctx{req_type, request_id};
   static const char kErrFieldNotSet[] = "RPC error: request field not set";
   switch (req_type) {
     case RpcProto::TPM_APPEND_TRACE_DATA: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       auto* result = resp->set_append_result();
       if (!req.has_append_trace_data()) {
         result->set_error(kErrFieldNotSet);
@@ -412,7 +610,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_FINALIZE_TRACE_DATA: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       auto* result = resp->set_finalize_data_result();
       base::Status res = NotifyEndOfFile();
       if (!res.ok()) {
@@ -423,7 +621,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
     }
     case RpcProto::TPM_QUERY_STREAMING: {
       if (!req.has_query_args()) {
-        Response resp(tx_seq_id_++, req_type);
+        Response resp(tx_seq_id_++, reply_ctx);
         auto* result = resp->set_query_result();
         result->set_error(kErrFieldNotSet);
         resp.Send(outbox);
@@ -444,14 +642,14 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
         auto it = trace_processor_->ExecuteQuery(sql);
 
         QueryResultSerializer serializer(std::move(it), t_start);
-        StreamSerializerResponses(&serializer, req_type, &tx_seq_id_, outbox,
+        StreamSerializerResponses(&serializer, reply_ctx, &tx_seq_id_, outbox,
                                   /*header=*/nullptr);
       }
       break;
     }
     case RpcProto::TPM_STATEMENT_STREAMING: {
       if (!req.has_statement_args()) {
-        SendSingleStatementResponse(req_type, &tx_seq_id_, outbox,
+        SendSingleStatementResponse(reply_ctx, &tx_seq_id_, outbox,
                                     /*header=*/nullptr, kErrFieldNotSet);
         break;
       }
@@ -475,7 +673,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       // are invalid in both forms. Offsets in the gap between the two sizes
       // are rejected by ExecuteNextStatement's own range check below.
       if (offset > sql.size()) {
-        SendSingleStatementResponse(req_type, &tx_seq_id_, outbox,
+        SendSingleStatementResponse(reply_ctx, &tx_seq_id_, outbox,
                                     /*header=*/nullptr,
                                     "StatementArgs.start_offset out of range");
         break;
@@ -484,7 +682,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
           trace_processor_->ExecuteNextStatement(sql, &offset);
       if (!it.has_value()) {
         StatementStreamHeader header{offset, /*statement_executed=*/false};
-        SendSingleStatementResponse(req_type, &tx_seq_id_, outbox, &header,
+        SendSingleStatementResponse(reply_ctx, &tx_seq_id_, outbox, &header,
                                     /*error=*/nullptr);
         break;
       }
@@ -496,12 +694,12 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       const bool statement_executed = it->Status().ok();
       QueryResultSerializer serializer(std::move(*it), t_start);
       StatementStreamHeader header{offset, statement_executed};
-      StreamSerializerResponses(&serializer, req_type, &tx_seq_id_, outbox,
+      StreamSerializerResponses(&serializer, reply_ctx, &tx_seq_id_, outbox,
                                 &header);
       break;
     }
     case RpcProto::TPM_COMPUTE_METRIC: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       auto* result = resp->set_metric_result();
       if (!req.has_compute_metric_args()) {
         result->set_error(kErrFieldNotSet);
@@ -513,7 +711,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_SUMMARIZE_TRACE: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       auto* result = resp->set_trace_summary_result();
       if (!req.has_trace_summary_args()) {
         result->set_error(kErrFieldNotSet);
@@ -525,7 +723,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_GET_METRIC_DESCRIPTORS: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       auto descriptor_set = trace_processor_->GetMetricDescriptors();
       auto* result = resp->set_metric_descriptors();
       result->AppendRawProtoBytes(descriptor_set.data(), descriptor_set.size());
@@ -534,7 +732,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
     }
     case RpcProto::TPM_RESTORE_INITIAL_TABLES: {
       trace_processor_->RestoreInitialTables();
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       resp.Send(outbox);
       break;
     }
@@ -543,32 +741,32 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       protozero::ConstBytes args = req.enable_metatrace_args();
       EnableMetatrace(args.data, args.size);
 
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       resp.Send(outbox);
       break;
     }
     case RpcProto::TPM_DISABLE_AND_READ_METATRACE: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       DisableAndReadMetatraceInternal(resp->set_metatrace());
       resp.Send(outbox);
       break;
     }
     case RpcProto::TPM_GET_STATUS: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       std::vector<uint8_t> status = GetStatus();
       resp->set_status()->AppendRawProtoBytes(status.data(), status.size());
       resp.Send(outbox);
       break;
     }
     case RpcProto::TPM_RESET_TRACE_PROCESSOR: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       protozero::ConstBytes args = req.reset_trace_processor_args();
       ResetTraceProcessor(args.data, args.size);
       resp.Send(outbox);
       break;
     }
     case RpcProto::TPM_REGISTER_SQL_PACKAGE: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       base::Status status = RegisterSqlPackage(req.register_sql_package_args());
       auto* res = resp->set_register_sql_package_result();
       if (!status.ok()) {
@@ -578,7 +776,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_CREATE_SUMMARIZER: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       protozero::ConstBytes args = req.create_summarizer_args();
       protos::pbzero::CreateSummarizerArgs::Decoder decoder(args.data,
                                                             args.size);
@@ -601,7 +799,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_UPDATE_SUMMARIZER_SPEC: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       protozero::ConstBytes args = req.update_summarizer_spec_args();
       protos::pbzero::UpdateSummarizerSpecArgs::Decoder decoder(args.data,
                                                                 args.size);
@@ -634,7 +832,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_QUERY_SUMMARIZER: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       protozero::ConstBytes args = req.query_summarizer_args();
       protos::pbzero::QuerySummarizerArgs::Decoder decoder(args.data,
                                                            args.size);
@@ -675,7 +873,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
           format ? Export(*format,
                           [&](const uint8_t* chunk, size_t chunk_len,
                               bool has_more) {
-                            Response resp(tx_seq_id_++, req_type);
+                            Response resp(tx_seq_id_++, reply_ctx);
                             auto* result = resp->set_export_result();
                             if (chunk && chunk_len > 0) {
                               result->set_data(chunk, chunk_len);
@@ -686,7 +884,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
                           })
                  : base::ErrStatus("Export format is required");
       if (!status.ok()) {
-        Response resp(tx_seq_id_++, req_type);
+        Response resp(tx_seq_id_++, reply_ctx);
         auto* result = resp->set_export_result();
         result->set_error(status.message());
         result->set_has_more(false);
@@ -695,7 +893,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       break;
     }
     case RpcProto::TPM_DESTROY_SUMMARIZER: {
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       protozero::ConstBytes args = req.destroy_summarizer_args();
       protos::pbzero::DestroySummarizerArgs::Decoder decoder(args.data,
                                                              args.size);
@@ -711,12 +909,19 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       resp.Send(outbox);
       break;
     }
+    case RpcProto::TPM_CANCEL_REQUEST: {
+      // No reply of its own. Nothing can be cancelled yet: GetStatus()
+      // reports CANCEL_SUPPORT_NONE, so clients don't send this.
+      // TODO(vibhuagarwal): stop the named request once requests run on a
+      // thread of their own, and report CANCEL_SUPPORT_QUEUED_AND_RUNNING then.
+      break;
+    }
     default: {
       // This can legitimately happen if the client is newer. We reply with a
       // generic "unknown request" response, so the client can do feature
       // detection
       PERFETTO_DLOG("[RPC] Unknown request type (%d), size=%zu", req_type, len);
-      Response resp(tx_seq_id_++, req_type);
+      Response resp(tx_seq_id_++, reply_ctx);
       resp->set_invalid_request(
           static_cast<RpcProto::TraceProcessorMethod>(req_type));
       resp.Send(outbox);
@@ -1123,6 +1328,8 @@ std::vector<uint8_t> Rpc::GetStatus() {
     status->set_version_code(version_code);
   }
   status->set_api_version(protos::pbzero::TRACE_PROCESSOR_CURRENT_API_VERSION);
+  // Requests can't be cancelled yet.
+  status->set_cancel_support(protos::pbzero::StatusResult::CANCEL_SUPPORT_NONE);
   return status.SerializeAsArray();
 }
 

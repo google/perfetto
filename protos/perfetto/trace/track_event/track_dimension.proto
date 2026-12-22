@@ -30,15 +30,14 @@ package perfetto.protos;
 // other dimension args.
 //
 // Reserved names: the names of the well-known dimensions are reserved and
-// cannot be used for custom dimensions. They are:
+// cannot be used for custom dimensions. Core reserves:
 //  * `machine`: the machine the track belongs to.
-//  * `gpu`: the GPU the track belongs to (`GpuTrackDescriptor.gpu_id` for
-//    TrackDescriptor tracks).
-//  * `gpu_domain`: the domain of the GPU the track belongs to
-//    (`GpuTrackDescriptor.gpu_domain_id` for TrackDescriptor tracks).
 //  * `cpu`: the CPU the track belongs to.
 //  * `process`: the process the track belongs to.
 //  * `thread`: the thread the track belongs to.
+// TrackDescriptor extensions also reserve the well-known dimensions they
+// synthesize (for example, `GpuTrackDescriptor` reserves `gpu`, `ugpu`,
+// `gpu_domain`, and `gpu_hw_queue`).
 // Their values are derived by trace processor from the typed fields of the
 // TrackDescriptor (e.g. `process`, `thread`) and from import context, and mean
 // the same thing across data sources. A custom dimension using a reserved name

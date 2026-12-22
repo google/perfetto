@@ -44,7 +44,9 @@ export function buildTraceLoadedEvent(
   };
 }
 
-function toTraceSourceKind(sourceType: TraceSource['type']): TraceSourceKind {
+export function toTraceSourceKind(
+  sourceType: TraceSource['type'],
+): TraceSourceKind {
   switch (sourceType) {
     case 'FILE':
       return 'file';
@@ -63,7 +65,24 @@ function toTraceSourceKind(sourceType: TraceSource['type']): TraceSourceKind {
   }
 }
 
-function toSizeBucket(bytes: number | undefined): TraceSizeBucket {
+export function knownTraceSizeBytes(source: TraceSource): number | undefined {
+  switch (source.type) {
+    case 'FILE':
+      return source.file.size;
+    case 'ARRAY_BUFFER':
+      return source.buffer.byteLength;
+    case 'MULTIPLE_FILES':
+      return source.files.reduce((sum, file) => sum + file.size, 0);
+    case 'URL':
+    case 'STREAM':
+    case 'HTTP_RPC':
+      return undefined;
+    default:
+      assertUnreachable(source);
+  }
+}
+
+export function toSizeBucket(bytes: number | undefined): TraceSizeBucket {
   // The size is only known in advance for traces opened from a file or a
   // buffer, not from a URL, a stream or a trace processor connection.
   if (bytes === undefined) return 'unknown';

@@ -45,6 +45,7 @@ std::optional<uint32_t> OrderBy::Prune(std::vector<bool>* needed) {
 
 InputNeeds OrderBy::Needs(uint32_t) const {
   InputNeeds needs;
+  needs.stage = "ORDER BY";
   needs.arranged = OutputProperties::Arrangement{{}, keys_};
   return needs;
 }

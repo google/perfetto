@@ -225,6 +225,10 @@ async function createTableForSliceTrack(
     )
     select
       row_number() over (order by ts) as id,
+      internal_layout(ts, dur) over (
+        ${pivotCol ? 'partition by pivot' : ''} order by ts
+        rows between unbounded preceding and current row
+      ) as depth,
       *
     from prepared_data
     order by ts
@@ -257,6 +261,7 @@ async function addPivotedSliceTracks(
       id: NUM,
       ts: LONG,
       dur: LONG,
+      depth: NUM,
       name: STR,
       ...(colorCol && {color: UNKNOWN}),
     };
@@ -299,6 +304,7 @@ function addSingleSliceTrack(
     id: NUM,
     ts: LONG,
     dur: LONG,
+    depth: NUM,
     name: STR,
     ...(colorCol && {color: UNKNOWN}),
   };

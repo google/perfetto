@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 
@@ -55,7 +56,7 @@ struct Column {
 void RunColumns(benchmark::State& state,
                 const Breaker* breaker,
                 uint32_t rows,
-                const std::vector<Column>& columns) {
+                base::Span<const Column> columns) {
   std::vector<RowBatch> batches;
   for (uint32_t at = 0; at < rows; at += kMaxBatchRows) {
     uint32_t count = std::min(kMaxBatchRows, rows - at);
@@ -84,9 +85,8 @@ void Run(benchmark::State& state,
   for (uint32_t i = 0; i < rows; ++i) {
     keys.push_back(int64_t{(i * 2654435761u) % distinct});
   }
-  RunColumns(
-      state, std::move(breaker), rows,
-      std::vector<Column>(key_columns, {StorageType{Int64{}}, keys.data()}));
+  std::vector<Column> columns(key_columns, {StorageType{Int64{}}, keys.data()});
+  RunColumns(state, breaker, rows, columns);
 }
 
 constexpr uint32_t kKeepRows = 512 * kMaxBatchRows;
@@ -164,7 +164,8 @@ void BM_TopKString(benchmark::State& state) {
         pool.InternString(base::StringView("key" + std::to_string(key))));
   }
   const Breaker* op = SortFirst(arena, state.range(0), &pool);
-  RunColumns(state, op, kKeepRows, {{StorageType{String{}}, keys.data()}});
+  Column columns[] = {{StorageType{String{}}, keys.data()}};
+  RunColumns(state, op, kKeepRows, columns);
 }
 BENCHMARK(BM_TopKString)
     ->ArgNames({"keep", "input"})

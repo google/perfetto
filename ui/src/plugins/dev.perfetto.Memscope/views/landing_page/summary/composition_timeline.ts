@@ -32,10 +32,11 @@ import {Icon} from '../../../../../widgets/icon';
 import {Stack} from '../../../../../widgets/stack';
 import {Panel} from '../../../components/panel';
 import {niceKbInterval} from '../../../utils';
-import {deltaText, formatBytes} from '../mem_format';
+import {deltaText} from '../mem_format';
 import {type MemSelection, nearestByTs} from '../selection';
 import {emptyPanel, loadingPanel} from '../section_widgets';
 import {SMAPS_CATEGORIES, SMAPS_CATEGORY_CASE_SQL} from '../smaps_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 // One smaps snapshot (a single ts): per-category resident+swap bytes and the
 // total footprint. The x position (seconds from trace start) is precomputed.
@@ -117,6 +118,10 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
       Panel,
       m(Panel.Header, {
         title: 'Composition over time',
+        help:
+          'Stacked RSS + swap across periodic /proc/<pid>/smaps snapshots ' +
+          '(profiler_smaps). Click a snapshot chip or drag across the chart ' +
+          'to select or compare two snapshots.',
         controls: [
           m('span.pf-memscope-memmap__badge', [
             m(Icon, {icon: 'photo_camera'}),
@@ -125,7 +130,7 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
                   `Snapshot #${baseIdx + 1} → #${selIdx + 1} - `,
                   deltaText(snap.total - base.total),
                 ]
-              : `Snapshot #${selIdx + 1} - ${formatBytes(snap.total)}`,
+              : `Snapshot #${selIdx + 1} - ${formatBytesIec(snap.total)}`,
           ]),
           m(
             Stack,
@@ -144,7 +149,7 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
                     : i === baseIdx
                       ? Intent.Danger
                       : Intent.None,
-                title: `t=${s.x.toFixed(1)}s - ${formatBytes(s.total)}`,
+                title: `t=${s.x.toFixed(1)}s - ${formatBytesIec(s.total)}`,
                 onclick: () => onSelect({sel: s.ts}),
               }),
             ),
@@ -164,7 +169,7 @@ export class CompositionTimeline implements m.ClassComponent<CompositionTimeline
             showPoints: true,
             gridLines: 'vertical',
             formatXValue: (v: number) => `${v.toFixed(0)}s`,
-            formatYValue: (v: number) => formatBytes(v),
+            formatYValue: (v: number) => formatBytesIec(v),
             // Snap ticks to power-of-2 (MiB) boundaries so the IEC labels read as
             // clean MiB/GiB values rather than fractional decimals.
             // This axis is in bytes; niceKbInterval works in KB, so scale in

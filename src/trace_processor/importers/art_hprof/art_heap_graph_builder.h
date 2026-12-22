@@ -146,6 +146,7 @@ class HeapGraphResolver {
   StringId string_offset_field_id_;
   StringId string_count_field_id_;
   StringId cleaner_thunk_field_id_;
+  StringId cleaner_next_field_id_;
   StringId cleaner_thunk_outer_field_id_;
   StringId native_registry_size_field_id_;
 
@@ -219,6 +220,13 @@ class HeapGraphBuilder {
 
   // Parse a primitive array dump record
   bool ParsePrimitiveArrayObject();
+  Object* FindArtInlineStringOwner(uint64_t array_id,
+                                   FieldType element_type,
+                                   uint32_t element_count);
+  bool FoldArtInlineString(Object& string_obj,
+                           FieldType element_type,
+                           uint32_t element_count,
+                           size_t data_length);
 
   // Parse a heap name info record
   bool ParseHeapName();
@@ -247,8 +255,9 @@ class HeapGraphBuilder {
   // HPROF file header
   HprofHeader header_;
 
-  // Current heap name
-  StringId current_heap_;
+  // Current heap name. Stays null if the dump has no kHeapDumpInfo records,
+  // which only Android writes.
+  StringId current_heap_ = StringId::Null();
 
   // Data collections
   base::FlatHashMap<uint64_t, StringId> strings_;
@@ -268,6 +277,19 @@ class HeapGraphBuilder {
   std::unique_ptr<HeapGraphResolver> resolver_;
   TraceProcessorContext* context_;
 };
+
+inline void AppendUtf8FromUtf16(uint16_t ch, std::string* out) {
+  if (ch < 0x80) {
+    out->push_back(static_cast<char>(ch));
+  } else if (ch < 0x800) {
+    out->push_back(static_cast<char>(0xC0 | (ch >> 6)));
+    out->push_back(static_cast<char>(0x80 | (ch & 0x3F)));
+  } else {
+    out->push_back(static_cast<char>(0xE0 | (ch >> 12)));
+    out->push_back(static_cast<char>(0x80 | ((ch >> 6) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | (ch & 0x3F)));
+  }
+}
 
 // Reads a big endian value of `length` bytes at `offset`. Out of bounds reads
 // yield 0 and are counted as field value errors.

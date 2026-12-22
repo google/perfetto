@@ -43,6 +43,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
+#include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
@@ -145,6 +146,12 @@ class PhysicalPlanTest : public ::testing::Test {
   // front as SQLite builds it where the pipeline is written.
   base::StatusOr<std::unique_ptr<PhysicalPlan>> LowerReadingSql(
       LogicalPlan plan) {
+    ASSIGN_OR_RETURN(BoundPlan bound, BindReadingSql(std::move(plan)));
+    return Lower(&bound, {&pool_});
+  }
+
+  // Binds `plan` as LowerReadingSql does, and runs the bound passes.
+  base::StatusOr<BoundPlan> BindReadingSql(LogicalPlan plan) {
     ASSIGN_OR_RETURN(auto dataframes, TestCatalog::BuildSqlSources(
                                           connection_.get(), &pool_, plan));
     ASSIGN_OR_RETURN(
@@ -154,7 +161,43 @@ class PhysicalPlanTest : public ::testing::Test {
     auto args = DataframeArgs(dataframes);
     RETURN_IF_ERROR(BindDataframeArgs(&bound, args, &pool_));
     RETURN_IF_ERROR(RunBoundPasses(&bound, {&pool_}));
-    return Lower(&bound, {&pool_});
+    return std::move(bound);
+  }
+
+  // The rows the root of `sql`'s plan is expected to output, as
+  // "estimated/max", or the error.
+  std::string EstimateOf(const std::string& sql) {
+    auto compiled = Compile(sql);
+    if (!compiled.ok()) {
+      return compiled.status().message();
+    }
+    auto bound = BindReadingSql(std::move(*compiled));
+    if (!bound.ok()) {
+      return bound.status().message();
+    }
+    const auto& e = bound->planned[bound->plan.root()].output.estimate;
+    if (!e) {
+      return "unknown";
+    }
+    return std::to_string(static_cast<int64_t>(e->estimated())) + "/" +
+           std::to_string(static_cast<int64_t>(e->max()));
+  }
+
+  base::StatusOr<std::vector<std::vector<std::optional<int64_t>>>> RunAll(
+      const std::string& sql) {
+    ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> plan, Plan(sql));
+    std::vector<std::vector<std::optional<int64_t>>> out;
+    RowCursor cursor(plan->source(), plan->pipelines());
+    for (bool row = cursor.Open(plan->params()); row; row = cursor.Next()) {
+      std::vector<std::optional<int64_t>> values;
+      for (const PhysicalPlan::Column& column : plan->columns()) {
+        values.push_back(IntAt(cursor, column.index));
+      }
+      out.push_back(std::move(values));
+    }
+    RETURN_IF_ERROR(cursor.status());
+    std::sort(out.begin(), out.end());
+    return out;
   }
 
   std::vector<std::string> Names(const PhysicalPlan& plan) {
@@ -261,8 +304,10 @@ TEST_F(PhysicalPlanTest, RowsAlreadyInOrderAreNotSortedAgain) {
             "HashAggregate(keys: #1; COUNT(*)) / Served | Sort(#0) / Served");
 }
 
-// An inner join keeps the order of the rows it keeps. A left join outputs a
-// batch's unmatched rows after its matched ones, so its rows are sorted again.
+// An inner join on a right side key known to be unique keeps the order of the
+// rows it keeps. A left join outputs a batch's unmatched rows after its matched
+// ones, and a key with several right side rows outputs its rows a round at a
+// time, so those rows are sorted again.
 TEST_F(PhysicalPlanTest, AnInnerJoinKeepsTheOrderOfItsInput) {
   Exec("CREATE TABLE t(ts INTEGER, dur INTEGER, cpu INTEGER)");
   Exec("INSERT INTO t VALUES (5, 10, 1), (0, 10, 0), (7, 1, 1), (2, 1, 0)");
@@ -275,14 +320,21 @@ TEST_F(PhysicalPlanTest, AnInnerJoinKeepsTheOrderOfItsInput) {
   };
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> JOIN u ON u.id = cpu "
                  "|> ORDER BY cpu"),
-            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "side: DataframeScan\n"
             "main: DataframeScan | Sort(#2) / Served | "
             "Join(inner; #2 = build 0)");
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> LEFT JOIN u ON u.id = cpu "
                  "|> ORDER BY cpu"),
-            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "side: DataframeScan\n"
             "main: DataframeScan | Sort(#2) / Served | "
             "Join(left; #2 = build 0) | CombineBatches | Sort(#2) / Served");
+  Exec("CREATE TABLE v(k INTEGER, name STRING)");
+  Exec("INSERT INTO v VALUES (0, 'a'), (0, 'b')");
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu |> JOIN v ON v.k = cpu "
+                 "|> ORDER BY cpu"),
+            "side: DataframeScan\n"
+            "main: DataframeScan | Sort(#2) / Served | "
+            "Join(inner; #2 = build 0) | CombineBatches | Sort(#2) / Served");
 }
 
 // Rows a scan keeps sorted by a column are read backwards to sort them the
@@ -327,6 +379,90 @@ TEST_F(PhysicalPlanTest, ScansBackwardsToSortTheOtherWay) {
   ASSERT_TRUE(cursor.status().ok()) << cursor.status().message();
   EXPECT_THAT(values, ElementsAre(1, 3, 2, 4));
 }
+TEST_F(PhysicalPlanTest, WindowFormsOutsideLeadAndLagAreRefused) {
+  Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER)");
+  struct Case {
+    const char* expr;
+    const char* error;
+  };
+  const Case kCases[] = {
+      {"LAG(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
+      {"LAG(ts) OVER (RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
+       "a window frame"},
+      {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER on a window function"},
+      {"LAG(ts) OVER w", "a named window"},
+      {"SUM(ts) OVER ()", "window function SUM"},
+      {"ROW_NUMBER() OVER ()", "window function ROW_NUMBER"},
+      {"LAG(ts, cpu) OVER ()", "an offset which is an integer literal"},
+      {"LAG(ts, -1) OVER ()", "an offset which is an integer literal"},
+      {"LAG(ts) OVER (ORDER BY ts NULLS LAST)", "NULLS FIRST or LAST"},
+      {"LAG(ts) OVER (PARTITION BY cpu + 1)", "an expression other than"},
+      {"LAG() OVER ()", "LAG with 1 to 3 arguments"},
+  };
+  for (const Case& c : kCases) {
+    auto plan = Compile(std::string("FROM t |> EXTEND ") + c.expr + " AS x");
+    EXPECT_THAT(plan.status().message(), HasSubstr(c.error)) << c.expr;
+  }
+  auto set = Compile("FROM t |> SET ts = LAG(ts) OVER ()");
+  EXPECT_THAT(set.status().message(),
+              HasSubstr("a window function outside SELECT and EXTEND"));
+}
+
+TEST_F(PhysicalPlanTest, WindowsSortOnlyRowsNotInOrder) {
+  Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER)");
+  Exec("INSERT INTO t VALUES (5, 1), (0, 0), (7, 1), (2, 0)");
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  // A second window over the same rows reuses the first's groups.
+  EXPECT_EQ(plan("FROM t |> EXTEND LAG(ts) OVER (PARTITION BY cpu ORDER BY "
+                 "ts) AS a, LEAD(ts, 2, 0) OVER (PARTITION BY cpu ORDER BY "
+                 "ts) AS b"),
+            "main: DataframeScan | GroupedSort(#1; #0) / Served | "
+            "Window(lag #0 by 1; groups: #2) | Compute(#0) | Compute(0) | "
+            "Window(lead #4 by 2 else #5; groups: #2; drops #2) | "
+            "Compute(#3, #6)");
+  // Rows already in order are only numbered.
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> EXTEND ts - LAG(ts) OVER "
+                 "(PARTITION BY cpu ORDER BY ts) AS d"),
+            "main: DataframeScan | Sort(#1, #0) / Served | GroupedSort(#1) / "
+            "Served | Window(lag #0 by 1; groups: #2; drops #2) | "
+            "Compute((#0 - #3))");
+}
+
+// INTERVALS FROM EVENTS sorts its input into lanes only if needed, and keeps
+// them, with their numbers, for a later interval stage.
+TEST_F(PhysicalPlanTest, IntervalsFromEventsKeepTheirLanes) {
+  Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER, end_ts INTEGER)");
+  Exec("INSERT INTO t VALUES (5, 1, 9), (0, 0, 9), (7, 1, 9), (2, 0, 9)");
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS PER cpu KEEPING LAST OPEN"),
+            "main: DataframeScan | AssertType(#0 to Int64) | "
+            "GroupedSort(#1; #0) / Served | "
+            "IntervalsFromEvents(#0, groups: #3; close: open)");
+  // Rows already in order are only numbered.
+  EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> INTERVALS FROM EVENTS PER cpu "
+                 "CLOSING LAST AT (9)"),
+            "main: DataframeScan | Sort(#1, #0) / Served | Compute(9) | "
+            "AssertType(#0 to Int64) | GroupedSort(#1) / Served | "
+            "IntervalsFromEvents(#0, groups: #4; close: #3)");
+  EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS PER cpu CLOSING LAST AT (9) "
+                 "|> INTERVAL FLATTEN PER cpu AGGREGATE COUNT(*) AS n"),
+            "main: DataframeScan | Compute(9) | AssertType(#0 to Int64) | "
+            "GroupedSort(#1; #0) / Served | "
+            "IntervalsFromEvents(#0, groups: #3; close: #2) | "
+            "IntervalFlatten(#0, #4, keys: #1, groups: #3; COUNT(*))");
+  // Without its dur read, it changes nothing.
+  EXPECT_EQ(plan("FROM t |> INTERVALS FROM EVENTS KEEPING LAST OPEN "
+                 "|> SELECT ts"),
+            "main: DataframeScan");
+}
 
 // Small batches are combined only after a step that may output them, and only
 // before an operator that works best on full batches.
@@ -362,10 +498,27 @@ TEST_F(PhysicalPlanTest, ReordersHoldOnlyColumnsReadAfterThem) {
   EXPECT_THAT(*rows, ElementsAre(Pair(1, 50), Pair(2, 60), Pair(3, 70)));
 }
 
+// A LIMIT ... PER keeps rows from every group, so the sort before it must
+// output them all.
+TEST_F(PhysicalPlanTest, ALimitPerKeepsTheFirstRowsOfEachGroupOfASort) {
+  Exec("CREATE TABLE t(id INTEGER, g INTEGER, n INTEGER)");
+  Exec(
+      "INSERT INTO t VALUES (1, 1, 5), (2, 2, 3), (3, 1, 4), (4, 2, 1), "
+      "(5, 1, 2)");
+  auto plan = Plan("FROM t |> ORDER BY n |> LIMIT 1 OFFSET 1 PER g");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "main: DataframeScan | Sort(#2) / Served | "
+            "LimitPer(1 offset 1; #1)");
+  auto rows = Run(**plan, "n");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(2, 3), Pair(3, 4)));
+}
+
 // A LIMIT straight after a sort makes the sort output only the rows the LIMIT
 // reads, so with no offset the LIMIT needs no operator of its own. Steps
-// keeping every row may come between; a WHERE may not, as rows it drops would
-// have to be replaced.
+// keeping every row may come between; a WHERE left between may not, as rows it
+// drops would have to be replaced.
 TEST_F(PhysicalPlanTest, ALimitKeepsOnlyTheRowsItReadsFromASort) {
   Exec("CREATE TABLE t(id INTEGER, n INTEGER)");
   Exec("INSERT INTO t VALUES (1, 5), (2, 3), (3, 4), (4, 1), (5, 2)");
@@ -380,9 +533,18 @@ TEST_F(PhysicalPlanTest, ALimitKeepsOnlyTheRowsItReadsFromASort) {
             "main: DataframeScan | TopK(#1; 2) / Served");
   EXPECT_EQ(plan("FROM t |> ORDER BY n |> EXTEND n + 1 AS m |> LIMIT 2"),
             "main: DataframeScan | TopK(#1; 2) / Served | Compute((#1 + 1))");
-  EXPECT_EQ(
-      plan("FROM t |> ORDER BY n |> WHERE id > 1 |> LIMIT 2"),
-      "main: DataframeScan | Sort(#1) / Served | Filter(#0 > ?0) | Limit(2)");
+  EXPECT_EQ(plan("FROM t |> ORDER BY n |> EXTEND id + 0 AS j |> WHERE j > 1 "
+                 "|> LIMIT 2"),
+            "main: DataframeScan | Sort(#1) / Served | Compute((#0 + 0)) | "
+            "Filter(#2 > ?0) | Limit(2)");
+  // A WHERE below the sort leaves it free to keep only the rows read.
+  EXPECT_EQ(plan("FROM t |> ORDER BY n |> WHERE id > 1 |> LIMIT 2"),
+            "main: SortedScan | TopK(#1; 2) / Served");
+  // Counts past what a batch or a sort holds are kept whole.
+  EXPECT_EQ(plan("FROM t |> ORDER BY n |> LIMIT 5000000000"),
+            "main: DataframeScan | Sort(#1) / Served | Limit(5000000000)");
+  EXPECT_EQ(plan("FROM t |> LIMIT 2 OFFSET 5000000000"),
+            "main: DataframeScan | Limit(2 offset 5000000000)");
 
   auto lowered = Plan("FROM t |> ORDER BY n |> LIMIT 2 OFFSET 1");
   ASSERT_TRUE(lowered.ok()) << lowered.status().message();
@@ -657,23 +819,10 @@ TEST_F(PhysicalPlanTest, WhereComparesWithParametersEachRunBinds) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate k_eq;
-  k_eq.column = columns[1].id;
-  k_eq.literal_count = 1;
-  WherePredicate v_gt;
-  v_gt.column = columns[2].id;
-  v_gt.op = core::Gt{};
-  v_gt.first_literal = 1;
-  v_gt.literal_count = 1;
-  WherePredicate id_ne;
-  id_ne.column = columns[0].id;
-  id_ne.op = core::Ne{};
-  id_ne.first_literal = 2;
-  id_ne.literal_count = 1;
-  Literal four;
-  four.int_value = 4;
-  Where::AddToPlan(&plan, {k_eq, v_gt, id_ne},
-                   {Literal::Bound(0), Literal::Bound(1), four});
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Eq{}, {Literal::Bound(0)}),
+              MakePredicate(columns[2].id, core::Gt{}, {Literal::Bound(1)}),
+              MakePredicate(columns[0].id, core::Ne{}, {Literal::Int64(4)})});
   plan.output() = columns;
   BoundPlan bound(std::move(plan));
   Scan::Bind(&bound, scan, df);
@@ -700,6 +849,64 @@ TEST_F(PhysicalPlanTest, WhereComparesWithParametersEachRunBinds) {
   EXPECT_THAT(ids(6, 0), ElementsAre());
 }
 
+// Each conjunct of a WHERE stays its own test: `k = 7` is answered by searching
+// the scan's index, `d > 5` is tested by a kernel, and the OR, which is
+// neither, is computed for the rows left.
+TEST_F(PhysicalPlanTest, WhereSearchesThenTestsItsConjuncts) {
+  catalog_.AddTable("ix", {"id", "k", "v", "d"},
+                    {{0, 7, 1, 9},
+                     {1, 5, 9, 9},
+                     {2, 7, 9, 9},
+                     {3, 5, 4, 9},
+                     {4, 7, 9, 9},
+                     {5, 7, 1, 0}});
+  catalog_.AddIndex("ix", {1});
+  const dataframe::Dataframe& df = *catalog_.FindDataframe("ix");
+  LogicalPlan plan;
+  PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2, 3});
+  std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
+  using ExprOp = core::exec::ExprStep::Op;
+  auto node = [](ExprOp op, uint32_t a, uint32_t b) {
+    core::exec::ExprStep step;
+    step.op = op;
+    step.a = a;
+    step.b = b;
+    return step;
+  };
+  // `v = 1 OR id = 4`.
+  Expr either;
+  either.nodes = {node(ExprOp::kColumn, columns[2].id, 0),
+                  node(ExprOp::kConstant, 0, 0),
+                  node(ExprOp::kEq, 0, 1),
+                  node(ExprOp::kColumn, columns[0].id, 0),
+                  node(ExprOp::kConstant, 1, 0),
+                  node(ExprOp::kEq, 3, 4),
+                  node(ExprOp::kOr, 2, 5)};
+  either.literals = {Literal::Int64(1), Literal::Int64(4)};
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Eq{}, {Literal::Int64(7)}),
+              std::move(either),
+              MakePredicate(columns[3].id, core::Gt{}, {Literal::Int64(5)})});
+  plan.output() = columns;
+  BoundPlan bound(std::move(plan));
+  Scan::Bind(&bound, scan, df);
+  ASSERT_TRUE(RunBoundPasses(&bound, {&pool_}).ok());
+  std::unique_ptr<PhysicalPlan> physical = Lower(&bound, {&pool_});
+  ASSERT_TRUE(bound.status.ok()) << bound.status.message();
+  EXPECT_EQ(PhysicalPlanToString(*physical),
+            "main: IndexScan | Filter(#3 > ?1, ((#2 = 1) OR (#0 = 4)))");
+
+  RowCursor cursor(physical->source(), physical->pipelines());
+  ParamBindings<Args> params(*physical);
+  std::vector<int64_t> ids;
+  Args args;
+  for (bool row = cursor.Open(params.BindSpan(args)); row;
+       row = cursor.Next()) {
+    ids.push_back(*IntAt(cursor, physical->columns()[0].index));
+  }
+  EXPECT_THAT(ids, ElementsAre(0, 4));
+}
+
 // GLOB matches only strings, so a bound pattern still has its column read as
 // strings. A bound comparison has no value yet to give a type.
 TEST_F(PhysicalPlanTest, WhereReadsStringsForABoundGlob) {
@@ -708,16 +915,9 @@ TEST_F(PhysicalPlanTest, WhereReadsStringsForABoundGlob) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "g", {0, 1});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate glob;
-  glob.column = columns[1].id;
-  glob.op = core::Glob{};
-  glob.literal_count = 1;
-  WherePredicate gt;
-  gt.column = columns[0].id;
-  gt.op = core::Gt{};
-  gt.first_literal = 1;
-  gt.literal_count = 1;
-  Where::AddToPlan(&plan, {glob, gt}, {Literal::Bound(0), Literal::Bound(1)});
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Glob{}, {Literal::Bound(0)}),
+              MakePredicate(columns[0].id, core::Gt{}, {Literal::Bound(1)})});
 
   InputNeeds needs = plan.nodes()[plan.root()].operation().Needs(0);
   ASSERT_EQ(needs.types_first.size(), 1u);
@@ -735,16 +935,9 @@ TEST_F(PhysicalPlanTest, WhereComparesWithExternalLiteralsSetOnce) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate k_eq;
-  k_eq.column = columns[1].id;
-  k_eq.literal_count = 1;
-  WherePredicate v_gt;
-  v_gt.column = columns[2].id;
-  v_gt.op = core::Gt{};
-  v_gt.first_literal = 1;
-  v_gt.literal_count = 1;
-  Where::AddToPlan(&plan, {k_eq, v_gt},
-                   {Literal::External(0), Literal::Bound(1)});
+  Where::AddToPlan(
+      &plan, {MakePredicate(columns[1].id, core::Eq{}, {Literal::External(0)}),
+              MakePredicate(columns[2].id, core::Gt{}, {Literal::Bound(1)})});
   plan.output() = columns;
   BoundPlan bound(std::move(plan));
   Scan::Bind(&bound, scan, df);
@@ -805,17 +998,10 @@ TEST_F(PhysicalPlanTest, WhereMatchesAGlobLiteralOncePerExecution) {
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, *built, "s", {0, 1});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
-  WherePredicate literal;
-  literal.column = columns[1].id;
-  literal.op = core::Glob{};
-  literal.literal_count = 1;
-  WherePredicate bound;
-  bound.column = columns[1].id;
-  bound.op = core::Glob{};
-  bound.first_literal = 1;
-  bound.literal_count = 1;
-  Where::AddToPlan(&plan, {literal, bound},
-                   {Literal::External(0), Literal::Bound(1)});
+  Where::AddToPlan(
+      &plan,
+      {MakePredicate(columns[1].id, core::Glob{}, {Literal::External(0)}),
+       MakePredicate(columns[1].id, core::Glob{}, {Literal::Bound(1)})});
   plan.output() = columns;
   BoundPlan bound_plan(std::move(plan));
   Scan::Bind(&bound_plan, scan, *built);
@@ -926,7 +1112,7 @@ TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
   auto plan = Plan("FROM t |> JOIN u ON u.id = t.id |> SELECT t.id, v");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
   EXPECT_EQ(PhysicalPlanToString(**plan),
-            "side: DataframeScan | AssertType(#0 to Int64)\n"
+            "side: DataframeScan\n"
             "main: DataframeScan | Join(inner; #0 = build 0) | Expand(#1)");
   auto rows = Run(**plan, "v");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
@@ -939,6 +1125,307 @@ TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
   ASSERT_TRUE(left_rows.ok()) << left_rows.status().message();
   EXPECT_THAT(*left_rows, ElementsAre(Pair(0, 1), Pair(1, std::nullopt),
                                       Pair(2, 3), Pair(5, 4)));
+}
+
+// Each stage estimates its rows from its input's with core::RowModel.
+TEST_F(PhysicalPlanTest, StagesEstimateTheirRows) {
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  for (int64_t i = 0; i < 1024; ++i) {
+    rows.push_back({i, i % 8, i % 3});
+  }
+  catalog_.AddTable("t", {"id", "k", "v"}, rows);
+  catalog_.AddIndex("t", {1});
+  EXPECT_EQ(EstimateOf("FROM t"), "1024/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE id = 5"), "1/1");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE id IN (1, 2, 3)"), "3/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5"), "128/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 AND v = 1"), "128/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE v > 1"), "512/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 OR v = 1"), "512/1024");
+  EXPECT_EQ(EstimateOf("FROM t |> LIMIT 10 OFFSET 2"), "10/10");
+  EXPECT_EQ(EstimateOf("FROM t |> WHERE k = 5 |> LIMIT 1000"), "128/1000");
+  EXPECT_EQ(EstimateOf("FROM t |> AGGREGATE COUNT(*) AS n"), "1/1");
+  EXPECT_EQ(EstimateOf("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY k"),
+            "8/1024");
+}
+
+// A GLOB matches the whole pool first only if at least as many rows as it has
+// strings are expected to reach it.
+TEST_F(PhysicalPlanTest, GlobMatchesThePoolIfEnoughRowsAreExpected) {
+  Exec("CREATE TABLE t(id INTEGER, k INTEGER, name TEXT)");
+  Exec(
+      "WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM s "
+      "WHERE i < 1023) INSERT INTO t SELECT i, i % 8, 'n' || (i % 4) FROM s");
+  for (uint32_t i = 0; i < 200; ++i) {
+    pool_.InternString(base::StringView("other" + std::to_string(i)));
+  }
+  auto planned = [this](const std::string& sql) {
+    auto plan = Compile(sql);
+    PERFETTO_CHECK(plan.ok());
+    auto bound = BindReadingSql(std::move(*plan));
+    PERFETTO_CHECK(bound.ok());
+    return std::move(bound->planned[bound->plan.root()]);
+  };
+  EXPECT_TRUE(planned("FROM t |> WHERE name GLOB 'n*'").params[0].match_pool);
+  EXPECT_FALSE(planned("FROM t |> LIMIT 10 |> WHERE name GLOB 'n*'")
+                   .params[0]
+                   .match_pool);
+
+  // The literal the plan runs with holds the results.
+  auto lowered = Plan("FROM t |> WHERE name GLOB 'n*'");
+  ASSERT_TRUE(lowered.ok()) << lowered.status().message();
+  const core::exec::GlobMatch* glob = (*lowered)->params()[0].glob();
+  ASSERT_NE(glob, nullptr);
+  EXPECT_GT(glob->matched_below, 0u);
+
+  // Only the conditions before it keep rows from it.
+  PlannedNode after = planned("FROM t |> WHERE k = 5 AND name GLOB 'n*'");
+  EXPECT_FALSE(after.params[1].match_pool);
+  PlannedNode before = planned("FROM t |> WHERE name GLOB 'n*' AND k = 5");
+  EXPECT_TRUE(before.params[0].match_pool);
+
+  // So does a GLOB inside an expression.
+  EXPECT_TRUE(planned("FROM t |> WHERE name GLOB 'n*' OR k = 5")
+                  .programs[0]
+                  .match_pool);
+  EXPECT_FALSE(planned("FROM t |> LIMIT 10 |> EXTEND name GLOB 'n*' AS g")
+                   .programs[0]
+                   .match_pool);
+
+  // An expression runs after the conditions which are not, wherever it is.
+  EXPECT_TRUE(
+      planned("FROM t |> WHERE NOT name GLOB 'n*'").programs[0].match_pool);
+  EXPECT_FALSE(planned("FROM t |> WHERE k = 5 AND NOT name GLOB 'n*'")
+                   .programs[0]
+                   .match_pool);
+  EXPECT_FALSE(planned("FROM t |> WHERE NOT name GLOB 'n*' AND k = 5")
+                   .programs[0]
+                   .match_pool);
+}
+
+// A join estimates its rows from its keys' domains: a foreign key into a
+// unique key keeps the share of rows the filtered dimension keeps.
+TEST_F(PhysicalPlanTest, JoinsEstimateTheirRowsFromTheirKeys) {
+  std::vector<std::vector<std::optional<int64_t>>> facts;
+  for (int64_t i = 0; i < 1000; ++i) {
+    facts.push_back({i, i % 100});
+  }
+  catalog_.AddTable("fact", {"id", "dim"}, facts);
+  std::vector<std::vector<std::optional<int64_t>>> dims;
+  for (int64_t i = 0; i < 100; ++i) {
+    dims.push_back({i, i % 10});
+  }
+  catalog_.AddTable("dim", {"id", "group_id"}, dims);
+  catalog_.AddIndex("dim", {1});
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.dim"),
+            "1000/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.dim "
+                       "|> WHERE group_id = 3"),
+            "100/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> LEFT JOIN dim ON dim.id = fact.dim "
+                       "|> WHERE fact.id < 10"),
+            "500/1000");
+  EXPECT_EQ(EstimateOf("FROM fact |> JOIN dim ON dim.id = fact.id"), "100/100");
+  // A left join keeps the rows without a match too.
+  EXPECT_EQ(EstimateOf("FROM dim |> LEFT JOIN fact ON fact.dim = dim.id"),
+            "1000/1100");
+}
+
+// A composite key has at most as many values as its columns' multiplied.
+TEST_F(PhysicalPlanTest, JoinsOnACompositeKeyDivideByItsValues) {
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  for (int64_t i = 0; i < 1024; ++i) {
+    rows.push_back({i % 8, i % 2});
+  }
+  catalog_.AddTable("a", {"k", "flag"}, rows);
+  catalog_.AddIndex("a", {0});
+  rows.resize(40);
+  catalog_.AddTable("b", {"k", "flag"}, rows);
+  EXPECT_EQ(EstimateOf("FROM a |> JOIN b ON b.k = a.k AND b.flag = a.flag"),
+            "2560/40960");
+}
+
+// A LEFT JOIN whose unmatched rows a condition above drops becomes an inner
+// join; one whose unmatched rows a condition keeps, or can't see, stays.
+TEST_F(PhysicalPlanTest, LeftJoinsWhoseNullsAreDroppedBecomeInner) {
+  catalog_.AddTable("fact", {"id", "dim"}, {{0, 1}, {1, 2}, {2, 9}});
+  catalog_.AddTable("dim", {"dim_id", "name"}, {{1, 10}, {2, std::nullopt}});
+  auto kind = [&](const std::string& sql) -> std::string {
+    auto plan = Plan(sql);
+    if (!plan.ok()) {
+      return plan.status().message();
+    }
+    std::string str = PhysicalPlanToString(**plan);
+    std::string kinds;
+    for (size_t i = str.find("Join("); i != std::string::npos;
+         i = str.find("Join(", i + 1)) {
+      kinds += (kinds.empty() ? "" : " ") +
+               str.substr(i + 5, str.find(';', i) - i - 5);
+    }
+    return kinds;
+  };
+  const char* kJoin = "FROM fact |> LEFT JOIN dim ON dim_id = dim ";
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name > 3"), "inner");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> ORDER BY id |> WHERE dim_id = 1"),
+            "inner");
+  EXPECT_EQ(kind("FROM fact AS f |> JOIN (FROM fact |> LEFT JOIN dim ON "
+                 "dim_id = dim) AS j ON j.dim_id = f.id"),
+            "inner inner");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name > id"), "inner");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name IS NULL"), "left");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> WHERE name > 3 OR id = 2"), "left");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> LIMIT 2 |> WHERE name > 3"), "left");
+  EXPECT_EQ(kind(std::string(kJoin) + "|> EXTEND name + 1 AS n |> WHERE n > 3"),
+            "left");
+
+  // The rows are those of the LEFT JOIN, with the condition applied.
+  auto rows = RunAll(std::string(kJoin) + "|> WHERE name > 3 |> SELECT id");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_EQ(*rows, (std::vector<std::vector<std::optional<int64_t>>>{{0}}));
+}
+
+// A chain of joins is reordered to join the dimension a filter makes small
+// first, and the fact table probes the result.
+TEST_F(PhysicalPlanTest, JoinsAreReorderedToJoinSelectiveTablesFirst) {
+  std::vector<std::vector<std::optional<int64_t>>> facts;
+  for (int64_t i = 0; i < 1000; ++i) {
+    facts.push_back({i, i % 100});
+  }
+  catalog_.AddTable("fact", {"id", "mid"}, facts);
+  std::vector<std::vector<std::optional<int64_t>>> mids;
+  for (int64_t i = 0; i < 100; ++i) {
+    mids.push_back({i, i % 10});
+  }
+  catalog_.AddTable("mid", {"mid_id", "dim"}, mids);
+  catalog_.AddTable("dim", {"dim_id", "name"},
+                    {{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}});
+  const char* kSql =
+      "FROM fact |> JOIN mid ON mid_id = mid |> JOIN dim ON dim_id = dim "
+      "|> WHERE name = 3 |> SELECT id, name";
+  auto plan = [&]() -> std::string {
+    auto lowered = Plan(kSql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan(),
+            "side: SortedScan\n"
+            "side: DataframeScan | Join(inner; #1 = build 0)\n"
+            "main: DataframeScan | Join(inner; #1 = build 1)");
+  auto rows = RunAll(kSql);
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_EQ(rows->size(), 100u);
+
+  // An inner join moves below a LEFT JOIN which doesn't read it.
+  catalog_.AddTable("note", {"note_id", "text"}, {{0, 1}, {5, 2}});
+  auto left = Plan(
+      "FROM fact |> LEFT JOIN note ON note_id = id |> JOIN mid ON mid_id = mid "
+      "|> JOIN dim ON dim_id = dim |> WHERE name = 3 |> SELECT id, text");
+  ASSERT_TRUE(left.ok()) << left.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**left),
+            "side: SortedScan\n"
+            "side: DataframeScan | Join(inner; #1 = build 0)\n"
+            "side: DataframeScan\n"
+            "main: DataframeScan | Join(inner; #1 = build 1) | "
+            "Join(left; #0 = build 2)");
+}
+
+// A WHERE moves below every stage it commutes with, so a condition reaching a
+// scan searches it. A condition on a column a stage computes stays above it.
+TEST_F(PhysicalPlanTest, WhereMovesBelowStagesItCommutesWith) {
+  catalog_.AddTable("ix", {"id", "k", "v"},
+                    {{0, 7, 1}, {1, 5, 9}, {2, 7, 9}, {3, 5, 4}, {4, 7, 9}});
+  auto compiled = Compile(
+      "FROM ix |> EXTEND v + 1 AS w |> ORDER BY v |> WHERE id >= 1 "
+      "|> WHERE w > 5");
+  ASSERT_TRUE(compiled.ok()) << compiled.status().message();
+  EXPECT_EQ(LogicalPlanToString(*compiled),
+            "Scan(table ix) [#0:uint32 AS id, #1:uint32 AS k, #2:uint32 AS v]\n"
+            "Where(#0 >= 1)\n"
+            "Compute((#2 + 1) -> #3:int64)\n"
+            "Where(#3 > 5)\n"
+            "OrderBy(#2)\n"
+            "Output(#0 AS id, #1 AS k, #2 AS v, #3 AS w)\n");
+  auto plan = Plan(
+      "FROM ix |> EXTEND v + 1 AS w |> ORDER BY v |> WHERE id >= 1 "
+      "|> WHERE w > 5");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "main: SortedScan | Compute((#2 + 1)) | Filter(#3 > ?1) | "
+            "CombineBatches | Sort(#2) / Served");
+  auto rows = Run(**plan, "w");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(1, 10), Pair(2, 10), Pair(4, 10)));
+
+  // A condition on a group key keeps or drops whole groups; one on an
+  // aggregate stays above it.
+  auto grouped = Compile(
+      "FROM ix |> AGGREGATE COUNT(*) AS n GROUP BY k |> WHERE k = 7 "
+      "|> WHERE n > 1");
+  ASSERT_TRUE(grouped.ok()) << grouped.status().message();
+  EXPECT_EQ(LogicalPlanToString(*grouped),
+            "Scan(table ix) [#1:uint32 AS k]\n"
+            "Where(#1 = 7)\n"
+            "Aggregate(key=#1, COUNT(*) -> #3:int64)\n"
+            "Where(#3 > 1)\n"
+            "Output(#1 AS k, #3 AS n)\n");
+  // A WHERE above a LIMIT stays there: below, it would change which rows the
+  // LIMIT keeps.
+  auto limited = Compile("FROM ix |> LIMIT 2 |> WHERE id >= 1");
+  ASSERT_TRUE(limited.ok()) << limited.status().message();
+  EXPECT_EQ(LogicalPlanToString(*limited),
+            "Scan(table ix) [#0:uint32 AS id, #1:uint32 AS k, #2:uint32 AS v]\n"
+            "Limit(2, 0)\n"
+            "Where(#0 >= 1)\n"
+            "Output(#0 AS id, #1 AS k, #2 AS v)\n");
+  // Above a LIMIT ... PER, one on a PER column keeps or drops whole groups.
+  limited = Compile("FROM ix |> LIMIT 2 PER k |> WHERE k = 7 AND id >= 1");
+  ASSERT_TRUE(limited.ok()) << limited.status().message();
+  EXPECT_EQ(LogicalPlanToString(*limited),
+            "Scan(table ix) [#0:uint32 AS id, #1:uint32 AS k, #2:uint32 AS v]\n"
+            "Where(#1 = 7)\n"
+            "LimitPer(2, 0; #1)\n"
+            "Where(#0 >= 1)\n"
+            "Output(#0 AS id, #1 AS k, #2 AS v)\n");
+}
+
+// A condition on either side of an inner join filters that side before it is
+// joined. A left join outputs each input row whatever its right side holds, so
+// a condition on a right side column which keeps nulls stays above it.
+TEST_F(PhysicalPlanTest, WhereMovesToTheSideOfAJoinItReads) {
+  catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, 2}, {2, 3}, {5, 4}});
+  catalog_.AddTable("u", {"id", "w"}, {{0, 10}, {1, 20}, {2, 30}});
+  auto plan = Plan(
+      "FROM t |> JOIN u ON u.id = t.id |> WHERE w = 20 |> WHERE v > 1 "
+      "|> SELECT t.id, w");
+  ASSERT_TRUE(plan.ok()) << plan.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**plan),
+            "side: SortedScan\n"
+            "main: SortedScan | Join(inner; #0 = build 0)");
+  auto rows = Run(**plan, "w");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(1, 20)));
+
+  auto left = Plan(
+      "FROM t |> LEFT JOIN u ON u.id = t.id |> WHERE w IS NULL "
+      "|> WHERE v > 1 |> SELECT t.id, w");
+  ASSERT_TRUE(left.ok()) << left.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**left),
+            "side: DataframeScan\n"
+            "main: SortedScan | Join(left; #0 = build 0) | Filter(#2 IS NULL)");
+
+  // A condition of any shape moves if all its columns come from one side; one
+  // reading both sides stays above the join.
+  auto mixed = Plan(
+      "FROM t |> JOIN u ON u.id = t.id |> WHERE v = 1 OR v > 2 "
+      "|> WHERE v * 10 <= w |> SELECT t.id, w");
+  ASSERT_TRUE(mixed.ok()) << mixed.status().message();
+  EXPECT_EQ(PhysicalPlanToString(**mixed),
+            "side: DataframeScan\n"
+            "main: DataframeScan | Filter(((#1 = 1) OR (#1 > 2))) | "
+            "Join(inner; #0 = build 0) | Filter(((#1 * 10) <= #2))");
+  auto mixed_rows = Run(**mixed, "w");
+  ASSERT_TRUE(mixed_rows.ok()) << mixed_rows.status().message();
+  EXPECT_THAT(*mixed_rows, ElementsAre(Pair(0, 10), Pair(2, 30)));
 }
 
 // Each operand is grouped by its PER keys and sorted by ts within each group,

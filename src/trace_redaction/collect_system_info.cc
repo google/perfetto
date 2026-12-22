@@ -89,15 +89,13 @@ base::Status BuildSyntheticThreads::Build(Context* context) const {
 
   auto& system_info = context->system_info.value();
 
-  auto tgid = system_info.AllocateSynthThread();
+  auto synthetic_process = std::make_unique<SyntheticProcess>();
 
-  std::vector<int32_t> tids(system_info.cpu_count());
-
-  for (uint32_t i = 0; i < tids.size(); ++i) {
-    tids[i] = system_info.AllocateSynthThread();
+  for (uint32_t i = 0; i < system_info.cpu_count(); ++i) {
+    synthetic_process->AddCpuThread();
   }
 
-  context->synthetic_process = std::make_unique<SyntheticProcess>(tgid, tids);
+  context->synthetic_process = std::move(synthetic_process);
 
   return base::OkStatus();
 }

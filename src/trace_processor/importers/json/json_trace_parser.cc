@@ -406,7 +406,7 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
       if (opt_source_id) {
         FlowId flow_id = flow_tracker->GetFlowIdForV1Event(
             opt_source_id.value(), event.cat, event.name);
-        flow_tracker->Begin(track_id, flow_id);
+        flow_tracker->Begin(timestamp, track_id, flow_id);
       } else {
         RecordEventError(timestamp, event, stats::flow_invalid_id);
       }
@@ -420,7 +420,7 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
       if (opt_source_id) {
         FlowId flow_id = flow_tracker->GetFlowIdForV1Event(
             opt_source_id.value(), event.cat, event.name);
-        flow_tracker->Step(track_id, flow_id);
+        flow_tracker->Step(timestamp, track_id, flow_id);
       } else {
         RecordEventError(timestamp, event, stats::flow_invalid_id);
       }
@@ -434,7 +434,8 @@ void JsonTraceParser::ParseJsonPacket(int64_t timestamp, JsonEvent event) {
       if (opt_source_id) {
         FlowId flow_id = flow_tracker->GetFlowIdForV1Event(
             opt_source_id.value(), event.cat, event.name);
-        flow_tracker->End(track_id, flow_id, event.bind_enclosing_slice,
+        flow_tracker->End(timestamp, track_id, flow_id,
+                          event.bind_enclosing_slice,
                           /* close_flow = */ false);
       } else {
         RecordEventError(timestamp, event, stats::flow_invalid_id);

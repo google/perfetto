@@ -22,6 +22,7 @@
  * - Handling track interaction events such as dragging, panning and scrolling.
  */
 
+import './track_tree_view.scss';
 import {hex} from 'color-convert';
 import m from 'mithril';
 import {classNames} from '../../base/classnames';
@@ -215,6 +216,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
       node: TrackNode,
       depth = 0,
       stickyTop = 0,
+      parentChildrenTop = 0,
     ): {vnodes: m.Children; isVisible: boolean} => {
       // Skip nodes that don't match the filter and have no matching children.
       if (!filterMatches(node)) return {vnodes: false, isVisible: false};
@@ -224,7 +226,12 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
         const childNodes: m.Children = [];
         let atLeastOneChildVisible = false;
         for (const child of node.children) {
-          const {vnodes, isVisible} = renderTrack(child, depth, stickyTop);
+          const {vnodes, isVisible} = renderTrack(
+            child,
+            depth,
+            stickyTop,
+            parentChildrenTop,
+          );
           childNodes.push(vnodes);
           if (isVisible) {
             atLeastOneChildVisible = true;
@@ -233,7 +240,13 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
         return {vnodes: childNodes, isVisible: atLeastOneChildVisible};
       }
 
-      const trackView = new TrackView(trace, node, top, showHeadlessTracks);
+      const trackTop = top;
+      const trackView = new TrackView(
+        trace,
+        node,
+        trackTop,
+        showHeadlessTracks,
+      );
       renderedTracks.push(trackView);
 
       // Advance the global top position.
@@ -244,6 +257,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
         ? stickyTop + trackView.height
         : stickyTop;
 
+      const childrenTop = top;
       const childNodes: m.Children = [];
       let atLeastOneChildVisible = false;
       if ((node.expanded || filtersApplied) && node.hasChildren) {
@@ -252,6 +266,7 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
             child,
             depth + 1,
             childStickyTop,
+            childrenTop,
           );
           childNodes.push(vnodes);
           if (isVisible) {
@@ -259,6 +274,8 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
           }
         }
       }
+
+      const subtreeHeight = top - trackTop;
 
       const isTrackOnScreen = VIRTUAL_TRACK_SCROLLING.get()
         ? this.canvasRect?.overlaps({
@@ -279,6 +296,8 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
           removable: canRemoveNodes,
           stickyTop,
           depth,
+          topPx: trackTop - parentChildrenTop,
+          subtreeHeightPx: subtreeHeight,
           collapsible: !filtersApplied,
           onTrackMouseOver: () => {
             this.hoveredTrackNode = node;
@@ -317,10 +336,12 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
         );
       } else {
         // Not filtering, the workspace must be empty.
+        const {start, end} = trace.traceInfo;
         return m(EmptyState, {
           className,
           icon: 'inbox',
-          title: 'Empty workspace',
+          title:
+            end <= start ? 'Trace has no timeline data' : 'Empty workspace',
         });
       }
     }
@@ -362,7 +383,14 @@ export class TrackTreeView implements m.ClassComponent<TrackTreeViewAttrs> {
           }
         },
       },
-      m('', {ref: TRACK_CONTAINER_REF}, trackVnodes),
+      m(
+        '.pf-track-tree__container',
+        {
+          ref: TRACK_CONTAINER_REF,
+          style: {'--total-height': top},
+        },
+        trackVnodes,
+      ),
       this.hoveredTrackNode && this.renderPopup(this.hoveredTrackNode),
     );
   }

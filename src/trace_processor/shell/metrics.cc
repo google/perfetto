@@ -25,29 +25,43 @@
 #include <utility>
 #include <vector>
 
-#include <google/protobuf/compiler/parser.h>
-#include <google/protobuf/descriptor.h>
-#include <google/protobuf/descriptor.pb.h>
-#include <google/protobuf/dynamic_message.h>
-#include <google/protobuf/io/tokenizer.h>
-#include <google/protobuf/io/zero_copy_stream_impl.h>
-
-#include "perfetto/base/logging.h"
+#include "perfetto/base/build_config.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
-#include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/trace_processor.h"
-#include "src/trace_processor/metrics/all_chrome_metrics.descriptor.h"
-#include "src/trace_processor/metrics/all_webview_metrics.descriptor.h"
-#include "src/trace_processor/metrics/metrics.descriptor.h"
+
+// Android-tree device builds omit libprotobuf-cpp-full so standalone
+// trace_processor_shell binaries pushed to /data/local/tmp do not depend on a
+// shared library absent from /system and /vendor. Host and standalone builds
+// retain runtime .proto metric parsing.
+#define PERFETTO_TP_RUNTIME_PROTO_PARSING()        \
+  (!(PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD) && \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)))
+
+#if PERFETTO_TP_RUNTIME_PROTO_PARSING()
+#include <google/protobuf/compiler/parser.h>
+#include <google/protobuf/descriptor.pb.h>
+#include <google/protobuf/io/tokenizer.h>
+#include <google/protobuf/io/zero_copy_stream_impl.h>
+
+#include "perfetto/base/logging.h"
+#include "perfetto/ext/base/scoped_file.h"
+#endif
 
 namespace perfetto::trace_processor {
 
 namespace {
+
+struct MetricProtoFile {
+  std::string disk_path;
+  std::string descriptor_name;
+};
+
+#if PERFETTO_TP_RUNTIME_PROTO_PARSING()
 
 class ErrorPrinter : public google::protobuf::io::ErrorCollector {
 #if GOOGLE_PROTOBUF_VERSION >= 4022000
@@ -68,6 +82,59 @@ class ErrorPrinter : public google::protobuf::io::ErrorCollector {
   }
 #endif
 };
+
+base::Status ParseToFileDescriptorProto(
+    const std::string& filename,
+    google::protobuf::FileDescriptorProto* file_desc) {
+  base::ScopedFile file(base::OpenFile(filename, O_RDONLY));
+  if (file.get() == -1) {
+    return base::ErrStatus("Failed to open proto file %s", filename.c_str());
+  }
+
+  google::protobuf::io::FileInputStream stream(file.get());
+  ErrorPrinter printer;
+  google::protobuf::io::Tokenizer tokenizer(&stream, &printer);
+
+  google::protobuf::compiler::Parser parser;
+  parser.Parse(&tokenizer, file_desc);
+  return base::OkStatus();
+}
+
+base::Status ExtendMetricsProtos(TraceProcessor* trace_processor,
+                                 const std::vector<MetricProtoFile>& files) {
+  if (files.empty()) {
+    return base::OkStatus();
+  }
+  google::protobuf::FileDescriptorSet desc_set;
+  for (const auto& file : files) {
+    auto* file_desc = desc_set.add_file();
+    RETURN_IF_ERROR(ParseToFileDescriptorProto(file.disk_path, file_desc));
+    file_desc->set_name(file.descriptor_name);
+  }
+
+  std::vector<uint8_t> serialized;
+  serialized.resize(desc_set.ByteSizeLong());
+  desc_set.SerializeToArray(serialized.data(),
+                            static_cast<int>(serialized.size()));
+
+  return trace_processor->ExtendMetricsProto(serialized.data(),
+                                             serialized.size());
+}
+
+#else  // !PERFETTO_TP_RUNTIME_PROTO_PARSING()
+
+base::Status ExtendMetricsProtos(TraceProcessor*,
+                                 const std::vector<MetricProtoFile>& files) {
+  if (files.empty()) {
+    return base::OkStatus();
+  }
+  return base::ErrStatus(
+      "Runtime .proto parsing for metric extension '%s' is not supported on "
+      "Android device builds",
+      files.front().disk_path.c_str());
+}
+
+#endif  // PERFETTO_TP_RUNTIME_PROTO_PARSING()
 
 }  // namespace
 
@@ -103,40 +170,11 @@ base::Status RegisterMetric(TraceProcessor* trace_processor,
   return trace_processor->RegisterMetric(path, sql);
 }
 
-base::Status ParseToFileDescriptorProto(
-    const std::string& filename,
-    google::protobuf::FileDescriptorProto* file_desc) {
-  base::ScopedFile file(base::OpenFile(filename, O_RDONLY));
-  if (file.get() == -1) {
-    return base::ErrStatus("Failed to open proto file %s", filename.c_str());
-  }
-
-  google::protobuf::io::FileInputStream stream(file.get());
-  ErrorPrinter printer;
-  google::protobuf::io::Tokenizer tokenizer(&stream, &printer);
-
-  google::protobuf::compiler::Parser parser;
-  parser.Parse(&tokenizer, file_desc);
-  return base::OkStatus();
-}
-
 base::Status ExtendMetricsProto(TraceProcessor* trace_processor,
-                                const std::string& extend_metrics_proto,
-                                google::protobuf::DescriptorPool* pool) {
-  google::protobuf::FileDescriptorSet desc_set;
-  auto* file_desc = desc_set.add_file();
-  RETURN_IF_ERROR(ParseToFileDescriptorProto(extend_metrics_proto, file_desc));
-
-  file_desc->set_name(BaseName(extend_metrics_proto));
-  pool->BuildFile(*file_desc);
-
-  std::vector<uint8_t> metric_proto;
-  metric_proto.resize(desc_set.ByteSizeLong());
-  desc_set.SerializeToArray(metric_proto.data(),
-                            static_cast<int>(metric_proto.size()));
-
-  return trace_processor->ExtendMetricsProto(metric_proto.data(),
-                                             metric_proto.size());
+                                const std::string& extend_metrics_proto) {
+  return ExtendMetricsProtos(
+      trace_processor,
+      {{extend_metrics_proto, BaseName(extend_metrics_proto)}});
 }
 
 base::Status RunMetrics(TraceProcessor* trace_processor,
@@ -242,55 +280,25 @@ base::Status ParseMetricExtensionPaths(
   return CheckForDuplicateMetricExtension(metric_extensions);
 }
 
-void ExtendPoolWithBinaryDescriptor(
-    google::protobuf::DescriptorPool& pool,
-    const void* data,
-    int size,
-    const std::vector<std::string>& skip_prefixes) {
-  google::protobuf::FileDescriptorSet desc_set;
-  PERFETTO_CHECK(desc_set.ParseFromArray(data, size));
-  for (const auto& file_desc : desc_set.file()) {
-    if (base::StartsWithAny(file_desc.name(), skip_prefixes))
-      continue;
-    pool.BuildFile(file_desc);
-  }
-}
-
 base::Status LoadMetricExtensionProtos(TraceProcessor* trace_processor,
                                        const std::string& proto_root,
-                                       const std::string& mount_path,
-                                       google::protobuf::DescriptorPool& pool) {
+                                       const std::string& mount_path) {
   if (!base::FileExists(proto_root)) {
     return base::ErrStatus(
         "Directory %s does not exist. Metric extension directory must contain "
         "a 'sql/' and 'protos/' subdirectory.",
         proto_root.c_str());
   }
-  std::vector<std::string> proto_files;
-  RETURN_IF_ERROR(base::ListFilesRecursive(proto_root, proto_files));
+  std::vector<std::string> files;
+  RETURN_IF_ERROR(base::ListFilesRecursive(proto_root, files));
 
-  google::protobuf::FileDescriptorSet parsed_protos;
-  for (const auto& file_path : proto_files) {
+  std::vector<MetricProtoFile> proto_files;
+  for (const auto& file_path : files) {
     if (base::GetFileExtension(file_path) != ".proto")
       continue;
-    auto* file_desc = parsed_protos.add_file();
-    ParseToFileDescriptorProto(proto_root + file_path, file_desc);
-    file_desc->set_name(mount_path + file_path);
+    proto_files.push_back({proto_root + file_path, mount_path + file_path});
   }
-
-  std::vector<uint8_t> serialized_filedescset;
-  serialized_filedescset.resize(parsed_protos.ByteSizeLong());
-  parsed_protos.SerializeToArray(
-      serialized_filedescset.data(),
-      static_cast<int>(serialized_filedescset.size()));
-
-  // Extend the pool for any subsequent reflection-based operations
-  // (e.g. output json)
-  ExtendPoolWithBinaryDescriptor(
-      pool, serialized_filedescset.data(),
-      static_cast<int>(serialized_filedescset.size()), {});
-  return trace_processor->ExtendMetricsProto(serialized_filedescset.data(),
-                                             serialized_filedescset.size());
+  return ExtendMetricsProtos(trace_processor, proto_files);
 }
 
 base::Status LoadMetricExtensionSql(TraceProcessor* trace_processor,
@@ -319,8 +327,7 @@ base::Status LoadMetricExtensionSql(TraceProcessor* trace_processor,
 }
 
 base::Status LoadMetricExtension(TraceProcessor* trace_processor,
-                                 const MetricExtension& extension,
-                                 google::protobuf::DescriptorPool& pool) {
+                                 const MetricExtension& extension) {
   const std::string& disk_path = extension.disk_path();
   const std::string& virtual_path = extension.virtual_path();
 
@@ -332,40 +339,16 @@ base::Status LoadMetricExtension(TraceProcessor* trace_processor,
   // Note: Proto files must be loaded first, because we determine whether an SQL
   // file is a metric or not by checking if the name matches a field of the root
   // TraceMetrics proto.
-  RETURN_IF_ERROR(
-      LoadMetricExtensionProtos(trace_processor, disk_path + "protos/",
-                                kMetricProtoRoot + virtual_path, pool));
+  RETURN_IF_ERROR(LoadMetricExtensionProtos(
+      trace_processor, disk_path + "protos/", kMetricProtoRoot + virtual_path));
   RETURN_IF_ERROR(LoadMetricExtensionSql(trace_processor, disk_path + "sql/",
                                          virtual_path));
 
   return base::OkStatus();
 }
 
-base::Status PopulateDescriptorPool(
-    google::protobuf::DescriptorPool& pool,
-    const std::vector<MetricExtension>& metric_extensions) {
-  // TODO(b/182165266): There is code duplication here with trace_processor_impl
-  // SetupMetrics. This will be removed when we switch the output formatter to
-  // use internal DescriptorPool.
-  std::vector<std::string> skip_prefixes;
-  skip_prefixes.reserve(metric_extensions.size());
-  for (const auto& ext : metric_extensions) {
-    skip_prefixes.push_back(kMetricProtoRoot + ext.virtual_path());
-  }
-  ExtendPoolWithBinaryDescriptor(pool, kMetricsDescriptor.data(),
-                                 kMetricsDescriptor.size(), skip_prefixes);
-  ExtendPoolWithBinaryDescriptor(pool, kAllChromeMetricsDescriptor.data(),
-                                 kAllChromeMetricsDescriptor.size(),
-                                 skip_prefixes);
-  ExtendPoolWithBinaryDescriptor(pool, kAllWebviewMetricsDescriptor.data(),
-                                 kAllWebviewMetricsDescriptor.size(),
-                                 skip_prefixes);
-  return base::OkStatus();
-}
-
 base::Status LoadMetrics(TraceProcessor* trace_processor,
                          const std::string& raw_metric_names,
-                         google::protobuf::DescriptorPool& pool,
                          std::vector<MetricNameAndPath>& name_and_path) {
   std::vector<std::string> split;
   for (base::StringSplitter ss(raw_metric_names, ','); ss.Next();) {
@@ -387,7 +370,7 @@ base::Status LoadMetrics(TraceProcessor* trace_processor,
 
     // The proto must be extended before registering the metric.
     base::Status status =
-        ExtendMetricsProto(trace_processor, no_ext_path + ".proto", &pool);
+        ExtendMetricsProto(trace_processor, no_ext_path + ".proto");
     if (!status.ok()) {
       return base::ErrStatus("Unable to extend metrics proto %s: %s",
                              metric_or_path.c_str(), status.c_message());

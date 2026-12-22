@@ -29,4 +29,5 @@ pb_msg!(TrackEventConfig {
     enable_thread_time_sampling: bool, primitive, 8,
     thread_time_subsampling_ns: u64, primitive, 10,
     filter_dynamic_event_names: bool, primitive, 9,
+    experimental_raw_proto_events: bool, primitive, 11,
 });

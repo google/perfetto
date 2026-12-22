@@ -182,7 +182,7 @@ export class AppImpl implements App {
       disabled: this.embeddedMode,
       hidden: this.initialRouteArgs.hideSidebar,
     });
-    this.embedder = createEmbedder();
+    this.embedder = createEmbedder(this.testingMode);
     this.plugins = new PluginManagerImpl([
       ...this.embedder.defaultPlugins,
       ...this.policy.defaultPlugins,

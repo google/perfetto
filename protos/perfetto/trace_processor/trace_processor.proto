@@ -61,7 +61,9 @@ enum TraceProcessorApiVersion {
   //     Added version_code.
   // 13. Added TPM_REGISTER_SQL_MODULE method.
   // 14. Added parsing mode option to RESET method.
-  TRACE_PROCESSOR_CURRENT_API_VERSION = 14;
+  // 15. Added request_id, outcome and TPM_CANCEL_REQUEST, and
+  //     StatusResult.cancel_support.
+  TRACE_PROCESSOR_CURRENT_API_VERSION = 15;
 }
 
 // At lowest level, the wire-format of the RPC protocol is a linear sequence of
@@ -86,6 +88,23 @@ message TraceProcessorRpc {
   // peer. The typical case is TraceProcessor detecting that the |seq| sequence
   // is broken (e.g. when having two tabs open with the same --httpd instance).
   optional string fatal_error = 5;
+
+  // Set by the client on each request, unique within its connection. The
+  // server copies it onto every reply to that request, including each query
+  // result batch, so that replies can be matched to requests without relying
+  // on their order. Requests without one (older clients) get replies without
+  // one.
+  optional uint64 request_id = 6;
+
+  // How a request ended, on its last reply, when it didn't complete normally.
+  optional RequestOutcome outcome = 7;
+
+  enum RequestOutcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // Stopped by TPM_CANCEL_REQUEST, or because the client closed the
+    // connection.
+    OUTCOME_CANCELLED = 1;
+  }
 
   enum TraceProcessorMethod {
     reserved 4, 12, 14;
@@ -114,6 +133,7 @@ message TraceProcessorRpc {
     TPM_DESTROY_SUMMARIZER = 19;
     TPM_STATEMENT_STREAMING = 20;
     TPM_EXPORT = 21;
+    TPM_CANCEL_REQUEST = 22;
   }
 
   oneof type {
@@ -160,6 +180,8 @@ message TraceProcessorRpc {
     StatementArgs statement_args = 115;
     // For TPM_EXPORT.
     ExportArgs export_args = 116;
+    // For TPM_CANCEL_REQUEST.
+    CancelRequestArgs cancel_request_args = 117;
 
     // TraceProcessorMethod response args.
     // For TPM_APPEND_TRACE_DATA.
@@ -353,6 +375,17 @@ message StatusResult {
   // but you should not attempt to parse it as the format may change
   // without warning.
   optional string version_code = 4;
+
+  enum CancelSupport {
+    // Can't cancel anything. Also what a missing field (older servers) reads
+    // as.
+    CANCEL_SUPPORT_NONE = 0;
+    // Drops queued requests, and stops running ones.
+    CANCEL_SUPPORT_QUEUED_AND_RUNNING = 1;
+  }
+
+  // What this server can cancel. Fixed for the life of the server.
+  optional CancelSupport cancel_support = 5;
 }
 
 // Input for the /compute_metric endpoint.
@@ -564,4 +597,12 @@ message ExportResult {
   optional bytes data = 1;
   optional string error = 2;
   optional bool has_more = 3;
+}
+
+// Input for TPM_CANCEL_REQUEST: asks the server to stop a request. It gets no
+// reply of its own: the cancelled request's last reply says how it ended. Only
+// send it if StatusResult.cancel_support says that the server can cancel.
+message CancelRequestArgs {
+  // The request_id of the request to stop.
+  optional uint64 request_id = 1;
 }

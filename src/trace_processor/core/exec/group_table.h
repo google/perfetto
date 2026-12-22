@@ -40,6 +40,12 @@ namespace perfetto::trace_processor::core::exec {
 // must hold the same kind of key in every batch.
 class GroupTable {
  public:
+  // Nulls are stored as one bit per key column in a 64-bit word.
+  static constexpr uint32_t kMaxKeys = 64;
+
+  // The group Find() gives a key the table doesn't hold.
+  static constexpr uint32_t kNoGroup = UINT32_MAX;
+
   // Writes the group number of each row of `batch` to `groups`, with
   // `columns` as the key. New keys get new groups. On error, returns the
   // index in `columns` of the bad column. A column is bad if it cannot be a
@@ -54,7 +60,14 @@ class GroupTable {
                                        base::Span<const uint32_t> columns,
                                        uint32_t* groups);
 
+  // As FindOrCreate(), but adds no group: a key the table doesn't hold gets
+  // kNoGroup. The table must hold a group.
+  std::optional<uint32_t> Find(const RowBatch& batch,
+                               base::Span<const uint32_t> columns,
+                               uint32_t* groups);
+
   uint32_t size() const { return static_cast<uint32_t>(hashes_.size()); }
+
   void Clear();
   // Clear(), keeping at most `kept` bytes of each list for the next run.
   void EndRun(uint64_t kept);
@@ -82,15 +95,23 @@ class GroupTable {
     return group_rows_.data() + uint64_t{group} * stride_;
   }
 
-  // Whether key `k` of `group` is null.
+  // Whether key `k` of `group` is null. A null string is null.
   bool IsNull(uint32_t group, uint32_t k) const {
-    auto nulls =
-        static_cast<uint64_t>(group_rows_.data()[uint64_t{group} * stride_]);
-    return (nulls >> k) & 1;
+    return (NullBits(group) >> k) & 1;
   }
+  bool HasNull(uint32_t group) const { return NullBits(group) != 0; }
 
  private:
   enum class Kind : uint8_t { kInteger, kDouble, kString };
+
+  uint64_t NullBits(uint32_t group) const {
+    return static_cast<uint64_t>(group_rows_.data()[uint64_t{group} * stride_]);
+  }
+  template <bool kCreate>
+  std::optional<uint32_t> Lookup(const RowBatch& batch,
+                                 const Selection& rows,
+                                 base::Span<const uint32_t> columns,
+                                 uint32_t* groups);
 
   // Reads key column `k` into `Keys(k)` and sets its null bits in `nulls_`.
   std::optional<Kind> Load(const ColumnView& column,
@@ -99,6 +120,7 @@ class GroupTable {
                            uint32_t count);
   // Fast path for a single key column with no nulls. It compares the key
   // values directly.
+  template <bool kCreate>
   void FindValues(uint32_t count, uint32_t* groups);
   // Adds a group for the key of `row` and returns its number.
   uint32_t Add(uint32_t row, uint64_t hash);

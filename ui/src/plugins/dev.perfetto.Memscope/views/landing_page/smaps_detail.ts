@@ -30,10 +30,11 @@ import {TextInput} from '../../../../widgets/text_input';
 import {BillboardStrip} from '../../components/billboard';
 import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
-import {deltaText, formatBytes, formatDelta, statCard} from './mem_format';
+import {deltaText, formatDelta, statCard} from './mem_format';
 import {deltaCell, emptyPanel, loadingPanel} from './section_widgets';
 import {MEMMAP_GREY} from './smaps_categories';
 import type {SnapshotCluster} from './snapshot_clusters';
+import {formatBytesIec} from '../../../../base/bytes_format';
 
 const TITLE = 'Memory Map';
 
@@ -325,7 +326,7 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
           {label: 'Swap', get: (r) => r.swap},
         ];
 
-    const fmtCell = (n: number) => (n > 0 ? formatBytes(n) : '-');
+    const fmtCell = (n: number) => (n > 0 ? formatBytesIec(n) : '-');
     const numCells = (r: SmapsPathRow) => {
       const b = baseByPath.get(r.path);
       return cols.map((c) => {
@@ -485,7 +486,11 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Total RSS',
-                value: formatBytes(totalRss),
+                desc:
+                  'Resident Set Size — total physical RAM currently mapped ' +
+                  'by this process across all listed mappings, including ' +
+                  'pages shared with other processes.',
+                value: formatBytesIec(totalRss),
                 sub: comparing
                   ? deltaText(
                       totalRss - baseRss,
@@ -497,7 +502,11 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'RSS anon + swap',
-                value: formatBytes(totalAnonSwap),
+                desc:
+                  'Anonymous resident memory plus swapped-out pages. Tracks ' +
+                  'the process’s private, non-file-backed footprint even ' +
+                  'when pages are paged out to zram.',
+                value: formatBytesIec(totalAnonSwap),
                 sub: comparing
                   ? deltaText(
                       totalAnonSwap - baseAnonSwap,
@@ -509,7 +518,10 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Total PSS',
-                value: formatBytes(totalPss),
+                desc:
+                  'Proportional Set Size — resident memory with shared pages ' +
+                  'divided evenly across the processes sharing them.',
+                value: formatBytesIec(totalPss),
                 sub: comparing
                   ? deltaText(
                       totalPss - basePss,
@@ -521,7 +533,10 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Private dirty',
-                value: formatBytes(totalPrivDirty),
+                desc:
+                  'Modified pages owned exclusively by this process that ' +
+                  'cannot be discarded cleanly or shared with other processes.',
+                value: formatBytesIec(totalPrivDirty),
                 sub: comparing
                   ? deltaText(
                       totalPrivDirty - basePrivDirty,
@@ -533,7 +548,10 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             statCard([
               {
                 label: 'Swap',
-                value: formatBytes(totalSwap),
+                desc:
+                  'Anonymous pages moved out of RAM into swap space ' +
+                  '(typically zram on Android).',
+                value: formatBytesIec(totalSwap),
                 sub: comparing
                   ? deltaText(
                       totalSwap - baseSwap,

@@ -36,6 +36,8 @@ struct SortSpec {
   // Holds the strings of the string keys, which there can be only if it is
   // given. Must outlive the sort.
   const StringPool* pool = nullptr;
+  // The stage its errors name.
+  const char* stage = "";
 };
 
 // Stably sorts rows by their keys. Nulls sort as in SQLite: first ascending,
@@ -70,7 +72,7 @@ class Sort final : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    using Breaker::State::State;
+    explicit State(Context& context) : Breaker::State(context) {}
 
     SortedRows& rows = NewForRun<SortedRows>();
     uint32_t& emitted = NewValue<uint32_t>();

@@ -36,10 +36,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using test::ArraySource;
-using test::Sequence;
-using ::testing::ElementsAre;
-
 // Keeps every second row, standing in for a real operator. The rows it picks
 // are scratch for one execution, so they live in the state, not the plan.
 class DropOddRows final : public Operator {
@@ -113,7 +109,7 @@ class Twice final : public Operator {
 
 TEST(OperatorTest, NarrowingAComposedViewKeepsIt) {
   ObjectArena arena;
-  ArraySource source(Sequence(17));
+  test::ArraySource source(test::Sequence(17));
   FlexVector<Pipeline::Step> ops;
   for (int i = 0; i < 3; ++i) {
     ops.push_back(arena.New<DropOddRows>());
@@ -122,12 +118,12 @@ TEST(OperatorTest, NarrowingAComposedViewKeepsIt) {
 
   // Keeping every second row three times leaves every eighth. The third
   // operator narrows a selection the batch already composed, in place.
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 8, 16));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 8, 16));
 }
 
 // Reads every row of every batch, and reads them all again when reopened.
 TEST(SinkTest, ReadsEveryRowOfEveryBatch) {
-  ArraySource source(Sequence(kMaxBatchRows * 2 + 7));
+  test::ArraySource source(test::Sequence(kMaxBatchRows * 2 + 7));
   Pipeline pipeline(source, {});
 
   for (int run = 0; run < 2; ++run) {
@@ -195,14 +191,14 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
     read_payload.push_back(cursor.Value<int64_t>(0));
     read_computed.push_back(cursor.Value<int64_t>(1));
   }
-  EXPECT_THAT(read_payload, ElementsAre(12, 13));
-  EXPECT_THAT(read_computed, ElementsAre(90, 91));
+  EXPECT_THAT(read_payload, ::testing::ElementsAre(12, 13));
+  EXPECT_THAT(read_computed, ::testing::ElementsAre(90, 91));
 }
 
 // A cursor is at eof until it is opened. Once it reports eof, advancing again
 // must still report eof.
 TEST(SinkTest, EofStaysEof) {
-  ArraySource source({1, 2});
+  test::ArraySource source({1, 2});
   Pipeline pipeline(source, {});
   RowCursor cursor(pipeline);
   EXPECT_TRUE(cursor.eof());
@@ -299,7 +295,7 @@ class Recording final : public Operator {
 // the step, before the steps above it are done, and every run starts empty.
 TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
   ObjectArena arena;
-  ArraySource source({10, 20});
+  test::ArraySource source({10, 20});
   const FlexVector<uint32_t>* seen = nullptr;
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Recording>(&seen));
@@ -321,7 +317,7 @@ TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
       // done.
       EXPECT_EQ(seen->size(), 2u);
     }
-    EXPECT_THAT(rows, ElementsAre(0, 99, 100));
+    EXPECT_THAT(rows, ::testing::ElementsAre(0, 99, 100));
     EXPECT_EQ(seen->size(), 2u);
   }
 }
@@ -330,39 +326,39 @@ TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
 // called again.
 TEST(OperatorTest, FanOutNestsInnermostFirst) {
   ObjectArena arena;
-  ArraySource source({10, 20});
+  test::ArraySource source({10, 20});
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Twice>());
   ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
 
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 1, 0, 1, 0, 1, 0, 1));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 1, 0, 1, 0, 1, 0, 1));
 }
 
 // What an operator lets go at the end is pushed through the operators above
 // it, fan-out included.
 TEST(FinishTest, RowsLetGoPassThroughTheOperatorsAbove) {
   ObjectArena arena;
-  ArraySource source({10, 20});
+  test::ArraySource source({10, 20});
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Trailer>(99u, 1u));
   ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
 
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 1, 0, 1, 99, 99));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 1, 0, 1, 99, 99));
 }
 
 // An operator is only finished once everything below it has been, so the
 // rows the lower one lets go reach it as ordinary input first.
 TEST(FinishTest, OperatorsAreFinishedBottomUp) {
   ObjectArena arena;
-  ArraySource source({10});
+  test::ArraySource source({10});
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Trailer>(7u, 1u));
   ops.push_back(arena.New<Trailer>(8u, 1u));
   Pipeline pipeline(source, std::move(ops));
 
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 7, 8));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 7, 8));
 }
 
 // Keeps every second row in place, remembering the batch it was given.
@@ -399,7 +395,7 @@ class DropOddRowsInPlace final : public Transform {
 
 TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
   ObjectArena arena;
-  ArraySource source({10, 20, 30, 40, 50});
+  test::ArraySource source({10, 20, 30, 40, 50});
   auto drop = arena.New<DropOddRowsInPlace>();
   const DropOddRowsInPlace* transform = drop;
   FlexVector<Pipeline::Step> steps;
@@ -415,7 +411,7 @@ TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
   EXPECT_EQ(batch->size(), 3u);
   // Nothing was copied between the transform and the caller.
   EXPECT_EQ(transform->seen, batch);
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 2, 4));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 2, 4));
 }
 
 }  // namespace

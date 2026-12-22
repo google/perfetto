@@ -35,6 +35,8 @@
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_redaction/add_synth_threads_to_process_trees.h"
 #include "src/trace_redaction/broadphase_packet_filter.h"
+#include "src/trace_redaction/build_binder_transactions.h"
+#include "src/trace_redaction/collect_binder_transactions.h"
 #include "src/trace_redaction/collect_clocks.h"
 #include "src/trace_redaction/collect_frame_cookies.h"
 #include "src/trace_redaction/collect_heap_dumps.h"
@@ -50,11 +52,13 @@
 #include "src/trace_redaction/merge_threads.h"
 #include "src/trace_redaction/package_validation.h"
 #include "src/trace_redaction/populate_allow_lists.h"
+#include "src/trace_redaction/populate_binder_anonymization.h"
 #include "src/trace_redaction/prune_heap_dumps.h"
 #include "src/trace_redaction/prune_missing_uid_packets.h"
 #include "src/trace_redaction/prune_package_list.h"
 #include "src/trace_redaction/prune_perf_events.h"
 #include "src/trace_redaction/prune_shell_packets.h"
+#include "src/trace_redaction/redact_binder_events.h"
 #include "src/trace_redaction/redact_ftrace_events.h"
 #include "src/trace_redaction/redact_process_events.h"
 #include "src/trace_redaction/redact_sched_events.h"
@@ -366,6 +370,12 @@ std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
   pass1->emplace_collect<CollectFrameCookies>();
   pass1->emplace_collect<CollectHeapDumps>();
 
+  // Decides binder mode from the trusted trace_config (final at the end of
+  // collection, before any builder runs) and collects raw kernel binder and
+  // B/E atrace print events in a single pass. Without binder mode, all binder
+  // primitives below are no-ops (base behavior).
+  pass1->emplace_collect<CollectBinderTransactions>();
+
   // Add all validators.
   pass1->emplace_validator<PackageValidation>();
   pass1->emplace_validator<TimelineValidation>();
@@ -389,6 +399,19 @@ std::unique_ptr<TraceRedactor> TraceRedactor::CreateInstance(
     // the masks (i.e. PopulateAllowlists).
     pass1->emplace_build<PopulateAllowlists>();
     pass1->emplace_transform<BroadphasePacketFilter>();
+  }
+
+  {
+    // All binder decisions are made here, before any transform runs. They
+    // need the timeline, the package uid and the synthetic process
+    // (BuildSyntheticThreads).
+    pass1->emplace_build<BuildBinderTransactions>();
+    pass1->emplace_build<PopulateBinderAnonymization>();
+
+    // Keeps / drops / rewrites binder events and foreign AIDL print events.
+    // Must run before RedactProcessEvents (print filter) and MergeThreadsPids,
+    // which both leave the synthetic binder threads alone.
+    pass1->emplace_transform<RedactBinderEvents>();
   }
 
   {

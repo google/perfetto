@@ -122,7 +122,9 @@ class SharedRingBufferReader {
     virtual void OnDataLoss(WriterID) = 0;
   };
 
-  SharedRingBufferReader(SharedRingBuffer* ring, Delegate* delegate);
+  SharedRingBufferReader(SharedRingBuffer* ring,
+                         Delegate* delegate,
+                         uint32_t read_pos_publish_interval = 0);
   ~SharedRingBufferReader();
 
   SharedRingBufferReader(const SharedRingBufferReader&) = delete;
@@ -137,7 +139,10 @@ class SharedRingBufferReader {
   //   A separate attempt limit bounds retries at each position. Reaching it
   //   leaves that position unchanged and requests another drain.
   //
-  // Publishes read_pos once and wakes writers parked on a full ring buffer.
+  // Publishes read_pos at the end of the pass, and also every
+  // |read_pos_publish_interval| positions if that is not 0. Each publication
+  // wakes writers parked on a full ring buffer.
+  //
   // The budget bounds copying and delegate callbacks in this pass.
   // This lets other tasks run between passes over a large ring buffer.
   DrainResult Drain(uint32_t max_positions);
@@ -164,7 +169,7 @@ class SharedRingBufferReader {
  private:
   friend class test::SharedRingBufferInternalsForTest;
 
-  // Consumes at most one position. Drain() publishes read_pos once per pass.
+  // Consumes at most one position. Only Drain() publishes read_pos.
   ConsumeResult ConsumeNextPosition();
 
   enum class CopiedChunkStatus {
@@ -195,8 +200,10 @@ class SharedRingBufferReader {
   Delegate* const delegate_;
   const uint32_t num_chunks_;
   const uint32_t chunk_size_;
+  // UINT32_MAX if the constructor got 0, so Drain() publishes only at the end.
+  const uint32_t read_pos_publish_interval_;
 
-  // The reader owns this value and publishes it once per Drain().
+  // The reader owns this value and publishes it in Drain().
   uint32_t read_pos_ = 0;
   bool has_protocol_error_ = false;
 

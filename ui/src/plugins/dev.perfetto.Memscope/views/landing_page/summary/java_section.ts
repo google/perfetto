@@ -22,11 +22,10 @@ import {Time, type time} from '../../../../../base/time';
 import type {Trace} from '../../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
 import {Panel} from '../../../components/panel';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
 import {
   deltaText,
-  formatBytes,
   formatCountDelta,
   formatDelta,
   statCard,
@@ -46,6 +45,7 @@ import {ProgressBar} from '../../../components/progress_bar';
 import {Stack} from '../../../../../widgets/stack';
 import {BillboardStrip} from '../../../components/billboard';
 import type {SnapshotSelection} from '../snapshot_clusters';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 const TITLE = 'Java Memory';
 
@@ -543,7 +543,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       insight.push(
         m('b', shortClassName(topRetainer.typeName)),
         ' retains ',
-        m('b', formatBytes(retained)),
+        m('b', formatBytesIec(retained)),
         ' - ',
         m(
           'b',
@@ -568,9 +568,28 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
     const classCols = [
       {label: 'Class'},
       {label: 'Instances', num: true},
-      {label: 'Shallow', num: true},
-      {label: 'Native', num: true},
-      {label: 'Retained', num: true},
+      {
+        label: 'Shallow',
+        num: true,
+        help:
+          'Memory consumed directly by the instances of this class alone, ' +
+          'excluding objects they reference.',
+      },
+      {
+        label: 'Native',
+        num: true,
+        help:
+          'Native memory registered directly against reachable instances of ' +
+          'this class (e.g. via NativeAllocationRegistry).',
+      },
+      {
+        label: 'Retained',
+        num: true,
+        help:
+          'Total Java + native memory that would be freed if all reachable ' +
+          'instances of this class were garbage collected (from the ' +
+          'dominator tree).',
+      },
       {label: 'Share', num: true},
     ];
     const classRow = (
@@ -600,21 +619,21 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
           formatCountDelta,
         ),
         withDelta(
-          formatBytes(c.reachableSizeBytes),
+          formatBytesIec(c.reachableSizeBytes),
           b !== undefined
             ? c.reachableSizeBytes - b.reachableSizeBytes
             : undefined,
         ),
         withDelta(
           c.reachableNativeSizeBytes > 0
-            ? formatBytes(c.reachableNativeSizeBytes)
+            ? formatBytesIec(c.reachableNativeSizeBytes)
             : '-',
           b !== undefined
             ? c.reachableNativeSizeBytes - b.reachableNativeSizeBytes
             : undefined,
         ),
         withDelta(
-          formatBytes(retained),
+          formatBytesIec(retained),
           baseRetained !== undefined ? retained - baseRetained : undefined,
         ),
         shareCell(
@@ -666,6 +685,9 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
+        help:
+          'Summary of the selected ART Java heap graph dump (heap_graph). ' +
+          'ART overhead comes from the nearest smaps snapshot.',
         controls: [
           showInTimelineLink(
             trace,
@@ -677,12 +699,17 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
-          insight.length > 0 && m(Callout, {intent: Intent.Primary}, insight),
+          insight.length > 0 &&
+            m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           m(BillboardStrip, [
             statCard([
               {
                 label: 'Heap',
-                value: formatBytes(cur.totalHeapSize),
+                desc:
+                  'Total shallow size of all objects in the Java heap dump, ' +
+                  'including both reachable objects and unreachable garbage ' +
+                  'awaiting collection.',
+                value: formatBytesIec(cur.totalHeapSize),
                 sub: comparing
                   ? deltaText(
                       cur.totalHeapSize - baseStats.totalHeapSize,
@@ -694,6 +721,10 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Live objects',
+                desc:
+                  'Total number of object instances recorded in the Java ' +
+                  'heap dump, split below into reachable and unreachable ' +
+                  'counts.',
                 value: cur.totalObjCount.toLocaleString(),
                 sub: comparing
                   ? deltaText(
@@ -709,7 +740,11 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             statCard([
               {
                 label: 'Registered native',
-                value: formatBytes(cur.reachableNativeSize),
+                desc:
+                  'Native memory tied to reachable Java objects via ' +
+                  'NativeAllocationRegistry (such as bitmap pixel buffers ' +
+                  'and direct ByteBuffers).',
+                value: formatBytesIec(cur.reachableNativeSize),
                 sub: comparing
                   ? deltaText(
                       cur.reachableNativeSize - baseStats.reachableNativeSize,
@@ -723,7 +758,11 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
               statCard([
                 {
                   label: 'ART overhead',
-                  value: formatBytes(curArt),
+                  desc:
+                    'Resident + swapped memory in ART runtime mappings ' +
+                    '(.art images and JIT code cache) from the nearest smaps ' +
+                    'snapshot.',
+                  value: formatBytesIec(curArt),
                   sub:
                     comparing && baseArt !== undefined
                       ? deltaText(

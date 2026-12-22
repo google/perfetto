@@ -28,10 +28,11 @@ import {
   NUM_NULL,
   STR,
 } from '../../../../../trace_processor/query_result';
-import {deltaText, formatBytes, formatDelta, statCard} from '../mem_format';
+import {deltaText, formatDelta, statCard} from '../mem_format';
 import {BillboardStrip} from '../../../components/billboard';
 import {ColorChip} from '../../../components/color_chip';
 import {oomScoreBucket, oomBucketLabel} from '../../../process_data';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 // Uptime + OOM score, from the process's last heap-graph dump.
 interface StatsData {
@@ -125,23 +126,25 @@ function formatDurationShort(ns: number): string {
 // (→ "…"). `sub` is an optional caption shown under an available value.
 interface Cell {
   readonly label: string;
+  readonly desc?: m.Children;
   readonly loading: boolean;
   readonly value?: m.Children;
   readonly sub?: m.Children;
 }
 
-// Renders a cell into the {label, value, sub} shape statCard expects, mapping
-// the loading/absent states to "…" / "N/A - not available".
+// Renders a cell into the {label, value, sub, desc} shape statCard expects,
+// mapping the loading/absent states to "…" / "N/A - not available".
 function renderCell(c: Cell): {
   label: string;
+  desc?: m.Children;
   value: m.Children;
   sub?: m.Children;
 } {
-  if (c.loading) return {label: c.label, value: '…'};
+  if (c.loading) return {label: c.label, desc: c.desc, value: '…'};
   if (c.value === undefined) {
-    return {label: c.label, value: '-', sub: 'not available'};
+    return {label: c.label, desc: c.desc, value: '-', sub: 'not available'};
   }
-  return {label: c.label, value: c.value, sub: c.sub};
+  return {label: c.label, desc: c.desc, value: c.value, sub: c.sub};
 }
 
 // A card whose stats are all Cells - always rendered, so missing facts surface
@@ -196,6 +199,9 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
     const uptimeCard = cellCard([
       {
         label: 'Uptime',
+        desc:
+          'How long the process had been running when the latest Java heap ' +
+          'dump was captured.',
         loading: statsLoading,
         value:
           stats?.uptime !== undefined
@@ -204,6 +210,10 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
       },
       {
         label: 'OOM score',
+        desc:
+          'Android oom_score_adj at the latest heap dump. Lower values are ' +
+          'more protected from the low-memory killer; higher values are ' +
+          'killed first under pressure.',
         loading: statsLoading,
         value:
           stats?.oomScoreAdj !== undefined ? `${stats.oomScoreAdj}` : undefined,
@@ -231,12 +241,27 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
     const rssCard = cellCard([
       {
         label: 'Peak RSS',
+        desc:
+          'Highest total anonymous RSS + swap observed across all smaps ' +
+          'snapshots for this process in the trace.',
         loading: snapsLoading,
-        value: peak !== undefined ? formatBytes(peak) : undefined,
+        value: peak !== undefined ? formatBytesIec(peak) : undefined,
         sub: 'rss anon + swap',
       },
       {
         label: 'RSS spike',
+        desc: [
+          m(
+            'p',
+            'How much the kernel RSS high-watermark (mem.rss.watermark) ' +
+              'exceeded the highest sampled mem.rss counter. Reveals ' +
+              'short-lived spikes missed between polls. ',
+          ),
+          m(
+            'strong',
+            'Note: mem.rss.watermark is not necessarily reset when we start recording so this result may be misleading.',
+          ),
+        ],
         loading: countersLoading,
         value: spike !== undefined ? deltaText(spike) : undefined,
         sub: 'hi-watermark − max',
@@ -258,12 +283,18 @@ export class TraceOverview implements m.ClassComponent<TraceOverviewAttrs> {
     const deltaCard = cellCard([
       {
         label: 'Memory Δ',
+        desc:
+          'Change in total anonymous RSS + swap from the first to the last ' +
+          'smaps snapshot in the trace.',
         loading: snapsLoading,
         value: total !== undefined ? deltaText(total) : undefined,
         sub: 'first → last',
       },
       {
         label: 'Trend',
+        desc:
+          'Average rate of change in anonymous RSS + swap between the first ' +
+          'and last smaps snapshots, extrapolated per hour.',
         loading: snapsLoading,
         value:
           total !== undefined && spanSeconds > 0

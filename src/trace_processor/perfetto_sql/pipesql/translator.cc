@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -73,6 +74,44 @@ Translator::Translator(SyntaqliteParser* p,
 
 base::StatusOr<ColumnId> Translator::Resolve(NameId name, uint32_t at) const {
   return Resolve(std::nullopt, name, at);
+}
+
+base::StatusOr<std::vector<Translator::ListedColumn>> Translator::ResolveList(
+    uint32_t list) {
+  std::vector<ListedColumn> out;
+  if (!syntaqlite_node_is_present(list)) {
+    return out;
+  }
+  const void* node = syntaqlite_parser_node(parser(), list);
+  for (uint32_t i = 0; i < syntaqlite_list_count(node); ++i) {
+    uint32_t item = syntaqlite_list_child_id(node, i);
+    const auto* column = Node<SyntaqlitePerfettoPipeColumn>(parser(), item);
+    std::optional<NameId> qualifier;
+    if (IsSpanPresent(column->qualifier)) {
+      qualifier = Name(column->qualifier);
+    }
+    NameId name = Name(column->name);
+    std::optional<NameId> alias;
+    if (IsSpanPresent(column->alias)) {
+      alias = Name(column->alias);
+    }
+    ASSIGN_OR_RETURN(ColumnId id, Resolve(qualifier, name, item));
+    if (std::none_of(out.begin(), out.end(), [id](const ListedColumn& c) {
+          return c.column.id == id;
+        })) {
+      out.push_back({NamedColumn{alias.value_or(name), id}, item});
+    }
+  }
+  return out;
+}
+
+std::vector<ColumnId> Translator::IdsOf(base::Span<const ListedColumn> listed) {
+  std::vector<ColumnId> ids;
+  ids.reserve(listed.size());
+  for (const ListedColumn& c : listed) {
+    ids.push_back(c.column.id);
+  }
+  return ids;
 }
 
 base::Status Translator::Unsupported(uint32_t at, std::string_view what) const {
@@ -146,7 +185,7 @@ void Translator::AddAlias(NameId name, size_t first_column) {
 }
 
 void Translator::ReplaceAliasColumns(
-    const std::vector<std::pair<ColumnId, ColumnId>>& replaced) {
+    base::Span<const std::pair<ColumnId, ColumnId>> replaced) {
   for (Alias& alias : scope_.aliases) {
     std::vector<RowColumn> columns;
     for (RowColumn column : alias.columns) {
@@ -206,19 +245,19 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       return TranslateIntervalFlatten(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:
       return TranslateIntervalFillGaps(this, stage);
-    // Grammar-accepted stages that do not yet have execution support.
-    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE:
-      unsupported = "INTERVAL MERGE";
-      break;
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING:
+      return TranslateIntervalKeyOverlapping(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING:
+      return TranslateIntervalMergeOverlapping(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
-      unsupported = "INTERVALS FROM EVENTS";
-      break;
+      return TranslateIntervalsFromEvents(this, stage);
+    // Grammar-accepted stages that do not yet have execution support.
     case SYNTAQLITE_NODE_PERFETTO_TREE_FIND: {
       const auto* find = Node<SyntaqlitePerfettoTreeFind>(p_, stage);
       if (find->join_type != SYNTAQLITE_JOIN_TYPE_INNER &&
           find->join_type != SYNTAQLITE_JOIN_TYPE_LEFT) {
-        return source_(stage).AddTraceback(
-            0, base::ErrStatus("TREE FIND can only be preceded by LEFT"));
+        SetOperation("TREE FIND");
+        return Expected(stage, "INNER or LEFT before it");
       }
       unsupported = "TREE FIND";
       break;
@@ -250,8 +289,8 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       break;
     }
   }
-  return source_(stage).AddTraceback(
-      0, base::ErrStatus("%s is not supported yet", unsupported.c_str()));
+  SetOperation("");
+  return Unsupported(stage, unsupported);
 }
 
 base::Status Translator::Err(uint32_t at,
@@ -270,8 +309,10 @@ base::Status Translator::Err(uint32_t at,
       {"no such table alias: '", "'"},
   };
   const Shape& shape = kShapes[static_cast<size_t>(error)];
+  // A stage the grammar accepts but no translator handles has no operation.
+  const char* sep = *scope_.operation ? ": " : "";
   return source_(at).AddTraceback(
-      0, base::ErrStatus("%s: %s%.*s%s%s", scope_.operation, shape.prefix,
+      0, base::ErrStatus("%s%s%s%.*s%s%s", scope_.operation, sep, shape.prefix,
                          static_cast<int>(what.size()), what.data(),
                          shape.suffix, detail.c_str()));
 }
@@ -296,7 +337,7 @@ std::string Translator::Origin(const RowColumn& column) const {
 }
 
 std::string Translator::AmbiguousCandidates(
-    const std::vector<const RowColumn*>& matches) const {
+    base::Span<const RowColumn* const> matches) const {
   std::string candidates;
   for (const RowColumn* match : matches) {
     candidates += (candidates.empty() ? ": it could be " : " or ");
@@ -315,7 +356,7 @@ const Translator::Alias* Translator::FindAlias(NameId name) const {
 }
 
 std::optional<ColumnId> Translator::FindColumn(
-    const std::vector<NamedColumn>& columns,
+    base::Span<const NamedColumn> columns,
     NameId name) const {
   for (const NamedColumn& column : columns) {
     if (Same(column.name, name)) {
@@ -446,7 +487,9 @@ Translator::TranslateAggregateList(uint32_t list_id) {
     if (function == "COUNT" && call.flags.bits.star) {
       item.function = Function::kCountStar;
     } else {
-      if (function == "SUM") {
+      if (function == "COUNT") {
+        item.function = Function::kCount;
+      } else if (function == "SUM") {
         item.function = Function::kSum;
       } else if (function == "MIN") {
         item.function = Function::kMin;
@@ -458,18 +501,23 @@ Translator::TranslateAggregateList(uint32_t list_id) {
       if (call.flags.bits.star) {
         return Expected(agg->expr, "a column name, not *");
       }
+      if (!syntaqlite_node_is_present(call.args)) {
+        return Expected(agg->expr, "exactly one argument");
+      }
       const auto* args = Node<SyntaqliteExprList>(p_, call.args);
-      if (!syntaqlite_node_is_present(call.args) ||
-          syntaqlite_list_count(args) != 1) {
+      if (syntaqlite_list_count(args) != 1) {
         return Expected(agg->expr, "exactly one argument");
       }
       uint32_t arg_id = syntaqlite_list_child_id(args, 0);
       ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(arg_id));
       PlanType type = ColumnType(item.column);
-      if (type.storage() &&
-          !(type.Is<core::Uint32>() || type.Is<core::Int32>() ||
-            type.Is<core::Int64>())) {
-        return Expected(arg_id, "an integer column");
+      if (type.Is<core::Double>()) {
+        item.input = Builder::AggregateItem::Input::kDouble;
+      } else if (type.Is<core::String>()) {
+        item.input = Builder::AggregateItem::Input::kString;
+      }
+      if (!core::exec::CanAggregate(item.function, item.input)) {
+        return Expected(arg_id, "a number to sum, not a string");
       }
     }
     out.items.push_back(item);

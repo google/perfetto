@@ -119,6 +119,10 @@ pub mod thread_descriptor;
 #[path = "track_descriptor.pz.rs"]
 pub mod track_descriptor;
 
+/// `track_dimension` protos.
+#[path = "track_dimension.pz.rs"]
+pub mod track_dimension;
+
 /// `track_event` protos.
 #[path = "track_event.pz.rs"]
 pub mod track_event;

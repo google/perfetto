@@ -272,7 +272,8 @@ void Planner::AddFilter(FilterSpec& spec, logical::FilterStrategy strategy) {
   f.estimated_rows_after_null_prune = rows_.rows().estimated;
 
   if (spec.op.Is<In>()) {
-    rows_.ApplyInFilter(col.duplicate_state, col.estimated_distinct);
+    rows_.ApplyInFilter(col.duplicate_state, col.estimated_distinct,
+                        kAssumedInListSize);
   } else if (spec.op.Is<Eq>()) {
     rows_.ApplyEqualityFilter(col.duplicate_state, col.estimated_distinct);
   } else {
@@ -307,7 +308,8 @@ void Planner::AddIndexFilter(std::vector<FilterSpec>& specs,
     p.rows_in = rows_.rows();
     p.value_index = ReserveFilterValueSlot(fs);
     if (fs.op.Is<In>()) {
-      rows_.ApplyInFilter(col.duplicate_state, col.estimated_distinct);
+      rows_.ApplyInFilter(col.duplicate_state, col.estimated_distinct,
+                          kAssumedInListSize);
     } else {
       rows_.ApplyEqualityFilter(col.duplicate_state, col.estimated_distinct);
     }

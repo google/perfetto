@@ -45,7 +45,7 @@ import {
   type CategoryId,
 } from '../../process_categories';
 import {Billboard, BillboardStrip} from '../../components/billboard';
-import {HelpTooltip} from '../../components/help_tooltip';
+import {HelpTooltip} from '../../../../widgets/help_tooltip';
 import {ColorChip, chipColor} from '../../components/color_chip';
 import {
   billboardBytes,
@@ -546,20 +546,18 @@ export class ProcessesTab implements m.ClassComponent<ProcessesTabAttrs> {
                 },
               }),
             m('h2', title),
-            m(HelpTooltip, {
-              content: m.fragment({}, [
-                m('div', [
-                  'Stacked memory per process (or per category / OOM bucket). ' +
-                    'Totals may exceed actual usage because RSS counts shared ' +
-                    'pages (COW, mmap) in every process that maps them.',
-                ]),
-                m('div', [
-                  'Source: linux.process_stats data source (traced_probes) polling ' +
-                    '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
-                    'and /proc/<pid>/stat.',
-                ]),
+            m(HelpTooltip, [
+              m('div', [
+                'Stacked memory per process (or per category / OOM bucket). ' +
+                  'Totals may exceed actual usage because RSS counts shared ' +
+                  'pages (COW, mmap) in every process that maps them.',
               ]),
-            }),
+              m('div', [
+                'Source: linux.process_stats data source (traced_probes) polling ' +
+                  '/proc/<pid>/status, /proc/<pid>/dmabuf_rss, /proc/<pid>/oom_score_adj ' +
+                  'and /proc/<pid>/stat.',
+              ]),
+            ]),
             m(
               '.pf-memscope-panel__controls',
               m(
