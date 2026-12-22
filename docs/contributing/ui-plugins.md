@@ -184,37 +184,43 @@ async onTraceLoad(trace: Trace) {
 Every plugin runs on every trace loaded by users who have it enabled. Follow
 these four rules to keep trace load fast and plugin UI well-behaved:
 
-1. **Avoid empty-run SQL tax:** Before running `INCLUDE PERFETTO MODULE` or
-   querying derived views in `onTraceLoad()`, check whether the trace contains
-   relevant rows against a base table (`track`, `counter_track`, `slice`) and
-   return early when absent. Prefer gating on stable Trace Processor track or
-   table types (such as `counter_track.type`) rather than internal stdlib
-   implementation details that may change over time.
+1. **Avoid empty-run SQL tax:** Keep `onTraceLoad()` fast on traces without
+   matching data by ensuring the underlying SQL stdlib module returns in ~0ms
+   when empty, rather than duplicating track-type filter strings
+   (`WHERE type = '...'`) in UI code. For example, join small dimension tables
+   first with `CROSS JOIN` (`FROM track CROSS JOIN counter` instead of
+   `FROM counter JOIN track`) so SQLite scans the small `track` table first and
+   exits immediately instead of full-scanning `counter` or `slice`. Return early
+   in `onTraceLoad()` when the query returns zero rows, before registering tabs
+   or running follow-up queries:
+
+   ```sql
+   -- In the stdlib module: force SQLite to scan `track` before `counter`.
+   SELECT c.id, c.ts, c.value, t.name
+   FROM track AS t
+   CROSS JOIN counter AS c ON c.track_id = t.id
+   WHERE t.type = 'power_rails';
+   ```
 
    ```ts
-   import {NUM} from '../../trace_processor/query_result';
-
    async onTraceLoad(ctx: Trace): Promise<void> {
-     const res = await ctx.engine.query(
-       `SELECT EXISTS(
-          SELECT 1 FROM counter_track WHERE type = 'power_rails' LIMIT 1
-        ) AS has_data`,
-     );
-     if (res.firstRow({has_data: NUM}).has_data === 0) {
+     const res = await ctx.engine.query(`
+       INCLUDE PERFETTO MODULE android.power_rails;
+       SELECT track_id, power_rail_name FROM android_power_rails_metadata;
+     `);
+     if (res.numRows() === 0) {
        return;
      }
-     await ctx.engine.query('INCLUDE PERFETTO MODULE android.power_rails;');
-     // ...
+     // Register tracks, tabs, and follow-up queries only when rows exist.
    }
    ```
 
 2. **Scope eager work in `onTraceLoad()`:** Doing upfront work during trace
    load can make sense when a trace actually contains relevant data and users
-   expect snappy interaction afterward. Focus first on skipping heavy stdlib
-   includes and table materializations on traces with **no relevant data**
-   (rule 1), and reserve lazy-loading (deferring work until the user selects a
-   slice, opens a tab, or runs a command) for niche or rarely used features
-   whose underlying data is common across traces.
+   expect snappy interaction afterward. Focus first on ensuring empty-trace
+   queries finish in ~0ms and exit early (rule 1), and reserve lazy-loading
+   (on first click, slice selection, tab open, or command) for heavy plugins
+   whose underlying data appears on most traces (like `AndroidInputLifecycle`).
 
 3. **Avoid default-enabled dead weight:** Only request inclusion in
    [default plugins](#default-plugins) for plugins that benefit a broad set of
