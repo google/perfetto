@@ -360,7 +360,8 @@ void Scan::LowerSearch(Lowering* c,
                     ex::ReadDirection::kForwards);
     core::FlexVector<ex::IndexScan::Equality> equalities;
     for (uint32_t i = sorted; i < columns.size(); ++i) {
-      equalities.push_back({columns[i], values[i]});
+      equalities.push_back(
+          {columns[i], values[i], search_->predicates[i].op.Is<core::In>()});
     }
     const dataframe::Index& index = data.indexes[search_->index];
     c->Keep(index.permutation_vector());
@@ -432,7 +433,9 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
       uint32_t position = Position(conditions[i].column);
       specs.push_back({data.column_indices[position], i, conditions[i].op, {}});
       bool id = data.columns[position]->storage.type().Is<core::Id>();
-      unsearchable[i] |= !conditions[i].op.Is<core::Eq>() || id;
+      bool eq_or_in =
+          conditions[i].op.Is<core::Eq>() || conditions[i].op.Is<core::In>();
+      unsearchable[i] |= !eq_or_in || id;
     }
     if (std::optional<dataframe::BestIndex> best =
             dataframe::GetBestIndexForFilterSpecs(rows.rows().max, specs,

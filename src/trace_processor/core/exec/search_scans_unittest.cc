@@ -88,6 +88,30 @@ struct Values : ValueFetcher {
   base::Span<const Value> values;
 };
 
+// Fetches the values of one IN list.
+struct ListValues : ValueFetcher {
+  using Type = Values::Type;
+  static constexpr Type kNull = Values::kNull;
+  static constexpr Type kInt64 = Values::kInt64;
+  static constexpr Type kDouble = Values::kDouble;
+  static constexpr Type kString = Values::kString;
+
+  int64_t GetInt64Value(uint32_t) const { return std::get<int64_t>(list[pos]); }
+  double GetDoubleValue(uint32_t) const { return std::get<double>(list[pos]); }
+  const char* GetStringValue(uint32_t) const {
+    return std::get<std::string>(list[pos]).c_str();
+  }
+  Type GetValueType(uint32_t) const { return list[pos].index(); }
+  bool IteratorInit(uint32_t) {
+    pos = 0;
+    return !list.empty();
+  }
+  bool IteratorNext(uint32_t) { return ++pos < list.size(); }
+
+  base::Span<const Value> list;
+  size_t pos = 0;
+};
+
 enum Col : uint32_t {
   kTs,
   kSet,
@@ -535,6 +559,104 @@ TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
   });
   ASSERT_TRUE(status.ok()) << status.message();
   ASSERT_EQ(actual, expected);
+}
+
+// An IN searched through an index, alone or after an equality, and with a
+// sorted search cutting its rows or not, keeps the rows a Filter testing every
+// row keeps. Short lists are searched value by value, long ones tested row by
+// row.
+TEST_F(SearchScansDiffTest, IndexScanFindsInLists) {
+  Build(kMaxBatchRows * 2 + 1000);
+  std::vector<const dataframe::Column*> columns;
+  std::vector<uint32_t> sparse;
+  for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
+    columns.push_back(&df_->column(i));
+    if (!df_->column(i).null_storage.nullability().Is<NonNull>()) {
+      sparse.push_back(i);
+    }
+  }
+  // The sorted ids of the rows `scan`, followed by `conditions`, keeps.
+  auto ids = [&](const Source& scan, FlexVector<Filter::Condition> conditions,
+                 base::Span<const ParamValue> params) {
+    FlexVector<Pipeline::Step> steps;
+    steps.push_back(arena_.New<Expand>(FlexVector<uint32_t>::CopyOf(sparse)));
+    if (!conditions.empty()) {
+      steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_,
+                                         std::vector<ExprProgram>()));
+    }
+    RowCursor cursor(*arena_.New<Pipeline>(scan, std::move(steps)));
+    std::vector<uint32_t> out;
+    for (bool ok = cursor.Open(params); ok; ok = cursor.Next()) {
+      out.push_back(cursor.Value<uint32_t>(kId));
+    }
+    PERFETTO_CHECK(cursor.status().ok());
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  uint32_t compared = 0;
+  uint32_t found = 0;
+  for (uint32_t size : {3u, 200u}) {
+    for (const dataframe::Index& index : df_->indexes()) {
+      for (bool after_eq : {false, true}) {
+        if (after_eq && index.columns().size() < 2) {
+          continue;
+        }
+        for (bool cut : {false, true}) {
+          uint32_t first = index.columns()[0];
+          uint32_t in_col = index.columns()[after_eq ? 1 : 0];
+          std::vector<Value> eq = {RandomValue(first)};
+          std::vector<Value> list;
+          for (uint32_t v = 0; v < size; ++v) {
+            list.push_back(RandomValue(in_col));
+          }
+          std::vector<Value> ge = {RandomValue(kTs)};
+          std::vector<ParamValue> params(3);
+          Values fetcher;
+          fetcher.values = eq;
+          GetParamCaster<Values>(ReadAs(df_->column_type(first)), Eq{})(
+              fetcher, 0, pool_, &params[0]);
+          ListValues lists;
+          lists.list = list;
+          GetParamListCaster<ListValues>(ReadAs(df_->column_type(in_col)))(
+              lists, 1, pool_, &params[1]);
+          fetcher.values = ge;
+          GetParamCaster<Values>(StorageType{Int64{}}, Ge{})(fetcher, 0, pool_,
+                                                             &params[2]);
+          base::Span<const ParamValue> p(params.data(),
+                                         params.data() + params.size());
+
+          FlexVector<IndexScan::Equality> equalities;
+          FlexVector<Filter::Condition> conditions;
+          if (after_eq) {
+            equalities.push_back({&df_->column(first), 0, false});
+            conditions.push_back({first, Eq{}, 0});
+          }
+          equalities.push_back({&df_->column(in_col), 1, true});
+          conditions.push_back({in_col, In{}, 1});
+          FlexVector<SortedScan::Search> searches;
+          if (cut) {
+            searches.push_back({&df_->column(kTs),
+                                SortedScan::Search::Kind::kBinarySearch, Ge{},
+                                2});
+            conditions.push_back({kTs, Ge{}, 2});
+          }
+          const auto* scan = arena_.New<IndexScan>(
+              FlexVector<const dataframe::Column*>::CopyOf(columns), index,
+              std::move(equalities), std::move(searches), &pool_);
+          const auto* all = arena_.New<DataframeScan>(
+              FlexVector<const dataframe::Column*>::CopyOf(columns),
+              df_->row_count(), ReadDirection::kForwards);
+          std::vector<uint32_t> expected = ids(*all, std::move(conditions), p);
+          ASSERT_EQ(ids(*scan, {}, p), expected)
+              << "size " << size << " index on " << first << " after_eq "
+              << after_eq << " cut " << cut;
+          ++compared;
+          found += !expected.empty();
+        }
+      }
+    }
+  }
+  EXPECT_GT(found, compared / 4);
 }
 
 }  // namespace
