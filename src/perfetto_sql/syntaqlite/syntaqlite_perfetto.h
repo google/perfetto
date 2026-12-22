@@ -3444,6 +3444,10 @@ typedef struct SyntaqlitePerfettoPipeSource {
     SyntaqliteTextSpan schema;
     uint32_t select;
     uint32_t alias;
+    SyntaqliteTextSpan arg;
+    uint32_t arg_columns;
+    SyntaqliteBool is_call;
+    uint32_t args;
 } SyntaqlitePerfettoPipeSource;
 
 typedef struct SyntaqlitePerfettoAggregate {
@@ -5436,6 +5440,7 @@ template <> struct NodeTag<SyntaqlitePerfettoPipeline> {
 #define SYNTAQLITE_TK_PRUNE                          237
 #define SYNTAQLITE_TK_REPARENT                       238
 #define SYNTAQLITE_TK_PIPE                           239
+#define SYNTAQLITE_TK_PIPE_SQL                       240
 
 /* syntaqlite extension: expected terminals for current parser state. */
 uint32_t SynqPerfettoParseExpectedTokens(void* parser, uint32_t* out_tokens, uint32_t out_cap);
