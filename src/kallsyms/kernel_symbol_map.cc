@@ -47,10 +47,8 @@ size_t KernelSymbolMap::kTokenIndexSampling = 4;
 namespace {
 
 using TokenId = KernelSymbolMap::TokenTable::TokenId;
-// TODO(rsavitski): the ToT kernel can supposedly contain symbols >255 bytes in
-// length (in particular due to Rust). Consider bumping this.
-// https://github.com/torvalds/linux/commit/73bbb94
-constexpr size_t kSymNameMaxLen = 128;
+// Linux KSYM_NAME_LEN (512) minus the NUL terminator.
+constexpr size_t kSymNameMaxLen = 511;
 constexpr size_t kSymMaxSizeBytes = 1024 * 1024;
 
 // Reads a kallsyms file and decodes its lines using a simple FSM. Calls the
@@ -463,7 +461,6 @@ std::string KernelSymbolMap::Lookup(uint64_t sym_addr) {
 
   rdptr = next_rdptr;
   std::string sym_name;
-  sym_name.reserve(kSymNameMaxLen);
   for (bool eof = false, is_first_token = true; !eof; is_first_token = false) {
     uint64_t v = 0;
     const auto* old = rdptr;

@@ -82,7 +82,8 @@ TEST(KernelSymbolMapTest, ManyTokens) {
 
 TEST(KernelSymbolMapTest, EdgeCases) {
   base::TempFile tmp = base::TempFile::Create().ValueOrDie();
-  static const char kContents[] = R"(ffffff8f73e2fa10 t one
+  const std::string long_name(511, 'a');
+  std::string contents = R"(ffffff8f73e2fa10 t one
 ffffff8f73e2fa20 t two_
 ffffff8f73e2fa30 t _three  [module_name_ignored]
 ffffff8f73e2fa40 x ignore
@@ -90,11 +91,12 @@ ffffff8f73e2fa40 t _fo_ur_
 ffffff8f73e2fa50 t _five__.cfi
 ffffff8f73e2fa60 t __si__x__
 ffffff8f73e2fa70 t ___se___v_e__n___
-ffffff8f73e2fa80 t _eight_omg_this_name_is_so_loooooooooooooooooooooooooooooooooooong_should_be_truncated_exactly_here_because_this_is_the_128_char_TRUNCATED_HERE
-ffffff8f73e2fa90 t NiNe
+)";
+  contents += "ffffff8f73e2fa80 t " + long_name + "_TRUNCATED_HERE\n";
+  contents += R"(ffffff8f73e2fa90 t NiNe
 ffffff8f73e2faa0 t tls_get.cfi_jt
 )";
-  base::WriteAll(tmp.fd(), kContents, sizeof(kContents));
+  base::WriteAll(tmp.fd(), contents.data(), contents.size());
   base::FlushFile(tmp.fd());
 
   KernelSymbolMap kallsyms;
@@ -110,10 +112,7 @@ ffffff8f73e2faa0 t tls_get.cfi_jt
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa40ULL), "_fo_ur_");
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa60ULL), "__si__x__");
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa70ULL), "___se___v_e__n___");
-  EXPECT_EQ(
-      kallsyms.Lookup(0xffffff8f73e2fa80ULL),
-      "_eight_omg_this_name_is_so_loooooooooooooooooooooooooooooooooooong_"
-      "should_be_truncated_exactly_here_because_this_is_the_128_char");
+  EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa80ULL), long_name);
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa90ULL), "NiNe");
 
   // Now check bound searches.
