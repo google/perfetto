@@ -62,6 +62,13 @@ struct LeafRelation {
   std::vector<LeafColumn> columns;
 };
 
+// What is known of a pipeline nested in the query, once it is translated.
+struct PipelineShape {
+  std::vector<std::string> columns;
+  // The CTEs defined around it which it reads.
+  std::vector<std::string> enclosing_ctes;
+};
+
 // Supplies the schema objects referenced by parsed queries.
 class Catalog {
  public:
@@ -71,6 +78,8 @@ class Catalog {
       std::string_view name) const = 0;
   virtual std::optional<std::string> FindViewSql(
       std::string_view name) const = 0;
+  // The pipeline at `node`, if known.
+  virtual std::optional<PipelineShape> FindPipeline(SqlNode node) const;
 };
 
 struct ColumnOrigin {
@@ -113,6 +122,10 @@ class RelationLineage {
   // The leaf relation whose rows map directly to the output rows, or nothing
   // when the query filters, joins, groups, limits or computes values.
   std::optional<std::string_view> row_origin() const;
+
+  // The CTEs defined around the query which it reads, which only the statement
+  // it is in can read.
+  const std::vector<std::string>& enclosing_ctes() const;
 
  private:
   class Storage;

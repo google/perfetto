@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
@@ -38,7 +39,6 @@ namespace perfetto::trace_processor::pipeline {
 class Builder;
 class Catalog;
 class LogicalPlan;
-class PlanKey;
 
 // Runtime inputs required to execute a PreparedStatement.
 struct ExecutionContext {
@@ -46,18 +46,15 @@ struct ExecutionContext {
   StringPool* pool = nullptr;
   // Resolves named tables from Builder::ScanTable; may be null if unused.
   const Catalog* catalog = nullptr;
-  // Required when executing a statement loaded via Deserialize(bytes, key).
-  const PlanKey* plan_key = nullptr;
   // Positional dataframe inputs for Builder::Scan and hoisted SQL sources.
   base::Span<const core::dataframe::Dataframe* const> args;
 };
 
-// An immutable pipeline statement ready to serialize or execute.
+// An immutable pipeline statement ready to execute.
 //
-// Created via `pipeline::Builder::Finish()` or `Deserialize()`. Move-only;
-// may be serialized and executed any number of times, or consumed via rvalue
-// overloads (`std::move(stmt).ExecuteRows(...)` / `ToSqliteSql(...)`) to avoid
-// cloning the underlying plan.
+// Created via `pipeline::Builder::Finish()`. Move-only; may be executed any
+// number of times, or consumed via rvalue overloads
+// (`std::move(stmt).ExecuteRows(...)`) to avoid cloning the underlying plan.
 class PreparedStatement {
  public:
   PreparedStatement(const PreparedStatement&) = delete;
@@ -66,19 +63,12 @@ class PreparedStatement {
   PreparedStatement& operator=(PreparedStatement&&) noexcept;
   ~PreparedStatement();
 
-  // Unstamped host-endian serialization for trusted, same-process transport.
-  std::string Serialize() const;
-  static PreparedStatement Deserialize(std::string_view bytes);
+  // Moves its SQL sources out into dataframe arguments numbered from `first`,
+  // returning the SQL building each.
+  std::vector<std::string> MoveSqlSourcesToArgs(uint32_t first);
 
-  // Authenticated serialization using `key` for untrusted carriers (e.g. SQL).
-  // Statements loaded this way require `key` in ExecutionContext::plan_key.
-  std::string Serialize(const PlanKey& key) const;
-  static base::StatusOr<PreparedStatement> Deserialize(std::string_view bytes,
-                                                       const PlanKey& key);
-
-  // Wraps this statement as SQLite SQL via `__intrinsic_pipeline(...)`,
-  // authenticating with `key` and hoisting SQL sources into subquery args.
-  base::StatusOr<std::string> ToSqliteSql(const PlanKey& key) &&;
+  // The columns it reads of each dataframe argument, by argument.
+  std::vector<std::vector<std::string>> ArgColumns() const;
 
   // Executes this statement, yielding zero-copy batches (default).
   base::StatusOr<BatchIterator> Execute(const ExecutionContext& ctx) const&;
@@ -97,12 +87,9 @@ class PreparedStatement {
   friend class TestCatalog;
   friend std::string PreparedStatementToString(const PreparedStatement&);
 
-  explicit PreparedStatement(std::unique_ptr<LogicalPlan> plan,
-                             bool require_table_stamp = false);
+  explicit PreparedStatement(std::unique_ptr<LogicalPlan> plan);
 
   std::unique_ptr<LogicalPlan> plan_;
-  // Enforces passing ExecutionContext::plan_key so table stamps are verified.
-  bool require_table_stamp_ = false;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

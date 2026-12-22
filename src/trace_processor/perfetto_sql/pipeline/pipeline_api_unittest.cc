@@ -35,7 +35,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "test/gtest_and_gmock.h"
@@ -169,7 +168,7 @@ TEST_F(PipelineApiTest, BuilderExecuteBatchesAndRowsMatch) {
   EXPECT_EQ(stmt.column_name(2), "opt");
 
   const dataframe::Dataframe* arg = &df;
-  ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
+  ExecutionContext ctx{&pool_, nullptr, {&arg, &arg + 1}};
 
   auto batches_or = stmt.Execute(ctx);
   ASSERT_TRUE(batches_or.ok()) << batches_or.status().message();
@@ -207,13 +206,10 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
       rel, {MakePredicate(cols[0].id, core::Eq{}, {Literal::Bound(0)}),
             MakePredicate(cols[1].id, core::Glob{}, {Literal::External(1)})});
   std::vector<ColumnId> out_cols = {cols[3].id, cols[1].id, cols[2].id};
-  PreparedStatement original = b.Finish(rel, out_cols);
-
-  std::string bytes = original.Serialize();
-  PreparedStatement restored = PreparedStatement::Deserialize(bytes);
+  PreparedStatement restored = b.Finish(rel, out_cols);
 
   const dataframe::Dataframe* arg = &df;
-  ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
+  ExecutionContext ctx{&pool_, nullptr, {&arg, &arg + 1}};
 
   auto rows_or = restored.ExecuteRows(ctx);
   ASSERT_TRUE(rows_or.ok()) << rows_or.status().message();
@@ -250,7 +246,7 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   // succeeds and produces zero rows.
   const dataframe::Dataframe* null_arg = nullptr;
   auto empty_rows = restored.ExecuteRows(
-      ExecutionContext{&pool_, nullptr, nullptr, {&null_arg, &null_arg + 1}});
+      ExecutionContext{&pool_, nullptr, {&null_arg, &null_arg + 1}});
   ASSERT_TRUE(empty_rows.ok()) << empty_rows.status().message();
   auto empty_bindings = empty_rows->MakeBindings<TestFetcher>();
   empty_bindings.SetExternalLiterals(fetcher);
@@ -258,36 +254,10 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   EXPECT_TRUE(empty_rows->status().ok());
 }
 
-TEST_F(PipelineApiTest, StampedSerializationRequiresMatchingPlanKey) {
-  dataframe::Dataframe df = MakeSampleDataframe();
-  Builder b;
-  auto [rel, cols] = b.Scan(df);
-  std::vector<ColumnId> out_cols = {cols[0].id};
-  PreparedStatement stmt = b.Finish(rel, out_cols);
-
-  PlanKey key(42, 99);
-  std::string stamped = stmt.Serialize(key);
-  EXPECT_FALSE(PreparedStatement::Deserialize(stamped, PlanKey(42, 100)).ok());
-
-  auto restored = PreparedStatement::Deserialize(stamped, key);
-  ASSERT_TRUE(restored.ok()) << restored.status().message();
-
-  const dataframe::Dataframe* arg = &df;
-  // Executing a stamped statement without passing plan_key must fail.
-  EXPECT_FALSE(restored
-                   ->Execute(ExecutionContext{
-                       &pool_, nullptr, nullptr, {&arg, &arg + 1}})
-                   .ok());
-  auto ok_it = restored->Execute(
-      ExecutionContext{&pool_, nullptr, &key, {&arg, &arg + 1}});
-  ASSERT_TRUE(ok_it.ok()) << ok_it.status().message();
-  EXPECT_EQ(DrainBatches(*ok_it).size(), 4u);
-}
-
 TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
   dataframe::Dataframe df = MakeSampleDataframe();
   const dataframe::Dataframe* arg = &df;
-  ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
+  ExecutionContext ctx{&pool_, nullptr, {&arg, &arg + 1}};
 
   {
     Builder b;
@@ -355,8 +325,8 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     PreparedStatement stmt = b.Finish(*joined, out_cols);
 
     const dataframe::Dataframe* args[] = {&df, &*right_df};
-    auto it = std::move(stmt).ExecuteRows(
-        ExecutionContext{&pool_, nullptr, nullptr, args});
+    auto it =
+        std::move(stmt).ExecuteRows(ExecutionContext{&pool_, nullptr, args});
     ASSERT_TRUE(it.ok()) << it.status().message();
     EXPECT_THAT(
         DrainRows(*it),
@@ -370,20 +340,6 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
   }
 }
 
-TEST_F(PipelineApiTest, ScanSqlRoundTripsUnstampedSerialization) {
-  Builder b;
-  std::vector<Builder::SqlColumn> cols = {{b.InternName("x"), core::Int64{}}};
-  auto scanned = b.ScanSql("SELECT 1 AS x", cols);
-  PreparedStatement stmt = b.Finish(scanned.relation, scanned.columns);
-
-  std::string bytes = stmt.Serialize();
-  PreparedStatement restored = PreparedStatement::Deserialize(bytes);
-  EXPECT_EQ(restored.column_count(), 1u);
-  EXPECT_EQ(restored.column_name(0), "x");
-  auto sql = std::move(restored).ToSqliteSql(PlanKey(1, 2));
-  ASSERT_TRUE(sql.ok()) << sql.status().message();
-}
-
 TEST_F(PipelineApiTest, IteratorsAreSafelyMovableMidStream) {
   dataframe::Dataframe df = MakeSampleDataframe();
   Builder b;
@@ -392,7 +348,7 @@ TEST_F(PipelineApiTest, IteratorsAreSafelyMovableMidStream) {
   PreparedStatement stmt = b.Finish(rel, out_cols);
 
   const dataframe::Dataframe* arg = &df;
-  ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
+  ExecutionContext ctx{&pool_, nullptr, {&arg, &arg + 1}};
 
   auto rows_a = stmt.ExecuteRows(ctx);
   ASSERT_TRUE(rows_a.ok());

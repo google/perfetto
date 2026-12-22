@@ -715,7 +715,7 @@ TEST_F(PerfettoSqlConnectionPipelineTest,
   EXPECT_EQ(rows, 4u);
   EXPECT_TRUE(second->stmt.status().ok());
   // The schema changed after preparing the first statement. Resetting and
-  // rerunning it loads the pipeline again from its plan.
+  // rerunning it compiles the pipeline again.
   ASSERT_EQ(sqlite3_reset(first->stmt.sqlite_stmt()), SQLITE_OK);
   rows = 0;
   while (first->stmt.Step())
@@ -724,8 +724,8 @@ TEST_F(PerfettoSqlConnectionPipelineTest,
   EXPECT_TRUE(first->stmt.status().ok());
 }
 
-// SQL holding a pipeline's plan can be stored and run later, against the
-// tables as they are by then.
+// SQL reading a pipeline can be stored and run later, against the tables as
+// they are by then.
 TEST_F(PerfettoSqlConnectionPipelineTest, StoredPipelinesRunLater) {
   std::string sql = PipelineSql(
       "FROM tree |> TREE ACCUMULATE UP SUM(self) AS total |> SELECT id, total");
@@ -740,66 +740,67 @@ TEST_F(PerfettoSqlConnectionPipelineTest, StoredPipelinesRunLater) {
   EXPECT_THAT(*rows, testing::ElementsAre("0,60", "1,20", "2,30"));
 }
 
-TEST_F(PerfettoSqlConnectionPipelineTest, BadPlans) {
-  auto rows = Rows("SELECT c0 FROM __intrinsic_pipeline('FROM tree')");
-  EXPECT_THAT(rows.status().message(), testing::HasSubstr("expected a plan"));
-  rows = Rows("SELECT c0 FROM __intrinsic_pipeline(X'00')");
-  EXPECT_THAT(rows.status().message(), testing::HasSubstr("malformed plan"));
+TEST_F(PerfettoSqlConnectionPipelineTest, BadPipelines) {
+  auto rows = Rows("SELECT c0 FROM __intrinsic_pipeline(1, 'x')");
+  EXPECT_THAT(rows.status().message(),
+              testing::HasSubstr("expected a pipeline and its outputs"));
+  rows = Rows("SELECT c0 FROM __intrinsic_pipeline('SELECT 1', 'x')");
+  EXPECT_THAT(rows.status().message(),
+              testing::HasSubstr("Expected a pipeline"));
+  rows = Rows("SELECT c0 FROM __intrinsic_pipeline('FROM tree', 'id')");
+  EXPECT_THAT(rows.status().message(),
+              testing::HasSubstr("its outputs have changed"));
   rows = Rows("SELECT c1" + From(PipelineSql("FROM (SELECT 1 AS x)")));
   EXPECT_THAT(rows.status().message(), testing::HasSubstr("no such column"));
 }
 
-// Anyone can write SQL running a plan, so the dataframes it is passed are
+// Anyone can write SQL running a pipeline, so the dataframes it is passed are
 // checked.
 TEST_F(PerfettoSqlConnectionPipelineTest, BadDataframeArgs) {
-  std::string sql = PipelineSql("FROM (SELECT 1 AS x)");
-  size_t start = sql.find("X'");
-  std::string plan = sql.substr(start, sql.find('\'', start + 2) + 1 - start);
   auto run = [&](const std::string& args) {
-    return Rows("SELECT c0 FROM __intrinsic_pipeline(" + plan + args + ")")
+    return Rows("SELECT c0 FROM __intrinsic_pipeline('FROM &0(x)', 'x'" + args +
+                ")")
         .status();
   };
-  EXPECT_THAT(run("").message(), testing::HasSubstr("no dataframe argument 0"));
+  EXPECT_THAT(run("").message(),
+              testing::HasSubstr("&0 cannot be written in SQL"));
   EXPECT_THAT(run(", 1").message(), testing::HasSubstr("expected dataframes"));
   EXPECT_THAT(run(", __intrinsic_dataframes(1)").message(),
-              testing::HasSubstr("expected dataframes"));
-  EXPECT_THAT(run(", __intrinsic_dataframes((SELECT "
+              testing::HasSubstr("expected tags and dataframes"));
+  EXPECT_THAT(run(", __intrinsic_dataframes(0, (SELECT "
                   "__intrinsic_dataframe_agg('y', 1)))")
                   .message(),
               testing::HasSubstr("dataframe argument 0 has no column 'x'"));
-  EXPECT_THAT(run(", __intrinsic_dataframes("
+  EXPECT_THAT(run(", __intrinsic_dataframes(0, "
                   "(SELECT __intrinsic_dataframe_agg('x,y', 1)))")
                   .message(),
               testing::HasSubstr("expected 2 values, not 1"));
-  EXPECT_THAT(run(R"(, __intrinsic_dataframes(
+  EXPECT_THAT(run(R"(, __intrinsic_dataframes(0,
                 (SELECT __intrinsic_dataframe_agg('x', v)
                  FROM (SELECT 1 AS v UNION ALL SELECT 'a'))))")
                   .message(),
               testing::HasSubstr("column 'x' was inferred to be"));
-  EXPECT_THAT(run(", __intrinsic_dataframes("
+  EXPECT_THAT(run(", __intrinsic_dataframes(0, "
                   "(SELECT __intrinsic_dataframe_agg('x', X'00')))")
                   .message(),
               testing::HasSubstr("holds a blob"));
   auto rows = Rows(
-      "SELECT c0 FROM __intrinsic_pipeline(" + plan +
-      ", __intrinsic_dataframes((SELECT __intrinsic_dataframe_agg('x', 7))))");
+      "SELECT c0 FROM __intrinsic_pipeline('FROM &0(x)', 'x', "
+      "__intrinsic_dataframes(0, (SELECT __intrinsic_dataframe_agg('x', 7))))");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
   EXPECT_THAT(*rows, testing::ElementsAre("7"));
   // A relation with no rows is passed as NULL.
-  EXPECT_TRUE(run(", __intrinsic_dataframes(NULL)").ok());
+  EXPECT_TRUE(run(", __intrinsic_dataframes(0, NULL)").ok());
 }
 
 // A cursor keeps the dataframes it loaded, so SQL passing it others later
 // cannot free them from under it.
 TEST_F(PerfettoSqlConnectionPipelineTest, NewDataframeArgsAreSafe) {
-  std::string sql = PipelineSql("FROM (SELECT 1 AS x)");
-  size_t start = sql.find("X'");
-  std::string plan = sql.substr(start, sql.find('\'', start + 2) + 1 - start);
-  auto rows =
-      Rows("SELECT v, (SELECT c0 FROM __intrinsic_pipeline(" + plan +
-           ", __intrinsic_dataframes((SELECT __intrinsic_dataframe_agg('x', y)"
-           " FROM (SELECT v AS y)))))"
-           " FROM (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3)");
+  auto rows = Rows(
+      "SELECT v, (SELECT c0 FROM __intrinsic_pipeline('FROM &0(x)', 'x', "
+      "__intrinsic_dataframes(0, (SELECT __intrinsic_dataframe_agg('x', y)"
+      " FROM (SELECT v AS y)))))"
+      " FROM (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3)");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
   EXPECT_EQ(rows->size(), 3u);
 }
