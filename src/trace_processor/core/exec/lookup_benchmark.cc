@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/cursor_impl.h"  // IWYU pragma: keep
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/core/exec/expand.h"
@@ -156,7 +157,7 @@ struct Slices {
     auto built = std::move(builder).Build();
     PERFETTO_CHECK(built.ok());
     uint32_t track = kTrack;
-    auto index = built->BuildIndex(&track, &track + 1);
+    auto index = dataframe::BuildIndex(*built, &track, &track + 1);
     PERFETTO_CHECK(index.ok());
     df = std::make_unique<dataframe::Dataframe>(
         built->AddIndex(std::move(*index)));

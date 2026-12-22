@@ -17,37 +17,99 @@
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/public/compiler.h"
-#include "src/trace_processor/core/dataframe/cursor_impl.h"  // IWYU pragma: keep
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
+#include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/slab.h"
+#include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
+#include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 
 namespace perfetto::trace_processor::core::dataframe {
+
+TypedCursor::~TypedCursor() = default;
+
+void TypedCursor::Reset() {
+  std::fill(filter_values_.begin(), filter_values_.end(), FilterValue{});
+  std::fill(filter_value_list_states_.begin(), filter_value_list_states_.end(),
+            FilterValueListState{});
+  batches_.reset();
+  batch_.reset();
+  index_ = size_ = 0;
+  prepared_finalized_ = false;
+  last_execution_generation_ = std::numeric_limits<uint64_t>::max();
+  last_execution_mutation_count_ = std::numeric_limits<uint64_t>::max();
+}
 
 void TypedCursor::ExecuteUnchecked() {
   if (PERFETTO_UNLIKELY(NeedsPrepareCursor())) {
     PrepareCursorInternal();
   }
   Fetcher fetcher{{}, filter_values_.data(), filter_value_list_states_.data()};
-  cursor_.Execute(fetcher);
+  batches_->Open(params_.Bind(fetcher));
+  NextBatch();
+}
+
+void TypedCursor::NextBatch() {
+  batch_ = batches_->Next();
+  PERFETTO_DCHECK(batches_->status().ok());
+  index_ = 0;
+  size_ = 0;
+  if (!batch_) {
+    return;
+  }
+  const core::exec::ColumnView& ids = batch_->column(0);
+  const core::exec::Selection& sel = batch_->selection();
+  kept_ = sel.prefix() ? nullptr : sel.indices();
+  if (ids.kind() == core::exec::ColumnView::Kind::kSequence) {
+    ids_ = nullptr;
+    first_id_ = ids.start();
+  } else {
+    PERFETTO_DCHECK(ids.kind() == core::exec::ColumnView::Kind::kFlat);
+    ids_ = static_cast<const uint32_t*>(ids.data()) + ids.start();
+  }
+  size_ = sel.size();
 }
 
 void TypedCursor::PrepareCursorInternal() {
-  auto plan = dataframe_->PlanQuery(filter_specs_, {}, sort_specs_, {}, 0);
-  PERFETTO_CHECK(plan.ok());
-  dataframe_->PrepareCursor(*plan, cursor_);
   last_execution_generation_ = dataframe_->replacement_generation_;
   last_execution_mutation_count_ = GetMutations();
-  for (const auto& spec : filter_specs_) {
-    filter_value_mapping_[spec.source_index] =
-        spec.value_index.value_or(std::numeric_limits<uint32_t>::max());
+  prepared_finalized_ = dataframe_->finalized_;
+
+  // The id column holds each row's index, which the cursor outputs.
+  std::optional<uint32_t> id_column;
+  for (uint32_t i = 0; i < dataframe_->column_count(); ++i) {
+    if (dataframe_->column(i).storage.type().Is<Id>()) {
+      id_column = i;
+      break;
+    }
   }
-  std::fill(filter_values_.begin(), filter_values_.end(), nullptr);
-  std::fill(filter_value_list_states_.begin(), filter_value_list_states_.end(),
-            FilterValueListState{});
+  PERFETTO_CHECK(id_column);
+  std::vector<uint8_t> constant(filter_specs_.size(), 0);
+  uint32_t outputs[] = {*id_column};
+  DataframeQuery query{filter_specs_, constant,    {},
+                       sort_specs_,   LimitSpec{}, outputs};
+  pipeline::PreparedStatement stmt = BuildStatement(*dataframe_, query);
+  const Dataframe* df = dataframe_;
+  pipeline::ExecutionContext ctx{
+      df->string_pool(), nullptr, nullptr, {&df, &df + 1}};
+  base::StatusOr<pipeline::BatchIterator> batches =
+      std::move(stmt).Execute(ctx);
+  PERFETTO_CHECK(batches.ok());
+  batches_ = std::move(*batches);
+  params_ = batches_->MakeBindings<Fetcher>();
 }
 
 }  // namespace perfetto::trace_processor::core::dataframe

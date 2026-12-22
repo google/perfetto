@@ -15,8 +15,6 @@
 import("../../../../gn/perfetto.gni")
 import("../../../../gn/test.gni")
 
-assert(enable_perfetto_trace_processor_sqlite)
-
 # Registration connects the common plan code with the concrete operations,
 # and Builder constructs concrete operations into a PreparedStatement.
 source_set("pipeline") {
@@ -32,7 +30,7 @@ source_set("pipeline") {
     "../../../../gn:default_deps",
     "../../../base",
     "../../core/common",
-    "../../core/dataframe",
+    "../../core/dataframe:storage",
     "../../core/exec",
     "../../core/util",
     "operations",
@@ -87,7 +85,7 @@ source_set("plan") {
     "../../../base",
     "../../containers",
     "../../core/common",
-    "../../core/dataframe",
+    "../../core/dataframe:storage",
     "../../core/exec",
     "../../core/util",
   ]
@@ -95,25 +93,6 @@ source_set("plan") {
     "../../../perfetto_sql/analysis",
     "../../../perfetto_sql/syntaqlite",
     "../../sqlite",
-  ]
-}
-
-source_set("test_catalog") {
-  testonly = true
-  sources = [ "test_catalog.h" ]
-  deps = [
-    ":pipeline",
-    ":plan",
-    "../../../../gn:default_deps",
-    "../../../base",
-    "../../../perfetto_sql/analysis",
-    "../../containers",
-    "../../core/dataframe",
-    "../../sqlite",
-    "../engine",
-    "../pipesql",
-    "../schema",
-    "operations",
   ]
 }
 
@@ -137,31 +116,54 @@ source_set("test_utils") {
   ]
 }
 
-perfetto_unittest_source_set("unittests") {
-  testonly = true
-  sources = [
-    "join_planner_unittest.cc",
-    "logical_plan_unittest.cc",
-    "physical_plan_unittest.cc",
-    "pipeline_api_unittest.cc",
-    "plan_key_unittest.cc",
-    "plan_serialization_unittest.cc",
-  ]
-  deps = [
-    ":pipeline",
-    ":plan",
-    ":test_catalog",
-    ":test_utils",
-    "../../../../gn:default_deps",
-    "../../../../gn:gtest_and_gmock",
-    "../../../base",
-    "../../containers",
-    "../../core/common",
-    "../../core/dataframe",
-    "../../core/exec",
-    "../../core/util",
-    "../../sqlite",
-    "../parser",
-    "operations",
-  ]
+# The test catalog and the tests read tables through SQLite. The pipeline
+# itself does not, so it builds without the SQL layer.
+if (enable_perfetto_trace_processor_sqlite) {
+  source_set("test_catalog") {
+    testonly = true
+    sources = [ "test_catalog.h" ]
+    deps = [
+      ":pipeline",
+      ":plan",
+      "../../../../gn:default_deps",
+      "../../../base",
+      "../../../perfetto_sql/analysis",
+      "../../containers",
+      "../../core/dataframe",
+      "../../sqlite",
+      "../engine",
+      "../pipesql",
+      "../schema",
+      "operations",
+    ]
+  }
+
+  perfetto_unittest_source_set("unittests") {
+    testonly = true
+    sources = [
+      "join_planner_unittest.cc",
+      "logical_plan_unittest.cc",
+      "physical_plan_unittest.cc",
+      "pipeline_api_unittest.cc",
+      "plan_key_unittest.cc",
+      "plan_serialization_unittest.cc",
+    ]
+    deps = [
+      ":pipeline",
+      ":plan",
+      ":test_catalog",
+      ":test_utils",
+      "../../../../gn:default_deps",
+      "../../../../gn:gtest_and_gmock",
+      "../../../base",
+      "../../containers",
+      "../../core/common",
+      "../../core/dataframe",
+      "../../core/exec",
+      "../../core/util",
+      "../../sqlite",
+      "../parser",
+      "operations",
+    ]
+  }
 }

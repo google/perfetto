@@ -37,6 +37,7 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/runtime_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/engine/sqlite_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -87,8 +88,8 @@ class TestCatalog : public pipesql::Catalog {
     if (!(*df)->finalized()) {
       (*df)->Finalize();
     }
-    auto index =
-        (*df)->BuildIndex(columns.data(), columns.data() + columns.size());
+    auto index = core::dataframe::BuildIndex(**df, columns.data(),
+                                             columns.data() + columns.size());
     PERFETTO_CHECK(index.ok());
     *df = std::make_unique<dataframe::Dataframe>(
         (*df)->AddIndex(std::move(*index)));
