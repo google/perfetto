@@ -4,6 +4,9 @@ Unreleased:
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
   Trace Processor:
+   * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
+     out Vulkan memory events that change no `vulkan.mem.*` counter, such as
+     buffer and image metadata, unmatched destroys and zero-size allocations.
    * Fixed track-scoped flow events (Fuchsia FXT, JSON v1, and TrackEvent
      v1) binding to already-ended complete (duration) or instant child slices
      instead of the enclosing slice open at the flow event's timestamp, and
