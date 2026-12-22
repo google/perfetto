@@ -163,5 +163,35 @@ TEST(KernelSymbolMapTest, GoldenTest) {
   }
 }
 
+TEST(KernelSymbolMapTest, InitIoctlRejectsRegularFd) {
+  KernelSymbolMap kallsyms;
+  base::TempFile tmp = base::TempFile::Create().ValueOrDie();
+  EXPECT_FALSE(kallsyms.InitIoctl(tmp.fd()));
+}
+
+TEST(KernelSymbolMapTest, IoctlLookup) {
+  base::ScopedFile fd = base::OpenFile("/proc/kallsyms", O_RDONLY);
+  if (!fd)
+    GTEST_SKIP();
+
+  KernelSymbolMap kallsyms;
+  if (!kallsyms.InitIoctl(*fd))
+    GTEST_SKIP();
+
+  EXPECT_EQ(kallsyms.num_syms(), 0u);
+
+  std::string syms;
+  ASSERT_TRUE(base::ReadFile("/proc/kallsyms", &syms));
+  size_t pos = syms.find(" T vfs_read\n");
+  ASSERT_NE(pos, std::string::npos);
+  uint64_t addr = strtoull(&syms[syms.rfind('\n', pos) + 1], nullptr, 16);
+
+  EXPECT_EQ(kallsyms.Lookup(addr), "vfs_read");
+  EXPECT_EQ(kallsyms.num_syms(), 1u);
+
+  EXPECT_EQ(kallsyms.Lookup(0), "");
+  EXPECT_EQ(kallsyms.num_syms(), 1u);
+}
+
 }  // namespace
 }  // namespace perfetto

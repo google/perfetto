@@ -13730,6 +13730,7 @@ message FtraceStats {
   // symbols parsed from /proc/kallsyms, whether they have been seen in the
   // trace or not. It can be used to debug kptr_restrict or security-related
   // errors.
+  // With the kallsyms ioctl, this counts resolved addresses instead.
   // Note: this will be valid only when phase = END_OF_TRACE. The symbolizer is
   // initialized. When START_OF_TRACE is emitted it is not ready yet.
   optional uint32 kernel_symbols_parsed = 3;
