@@ -540,9 +540,10 @@ TEST_F(PhysicalPlanTest, ALimitKeepsOnlyTheRowsItReadsFromASort) {
   // A WHERE below the sort leaves it free to keep only the rows read.
   EXPECT_EQ(plan("FROM t |> ORDER BY n |> WHERE id > 1 |> LIMIT 2"),
             "main: SortedScan | TopK(#1; 2) / Served");
-  // Counts past what a batch or a sort holds are kept whole.
+  // Counts past what a batch or a sort holds are kept whole, so this one
+  // keeps every row of the table and is dropped.
   EXPECT_EQ(plan("FROM t |> ORDER BY n |> LIMIT 5000000000"),
-            "main: DataframeScan | Sort(#1) / Served | Limit(5000000000)");
+            "main: DataframeScan | Sort(#1) / Served");
   EXPECT_EQ(plan("FROM t |> LIMIT 2 OFFSET 5000000000"),
             "main: DataframeScan | Limit(2 offset 5000000000)");
 
@@ -716,7 +717,12 @@ TEST_F(PhysicalPlanTest, WhereLooksUpAnIndexWithUnreadColumns) {
 // A condition the scan cannot answer does not stop it answering the others.
 TEST_F(PhysicalPlanTest, WhereSearchesAroundAConditionItCannotAnswer) {
   catalog_.AddTable("ix", {"id", "k", "v"},
-                    {{0, 7, 1}, {1, 5, 9}, {2, 7, 9}, {3, 5, 4}, {4, 7, 9}});
+                    {{0, 7, 1},
+                     {1, 5, 9},
+                     {2, 7, 9},
+                     {3, 5, 4},
+                     {4, 7, 9},
+                     {5, 7, std::nullopt}});
   catalog_.AddIndex("ix", {1});
   auto plan = Plan("FROM ix |> WHERE v IS NOT NULL AND k = 7 |> SELECT id, v");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
@@ -767,6 +773,63 @@ TEST_F(PhysicalPlanTest, WhereSearchesAUniqueSortedColumnOverAnIndex) {
       EXPECT_THAT(*rows, ElementsAre());
     }
   }
+}
+
+// An equality on a column with no duplicates leaves at most one row, which a
+// LIMIT of one or more keeps and which is in every order.
+TEST_F(PhysicalPlanTest, StepsWhichKeepEveryRowAreDropped) {
+  catalog_.AddTable("ix", {"id", "v"}, {{0, 1}, {1, 9}, {2, 4}});
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan("FROM ix |> WHERE id = 1 |> LIMIT 1"), "main: SortedScan");
+  EXPECT_EQ(plan("FROM ix |> WHERE id = 1 |> ORDER BY v DESC |> LIMIT 3"),
+            "main: SortedScan");
+  EXPECT_EQ(plan("FROM ix |> WHERE id = 1 |> LIMIT 1 OFFSET 1"),
+            "main: SortedScan | Limit(1 offset 1)");
+  EXPECT_EQ(plan("FROM ix |> WHERE id > 0 |> LIMIT 1"),
+            "main: SortedScan | Limit(1)");
+
+  // A filter left after the scan narrows the rows as a search would.
+  catalog_.AddTable("u", {"id", "v", "d"}, {{0, 5, 1}, {1, 3, 2}, {2, 9, 1}});
+  EXPECT_EQ(plan("FROM u |> WHERE v = 3 |> LIMIT 1"),
+            "main: DataframeScan | Filter(#1 = ?0)");
+  EXPECT_EQ(plan("FROM u |> WHERE d = 1 |> LIMIT 1"),
+            "main: DataframeScan | Filter(#2 = ?0) | Limit(1)");
+
+  auto lowered = Plan("FROM ix |> WHERE id = 1 |> LIMIT 1 |> SELECT id, v");
+  ASSERT_TRUE(lowered.ok()) << lowered.status().message();
+  auto rows = Run(**lowered, "v");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(1, 9)));
+}
+
+// IS NOT NULL on a column with no nulls keeps every row, so is not tested.
+TEST_F(PhysicalPlanTest, ConditionsWhichKeepEveryRowAreDropped) {
+  catalog_.AddTable("ix", {"id", "k", "v"},
+                    {{0, 7, 1}, {1, 5, std::nullopt}, {2, 7, 9}, {3, 5, 4}});
+  auto plan = [&](const std::string& sql) -> std::string {
+    auto lowered = Plan(sql);
+    EXPECT_TRUE(lowered.ok()) << lowered.status().message();
+    return lowered.ok() ? PhysicalPlanToString(**lowered) : "";
+  };
+  EXPECT_EQ(plan("FROM ix |> WHERE k IS NOT NULL |> SELECT id, k"),
+            "main: DataframeScan");
+  EXPECT_EQ(plan("FROM ix |> WHERE k IS NOT NULL AND id >= 2 |> SELECT id, k"),
+            "main: SortedScan");
+  EXPECT_EQ(plan("FROM ix |> WHERE k IS NOT NULL AND v IS NOT NULL |> "
+                 "SELECT id, k"),
+            "main: DataframeScan | Filter(#2 IS NOT NULL)");
+
+  auto lowered = Plan(
+      "FROM ix |> WHERE k IS NOT NULL AND v IS NOT NULL AND id >= 1 |> "
+      "SELECT id, v");
+  ASSERT_TRUE(lowered.ok()) << lowered.status().message();
+  auto rows = Run(**lowered, "v");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, ElementsAre(Pair(2, 9), Pair(3, 4)));
 }
 
 // A column of only nulls needs no check, however many types it is made to hold.

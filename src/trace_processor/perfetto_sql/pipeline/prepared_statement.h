@@ -19,11 +19,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 
 namespace perfetto::trace_processor {
@@ -50,6 +52,14 @@ struct ExecutionContext {
   const PlanKey* plan_key = nullptr;
   // Positional dataframe inputs for Builder::Scan and hoisted SQL sources.
   base::Span<const core::dataframe::Dataframe* const> args;
+};
+
+// What planning a statement expects of running it.
+struct StatementEstimate {
+  // The rows it outputs, if known.
+  std::optional<core::RowModel> rows;
+  // The cost of making the rows and returning them one at a time.
+  double cost = 0;
 };
 
 // An immutable pipeline statement ready to serialize or execute.
@@ -87,6 +97,9 @@ class PreparedStatement {
   // Executes this statement one row at a time (e.g. for SQLite virtual tables).
   base::StatusOr<RowIterator> ExecuteRows(const ExecutionContext& ctx) const&;
   base::StatusOr<RowIterator> ExecuteRows(const ExecutionContext& ctx) &&;
+
+  // Plans this statement as executing it would, without running it.
+  base::StatusOr<StatementEstimate> Estimate(const ExecutionContext& ctx) &&;
 
   uint32_t column_count() const;
   const std::string& column_name(uint32_t index) const;

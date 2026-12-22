@@ -87,6 +87,8 @@ struct OutputProperties {
     double distinct = 0;
     // Consecutive integers in row order, as a table's ids are.
     bool sequence = false;
+    // No row holds null in it.
+    bool non_null = false;
   };
 
   // The most recent sort, while nothing has read its order, and what was known
@@ -97,6 +99,8 @@ struct OutputProperties {
     size_t step = 0;
     std::vector<Arrangement> arrangements;
     std::optional<TreeDirection> walk;
+    // What the sort added to the cost.
+    double cost = 0;
   };
 
   // The position of `column` in a batch, if it has one.
@@ -131,11 +135,27 @@ struct OutputProperties {
   // The distinct values of `column`, or 0 if not known.
   double DistinctValues(ColumnId column) const;
 
+  // Whether every row is known to have `column` matching `op`.
+  bool KeepsEveryRow(ColumnId column, core::Op op) const;
+
   // Applies a condition `op` on `column` comparing with `literals` to the
   // estimate.
   void EstimateCondition(ColumnId column,
                          core::Op op,
                          base::Span<const Literal> literals);
+
+  // Before a filter compares the values of `column`, it drops the rows where
+  // the column is null, if it is known to hold nulls.
+  void DropNulls(ColumnId column);
+
+  // The cost of testing each row with a condition `op` on `column`.
+  double ConditionCost(ColumnId column, core::Op op) const;
+
+  // Makes the rows a list picked out of their source, if they are not one yet.
+  void ListRows();
+
+  // The cost of making the rows and returning them one at a time.
+  double ReturnCost() const;
 
   // Whether at least as many rows are expected as `pool` has strings, so that a
   // GLOB over them should match the whole pool first (see GlobMatch).
@@ -167,6 +187,13 @@ struct OutputProperties {
 
   std::optional<core::RowModel> estimate;
   std::vector<ColumnStats> stats;
+
+  // The estimated cost of making the rows (see cost.h). Scans set it, and steps
+  // which keep a subset of their input's rows add theirs to their input's.
+  double cost = 0;
+
+  // The rows are a list picked out of their source rather than a range of it.
+  bool rows_listed = false;
 
   // The group number columns, which stay valid when rows are reordered.
   std::vector<GroupNumbers> group_numbers;

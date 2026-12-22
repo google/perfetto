@@ -52,6 +52,7 @@ source_set("plan") {
     "catalog.h",
     "column_pruning.cc",
     "column_pruning.h",
+    "cost.h",
     "expression.cc",
     "expression.h",
     "iterator.cc",

@@ -16,6 +16,8 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -24,6 +26,7 @@
 
 #include "src/trace_processor/core/exec/distinct.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/perfetto_sql/pipeline/cost.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -53,6 +56,10 @@ OutputProperties Distinct::Derive(DeriveContext& c) const {
   if (columns_.size() == 1 && !out.IsUnique(columns_[0])) {
     out.unique.push_back(columns_[0]);
   }
+  out.ListRows();
+  out.cost += cost::Linear(out.estimate ? out.estimate->estimated() : 0,
+                           cost::kInOrDistinctPerRow) *
+              static_cast<double>(std::max<size_t>(1, columns_.size()));
   out.estimate = c.input(0).EstimateGroups(columns_);
   return out;
 }

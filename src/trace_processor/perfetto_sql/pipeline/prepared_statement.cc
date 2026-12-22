@@ -30,6 +30,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
+#include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
@@ -37,12 +38,10 @@
 namespace perfetto::trace_processor::pipeline {
 namespace {
 
-base::StatusOr<std::unique_ptr<PhysicalPlan>> BindAndLower(
-    LogicalPlan plan,
-    bool require_table_stamp,
-    const ExecutionContext& ctx,
-    LoweringContext::SparseOutputs sparse_outputs,
-    LoweringContext::SortedOutputs sorted_outputs) {
+base::StatusOr<BoundPlan> BindAndPlan(LogicalPlan plan,
+                                      bool require_table_stamp,
+                                      const ExecutionContext& ctx,
+                                      const LoweringContext& lowering) {
   PERFETTO_CHECK(ctx.pool != nullptr);
   if (require_table_stamp && !ctx.plan_key) {
     return base::ErrStatus(
@@ -51,11 +50,23 @@ base::StatusOr<std::unique_ptr<PhysicalPlan>> BindAndLower(
   const PlanKey* key = require_table_stamp ? ctx.plan_key : nullptr;
   ASSIGN_OR_RETURN(BoundPlan bound, BindPlan(std::move(plan), ctx.catalog, key,
                                              ctx.args, ctx.pool));
+  RETURN_IF_ERROR(RunBoundPasses(&bound, lowering));
+  return std::move(bound);
+}
+
+base::StatusOr<std::unique_ptr<PhysicalPlan>> BindAndLower(
+    LogicalPlan plan,
+    bool require_table_stamp,
+    const ExecutionContext& ctx,
+    LoweringContext::SparseOutputs sparse_outputs,
+    LoweringContext::SortedOutputs sorted_outputs) {
   LoweringContext lowering;
   lowering.pool = ctx.pool;
   lowering.sparse_outputs = sparse_outputs;
   lowering.sorted_outputs = sorted_outputs;
-  RETURN_IF_ERROR(RunBoundPasses(&bound, lowering));
+  ASSIGN_OR_RETURN(
+      BoundPlan bound,
+      BindAndPlan(std::move(plan), require_table_stamp, ctx, lowering));
   std::unique_ptr<PhysicalPlan> physical = Lower(&bound, lowering);
   RETURN_IF_ERROR(bound.status);
   return std::move(physical);
@@ -128,6 +139,17 @@ base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
                                 LoweringContext::SparseOutputs::kLend,
                                 LoweringContext::SortedOutputs::kInPlace));
   return RowIterator(std::move(physical));
+}
+
+base::StatusOr<StatementEstimate> PreparedStatement::Estimate(
+    const ExecutionContext& ctx) && {
+  LoweringContext lowering;
+  lowering.pool = ctx.pool;
+  ASSIGN_OR_RETURN(
+      BoundPlan bound,
+      BindAndPlan(std::move(*plan_), require_table_stamp_, ctx, lowering));
+  const OutputProperties& root = bound.planned[bound.plan.root()].output;
+  return StatementEstimate{root.estimate, root.ReturnCost()};
 }
 
 uint32_t PreparedStatement::column_count() const {

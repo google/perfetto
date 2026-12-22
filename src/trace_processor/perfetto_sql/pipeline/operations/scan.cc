@@ -52,6 +52,7 @@
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
+#include "src/trace_processor/perfetto_sql/pipeline/cost.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
@@ -76,6 +77,31 @@ std::vector<uint32_t> SparseColumns(const Bindings::Dataframe& data) {
     }
   }
   return sparse;
+}
+
+// The cost of searching `rows` rows for `op` on `column`: by its sort order if
+// `sorted`, else by an index.
+double SearchCost(const dataframe::Column& column,
+                  core::Op op,
+                  bool sorted,
+                  double rows) {
+  if (!sorted) {
+    return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
+  }
+  std::optional<dataframe::logical::FilterStrategy> strategy =
+      dataframe::SortedFilterStrategy(column, op);
+  if (strategy && std::holds_alternative<dataframe::logical::SetIdSortedSearch>(
+                      *strategy)) {
+    return cost::kFixed + cost::kIdOrSetIdLookup;
+  }
+  if (strategy &&
+      std::holds_alternative<dataframe::logical::SmallValueLookup>(*strategy)) {
+    return cost::kFixed + cost::kSmallValueLookup;
+  }
+  if (column.storage.type().Is<core::Id>()) {
+    return cost::kFixed + cost::kIdOrSetIdLookup;
+  }
+  return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
 }
 
 bool HoldsNoValues(const dataframe::Column& column, uint32_t rows) {
@@ -224,27 +250,40 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
     out.stats.push_back(
         {columns_[i].id,
          unique ? rows : static_cast<double>(column.estimated_distinct),
-         !search_ && column.storage.type().Is<core::Id>()});
+         !search_ && column.storage.type().Is<core::Id>(),
+         column.null_storage.nullability().Is<core::NonNull>()});
   }
   if (data) {
     out.estimate = core::RowModel(static_cast<double>(data->row_count));
   }
+  out.cost = cost::kFixed;
   if (search_ && search_->kind == ScanSearch::Kind::kEmpty) {
     if (out.estimate) {
       out.estimate->ApplyZeroRows();
     }
   } else if (search_) {
     const std::vector<PlannedParam>& values = c.params();
-    for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
+    auto size = static_cast<uint32_t>(search_->predicates.size());
+    uint32_t sorted =
+        search_->kind == ScanSearch::Kind::kIndex ? search_->sorted : size;
+    for (uint32_t i = 0; i < size; ++i) {
       const WherePredicate& p = search_->predicates[i];
+      if (data && out.estimate) {
+        out.cost += SearchCost(*data->columns[Position(p.column)], p.op,
+                               i < sorted, out.estimate->estimated());
+      }
       out.EstimateCondition(p.column, p.op,
                             i < values.size()
                                 ? base::Span<const Literal>(values[i].literals)
                                 : base::Span<const Literal>());
     }
   }
-  // An index is read in its own order, not the table's.
+  // An index is read in its own order, not the table's, and its rows are
+  // copied.
   if (search_ && search_->kind == ScanSearch::Kind::kIndex) {
+    out.cost += cost::Linear(out.estimate ? out.estimate->estimated() : 0,
+                             cost::kOutputPerRow);
+    out.rows_listed = true;
     return out;
   }
   // A dataframe is read in order, so a column it keeps sorted ascends.

@@ -23,7 +23,9 @@
 #include <optional>
 #include <vector>
 
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/exec/limit.h"
+#include "src/trace_processor/perfetto_sql/pipeline/cost.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -59,6 +61,7 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
     }
   }
   out.DropRows();
+  out.cost += cost::kLimit;
   if (out.estimate) {
     out.estimate->ApplyLimitOffset(
         count_ >= 0 ? static_cast<double>(count_)
@@ -66,6 +69,11 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
         static_cast<double>(std::max<int64_t>(offset_, 0)));
   }
   return out;
+}
+
+bool Limit::PassesEveryRow(const OutputProperties& input) const {
+  return count_ >= 0 && offset_ <= 0 && input.estimate &&
+         input.estimate->max() <= static_cast<double>(count_);
 }
 
 void Limit::Lower(Lowering* c, const PlanNode& node) const {

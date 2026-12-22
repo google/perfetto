@@ -86,7 +86,14 @@ const OperationRegistration* FindOperationByTag(uint8_t tag) {
 base::Status RunBoundPasses(BoundPlan* bound, const LoweringContext& context) {
   bound->planned.resize(bound->plan.nodes().size());
   for (PlanNodeId id = 0; id < bound->planned.size(); ++id) {
-    bound->plan.nodes()[id].operation().Rewrite(bound, id, context);
+    const PlanNode& node = bound->plan.nodes()[id];
+    node.operation().Rewrite(bound, id, context);
+    // Readers come after their inputs, so none is planned yet.
+    if (node.children().size() == 1 &&
+        node.operation().PassesEveryRow(
+            bound->planned[node.children()[0]].output)) {
+      bound->plan.Bypass(id);
+    }
     PlanNodeInputs(bound, id, context);
     RETURN_IF_ERROR(bound->status);
   }

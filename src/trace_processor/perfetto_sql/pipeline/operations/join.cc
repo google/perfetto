@@ -172,6 +172,12 @@ OutputProperties Join::Derive(DeriveContext& c) const {
   }
   for (ColumnId column : Stored(build, build_side)) {
     out.columns.push_back(c.ColumnOf(column));
+    const OutputProperties::ColumnStats* stats = build.StatsOf(column);
+    if (def_.kind == ex::JoinSpec::Kind::kLeft && stats) {
+      // A row with no match has nulls in the columns of the other side.
+      out.stats.push_back(*stats);
+      out.stats.back().non_null = false;
+    }
   }
   out.estimate = Estimate(c.input(0), c.input(1));
   return out;
