@@ -1037,12 +1037,14 @@ occasionally adding fields.
     so the number of worker tracks stays close to the build's `-j`
     level instead of growing with the number of builds in the log.
   - ninja recompacts the log from time to time (and on `ninja -t recompact`):
-    it keeps only the last entry of each output and rewrites them in no
-    particular order, which loses the boundaries of the builds they came from.
-    If builds were appended after a recompaction, only those builds are
-    imported and the number of dropped entries is reported in the
-    `ninja_recompacted_entries_skipped` stat. If the whole log is recompacted,
-    its entries are imported as a single build.
+    it keeps only the last entry of each output, which loses the boundaries of
+    the builds they came from. ninja up to 1.12 also shuffles the entries, which
+    is how a recompaction is recognized. If builds were appended after it, only
+    those builds are imported and the number of dropped entries is reported in
+    the `ninja_recompacted_entries_skipped` stat. If the whole log is
+    recompacted, its entries are imported as a single build. ninja 1.13 does not
+    shuffle the entries, so a log it recompacted is not recognized and shows up
+    as many short builds.
   - This allows the build process to be visualized in the Perfetto UI, showing
     the duration and concurrency of various compilation, linking, and other
     build tasks, which can be very helpful for understanding the build's

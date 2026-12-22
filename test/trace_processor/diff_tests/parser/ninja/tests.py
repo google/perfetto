@@ -133,11 +133,12 @@ class NinjaParser(TestSuite):
           "Worker 1",100000000,100000000,"obj/c.o"
         """))
 
-  # When ninja recompacts a log it rewrites the last entry of every output in
-  # the order of its hash map, so the first 20 lines here have end timestamps
-  # that go backwards on every other line. They are not 10 builds: they are
-  # dropped and counted, and only the two builds appended after them are
-  # shown.
+  # When ninja up to 1.12 recompacts a log it rewrites the last entry of every
+  # output in the order of its hash map, so the first 20 lines here have end
+  # timestamps that go backwards on every other line. They are not 10 builds:
+  # they are dropped and counted, and only the two builds appended after them
+  # are shown. The first of those starts with an output that is not in the
+  # recompacted lines, which must not be taken for one more of them.
   def test_ninja_log_recompacted_prefix(self):
     return DiffTestBlueprint(
         trace=Path('build_log_recompacted_prefix.ninja_log'),
@@ -152,6 +153,7 @@ class NinjaParser(TestSuite):
         """,
         out=Csv("""
           "ts","dur","name","skipped"
+          0,20000000,"obj/new.o",20
           0,40000000,"obj/r03.o",20
           0,90000000,"obj/r11.o",20
           90000000,60000000,"obj/r19.o",20

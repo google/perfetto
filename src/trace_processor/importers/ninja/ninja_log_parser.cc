@@ -21,16 +21,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <memory>
-#include <optional>
 #include <string_view>
-#include <tuple>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -60,9 +57,9 @@ namespace {
 constexpr uint32_t kOldestSupportedVersion = 5;
 constexpr uint32_t kNewestSupportedVersion = 7;
 
-// A recompaction writes the log in the order of a hash map, so the end
-// timestamp goes backwards on about half of its lines, against once per build
-// in a log that was only appended to: a quarter is far from both.
+// Up to ninja 1.12 a recompaction writes the log in the order of a hash map, so
+// the end timestamp goes backwards on about half of its lines, against once per
+// build in a log that was only appended to: a quarter is far from both.
 constexpr size_t kRecompactedBackwardsRatio = 4;
 
 // With fewer lines than this the rate above is noise: a handful of small
@@ -90,6 +87,27 @@ constexpr auto kActiveJobsBlueprint =
                              tracks::StaticNameBlueprint("Active jobs"));
 
 constexpr int64_t kMsToNs = 1000 * 1000;
+
+// Identifies one invocation of a build rule. The build is part of the key so
+// that the map does not have to be cleared at each build, which would walk its
+// whole capacity every time.
+struct JobKey {
+  size_t build;
+  uint64_t hash;
+  int64_t start_ms;
+  int64_t end_ms;
+
+  bool operator==(const JobKey& o) const {
+    return build == o.build && hash == o.hash && start_ms == o.start_ms &&
+           end_ms == o.end_ms;
+  }
+
+  template <typename H>
+  friend H PerfettoHashValue(H h, const JobKey& key) {
+    return H::Combine(std::move(h), key.build, key.hash, key.start_ms,
+                      key.end_ms);
+  }
+};
 }  // namespace
 
 NinjaLogParser::NinjaLogParser(TraceProcessorContext* ctx) : ctx_(ctx) {}
@@ -189,37 +207,43 @@ base::Status NinjaLogParser::ParseLines(size_t size) {
 // not appended to since.
 // ninja rewrites the log (on its own once the log is three times larger than
 // the set of outputs, or on `ninja -t recompact`) keeping only the last entry
-// of each output, and writes those in the order of its hash map. The lines it
-// writes are told apart from the lines of a build by two things: no output
+// of each output. Up to ninja 1.12 it writes those in the order of its hash map
+// and they are told apart from the lines of a build by two things: no output
 // shows up twice, and the end timestamp goes backwards on about half of the
 // lines, while within a build it never does.
+// ninja 1.13 keeps the outputs in the order they were first built instead. Few
+// of those lines go backwards, so its recompacted logs are not recognized here.
 size_t NinjaLogParser::CountRecompactedLines() const {
   const size_t size = jobs_.size();
+  if (size < kMinRecompactedLines)
+    return 0;
 
-  // The lines written by a recompaction stop, at the latest, where an output
-  // shows up for the second time.
-  size_t unique_end = size;
-  std::unordered_set<std::string_view> outputs;
-  for (size_t i = 0; i < size; ++i) {
-    if (!outputs.insert(jobs_[i].names).second) {
-      unique_end = i;
-      break;
-    }
-  }
+  base::FlatHashMap<std::string_view, bool> outputs;
+  outputs.Insert(jobs_[0].names, true);
 
-  // They stop where a build starts, that is where the end timestamp goes
-  // backwards, or at |unique_end|. Take the last such place for which the
-  // lines before it look recompacted.
+  // The recompacted lines stop where a build starts, that is where the end
+  // timestamp goes backwards. Take the last such place for which the lines
+  // before it look recompacted.
   size_t recompacted = 0;
   size_t backwards = 0;
-  for (size_t i = 1; i <= unique_end; ++i) {
+  size_t run_start = 0;
+  for (size_t i = 1; i <= size; ++i) {
+    // This many lines in a row without going backwards are a build.
+    if (i - run_start >= kMinRecompactedLines)
+      break;
+    const bool at_end = i == size;
     const bool goes_backwards =
-        i < size && jobs_[i].end_ms < jobs_[i - 1].end_ms;
-    if ((goes_backwards || i == unique_end) && i >= kMinRecompactedLines &&
+        !at_end && jobs_[i].end_ms < jobs_[i - 1].end_ms;
+    if ((goes_backwards || at_end) && i >= kMinRecompactedLines &&
         backwards * kRecompactedBackwardsRatio >= i - 1) {
       recompacted = i;
     }
-    backwards += goes_backwards;
+    if (at_end || !outputs.Insert(jobs_[i].names, true).second)
+      break;
+    if (goes_backwards) {
+      ++backwards;
+      run_start = i;
+    }
   }
   return recompacted;
 }
@@ -265,16 +289,14 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
   };
   std::vector<Build> builds;
   int64_t last_end_seen = 0;
-  // The job of the current build with a given (hash, start, end), as an index
-  // into |jobs|.
-  std::map<std::tuple<uint64_t, int64_t, int64_t>, size_t> jobs_of_build;
+  // The value is an index into |jobs|.
+  base::FlatHashMap<JobKey, size_t> job_by_key;
   for (size_t i = skipped; i < jobs_.size(); ++i) {
     Job& job = jobs_[i];
     if (builds.empty() ||
         (!whole_log_recompacted && job.end_ms < last_end_seen)) {
       const int64_t start_ms = builds.empty() ? 0 : builds.back().end_ms;
       builds.push_back(Build{start_ms, start_ms});
-      jobs_of_build.clear();
     }
     Build& build = builds.back();
     last_end_seen = job.end_ms;
@@ -286,11 +308,11 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
     // outputs of one build rule: merge them into one job. A build writes them
     // back-to-back, but a recompaction scatters them across the log, where
     // each would otherwise look like a job running on a worker of its own.
-    auto [it, inserted] = jobs_of_build.try_emplace(
-        std::make_tuple(job.hash, job.start_ms, job.end_ms), jobs.size());
+    auto [index, inserted] = job_by_key.Insert(
+        JobKey{builds.size(), job.hash, job.start_ms, job.end_ms}, jobs.size());
     if (!inserted) {
-      jobs[it->second].names.append(", ");
-      jobs[it->second].names.append(job.names);
+      jobs[*index].names.append(", ");
+      jobs[*index].names.append(job.names);
       continue;
     }
     jobs.emplace_back(std::move(job));
@@ -340,13 +362,13 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
   std::vector<size_t> by_end(busy_until.size());
   for (size_t i = 0; i < by_end.size(); ++i)
     by_end[i] = i;
-  std::stable_sort(by_end.begin(), by_end.end(), [&](size_t a, size_t b) {
-    return busy_until[a] > busy_until[b];
-  });
-  std::vector<std::optional<TrackId>> worker_tracks(busy_until.size());
-  std::vector<uint32_t> worker_numbers(busy_until.size());
-  for (size_t i = 0; i < by_end.size(); ++i)
-    worker_numbers[by_end[i]] = static_cast<uint32_t>(i) + 1;
+  StableSortByKeyDescending(by_end.begin(), by_end.end(),
+                            [&](size_t worker) { return busy_until[worker]; });
+  std::vector<TrackId> worker_tracks(busy_until.size());
+  for (size_t i = 0; i < by_end.size(); ++i) {
+    worker_tracks[by_end[i]] = ctx_->track_tracker->InternTrack(
+        kWorkerBlueprint, tracks::Dimensions(static_cast<uint32_t>(i) + 1));
+  }
 
   size_t builds_written = 0;
   for (size_t i = 0; i < jobs.size(); ++i) {
@@ -360,9 +382,10 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
       const Build& build = builds[builds_written];
       // What a wholly recompacted log holds is what is left of several builds
       // on one timeline, not a build.
-      base::StackString<32> name("Build %zu", builds_written + 1);
-      if (whole_log_recompacted)
-        name = base::StackString<32>("Recompacted log");
+      const auto name =
+          whole_log_recompacted
+              ? base::StackString<32>("Recompacted log")
+              : base::StackString<32>("Build %zu", builds_written + 1);
       ctx_->slice_tracker->Scoped(
           build.start_ms * kMsToNs,
           ctx_->track_tracker->InternTrack(kBuildsBlueprint), StringId::Null(),
@@ -370,18 +393,11 @@ base::Status NinjaLogParser::OnPushDataToSorter() {
           (build.end_ms - build.start_ms) * kMsToNs);
     }
 
-    std::optional<TrackId>& track_id = worker_tracks[worker_of_job[i]];
-    if (!track_id) {
-      track_id = ctx_->track_tracker->InternTrack(
-          kWorkerBlueprint,
-          tracks::Dimensions(worker_numbers[worker_of_job[i]]));
-    }
-
     const int64_t start_ns = job.start_ms * kMsToNs;
     const int64_t dur_ns = (job.end_ms - job.start_ms) * kMsToNs;
     StringId name_id = ctx_->storage->InternString(base::StringView(job.names));
-    ctx_->slice_tracker->Scoped(start_ns, *track_id, StringId::Null(), name_id,
-                                dur_ns);
+    ctx_->slice_tracker->Scoped(start_ns, worker_tracks[worker_of_job[i]],
+                                StringId::Null(), name_id, dur_ns);
   }
 
   // The number of jobs running at each moment. Jobs that end at a timestamp
