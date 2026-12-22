@@ -33,7 +33,7 @@ namespace {
 // Checks arbitrary producer input:
 // - No crash, and output only on kRewritten.
 // - The same result and bytes as the reference rewriter.
-// - The same again when the input is split into slices.
+// - The same again when the input is split into slices or uses scratch output.
 //
 // Bits 0-5 of the first input byte select a slice size from 1 to 64 bytes.
 //
@@ -59,13 +59,19 @@ int FuzzProtoGroupRewriter(const uint8_t* data, size_t size) {
 
   ProtoGroupRewriter rewriter;
   for (const std::vector<Slice>* slices : {&whole, &split}) {
-    std::optional<Slice> output;
-    const RewriteResult result = rewriter.Rewrite(*slices, &output);
-    PERFETTO_CHECK(result == expected_result);
-    PERFETTO_CHECK(output.has_value() == (result == RewriteResult::kRewritten));
-    if (output) {
-      PERFETTO_CHECK(output->size == expected.size());
-      PERFETTO_CHECK(!memcmp(output->start, expected.data(), expected.size()));
+    for (bool use_scratch : {false, true}) {
+      std::optional<Slice> output;
+      const RewriteResult result =
+          use_scratch ? rewriter.RewriteIntoScratch(*slices, &output)
+                      : rewriter.Rewrite(*slices, &output);
+      PERFETTO_CHECK(result == expected_result);
+      PERFETTO_CHECK(output.has_value() ==
+                     (result == RewriteResult::kRewritten));
+      if (output) {
+        PERFETTO_CHECK(output->size == expected.size());
+        PERFETTO_CHECK(
+            !memcmp(output->start, expected.data(), expected.size()));
+      }
     }
   }
   return 0;

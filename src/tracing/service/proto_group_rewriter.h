@@ -18,7 +18,9 @@
 #define SRC_TRACING_SERVICE_PROTO_GROUP_REWRITER_H_
 
 #include <stddef.h>
+#include <stdint.h>
 
+#include <memory>
 #include <optional>
 
 #include "perfetto/ext/base/small_vector.h"
@@ -54,12 +56,19 @@ enum class RewriteResult {
 // or a 4-byte padded varint for larger contents. The maximum is 256 MiB - 1.
 // A packet can have at most kMaxNestingDepth open groups, excluding the root.
 //
-// Each rewritten packet owns its output buffer. Packets without groups need
-// no copy or output allocation. The rewriter never returns partial output.
+// Packets without groups need no copy or output allocation. The rewriter
+// never returns partial output.
+//
+// Rewrite() returns an owned output slice. RewriteIntoScratch() reuses an
+// internal buffer when the input is at most kMaxScratchInputSize bytes.
 class ProtoGroupRewriter {
  public:
   // Maximum number of groups open at once.
   static constexpr size_t kMaxNestingDepth = 1024;
+
+  // Inputs above this size get an owned output, keeping the reused buffer
+  // bounded.
+  static constexpr size_t kMaxScratchInputSize = 128 * 1024;
 
   // Rewrite() converts the packet in |input| to standard protobuf.
   // Each slice must be nonempty. An empty input list returns kUnchanged.
@@ -67,9 +76,25 @@ class ProtoGroupRewriter {
   // - For any other result, Rewrite() keeps |*output| unchanged.
   RewriteResult Rewrite(const Slices& input, std::optional<Slice>* output);
 
+  // Same as Rewrite(), except on kRewritten |*output| may point into a buffer
+  // owned by this rewriter. That slice stays valid only until the next
+  // Rewrite() or RewriteIntoScratch() call on this rewriter. Inputs larger than
+  // kMaxScratchInputSize bytes return an owned slice instead.
+  RewriteResult RewriteIntoScratch(const Slices& input,
+                                   std::optional<Slice>* output);
+
  private:
+  // Runs the single-slice or multi-slice path into |output_buf_|.
+  RewriteResult RewriteIntoOutputBuffer(const Slices& input,
+                                        size_t* output_size);
+
   // Each entry holds the output offset of an open group's length slot.
   base::SmallVector<size_t, 128> open_group_length_offsets_;
+
+  // Reused output buffer. Rewrite() transfers ownership to the caller, while
+  // RewriteIntoScratch() keeps it for subsequent packets.
+  std::unique_ptr<uint8_t[]> output_buf_;
+  size_t output_capacity_ = 0;
 };
 
 }  // namespace perfetto::tracing_v2
