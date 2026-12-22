@@ -661,7 +661,7 @@ void InstanceOp(internal::DataSourceType* ds,
     WriteTrackEvent(incr_state, track_event, params, track_uuid);
     track_event->Finalize();
 
-    if (!incr_state->serialized_interned_data.empty()) {
+    if (PERFETTO_UNLIKELY(!incr_state->serialized_interned_data.empty())) {
       auto ranges = incr_state->serialized_interned_data.GetRanges();
       packet->AppendScatteredBytes(
           protos::pbzero::TracePacket::kInternedDataFieldNumber, ranges.data(),
