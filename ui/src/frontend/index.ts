@@ -249,7 +249,7 @@ function main() {
     name: 'Timezone Override',
     description:
       "When 'Timestamp Format' is set to 'CustomTimezone', this setting controls which timezone is used.",
-    schema: z.enum(Object.keys(timezoneOffsetMap) as [string, ...string[]]),
+    schema: z.enum(Object.keys(timezoneOffsetMap)),
     defaultValue: '(UTC+00:00) London, Dublin, Lisbon, Casablanca', // UTC by default.
   });
 
