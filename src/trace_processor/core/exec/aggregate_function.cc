@@ -27,6 +27,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -670,7 +671,7 @@ base::Span<const AggregateFunction* const> AggregateFunctions() {
 const AggregateFunction* FindAggregateFunction(std::string_view name,
                                                bool reads_column) {
   for (const AggregateFunction* function : AggregateFunctions()) {
-    if (function->name() == name &&
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
         function->input().has_value() == reads_column) {
       return function;
     }
@@ -683,8 +684,8 @@ const AggregateFunction* FindAggregateOverload(
     std::optional<StorageType> arg,
     std::optional<StorageType> input) {
   for (const AggregateFunction* function : AggregateFunctions()) {
-    if (function->name() == name && function->arg() == arg &&
-        function->input() == input) {
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
+        function->arg() == arg && function->input() == input) {
       return function;
     }
   }
