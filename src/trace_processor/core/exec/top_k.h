@@ -38,6 +38,7 @@ struct TopKSpec {
   const StringPool* pool = nullptr;
   // How many rows to output.
   uint32_t count = 0;
+  const char* stage = "";
 };
 
 // Outputs the first `count` rows in the order Sort would put them: ORDER BY
@@ -68,7 +69,7 @@ class TopK final : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    using Breaker::State::State;
+    explicit State(Context& context) : Breaker::State(context) {}
 
     // The rows held. Pruning appends the first of them to `spare`, which
     // then takes over. Either may hold the rows when a run starts, as both

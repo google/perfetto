@@ -45,19 +45,22 @@ class FlowTracker {
   void Step(SliceId slice_id, FlowId flow_id);
   void End(SliceId track_id, FlowId flow_id, bool close_flow);
 
-  // These methods assume you have created a FlowId via GetFlowIdForV1Event and
-  // tie the flow id to the currently open slice on a given track. If you don't
-  // have a v1 event you should use the methods above.
-  void Begin(TrackId track_id, FlowId flow_id);
-  void Step(TrackId track_id, FlowId flow_id);
+  // These methods are for standalone track-scoped flow events (such as
+  // JSON/TrackEvent v1 and Fuchsia FXT flows) that bind to the slice open on
+  // |track_id| at |ts|. Callers that already have a SliceId should use the
+  // SliceId overloads above.
+  void Begin(int64_t ts, TrackId track_id, FlowId flow_id);
+  void Step(int64_t ts, TrackId track_id, FlowId flow_id);
 
   // When |bind_enclosing_slice| is true we will connect the flow to the
-  // currently open slice on the track, when false we will connect the flow to
+  // slice open on |track_id| at |ts|; when false we will connect the flow to
   // the next slice to be opened on the track.
   // When |close_flow| is true it will mark this as the singular end of the
-  // flow, however if there are multiple end points this should be set to
-  // false. Both parameters are only needed for v1 flow events support
-  void End(TrackId track_id,
+  // flow (closing it even if no enclosing slice is open at |ts|); if there are
+  // multiple end points this should be set to false. Both parameters are only
+  // needed for v1 and Fuchsia flow events.
+  void End(int64_t ts,
+           TrackId track_id,
            FlowId flow_id,
            bool bind_enclosing_slice,
            bool close_flow);

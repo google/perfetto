@@ -50,6 +50,7 @@ void ProducerEndpoint::InitializeV2RingBuffer(const DataSourceConfig&) {}
 // Endpoints without tracing v2 support reject ring buffers.
 void ProducerEndpoint::AttachV2RingBuffer(const std::shared_ptr<SharedMemory>&,
                                           uint32_t,
+                                          uint32_t,
                                           std::function<void(bool)> callback) {
   callback(false);
 }

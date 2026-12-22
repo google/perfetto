@@ -24,7 +24,7 @@
 %fallback ID PERFETTO FUNCTION MODULE RETURNS MACRO DELEGATES INCLUDE
           TREE ACCUMULATE UP DOWN INTERVAL INTERSECTION PER EXTEND FLATTEN
           AGGREGATE FILL GAPS GRAPH BFS DFS DOMINATOR NODES EDGES MERGE
-          OVERLAPPING CONSECUTIVE INTERVALS EVENTS STOP KEEPING OPEN CLOSING
+          OVERLAPPING INTERVALS EVENTS STOP KEEPING OPEN CLOSING
           AT PATHS PARENT INDIRECT INVERT EXPAND CHARGE LEAF ROOT FIND
           NEAREST ANCESTOR DESCENDANT SELF CONTRACT ABSORB PRUNE REPARENT.
 
@@ -391,12 +391,12 @@ perfetto_pipe_group_list(A) ::= perfetto_pipe_group_list(L) COMMA
 perfetto_pipe_group_by(A) ::= . { A = SYNTAQLITE_NULL_NODE; }
 perfetto_pipe_group_by(A) ::= GROUP BY perfetto_pipe_group_list(L). { A = L; }
 
-// The columns of a tree stage, which are not renamed.
-%type perfetto_tree_columns {uint32_t}
-perfetto_tree_columns(A) ::= perfetto_pipe_column(X). {
+// The columns of a PER or a tree stage, which are not renamed.
+%type perfetto_pipe_columns {uint32_t}
+perfetto_pipe_columns(A) ::= perfetto_pipe_column(X). {
     A = synq_parse_perfetto_pipe_column_list(pCtx, SYNTAQLITE_NULL_NODE, X);
 }
-perfetto_tree_columns(A) ::= perfetto_tree_columns(L) COMMA
+perfetto_pipe_columns(A) ::= perfetto_pipe_columns(L) COMMA
                              perfetto_pipe_column(X). {
     A = synq_parse_perfetto_pipe_column_list(pCtx, L, X);
 }
@@ -425,7 +425,7 @@ perfetto_tree_indirect(A) ::= INDIRECT. { A = 1; }
 
 %type perfetto_tree_column_order {uint32_t}
 perfetto_tree_column_order(A) ::= . { A = SYNTAQLITE_NULL_NODE; }
-perfetto_tree_column_order(A) ::= ORDER BY perfetto_tree_columns(L). {
+perfetto_tree_column_order(A) ::= ORDER BY perfetto_pipe_columns(L). {
     A = L;
 }
 
@@ -467,17 +467,13 @@ perfetto_pipe_stage(A) ::= INTERVAL FILL GAPS WITH perfetto_pipe_source(B)
                            perfetto_per(P). {
     A = synq_parse_perfetto_interval_fill_gaps(pCtx, B, P);
 }
+perfetto_pipe_stage(A) ::= INTERVAL KEY OVERLAPPING perfetto_per(P) AS nm(K). {
+    A = synq_parse_perfetto_interval_key_overlapping(pCtx, P,
+        synq_span_dequote(pCtx, K));
+}
 perfetto_pipe_stage(A) ::= INTERVAL MERGE OVERLAPPING perfetto_per(P)
                            AGGREGATE perfetto_aggregate_list(L). {
-    A = synq_parse_perfetto_interval_merge(pCtx,
-        SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_OVERLAPPING,
-        SYNTAQLITE_NULL_NODE, P, L);
-}
-perfetto_pipe_stage(A) ::= INTERVAL MERGE CONSECUTIVE BY
-                           perfetto_per_col_list(K) perfetto_per(P)
-                           AGGREGATE perfetto_aggregate_list(L). {
-    A = synq_parse_perfetto_interval_merge(pCtx,
-        SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_CONSECUTIVE, K, P, L);
+    A = synq_parse_perfetto_interval_merge_overlapping(pCtx, P, L);
 }
 perfetto_pipe_stage(A) ::= INTERVALS FROM EVENTS perfetto_per(P)
                            perfetto_events_stop(S) KEEPING LAST OPEN. {
@@ -510,11 +506,11 @@ perfetto_pipe_stage(A) ::= joinop(J) perfetto_pipe_source(S)
 perfetto_pipe_stage(A) ::= ORDER BY perfetto_pipe_order_list(L). {
     A = synq_parse_perfetto_pipe_order_by(pCtx, L);
 }
-perfetto_pipe_stage(A) ::= LIMIT expr(N). {
-    A = synq_parse_perfetto_pipe_limit(pCtx, N, SYNTAQLITE_NULL_NODE);
+perfetto_pipe_stage(A) ::= LIMIT expr(N) perfetto_per(P). {
+    A = synq_parse_perfetto_pipe_limit(pCtx, N, SYNTAQLITE_NULL_NODE, P);
 }
-perfetto_pipe_stage(A) ::= LIMIT expr(N) OFFSET expr(O). {
-    A = synq_parse_perfetto_pipe_limit(pCtx, N, O);
+perfetto_pipe_stage(A) ::= LIMIT expr(N) OFFSET expr(O) perfetto_per(P). {
+    A = synq_parse_perfetto_pipe_limit(pCtx, N, O, P);
 }
 perfetto_pipe_stage(A) ::= AGGREGATE perfetto_aggregate_list(L)
                            perfetto_pipe_group_by(G). {
@@ -571,18 +567,18 @@ perfetto_pipe_stage(A) ::= TREE REPARENT TO NEAREST ANCESTOR IN
                            perfetto_pipe_source(S). {
     A = synq_parse_perfetto_tree_reparent(pCtx, S);
 }
-perfetto_pipe_stage(A) ::= TREE KEY PATHS BY perfetto_tree_columns(L)
+perfetto_pipe_stage(A) ::= TREE KEY PATHS BY perfetto_pipe_columns(L)
                            perfetto_tree_column_order(O)
                            AS LP nm(K) COMMA nm(P) RP. {
     A = synq_parse_perfetto_tree_key_paths(pCtx, L, O,
         synq_span_dequote(pCtx, K), synq_span_dequote(pCtx, P));
 }
-perfetto_pipe_stage(A) ::= TREE MERGE PATHS BY perfetto_tree_columns(C)
+perfetto_pipe_stage(A) ::= TREE MERGE PATHS BY perfetto_pipe_columns(C)
                            perfetto_tree_column_order(O)
                            AGGREGATE perfetto_aggregate_list(L). {
     A = synq_parse_perfetto_tree_merge_paths(pCtx, C, O, L);
 }
-perfetto_pipe_stage(A) ::= TREE MERGE INTO PARENT BY perfetto_tree_columns(C)
+perfetto_pipe_stage(A) ::= TREE MERGE INTO PARENT BY perfetto_pipe_columns(C)
                            perfetto_tree_indirect(I)
                            AGGREGATE perfetto_aggregate_list(L). {
     A = synq_parse_perfetto_tree_merge_into_parent(pCtx, C,
@@ -592,16 +588,16 @@ perfetto_pipe_stage(A) ::= TREE INVERT. {
     A = synq_parse_perfetto_tree_invert(pCtx);
 }
 perfetto_pipe_stage(A) ::= TREE EXPAND perfetto_tree_direction(D)
-                           perfetto_pipe_source(S) BY perfetto_tree_columns(K)
+                           perfetto_pipe_source(S) BY perfetto_pipe_columns(K)
                            perfetto_tree_column_order(R). {
     A = synq_parse_perfetto_tree_expand(pCtx,
         (SyntaqlitePerfettoTreeDirection)D, S, K, R, SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_PERFETTO_TREE_CHARGE_END_LEAF);
 }
 perfetto_pipe_stage(A) ::= TREE EXPAND perfetto_tree_direction(D)
-                           perfetto_pipe_source(S) BY perfetto_tree_columns(K)
+                           perfetto_pipe_source(S) BY perfetto_pipe_columns(K)
                            perfetto_tree_column_order(R)
-                           CHARGE perfetto_tree_columns(C)
+                           CHARGE perfetto_pipe_columns(C)
                            TO perfetto_tree_charge_end(E). {
     A = synq_parse_perfetto_tree_expand(pCtx,
         (SyntaqlitePerfettoTreeDirection)D, S, K, R, C,
@@ -625,21 +621,9 @@ perfetto_pipe_source_list(A) ::= perfetto_pipe_source_list(L) COMMA
     A = synq_parse_perfetto_pipe_source_list(pCtx, L, X);
 }
 
-%type perfetto_per_col_list {uint32_t}
-perfetto_per_col_list(A) ::= nm(N). {
-    uint32_t col = synq_parse_perfetto_per_column(pCtx,
-        synq_span_dequote(pCtx, N));
-    A = synq_parse_perfetto_per_column_list(pCtx, SYNTAQLITE_NULL_NODE, col);
-}
-perfetto_per_col_list(A) ::= perfetto_per_col_list(L) COMMA nm(N). {
-    uint32_t col = synq_parse_perfetto_per_column(pCtx,
-        synq_span_dequote(pCtx, N));
-    A = synq_parse_perfetto_per_column_list(pCtx, L, col);
-}
-
 %type perfetto_per {uint32_t}
 perfetto_per(A) ::= . { A = SYNTAQLITE_NULL_NODE; }
-perfetto_per(A) ::= PER perfetto_per_col_list(L). { A = L; }
+perfetto_per(A) ::= PER perfetto_pipe_columns(L). { A = L; }
 
 // The events which close an interval without opening one.
 %type perfetto_events_stop {uint32_t}

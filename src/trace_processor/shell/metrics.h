@@ -22,9 +22,6 @@
 #include <string>
 #include <vector>
 
-#include <google/protobuf/descriptor.h>
-#include <google/protobuf/descriptor.pb.h>
-
 #include "perfetto/base/status.h"
 #include "perfetto/trace_processor/trace_processor.h"
 
@@ -62,13 +59,8 @@ std::string BaseName(std::string metric_path);
 base::Status RegisterMetric(TraceProcessor* trace_processor,
                             const std::string& register_metric);
 
-base::Status ParseToFileDescriptorProto(
-    const std::string& filename,
-    google::protobuf::FileDescriptorProto* file_desc);
-
 base::Status ExtendMetricsProto(TraceProcessor* trace_processor,
-                                const std::string& extend_metrics_proto,
-                                google::protobuf::DescriptorPool* pool);
+                                const std::string& extend_metrics_proto);
 
 base::Status RunMetrics(TraceProcessor* trace_processor,
                         const std::vector<MetricNameAndPath>& metrics,
@@ -86,32 +78,19 @@ base::Status ParseMetricExtensionPaths(
     const std::vector<std::string>& raw_metric_extensions,
     std::vector<MetricExtension>& metric_extensions);
 
-void ExtendPoolWithBinaryDescriptor(
-    google::protobuf::DescriptorPool& pool,
-    const void* data,
-    int size,
-    const std::vector<std::string>& skip_prefixes);
-
 base::Status LoadMetricExtensionProtos(TraceProcessor* trace_processor,
                                        const std::string& proto_root,
-                                       const std::string& mount_path,
-                                       google::protobuf::DescriptorPool& pool);
+                                       const std::string& mount_path);
 
 base::Status LoadMetricExtensionSql(TraceProcessor* trace_processor,
                                     const std::string& sql_root,
                                     const std::string& mount_path);
 
 base::Status LoadMetricExtension(TraceProcessor* trace_processor,
-                                 const MetricExtension& extension,
-                                 google::protobuf::DescriptorPool& pool);
-
-base::Status PopulateDescriptorPool(
-    google::protobuf::DescriptorPool& pool,
-    const std::vector<MetricExtension>& metric_extensions);
+                                 const MetricExtension& extension);
 
 base::Status LoadMetrics(TraceProcessor* trace_processor,
                          const std::string& raw_metric_names,
-                         google::protobuf::DescriptorPool& pool,
                          std::vector<MetricNameAndPath>& name_and_path);
 
 base::Status LoadMetricsAndExtensionsSql(

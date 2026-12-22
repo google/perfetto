@@ -226,6 +226,108 @@ data_sources: {
 }
 ```
 
+## Memory cgroup (memcg) counters {#memcg}
+
+On Android, the `linux.cgroup` data source periodically polls the cgroup v2
+memory controller files (`memory.current`, `memory.high`, `memory.stat`,
+`memory.events.local`, ...) of the cgroups that Android puts apps and system
+processes in:
+
+- `/sys/fs/cgroup/{apps,system}`: the top-level cgroups.
+- `/sys/fs/cgroup/{apps,system}/uid_<uid>`: one cgroup per uid.
+- `/sys/fs/cgroup/{apps,system}/uid_<uid>/pid_<pid>`: one cgroup per process.
+
+See the [kernel documentation][cgroup-v2-memory] for the meaning of the values.
+
+[cgroup-v2-memory]: https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files
+
+### SQL {#memcg-sql}
+
+Each value of each cgroup is a counter track. Its key is the file name without
+the `memory.` prefix, followed by the line's key for files with several values
+(e.g. `current`, `high`, `stat.anon`, `events.local.high`). The track type says
+which level of the hierarchy the cgroup is at:
+
+| Level                                 | Track type      |
+| ------------------------------------- | --------------- |
+| Process cgroup (`pid_<pid>`)          | `memcg_process` |
+| Uid cgroup (`uid_<uid>`)              | `memcg_uid`     |
+| Top-level cgroup (`apps` or `system`) | `memcg_top`     |
+
+The tracks are named `memcg.<key>` at every level, so the name only says which
+value it is. The cgroup is identified by the track type and the dimensions:
+`memcg_subtree` (the top-level cgroup, `apps` or `system`, that the cgroup is
+or is under), `uid` (process and uid levels), `upid` (process level) and
+`memcg_key`. The unit is `bytes` for sizes and limits, and
+NULL for cumulative event counts (`events.*`, `swap.events.*` and the counters
+of `memory.stat` such as `stat.pgfault`).
+
+A limit (`min`, `low`, `high`, `max`, `swap.high`, `swap.max`, `zswap.max`) set
+to `max` (no limit) has the value `+inf`. SQLite has no infinity literal, so
+select these with `value = 9e999` and exclude them with `value < 9e999`.
+
+```sql
+select
+  c.ts,
+  t.name,
+  extract_arg(t.dimension_arg_set_id, 'memcg_subtree') as memcg_subtree,
+  extract_arg(t.dimension_arg_set_id, 'uid') as uid,
+  c.value
+from counter as c
+join counter_track as t on c.track_id = t.id
+where t.type = 'memcg_uid'
+```
+
+| ts            | name          | memcg_subtree | uid   | value      |
+| ------------- | ------------- | ------------- | ----- | ---------- |
+| 9052600631619 | memcg.current | apps          | 10350 | 1019904    |
+| 9052600631619 | memcg.high    | apps          | 10350 | 3865051136 |
+| 9052600631619 | memcg.current | system        | 1000  | 1792909312 |
+| 9052600631619 | memcg.high    | system        | 1000  | inf        |
+
+The `android.memory.memcg` module of the
+[standard library](/docs/analysis/stdlib-docs.autogen) has the same values as
+intervals, with the cgroup's level, subtree, uid, process and key as columns:
+
+```sql
+include perfetto module android.memory.memcg;
+
+select ts, dur, uid, value
+from android_memcg_intervals
+where level = 'uid' and key = 'current'
+```
+
+### TraceConfig {#memcg-traceconfig}
+
+The set of supported values is available in the
+[TraceConfig reference](/docs/reference/trace-config-proto.autogen#MemcgConfig)
+
+```protobuf
+data_sources {
+  config {
+    name: "linux.cgroup"
+    cgroup_config {
+      memcg_config {
+        field: MEMCG_CURRENT
+        field: MEMCG_HIGH
+        field: MEMCG_STAT_ALL
+        field: MEMCG_EVENTS_LOCAL_HIGH
+
+        poll_period_ms: 1000
+
+        android_scope {
+          level: LEVEL_UID
+        }
+        android_scope {
+          target_cmdline: "surfaceflinger"
+          level: LEVEL_PID
+        }
+      }
+    }
+  }
+}
+```
+
 ## Low-memory Kills (LMK)
 
 #### Background

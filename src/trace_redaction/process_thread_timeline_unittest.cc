@@ -90,121 +90,62 @@ class ProcessThreadTimelineTest : public testing::Test {
 };
 
 TEST_F(ProcessThreadTimelineTest, BeforeSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeA, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_FALSE(prev_open);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeA, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_FALSE(prev_close);
+  ASSERT_EQ(timeline_.FindTaskLifecycle(kPidB, kTimeA), nullptr);
 }
 
 TEST_F(ProcessThreadTimelineTest, StartOfSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeB, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_b_events_[0]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeB, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_FALSE(prev_close);
+  const auto* lifecycle = timeline_.FindTaskLifecycle(kPidB, kTimeB);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_EQ(lifecycle->start, kTimeB);
+  ASSERT_EQ(lifecycle->end, kTimeD);
+  ASSERT_EQ(lifecycle->Uid(), kUidA);
 }
 
 TEST_F(ProcessThreadTimelineTest, DuringSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeC, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_b_events_[0]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeC, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_FALSE(prev_close);
+  const auto* lifecycle = timeline_.FindTaskLifecycle(kPidB, kTimeC);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_EQ(lifecycle->start, kTimeB);
+  ASSERT_EQ(lifecycle->end, kTimeD);
 }
 
 TEST_F(ProcessThreadTimelineTest, EndOfSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeD, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_b_events_[0]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeD, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_TRUE(prev_close);
-  ASSERT_EQ(*prev_close, pid_b_events_[1]);
+  const auto* lifecycle = timeline_.FindTaskLifecycle(kPidB, kTimeD);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_EQ(lifecycle->start, kTimeB);
+  ASSERT_EQ(lifecycle->end, kTimeD);
 }
 
-// Even through its after a span, the previous open and close events should be
-// opened.
+// Between a close and the next open, the pid is free (no active lifecycle).
 TEST_F(ProcessThreadTimelineTest, AfterSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeE, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_b_events_[0]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeE, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_TRUE(prev_close);
-  ASSERT_EQ(*prev_close, pid_b_events_[1]);
+  ASSERT_EQ(timeline_.FindTaskLifecycle(kPidB, kTimeE), nullptr);
 }
 
-// When a pid is reused, the new open event (for the reused pid) should be
-// returned, but the close from the previous span should be returned.
+// When a pid is reused, the second span is a distinct TaskLifecycle.
 TEST_F(ProcessThreadTimelineTest, StartOfSecondSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeF, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_b_events_[2]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeF, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_TRUE(prev_close);
-  ASSERT_EQ(*prev_close, pid_b_events_[1]);
+  const auto* first = timeline_.FindTaskLifecycle(kPidB, kTimeB);
+  const auto* second = timeline_.FindTaskLifecycle(kPidB, kTimeF);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(first, second);
+  ASSERT_EQ(second->start, kTimeF);
+  ASSERT_EQ(second->end, kTimeH);
 }
 
-// Now that there is a second close event, both open and close events should
-// come from the same span.
 TEST_F(ProcessThreadTimelineTest, CloseOfSecondSpan) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeH, kPidB, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_b_events_[2]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeH, kPidB, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_TRUE(prev_close);
-  ASSERT_EQ(*prev_close, pid_b_events_[3]);
+  const auto* second = timeline_.FindTaskLifecycle(kPidB, kTimeH);
+  ASSERT_NE(second, nullptr);
+  ASSERT_EQ(second->start, kTimeF);
+  ASSERT_EQ(second->end, kTimeH);
 }
 
 TEST_F(ProcessThreadTimelineTest, BeforeSpanWithZeroDuration) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeA, kPidD, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_FALSE(prev_open);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeA, kPidD, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_FALSE(prev_close);
+  ASSERT_EQ(timeline_.FindTaskLifecycle(kPidD, kTimeA), nullptr);
 }
 
 TEST_F(ProcessThreadTimelineTest, SpanWithZeroDuration) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeC, kPidD, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-  ASSERT_EQ(*prev_open, pid_d_events_[0]);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeC, kPidD, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_TRUE(prev_close);
-  ASSERT_EQ(*prev_close, pid_d_events_[1]);
-}
-
-TEST_F(ProcessThreadTimelineTest, AfterSpanWithZeroDuration) {
-  auto prev_open = timeline_.QueryLeftMax(
-      kTimeE, kPidD, ProcessThreadTimeline::Event::Type::kOpen);
-  ASSERT_TRUE(prev_open);
-
-  auto prev_close = timeline_.QueryLeftMax(
-      kTimeE, kPidD, ProcessThreadTimeline::Event::Type::kClose);
-  ASSERT_TRUE(prev_close);
+  const auto* lifecycle = timeline_.FindTaskLifecycle(kPidD, kTimeC);
+  ASSERT_NE(lifecycle, nullptr);
+  ASSERT_EQ(lifecycle->start, kTimeC);
 }
 
 // |----- UID A -----| |----- UID C -----|
@@ -284,6 +225,7 @@ TEST(ProcessThreadTimelineBackdateTest, MovesFirstOpenToZeroWithoutStart) {
 TEST(ProcessThreadTimelineBackdateTest, KeepsLaterOpenEvents) {
   ProcessThreadTimeline timeline;
   timeline.Append(ProcessThreadTimeline::Event::Open(300, 1, 0, 10146));
+  timeline.Append(ProcessThreadTimeline::Event::Close(450, 1));
   timeline.Append(ProcessThreadTimeline::Event::Open(500, 1, 0, 10300));
   timeline.BackdateFirstOpenEvents({{1, 50}});
   timeline.Sort();
@@ -300,6 +242,202 @@ TEST(ProcessThreadTimelineBackdateTest, NeverMovesOpenForward) {
   timeline.Sort();
 
   ASSERT_TRUE(timeline.PidConnectsToUid(300, 1, 10146));
+}
+
+// PROCESS INSTANCES
+
+namespace {
+using Event = ProcessThreadTimeline::Event;
+constexpr uint64_t kAppUid = 10100;
+constexpr uint64_t kOtherAppUid = 10200;
+
+Event NewTask(uint64_t ts, int32_t pid, int32_t parent) {
+  Event e = Event::Open(ts, pid, parent);
+  e.source = Event::Source::kNewTask;
+  return e;
+}
+
+Event ProcessTreeThread(uint64_t ts, int32_t tid, int32_t tgid) {
+  Event e = Event::Open(ts, tid, tgid);
+  e.source = Event::Source::kProcessTree;
+  e.task_type = Event::TaskType::kThread;
+  return e;
+}
+}  // namespace
+
+TEST(TaskLifecycleApiTest, FindTaskLifecycleAcrossReuse) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(10, 500, 1, kAppUid), "a");
+  timeline.Append(Event::Close(100, 500));
+  timeline.Append(NewTask(200, 500, 1));
+  timeline.Sort();
+
+  const auto* first = timeline.FindTaskLifecycle(500, 50);
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first, timeline.FindTaskLifecycle(500, 100));
+  // Between free and reuse there is no instance.
+  EXPECT_EQ(timeline.FindTaskLifecycle(500, 150), nullptr);
+  const auto* second = timeline.FindTaskLifecycle(500, 250);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second, first);
+  EXPECT_EQ(timeline.FindTaskLifecycle(501, 50), nullptr);
+}
+
+TEST(TaskLifecycleApiTest, UidRecordedLaterAppliesToWholeInstance) {
+  ProcessThreadTimeline timeline;
+  timeline.Append(NewTask(50, 400, 2));
+  timeline.AppendProcessRecord(Event::Open(5000, 400, 2, kAppUid), "app");
+  timeline.Sort();
+  EXPECT_EQ(timeline.FindTaskLifecycle(400, 40), nullptr);
+  const auto* inst = timeline.FindTaskLifecycle(400, 60);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->Uid(), kAppUid);
+  EXPECT_TRUE(timeline.PidConnectsToUid(60, 400, kAppUid));
+  EXPECT_TRUE(timeline.PidConnectsToUid(9000, 400, kAppUid));
+  EXPECT_FALSE(timeline.PidConnectsToUid(40, 400, kAppUid));
+}
+
+TEST(TaskLifecycleApiTest, PidReuseHasItsOwnUidAndName) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(10, 500, 1, kAppUid), "app");
+  timeline.Append(Event::Close(100, 500));
+  timeline.Append(NewTask(200, 500, 1));
+  timeline.AppendProcessRecord(Event::Open(300, 500, 1, kOtherAppUid), "other");
+  timeline.Sort();
+  const auto* first = timeline.ProcessOf(500, 50);
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->Uid(), kAppUid);
+  EXPECT_EQ(first->Name(), "app");
+  const auto* second = timeline.ProcessOf(500, 250);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(second->Uid(), kOtherAppUid);
+  EXPECT_EQ(second->Name(), "other");
+}
+
+TEST(TaskLifecycleApiTest, ZygoteAndPreInitializedRecordsIgnored) {
+  ProcessThreadTimeline timeline;
+  timeline.Append(NewTask(50, 400, 2));
+  timeline.AppendProcessRecord(Event::Open(60, 400, 2, 0), "zygote64");
+  timeline.AppendProcessRecord(Event::Open(70, 400, 2, 12345),
+                               "<pre-initialized>");
+  timeline.AppendProcessRecord(Event::Open(80, 400, 2, kAppUid), "app");
+  timeline.Sort();
+  const auto* inst = timeline.ProcessOf(400, 65);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->Uid(), kAppUid);
+  EXPECT_EQ(inst->Name(), "app");
+}
+
+TEST(TaskLifecycleApiTest, ZygoteOnlyInstanceHasNoUid) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(10, 2, 1, 0), "zygote");
+  timeline.Sort();
+  const auto* inst = timeline.ProcessOf(2, 20);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->pid, 2);
+  EXPECT_FALSE(inst->Uid().has_value());
+  EXPECT_TRUE(inst->Name().empty());
+}
+
+TEST(TaskLifecycleApiTest, UsapSpecializationIgnored) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(10, 401, 2, 0), "usap64");
+  timeline.AppendProcessRecord(Event::Open(80, 401, 2, kAppUid), "app");
+  timeline.Sort();
+  const auto* inst = timeline.ProcessOf(401, 20);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->Uid(), kAppUid);
+  EXPECT_EQ(inst->Name(), "app");
+}
+
+TEST(TaskLifecycleApiTest, RootProcessNotTreatedAsZygote) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(10, 300, 1, 0), "vold");
+  timeline.Sort();
+  const auto* inst = timeline.ProcessOf(300, 20);
+  ASSERT_NE(inst, nullptr);
+  EXPECT_EQ(inst->Uid(), 0u);
+  EXPECT_EQ(inst->Name(), "vold");
+  EXPECT_TRUE(timeline.PidConnectsToUid(20, 300, 0));
+}
+
+TEST(TaskLifecycleApiTest, ProcessOfResolvesThreadsToTaskLifecycle) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(0, 100, 1, kAppUid), "app");
+  timeline.AppendProcessRecord(Event::Open(0, 200, 1, 1000), "system_server");
+  timeline.Append(Event::Open(0, 101, 100));  // Thread record.
+  timeline.Append(NewTask(10, 102, 101));     // Created by thread 101.
+  timeline.Append(NewTask(10, 300, 200));     // Child process, no record.
+  timeline.Sort();
+
+  const auto* p100 = timeline.ProcessOf(100, 20);
+  const auto* p200 = timeline.ProcessOf(200, 20);
+  ASSERT_NE(p100, nullptr);
+  ASSERT_NE(p200, nullptr);
+  EXPECT_EQ(p100->pid, 100);
+  EXPECT_EQ(timeline.ProcessOf(101, 20), p100);
+  EXPECT_EQ(timeline.ProcessOf(102, 20), p100);
+  // Without its own process record, a forked process resolves to its parent.
+  EXPECT_EQ(timeline.ProcessOf(300, 20), p200);
+  EXPECT_EQ(timeline.ProcessOf(999, 20), nullptr);
+  EXPECT_EQ(timeline.ProcessOf(102, 5), nullptr);  // Before newtask.
+}
+
+TEST(TaskLifecycleApiTest, ProcessTreeThreadOverridesNewTaskSpawner) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(0, 100, 1, kAppUid), "app");
+  timeline.AppendProcessRecord(Event::Open(0, 200, 1, kOtherAppUid), "other");
+  // Worker thread 101 in process 100 spawns thread 102 at t=10.
+  timeline.Append(ProcessTreeThread(0, 101, 100));
+  timeline.Append(NewTask(10, 102, 101));
+  // Later ProcessTree::Thread supplies thread 102's authoritative tgid (100).
+  timeline.Append(ProcessTreeThread(20, 102, 100));
+  // Spawner thread 101 exits at t=30 and its tid is reused by process 200.
+  timeline.Append(Event::Close(30, 101));
+  timeline.Append(NewTask(35, 101, 200));
+  timeline.Append(ProcessTreeThread(36, 101, 200));
+  timeline.Sort();
+
+  const auto* p100 = timeline.ProcessOf(100, 40);
+  ASSERT_NE(p100, nullptr);
+  // Thread 102 resolves directly to process 100 both before the ProcessTree
+  // snapshot and after its spawner exits / gets reused.
+  EXPECT_EQ(timeline.ProcessOf(102, 15), p100);
+  EXPECT_EQ(timeline.ProcessOf(102, 40), p100);
+  EXPECT_TRUE(timeline.PidConnectsToUid(40, 102, kAppUid));
+  EXPECT_FALSE(timeline.PidConnectsToUid(40, 102, kOtherAppUid));
+}
+
+TEST(TaskLifecycleApiTest, NewTaskWithoutProcessTreeSurvivesSpawnerExit) {
+  ProcessThreadTimeline timeline;
+  timeline.AppendProcessRecord(Event::Open(0, 100, 1, kAppUid), "app");
+  timeline.AppendProcessRecord(Event::Open(0, 200, 1, kOtherAppUid), "other");
+  // Worker thread 101 spawns thread 102 at t=10; thread 102 never gets a
+  // ProcessTree::Thread snapshot.
+  timeline.Append(ProcessTreeThread(0, 101, 100));
+  timeline.Append(NewTask(10, 102, 101));
+  // Spawner thread 101 exits at t=30 and is reused by process 200 at t=35.
+  timeline.Append(Event::Close(30, 101));
+  timeline.Append(NewTask(35, 101, 200));
+  timeline.Append(ProcessTreeThread(36, 101, 200));
+  // Process 100 itself exits at t=50 and its pid is reused by kOtherAppUid at
+  // t=55.
+  timeline.Append(Event::Close(50, 100));
+  timeline.Append(NewTask(55, 100, 1));
+  timeline.AppendProcessRecord(Event::Open(56, 100, 1, kOtherAppUid), "reused");
+  timeline.Sort();
+
+  const auto* p100 = timeline.ProcessOf(100, 40);
+  ASSERT_NE(p100, nullptr);
+  // Walking via creation-time spawner resolves thread 102 to process 100 even
+  // after spawner 101 exited and was reused.
+  EXPECT_EQ(timeline.ProcessOf(102, 40), p100);
+  EXPECT_TRUE(timeline.PidConnectsToUid(40, 102, kAppUid));
+  EXPECT_FALSE(timeline.PidConnectsToUid(40, 102, kOtherAppUid));
+  // Once owning process 100 exits (even if pid 100 is reused by another app),
+  // ProcessOf fails closed instead of attributing thread 102 to the new owner.
+  EXPECT_EQ(timeline.ProcessOf(102, 60), nullptr);
+  EXPECT_FALSE(timeline.PidConnectsToUid(60, 102, kOtherAppUid));
 }
 
 }  // namespace perfetto::trace_redaction

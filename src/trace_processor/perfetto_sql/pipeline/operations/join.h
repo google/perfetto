@@ -20,8 +20,12 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
+#include "src/trace_processor/core/exec/join.h"
+#include "src/trace_processor/perfetto_sql/pipeline/join_planner.h"
+#include "src/trace_processor/perfetto_sql/pipeline/join_regions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -30,30 +34,45 @@ namespace perfetto::trace_processor::pipeline {
 class Lowering;
 class PlanNode;
 
-// Joins each input row to the row of the build relation with the same key.
-// For now the join must be on a single column, and the build relation's keys
-// must be consecutive, as a table's ids are.
+// Joins each input row to every row of the right side whose keys are equal to
+// its own, column by column.
 //
-// The node has two children: the input, then the build relation.
+// Children: the input, then the right side. See PlannedNode::build_input.
 class Join final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
+
+  Join() = default;
+  explicit Join(JoinDef def) : def_(std::move(def)) {}
 
  private:
   friend class Builder;
 
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
-  InputNeeds Needs(uint32_t input) const override;
+  // Not a LEFT JOIN's right side, whose NULLs a condition above must see.
+  std::optional<uint32_t> MovesCondition(ColumnId column) const override;
+  std::vector<ColumnId> RejectedNulls() const override;
+  void RejectNulls(ColumnId column) override;
+  std::vector<std::vector<InputColumn>> CommonTypes() const override;
+  void Rewrite(BoundPlan*,
+               PlanNodeId self,
+               const LoweringContext&) const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void Serialize(PlanCodec&) override;
   const OperationRegistration& registration() const override;
 
-  bool left_ = false;
-  ColumnId probe_key_ = 0;
-  ColumnId build_key_ = 0;
-  // The columns of the build relation to output, after the input's columns.
-  std::vector<ColumnId> outputs_;
+  void ChooseBuildInput(BoundPlan*, PlanNodeId self) const;
+  bool IsRightColumn(ColumnId column) const;
+  // The columns of input `side` the join outputs, which building it stores.
+  std::vector<ColumnId> Stored(const OutputProperties& input,
+                               uint32_t side) const;
+  std::optional<core::RowModel> Estimate(const OutputProperties& left,
+                                         const OutputProperties& right) const;
+  join_planner::JoinSide SideOf(const OutputProperties& input,
+                                uint32_t side) const;
+
+  JoinDef def_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

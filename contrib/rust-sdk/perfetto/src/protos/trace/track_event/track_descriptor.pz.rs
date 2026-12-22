@@ -24,6 +24,7 @@ use crate::protos::trace::track_event::counter_descriptor::*;
 use crate::protos::trace::track_event::process_descriptor::*;
 use crate::protos::trace::track_event::state_descriptor::*;
 use crate::protos::trace::track_event::thread_descriptor::*;
+use crate::protos::trace::track_event::track_dimension::*;
 
 pb_enum!(TrackDescriptorChildTracksOrdering {
     UNKNOWN: 0,
@@ -70,4 +71,5 @@ pb_msg!(TrackDescriptor {
     sibling_merge_key_int: u64, primitive, 17,
     process_ordering: TrackDescriptorProcessOrdering, enum, 19,
     thread_ordering: TrackDescriptorThreadOrdering, enum, 20,
+    dimensions: TrackDimension, msg, 21,
 });

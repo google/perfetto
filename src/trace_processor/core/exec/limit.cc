@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <optional>
 
 #include "src/trace_processor/core/exec/operator.h"
@@ -26,7 +25,7 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-Limit::Limit(std::optional<uint32_t> limit, uint32_t offset)
+Limit::Limit(std::optional<uint64_t> limit, uint64_t offset)
     : limit_(limit), offset_(offset) {}
 
 OperatorState* Limit::MakeState(Context& context) const {
@@ -38,10 +37,13 @@ OpResult Limit::Execute(const RowBatch& in,
                         OperatorState& state) const {
   State& s = state.Cast<State>();
   uint32_t size = in.size();
-  uint32_t skip = std::min(offset_ - s.skipped, size);
+  auto skip =
+      static_cast<uint32_t>(std::min<uint64_t>(offset_ - s.skipped, size));
   s.skipped += skip;
-  uint32_t limit = limit_.value_or(std::numeric_limits<uint32_t>::max());
-  uint32_t keep = std::min(size - skip, limit - s.kept);
+  uint32_t keep = size - skip;
+  if (limit_) {
+    keep = static_cast<uint32_t>(std::min<uint64_t>(keep, *limit_ - s.kept));
+  }
   s.kept += keep;
   if (keep == 0) {
     out.Reset();

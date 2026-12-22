@@ -29,6 +29,7 @@
 #include "src/traced/probes/ftrace/ftrace_config_utils.h"
 #include "src/traced/probes/ftrace/ftrace_data_source.h"
 #include "src/traced/probes/ftrace/proto_translation_table.h"
+#include "src/traced/probes/ftrace/test/fake_tracefs.h"
 #include "src/traced/probes/ftrace/tracefs.h"
 #include "src/tracing/core/trace_writer_for_testing.h"
 #include "test/gtest_and_gmock.h"
@@ -39,23 +40,18 @@
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 
 using testing::_;
-using testing::AnyNumber;
-using testing::ByMove;
 using testing::ElementsAre;
-using testing::Invoke;
 using testing::IsEmpty;
 using testing::Mock;
 using testing::NiceMock;
-using testing::Return;
+using testing::StartsWith;
+using testing::UnorderedElementsAre;
 
 using Table = perfetto::ProtoTranslationTable;
 
 namespace perfetto {
 
 namespace {
-
-constexpr char kFooEnablePath[] = "/root/events/group/foo/enable";
-constexpr char kBarEnablePath[] = "/root/events/group/bar/enable";
 
 std::string PageSizeKb() {
   return std::to_string(base::GetSysPageSize() / 1024);
@@ -82,6 +78,27 @@ class MockTaskRunner : public base::TaskRunner {
   MOCK_METHOD(void, RemoveFileDescriptorWatch, (int fd), (override));
   MOCK_METHOD(bool, RunsTasksOnCurrentThread, (), (const, override));
 };
+
+// Creates the files of a tracefs instance with the events group/foo and
+// group/bar.
+std::shared_ptr<FakeTracefs::Files> CreateTracefsFiles() {
+  auto files = std::make_shared<FakeTracefs::Files>();
+  files->AddEvent("group", "foo");
+  files->AddEvent("group", "bar");
+  return files;
+}
+
+// Returns the writes to |files| since the last call, except for the ones to
+// buffer_percent: whether those happen depends on the kernel version of the
+// machine running the test.
+std::vector<std::string> TakeWrites(FakeTracefs::Files* files) {
+  std::vector<std::string> writes;
+  for (std::string& write : files->TakeWrites()) {
+    if (write.find(" buffer_percent") == std::string::npos)
+      writes.push_back(std::move(write));
+  }
+  return writes;
+}
 
 std::unique_ptr<Table> FakeTable(Tracefs* ftrace) {
   std::vector<Field> common_fields;
@@ -115,104 +132,6 @@ std::unique_ptr<FtraceConfigMuxer> FakeMuxer(Tracefs* ftrace,
                             SyscallTable(Architecture::kUnknown), {}, {}));
 }
 
-class MockTracefs : public Tracefs {
- public:
-  explicit MockTracefs(const std::string& root, size_t cpu_count = 1)
-      : Tracefs(root) {
-    ON_CALL(*this, NumberOfCpus()).WillByDefault(Return(cpu_count));
-    EXPECT_CALL(*this, NumberOfCpus()).Times(AnyNumber());
-
-    ON_CALL(*this, NumberOfOnlineCpus()).WillByDefault(Return(cpu_count));
-    EXPECT_CALL(*this, NumberOfOnlineCpus()).Times(AnyNumber());
-
-    ON_CALL(*this, ReadFileIntoString(root + "trace_clock"))
-        .WillByDefault(Return("local global [boot]"));
-    EXPECT_CALL(*this, ReadFileIntoString(root + "trace_clock"))
-        .Times(AnyNumber());
-
-    ON_CALL(*this, ReadFileIntoString(root + "per_cpu/cpu0/stats"))
-        .WillByDefault(Return(""));
-    EXPECT_CALL(*this, ReadFileIntoString(root + "per_cpu/cpu0/stats"))
-        .Times(AnyNumber());
-
-    ON_CALL(*this, ReadFileIntoString(root + "events//not_an_event/format"))
-        .WillByDefault(Return(""));
-    EXPECT_CALL(*this, ReadFileIntoString(root + "events//not_an_event/format"))
-        .Times(AnyNumber());
-
-    ON_CALL(*this, ReadFileIntoString(root + "events/group/bar/format"))
-        .WillByDefault(Return(""));
-    EXPECT_CALL(*this, ReadFileIntoString(root + "events/group/bar/format"))
-        .Times(AnyNumber());
-
-    ON_CALL(*this, WriteToFile(_, _)).WillByDefault(Return(true));
-    ON_CALL(*this, ClearFile(_)).WillByDefault(Return(true));
-
-    ON_CALL(*this, WriteToFile(root + "tracing_on", _))
-        .WillByDefault(Invoke(this, &MockTracefs::WriteTracingOn));
-    ON_CALL(*this, ReadOneCharFromFile(root + "tracing_on"))
-        .WillByDefault(Invoke(this, &MockTracefs::ReadTracingOn));
-    EXPECT_CALL(*this, ReadOneCharFromFile(root + "tracing_on"))
-        .Times(AnyNumber());
-
-    ON_CALL(*this, WriteToFile(root + "current_tracer", _))
-        .WillByDefault(Invoke(this, &MockTracefs::WriteCurrentTracer));
-    ON_CALL(*this, ReadFileIntoString(root + "current_tracer"))
-        .WillByDefault(Invoke(this, &MockTracefs::ReadCurrentTracer));
-    EXPECT_CALL(*this, ReadFileIntoString(root + "current_tracer"))
-        .Times(AnyNumber());
-
-    ON_CALL(*this, ReadFileIntoString(root + "buffer_percent"))
-        .WillByDefault(Return("50\n"));
-    EXPECT_CALL(*this, ReadFileIntoString(root + "buffer_percent"))
-        .Times(AnyNumber());
-  }
-
-  bool WriteTracingOn(const std::string& /*path*/, const std::string& value) {
-    PERFETTO_CHECK(value == "1" || value == "0");
-    tracing_on_ = value == "1";
-    return true;
-  }
-
-  char ReadTracingOn(const std::string& /*path*/) {
-    return tracing_on_ ? '1' : '0';
-  }
-
-  bool WriteCurrentTracer(const std::string& /*path*/,
-                          const std::string& value) {
-    current_tracer_ = value;
-    return true;
-  }
-
-  std::string ReadCurrentTracer(const std::string& /*path*/) {
-    return current_tracer_;
-  }
-
-  base::ScopedFile OpenPipeForCpu(size_t /*cpu*/) override {
-    return base::ScopedFile(base::OpenFile("/dev/null", O_RDONLY));
-  }
-
-  MOCK_METHOD(bool,
-              WriteToFile,
-              (const std::string& path, const std::string& str),
-              (override));
-  MOCK_METHOD(size_t, NumberOfCpus, (), (const, override));
-  MOCK_METHOD(size_t, NumberOfOnlineCpus, (), (const, override));
-  MOCK_METHOD(char, ReadOneCharFromFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, ClearFile, (const std::string& path), (override));
-  MOCK_METHOD(bool, IsFileWriteable, (const std::string& path), (override));
-  MOCK_METHOD(std::string,
-              ReadFileIntoString,
-              (const std::string& path),
-              (const, override));
-
-  bool is_tracing_on() { return tracing_on_; }
-
- private:
-  bool tracing_on_ = true;
-  std::string current_tracer_ = "nop";
-};
-
 class MockAtraceWrapper : public AtraceWrapper {
  public:
   MOCK_METHOD(bool, RunAtrace, (const std::vector<std::string>&, std::string*));
@@ -225,12 +144,12 @@ class MockAtraceWrapper : public AtraceWrapper {
 class TestFtraceController : public FtraceController,
                              public FtraceController::Observer {
  public:
-  TestFtraceController(std::unique_ptr<MockTracefs> tracefs,
+  TestFtraceController(std::unique_ptr<FakeTracefs> tracefs,
                        std::unique_ptr<Table> table,
                        std::unique_ptr<AtraceWrapper> atrace_wrapper,
                        std::unique_ptr<FtraceConfigMuxer> muxer,
                        std::unique_ptr<MockTaskRunner> runner,
-                       MockTracefs* raw_tracefs)
+                       FakeTracefs* raw_tracefs)
       : FtraceController(std::move(tracefs),
                          std::move(table),
                          std::move(atrace_wrapper),
@@ -241,7 +160,7 @@ class TestFtraceController : public FtraceController,
         primary_tracefs_(raw_tracefs) {}
 
   MockTaskRunner* runner() { return runner_.get(); }
-  MockTracefs* tracefs() { return primary_tracefs_; }
+  FakeTracefs* tracefs() { return primary_tracefs_; }
   uint32_t tick_period_ms() { return GetTickPeriodMs(); }
 
   std::unique_ptr<FtraceDataSource> AddFakeDataSource(const FtraceConfig& cfg) {
@@ -260,21 +179,18 @@ class TestFtraceController : public FtraceController,
     return instance != nullptr;
   }
 
-  void PrepareMockTracefsForInstance(const std::string& name,
-                                     std::unique_ptr<MockTracefs> fs) {
-    pending_instance_tracefs_[name] = std::move(fs);
-  }
-
-  MockTracefs* GetInstanceMockTracefs(const std::string& instance_name) {
-    auto* instance = GetInstance(instance_name);
-    PERFETTO_CHECK(instance);
-    return reinterpret_cast<MockTracefs*>(instance->tracefs.get());
+  // Sets the files of the instance |name|, for when it gets created.
+  void PrepareInstanceFiles(const std::string& name,
+                            std::shared_ptr<FakeTracefs::Files> files) {
+    pending_instance_files_[name] = std::move(files);
   }
 
   std::unique_ptr<FtraceInstanceState> CreateSecondaryInstance(
       const std::string& instance_name) override {
-    auto tracefs = std::move(pending_instance_tracefs_[instance_name]);
-    PERFETTO_CHECK(tracefs);
+    auto files = std::move(pending_instance_files_[instance_name]);
+    PERFETTO_CHECK(files);
+    auto tracefs = std::make_unique<FakeTracefs>(
+        "/root/instances/" + instance_name + "/", std::move(files));
 
     auto table = FakeTable(tracefs.get());
     auto muxer = FakeMuxer(tracefs.get(), atrace_wrapper(), table.get());
@@ -288,34 +204,23 @@ class TestFtraceController : public FtraceController,
   TestFtraceController& operator=(const TestFtraceController&) = delete;
 
   std::unique_ptr<MockTaskRunner> runner_;
-  MockTracefs* primary_tracefs_;
-  std::map<std::string, std::unique_ptr<MockTracefs>> pending_instance_tracefs_;
+  FakeTracefs* primary_tracefs_;
+  std::map<std::string, std::shared_ptr<FakeTracefs::Files>>
+      pending_instance_files_;
 };
 
 namespace {
 
 std::unique_ptr<TestFtraceController> CreateTestController(
-    bool tracefs_is_nice_mock,
-    size_t cpu_count = 1) {
+    std::shared_ptr<FakeTracefs::Files> files = CreateTracefsFiles()) {
   std::unique_ptr<MockTaskRunner> runner =
       std::unique_ptr<MockTaskRunner>(new NiceMock<MockTaskRunner>());
-
-  std::unique_ptr<MockTracefs> tracefs;
-  if (tracefs_is_nice_mock) {
-    tracefs = std::unique_ptr<MockTracefs>(
-        new NiceMock<MockTracefs>("/root/", cpu_count));
-  } else {
-    tracefs =
-        std::unique_ptr<MockTracefs>(new MockTracefs("/root/", cpu_count));
-  }
-
+  auto tracefs = std::make_unique<FakeTracefs>("/root/", std::move(files));
   auto atrace_wrapper = std::make_unique<NiceMock<MockAtraceWrapper>>();
-
   auto table = FakeTable(tracefs.get());
-
   auto muxer = FakeMuxer(tracefs.get(), atrace_wrapper.get(), table.get());
 
-  MockTracefs* raw_tracefs = tracefs.get();
+  FakeTracefs* raw_tracefs = tracefs.get();
   return std::unique_ptr<TestFtraceController>(new TestFtraceController(
       std::move(tracefs), std::move(table), std::move(atrace_wrapper),
       std::move(muxer), std::move(runner), raw_tracefs));
@@ -324,14 +229,14 @@ std::unique_ptr<TestFtraceController> CreateTestController(
 }  // namespace
 
 TEST(FtraceControllerTest, NonExistentEventsDontCrash) {
-  auto controller = CreateTestController(true /* nice tracefs */);
+  auto controller = CreateTestController();
 
   FtraceConfig config = CreateFtraceConfig({"not_an_event"});
   EXPECT_TRUE(controller->AddFakeDataSource(config));
 }
 
 TEST(FtraceControllerTest, RejectsBadEventNames) {
-  auto controller = CreateTestController(true /* nice tracefs */);
+  auto controller = CreateTestController();
 
   FtraceConfig config = CreateFtraceConfig({"../try/to/escape"});
   EXPECT_FALSE(controller->AddFakeDataSource(config));
@@ -342,206 +247,175 @@ TEST(FtraceControllerTest, RejectsBadEventNames) {
 }
 
 TEST(FtraceControllerTest, OneSink) {
-  auto controller = CreateTestController(false /* nice tracefs */);
+  auto controller = CreateTestController();
+  std::shared_ptr<FakeTracefs::Files> files = controller->tracefs()->files();
+  files->SetFile("trace", "data");
 
-  // No read tasks posted as part of adding the data source.
+  // Adding the data source sets up tracefs and enables the event, but doesn't
+  // start tracing or post read tasks yet.
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(0);
-
-  FtraceConfig config = CreateFtraceConfig({"group/foo"});
-
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(*controller->tracefs(), ClearFile("/root/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kFooEnablePath, "1"));
-
-  auto data_source = controller->AddFakeDataSource(config);
+  auto data_source =
+      controller->AddFakeDataSource(CreateFtraceConfig({"group/foo"}));
   ASSERT_TRUE(data_source);
-
-  // Verify that no read tasks have been posted. And set up expectation that
-  // a single recurring read task will be posted as part of starting the data
-  // source.
   Mock::VerifyAndClearExpectations(controller->runner());
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_percent", _))
-      .WillRepeatedly(Return(true));
+  EXPECT_THAT(TakeWrites(files.get()),
+              UnorderedElementsAre(
+                  "write tracing_on 0", "write events/enable 0", "clear trace",
+                  "write trace_clock boot", StartsWith("write buffer_size_kb "),
+                  "write events/group/foo/enable 1"));
+  EXPECT_EQ(files->GetFile("tracing_on"), "0");
+  EXPECT_EQ(files->GetFile("trace"), "");
+  EXPECT_EQ(files->GetFile("events/group/foo/enable"), "1");
 
+  // Starting the data source starts tracing and posts a single recurring read
+  // task.
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(1);
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(controller->StartDataSource(data_source.get()));
-
-  // Verify single posted read task.
   Mock::VerifyAndClearExpectations(controller->runner());
+  EXPECT_THAT(TakeWrites(files.get()), ElementsAre("write tracing_on 1"));
 
-  // State clearing on tracing teardown.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kFooEnablePath, "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(),
-              WriteToFile("/root/buffer_size_kb", PageSizeKb()));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(*controller->tracefs(), ClearFile("/root/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
-
+  // Removing the data source clears the state, and restores tracing_on to its
+  // initial value.
+  files->SetFile("trace", "data");
   data_source.reset();
-  EXPECT_TRUE(controller->tracefs()->is_tracing_on());
+  EXPECT_THAT(TakeWrites(files.get()),
+              UnorderedElementsAre("write events/group/foo/enable 0",
+                                   "write tracing_on 0",
+                                   "write buffer_size_kb " + PageSizeKb(),
+                                   "write events/enable 0", "clear trace",
+                                   "write tracing_on 0"));
+  EXPECT_EQ(files->GetFile("events/group/foo/enable"), "0");
+  EXPECT_EQ(files->GetFile("trace"), "");
+  EXPECT_EQ(files->GetFile("buffer_size_kb"), PageSizeKb());
+  EXPECT_EQ(files->GetFile("tracing_on"), "0");
 }
 
 TEST(FtraceControllerTest, MultipleSinks) {
-  auto controller = CreateTestController(false /* nice tracefs */);
+  auto controller = CreateTestController();
+  std::shared_ptr<FakeTracefs::Files> files = controller->tracefs()->files();
 
   FtraceConfig configA = CreateFtraceConfig({"group/foo"});
   FtraceConfig configB = CreateFtraceConfig({"group/foo", "group/bar"});
 
-  // No read tasks posted as part of adding the data sources.
+  // No read tasks are posted when adding the data sources.
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(0);
-
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(*controller->tracefs(), ClearFile("/root/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kFooEnablePath, "1"));
   auto data_sourceA = controller->AddFakeDataSource(configA);
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kBarEnablePath, "1"));
+  EXPECT_THAT(TakeWrites(files.get()),
+              UnorderedElementsAre(
+                  "write tracing_on 0", "write events/enable 0", "clear trace",
+                  "write trace_clock boot", StartsWith("write buffer_size_kb "),
+                  "write events/group/foo/enable 1"));
   auto data_sourceB = controller->AddFakeDataSource(configB);
-
-  // Verify that no read tasks have been posted. And set up expectation that
-  // a single recurring read task will be posted as part of starting the data
-  // sources.
+  EXPECT_THAT(TakeWrites(files.get()),
+              ElementsAre("write events/group/bar/enable 1"));
   Mock::VerifyAndClearExpectations(controller->runner());
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_percent", _))
-      .WillRepeatedly(Return(true));
 
+  // A single recurring read task is posted when starting the data sources.
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(1);
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
   ASSERT_TRUE(controller->StartDataSource(data_sourceA.get()));
   ASSERT_TRUE(controller->StartDataSource(data_sourceB.get()));
-
-  // Verify single posted read task.
   Mock::VerifyAndClearExpectations(controller->runner());
+  EXPECT_THAT(TakeWrites(files.get()), ElementsAre("write tracing_on 1"));
 
+  // Removing one of the data sources doesn't change anything.
   data_sourceA.reset();
-  EXPECT_TRUE(controller->tracefs()->is_tracing_on());
+  EXPECT_THAT(TakeWrites(files.get()), IsEmpty());
+  EXPECT_EQ(files->GetFile("tracing_on"), "1");
 
-  // State clearing on tracing teardown.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kFooEnablePath, "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kBarEnablePath, "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(),
-              WriteToFile("/root/buffer_size_kb", PageSizeKb()));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(*controller->tracefs(), ClearFile("/root/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
+  // Removing the last data source clears the state.
   data_sourceB.reset();
-  EXPECT_TRUE(controller->tracefs()->is_tracing_on());
+  EXPECT_THAT(
+      TakeWrites(files.get()),
+      UnorderedElementsAre(
+          "write events/group/foo/enable 0", "write events/group/bar/enable 0",
+          "write tracing_on 0", "write buffer_size_kb " + PageSizeKb(),
+          "write events/enable 0", "clear trace", "write tracing_on 0"));
+  EXPECT_EQ(files->GetFile("tracing_on"), "0");
 }
 
 TEST(FtraceControllerTest, ControllerMayDieFirst) {
-  auto controller = CreateTestController(false /* nice tracefs */);
+  // The files outlive the controller, which owns the FakeTracefs.
+  std::shared_ptr<FakeTracefs::Files> files = CreateTracefsFiles();
+  auto controller = CreateTestController(files);
 
-  FtraceConfig config = CreateFtraceConfig({"group/foo"});
-
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(*controller->tracefs(), ClearFile("/root/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_size_kb", _));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kFooEnablePath, "1"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_percent", _))
-      .WillRepeatedly(Return(true));
-  auto data_source = controller->AddFakeDataSource(config);
-
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
+  auto data_source =
+      controller->AddFakeDataSource(CreateFtraceConfig({"group/foo"}));
   ASSERT_TRUE(controller->StartDataSource(data_source.get()));
+  EXPECT_EQ(files->GetFile("events/group/foo/enable"), "1");
+  EXPECT_EQ(files->GetFile("tracing_on"), "1");
+  files->TakeWrites();
 
-  // State clearing on tracing teardown.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(kFooEnablePath, "0"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(),
-              WriteToFile("/root/buffer_size_kb", PageSizeKb()));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/events/enable", "0"));
-  EXPECT_CALL(*controller->tracefs(), ClearFile("/root/trace"))
-      .WillOnce(Return(true));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
+  // Destroying the controller clears the state.
   controller.reset();
+  EXPECT_THAT(TakeWrites(files.get()),
+              UnorderedElementsAre("write events/group/foo/enable 0",
+                                   "write tracing_on 0",
+                                   "write buffer_size_kb " + PageSizeKb(),
+                                   "write events/enable 0", "clear trace",
+                                   "write tracing_on 0"));
   data_source.reset();
+  EXPECT_THAT(TakeWrites(files.get()), IsEmpty());
 }
 
 TEST(FtraceControllerTest, BufferSize) {
-  auto controller = CreateTestController(false /* nice tracefs */);
-
-  // For this test we don't care about most calls to WriteToFile/ClearFile.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(_, _)).Times(AnyNumber());
-  EXPECT_CALL(*controller->tracefs(), ClearFile(_)).Times(AnyNumber());
-
-  // Every time a fake data source is destroyed, the controller will reset the
-  // buffer size to a single page.
-  EXPECT_CALL(*controller->tracefs(),
-              WriteToFile("/root/buffer_size_kb", PageSizeKb()))
-      .Times(AnyNumber());
+  auto controller = CreateTestController();
+  FakeTracefs* tracefs = controller->tracefs();
 
   {
     // No buffer size -> good default (exact value depends on the ram size of
     // the machine running this test).
-    EXPECT_CALL(
-        *controller->tracefs(),
-        WriteToFile("/root/buffer_size_kb", testing::AnyOf("2048", "8192")));
     FtraceConfig config = CreateFtraceConfig({"group/foo"});
     auto data_source = controller->AddFakeDataSource(config);
     ASSERT_TRUE(controller->StartDataSource(data_source.get()));
+    EXPECT_THAT(tracefs->GetFile("buffer_size_kb"),
+                testing::AnyOf("2048", "8192"));
   }
+  // Every time a fake data source is destroyed, the controller will reset the
+  // buffer size to a single page.
+  EXPECT_EQ(tracefs->GetFile("buffer_size_kb"), PageSizeKb());
 
   {
-    // Your size ends up with less than 1 page per cpu -> 1 page (gmock already
-    // covered by the cleanup expectation above).
+    // Your size ends up with less than 1 page per cpu -> 1 page.
     FtraceConfig config = CreateFtraceConfig({"group/foo"});
     config.set_buffer_size_kb(1);
     auto data_source = controller->AddFakeDataSource(config);
     ASSERT_TRUE(controller->StartDataSource(data_source.get()));
+    EXPECT_EQ(tracefs->GetFile("buffer_size_kb"), PageSizeKb());
   }
 
   {
     // You picked a good size -> your size rounded to nearest page.
-    EXPECT_CALL(*controller->tracefs(),
-                WriteToFile("/root/buffer_size_kb", "64"));
     FtraceConfig config = CreateFtraceConfig({"group/foo"});
     config.set_buffer_size_kb(65);
     auto data_source = controller->AddFakeDataSource(config);
     ASSERT_TRUE(controller->StartDataSource(data_source.get()));
+    EXPECT_EQ(tracefs->GetFile("buffer_size_kb"), "64");
   }
 
   {
     // You picked a good size -> your size rounded to nearest page.
-    EXPECT_CALL(*controller->tracefs(),
-                WriteToFile("/root/buffer_size_kb", "64"));
     FtraceConfig config = CreateFtraceConfig({"group/foo"});
-    ON_CALL(*controller->tracefs(), NumberOfCpus()).WillByDefault(Return(2));
+    tracefs->SetNumberOfCpus(2, 2);
     config.set_buffer_size_kb(65);
     auto data_source = controller->AddFakeDataSource(config);
     ASSERT_TRUE(controller->StartDataSource(data_source.get()));
+    EXPECT_EQ(tracefs->GetFile("buffer_size_kb"), "64");
   }
 
   {
     // buffer_size_lower_bound -> default size no less than given.
-    EXPECT_CALL(
-        *controller->tracefs(),
-        WriteToFile("/root/buffer_size_kb", testing::AnyOf("4096", "8192")));
     FtraceConfig config = CreateFtraceConfig({"group/foo"});
     config.set_buffer_size_kb(4096);
     config.set_buffer_size_lower_bound(true);
     auto data_source = controller->AddFakeDataSource(config);
     ASSERT_TRUE(controller->StartDataSource(data_source.get()));
+    EXPECT_THAT(tracefs->GetFile("buffer_size_kb"),
+                testing::AnyOf("4096", "8192"));
   }
 }
 
 TEST(FtraceControllerTest, PeriodicDrainConfig) {
-  auto controller = CreateTestController(false /* nice tracefs */);
-
-  // For this test we don't care about calls to WriteToFile/ClearFile.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(_, _)).Times(AnyNumber());
-  EXPECT_CALL(*controller->tracefs(), ClearFile(_)).Times(AnyNumber());
+  auto controller = CreateTestController();
 
   {
     // No period -> good default.
@@ -685,73 +559,47 @@ TEST(FtraceStatsTest, KprobeProfileMissingValuesParseInvalid) {
 }
 
 TEST(FtraceControllerTest, OnlySecondaryInstance) {
-  auto controller = CreateTestController(true /* nice tracefs */);
+  auto controller = CreateTestController();
+  std::shared_ptr<FakeTracefs::Files> primary = controller->tracefs()->files();
+  std::shared_ptr<FakeTracefs::Files> secondary = CreateTracefsFiles();
+  controller->PrepareInstanceFiles("secondary", secondary);
 
   FtraceConfig config = CreateFtraceConfig({"group/foo"});
   config.set_instance_name("secondary");
 
-  // Primary instance won't be touched throughout the entire test.
-  // Exception: allow testing for kernel support of buffer_percent.
-  EXPECT_CALL(*controller->tracefs(), ClearFile(_)).Times(0);
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(_, _)).Times(0);
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_percent", _))
-      .Times(AnyNumber())
-      .WillRepeatedly(Return(true));
-
   // AddDataSource will initialise the tracefs instance, enable the event
   // through the muxer, but not yet enable tracing_on.
-  auto secondary_tracefs = std::unique_ptr<MockTracefs>(
-      new NiceMock<MockTracefs>("/root/instances/secondary/", 1));
-  EXPECT_CALL(*secondary_tracefs, WriteToFile(_, _)).Times(AnyNumber());
-  EXPECT_CALL(*secondary_tracefs,
-              WriteToFile("/root/instances/secondary/tracing_on", "0"));
-  EXPECT_CALL(
-      *secondary_tracefs,
-      WriteToFile("/root/instances/secondary/events/group/foo/enable", "1"));
-  controller->PrepareMockTracefsForInstance("secondary",
-                                            std::move(secondary_tracefs));
-
-  // No read tasks posted as part of adding the data source.
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(0);
-
   std::unique_ptr<FtraceDataSource> data_source =
       controller->AddFakeDataSource(config);
   ASSERT_NE(nullptr, data_source);
-
-  Mock::VerifyAndClearExpectations(
-      controller->GetInstanceMockTracefs("secondary"));
   Mock::VerifyAndClearExpectations(controller->runner());
+  EXPECT_EQ(secondary->GetFile("tracing_on"), "0");
+  EXPECT_EQ(secondary->GetFile("events/group/foo/enable"), "1");
 
   // StartDataSource will simply enable the event and post a ReadTick.
-  EXPECT_CALL(*controller->GetInstanceMockTracefs("secondary"),
-              WriteToFile("/root/instances/secondary/tracing_on", "1"));
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(1);
-
   ASSERT_TRUE(controller->StartDataSource(data_source.get()));
-
-  Mock::VerifyAndClearExpectations(
-      controller->GetInstanceMockTracefs("secondary"));
   Mock::VerifyAndClearExpectations(controller->runner());
+  EXPECT_EQ(secondary->GetFile("tracing_on"), "1");
 
   // RemoveDataSource will reset the tracefs instance.
-  EXPECT_CALL(*controller->GetInstanceMockTracefs("secondary"),
-              WriteToFile(_, _))
-      .Times(AnyNumber());
-  EXPECT_CALL(
-      *controller->GetInstanceMockTracefs("secondary"),
-      WriteToFile("/root/instances/secondary/events/group/foo/enable", "0"));
-  EXPECT_CALL(
-      *controller->GetInstanceMockTracefs("secondary"),
-      WriteToFile("/root/instances/secondary/buffer_size_kb", PageSizeKb()));
-
   controller->RemoveDataSource(data_source.get());
+  EXPECT_EQ(secondary->GetFile("events/group/foo/enable"), "0");
+  EXPECT_EQ(secondary->GetFile("buffer_size_kb"), PageSizeKb());
 
   // Controller forgot about the instance.
   EXPECT_FALSE(controller->InstanceExists("secondary"));
+
+  // The primary instance wasn't touched throughout the entire test.
+  EXPECT_THAT(TakeWrites(primary.get()), IsEmpty());
 }
 
 TEST(FtraceControllerTest, DefaultAndSecondaryInstance) {
-  auto controller = CreateTestController(true /* nice tracefs */);
+  auto controller = CreateTestController();
+  std::shared_ptr<FakeTracefs::Files> primary = controller->tracefs()->files();
+  std::shared_ptr<FakeTracefs::Files> secondary = CreateTracefsFiles();
+  controller->PrepareInstanceFiles("secondary", secondary);
 
   FtraceConfig primary_cfg = CreateFtraceConfig({"group/foo"});
   FtraceConfig secondary_cfg = CreateFtraceConfig({"group/bar"});
@@ -759,25 +607,7 @@ TEST(FtraceControllerTest, DefaultAndSecondaryInstance) {
 
   // AddDataSource will initialise the tracefs instances, enable the events
   // through the muxers, but not yet enable tracing_on.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(_, _)).Times(AnyNumber());
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "0"));
-  EXPECT_CALL(*controller->tracefs(),
-              WriteToFile("/root/events/group/foo/enable", "1"));
-
-  auto secondary_tracefs = std::unique_ptr<MockTracefs>(
-      new NiceMock<MockTracefs>("/root/instances/secondary/", 1));
-  EXPECT_CALL(*secondary_tracefs, WriteToFile(_, _)).Times(AnyNumber());
-  EXPECT_CALL(*secondary_tracefs,
-              WriteToFile("/root/instances/secondary/tracing_on", "0"));
-  EXPECT_CALL(
-      *secondary_tracefs,
-      WriteToFile("/root/instances/secondary/events/group/bar/enable", "1"));
-  controller->PrepareMockTracefsForInstance("secondary",
-                                            std::move(secondary_tracefs));
-
-  // No read tasks posted as part of adding the data sources.
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(0);
-
   std::unique_ptr<FtraceDataSource> primary_ds =
       controller->AddFakeDataSource(primary_cfg);
   std::unique_ptr<FtraceDataSource> secondary_ds =
@@ -785,44 +615,29 @@ TEST(FtraceControllerTest, DefaultAndSecondaryInstance) {
   ASSERT_NE(nullptr, primary_ds);
   ASSERT_NE(nullptr, secondary_ds);
   ASSERT_NE(primary_ds->config_id(), secondary_ds->config_id());
-
-  Mock::VerifyAndClearExpectations(controller->tracefs());
-  Mock::VerifyAndClearExpectations(
-      controller->GetInstanceMockTracefs("secondary"));
   Mock::VerifyAndClearExpectations(controller->runner());
+  EXPECT_EQ(primary->GetFile("tracing_on"), "0");
+  EXPECT_EQ(primary->GetFile("events/group/foo/enable"), "1");
+  EXPECT_EQ(primary->GetFile("events/group/bar/enable"), "0");
+  EXPECT_EQ(secondary->GetFile("tracing_on"), "0");
+  EXPECT_EQ(secondary->GetFile("events/group/foo/enable"), "0");
+  EXPECT_EQ(secondary->GetFile("events/group/bar/enable"), "1");
 
   // StartDataSource will simply enable the events and post two ReadTicks (one
   // per instance having the first data source activated), with the first tick
   // becoming obsolete.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/tracing_on", "1"));
-  EXPECT_CALL(*controller->GetInstanceMockTracefs("secondary"),
-              WriteToFile("/root/instances/secondary/tracing_on", "1"));
-  EXPECT_CALL(*controller->tracefs(), WriteToFile("/root/buffer_percent", _))
-      .WillRepeatedly(Return(true));
   EXPECT_CALL(*controller->runner(), PostDelayedTask(_, _)).Times(2);
-
   ASSERT_TRUE(controller->StartDataSource(primary_ds.get()));
   ASSERT_TRUE(controller->StartDataSource(secondary_ds.get()));
-
-  Mock::VerifyAndClearExpectations(controller->tracefs());
-  Mock::VerifyAndClearExpectations(
-      controller->GetInstanceMockTracefs("secondary"));
   Mock::VerifyAndClearExpectations(controller->runner());
+  EXPECT_EQ(primary->GetFile("tracing_on"), "1");
+  EXPECT_EQ(secondary->GetFile("tracing_on"), "1");
 
   // RemoveDataSource will reset the tracefs instances.
-  EXPECT_CALL(*controller->tracefs(), WriteToFile(_, _)).Times(AnyNumber());
-  EXPECT_CALL(*controller->tracefs(),
-              WriteToFile("/root/events/group/foo/enable", "0"));
-
-  EXPECT_CALL(*controller->GetInstanceMockTracefs("secondary"),
-              WriteToFile(_, _))
-      .Times(AnyNumber());
-  EXPECT_CALL(
-      *controller->GetInstanceMockTracefs("secondary"),
-      WriteToFile("/root/instances/secondary/events/group/bar/enable", "0"));
-
   controller->RemoveDataSource(primary_ds.get());
   controller->RemoveDataSource(secondary_ds.get());
+  EXPECT_EQ(primary->GetFile("events/group/foo/enable"), "0");
+  EXPECT_EQ(secondary->GetFile("events/group/bar/enable"), "0");
 
   // Controller forgot about the secondary instance.
   EXPECT_FALSE(controller->InstanceExists("secondary"));

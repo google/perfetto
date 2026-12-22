@@ -14,7 +14,7 @@
 
 import {defer} from '../../../base/deferred';
 import {ResizableArrayBuffer} from '../../../base/resizable_array_buffer';
-import {okResult, type Result} from '../../../base/result';
+import {errResult, okResult, type Result} from '../../../base/result';
 import {utf8Decode} from '../../../base/string_utils';
 import type {ByteStream} from '../interfaces/byte_stream';
 
@@ -39,18 +39,53 @@ export abstract class AdbDevice {
 
   abstract close(): void;
 
-  /** Invoke a command and return its stdout+err. */
-  async shell(cmd: string): Promise<Result<string>> {
+  /** Invoke a command and return its stdout+err, bounded by `timeoutMs`. */
+  async shell(cmd: string, timeoutMs = 20_000): Promise<Result<string>> {
     const cmdOut = new ResizableArrayBuffer();
-    const streamEndedPromise = defer<string>();
-    const status = await this.createStream(`shell:${cmd}`);
-    if (!status.ok) return status;
+    const streamEndedPromise = defer<Result<string>>();
+    let settled = false;
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            streamEndedPromise.resolve(
+              errResult(`ADB shell command timed out after ${timeoutMs}ms`),
+            );
+          }, timeoutMs)
+        : undefined;
+    const createPromise = this.createStream(`shell:${cmd}`);
+    const openRace = await Promise.race([
+      createPromise.then((r) => ({kind: 'open' as const, res: r})),
+      streamEndedPromise.then((r) => ({kind: 'timeout' as const, res: r})),
+    ]);
+    if (openRace.kind === 'timeout') {
+      void createPromise.then((r) => {
+        if (r.ok) r.value.close();
+      });
+      return openRace.res;
+    }
+    const status = openRace.res;
+    if (!status.ok) {
+      clearTimeout(timer);
+      return status;
+    }
+    if (settled) {
+      status.value.close();
+      return streamEndedPromise;
+    }
     const stream = status.value;
     stream.onData = (data: Uint8Array) => cmdOut.append(data);
     stream.onClose = () => {
-      streamEndedPromise.resolve(utf8Decode(cmdOut.get()));
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      streamEndedPromise.resolve(okResult(utf8Decode(cmdOut.get()).trimEnd()));
     };
-    const outTxt = (await streamEndedPromise).trimEnd();
-    return okResult(outTxt);
+    const res = await streamEndedPromise;
+    if (!res.ok) {
+      stream.close();
+    }
+    return res;
   }
 }

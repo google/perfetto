@@ -42,8 +42,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 std::vector<uint32_t> Ids(test::AfterBreaker& run, base::Status* status) {
   std::vector<uint32_t> ids;
   *status = run.Drain([&](const RowBatch& batch) {
@@ -129,7 +127,7 @@ TEST(SortTest, RunsAgainAfterInvalidKeys) {
     in.SetColumn(2, ColumnView::Reference(StorageType{Double{}}, second.data()),
                  ColumnBuffer());
     // Equal first keys are ordered by the descending second key.
-    EXPECT_THAT(ids(&status), ElementsAre(3, 1, 0, 2));
+    EXPECT_THAT(ids(&status), testing::ElementsAre(3, 1, 0, 2));
     EXPECT_TRUE(status.ok());
   }
 }
@@ -144,7 +142,8 @@ TEST(SortTest, ServesRowsWhereTheyAreHeld) {
   in.SetRowCount(3);
   SortOnce(SortBy({{0, false}}), in, [&values](const RowBatch& out) {
     EXPECT_EQ(out.column(0).data(), values.data());
-    EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2, 3));
+    EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
+                testing::ElementsAre(1, 2, 3));
   });
 }
 
@@ -178,7 +177,7 @@ TEST(SortTest, IdsSortAsTheirValues) {
   test::ArraySource source({5, 4, 3});
   test::AfterBreaker sorted(source, {}, SortBy({{0, true}}));
   base::Status status;
-  EXPECT_THAT(Ids(sorted, &status), ElementsAre(2, 1, 0));
+  EXPECT_THAT(Ids(sorted, &status), testing::ElementsAre(2, 1, 0));
 }
 
 // Rows over several batches, served in place, read as they would be copied,
@@ -289,8 +288,9 @@ TEST(SortTest, ServesSparseColumnsInPlace) {
     values.push_back(SparseSource::Read(cursor));
   }
   ASSERT_TRUE(cursor.status().ok());
-  EXPECT_THAT(ids, ElementsAre(1, 4, 5, 2, 3, 0));
-  EXPECT_THAT(values, ElementsAre(std::nullopt, std::nullopt, 5, 10, 20, 30));
+  EXPECT_THAT(ids, testing::ElementsAre(1, 4, 5, 2, 3, 0));
+  EXPECT_THAT(values,
+              testing::ElementsAre(std::nullopt, std::nullopt, 5, 10, 20, 30));
 }
 
 }  // namespace

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <cinttypes>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -32,6 +34,27 @@
 #endif
 
 namespace perfetto::trace_redaction {
+
+// Logs a one-line binder redaction summary via PERFETTO_LOG (stderr on host,
+// logcat on Android).
+static void PrintBinderSummary(const Context& context) {
+  BinderTransactionIndex::Stats stats;
+  if (context.binder_transactions.has_value()) {
+    stats = context.binder_transactions->GetStats();
+  }
+  const size_t synthetic_threads =
+      context.synthetic_process
+          ? context.synthetic_process->process_thread_count()
+          : 0;
+  PERFETTO_LOG("binder: binder_enabled=%d kept_txns=%" PRIu64
+               " kept_kernel_events=%" PRIu64 " kept_aidl_slices=%" PRIu64
+               " dropped_aidl_slices=%" PRIu64 " debug_id_exhausted=%" PRIu64
+               " synthetic_threads=%zu",
+               context.binder_enabled ? 1 : 0, stats.kept_transactions,
+               stats.kept_kernel_events, stats.kept_aidl_slices,
+               stats.dropped_aidl_slices, stats.debug_id_exhausted,
+               synthetic_threads);
+}
 
 // Builds and runs a trace redactor.
 static base::Status Main(std::string_view input,
@@ -85,6 +108,12 @@ static base::Status Main(std::string_view input,
     }
   }
 
+  // Like the heap dump summary, only printed when there is binder activity
+  // (binder mode, i.e. the trace_config enabled "aidl") and only for a
+  // completed redaction (a failed one may stop before binder mode is decided).
+  if (status.ok() && context.binder_enabled) {
+    PrintBinderSummary(context);
+  }
   return status;
 }
 

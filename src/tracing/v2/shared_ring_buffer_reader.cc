@@ -67,12 +67,17 @@ const char* ChunkStateName(ChunkState state) {
 
 SharedRingBufferReader::Delegate::~Delegate() = default;
 
-SharedRingBufferReader::SharedRingBufferReader(SharedRingBuffer* ring,
-                                               Delegate* delegate)
+SharedRingBufferReader::SharedRingBufferReader(
+    SharedRingBuffer* ring,
+    Delegate* delegate,
+    uint32_t read_pos_publish_interval)
     : ring_(ring),
       delegate_(delegate),
       num_chunks_(ring->num_chunks()),
-      chunk_size_(ring->chunk_size()) {
+      chunk_size_(ring->chunk_size()),
+      read_pos_publish_interval_(read_pos_publish_interval > 0
+                                     ? read_pos_publish_interval
+                                     : UINT32_MAX) {
   // Reserve enough scratch for any chunk format so draining does not allocate.
   copied_payload_.reserve(chunk_size_);
   copied_fragments_.reserve(kMaxFragmentsPerChunk);
@@ -83,6 +88,7 @@ SharedRingBufferReader::~SharedRingBufferReader() = default;
 SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
     uint32_t max_positions) {
   const uint32_t start_pos = read_pos_;
+  uint32_t published_pos = start_pos;
   DrainResult result{};
   for (uint32_t i = 0; i < max_positions; ++i) {
     // A failed CAS leaves read_pos_ unchanged. Retry the same position with
@@ -99,16 +105,27 @@ SharedRingBufferReader::DrainResult SharedRingBufferReader::Drain(
         result.last_result != ConsumeResult::kPositionSkipped) {
       break;
     }
+    // Publish every interval so writers can reuse chunks during a long pass.
+    if (read_pos_ - published_pos >= read_pos_publish_interval_) {
+      ring_->PublishReadPos(read_pos_);
+      published_pos = read_pos_;
+    }
   }
 
   // Unsigned subtraction also counts positions across uint32_t rollover.
   // Advancing from UINT32_MAX to zero consumes one position.
   result.positions_consumed = read_pos_ - start_pos;
-  if (result.positions_consumed != 0) {
-    // One publication and at most one wake cover the whole pass. Until this
-    // point writers can only under-estimate free capacity.
+  // Publish the rest of the pass. If the pass published mid-pass, this extra
+  // publication costs a CAS and a fence (21 to 315 ns in a microbenchmark).
+  // The earlier one already woke the parked writers, so FutexWake runs only if
+  // a writer still counts as waiting.
+  //
+  // TODO(sashwinbalaji): If this shows up in profiles, skip the last mid-pass
+  // publication when less than an interval is left to read.
+  // - Count what is left from the write_pos that ConsumeNextPosition() loads.
+  // - Cap the lag at two intervals for writers that keep pace with the reader.
+  if (read_pos_ != published_pos)
     ring_->PublishReadPos(read_pos_);
-  }
   return result;
 }
 

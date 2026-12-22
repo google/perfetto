@@ -3240,6 +3240,11 @@ class TrackEvent(TestSuite):
           track_descriptor { uuid: 4 name: "reserved"
             sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
             dimensions { name: "gpu_hw_queue" int_value: 5 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 5 name: "reserved ugpu"
+            sibling_merge_behavior: SIBLING_MERGE_BEHAVIOR_NONE
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 1 }
+            dimensions { name: "ugpu" int_value: 99 } } }
         packet { trusted_packet_sequence_id: 1 timestamp: 100
           track_event { track_uuid: 1 type: TYPE_INSTANT name: "a" } }
         packet { trusted_packet_sequence_id: 1 timestamp: 100
@@ -3248,11 +3253,15 @@ class TrackEvent(TestSuite):
           track_event { track_uuid: 3 type: TYPE_INSTANT name: "c" } }
         packet { trusted_packet_sequence_id: 1 timestamp: 100
           track_event { track_uuid: 4 type: TYPE_INSTANT name: "d" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 5 type: TYPE_INSTANT name: "e" } }
         """),
         query="""
         SELECT
           t.name AS name,
-          extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS value
+          COALESCE(
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue'),
+            extract_arg(t.dimension_arg_set_id, 'ugpu')) AS value
         FROM track AS t
         WHERE t.name IS NOT NULL
         UNION ALL
@@ -3269,6 +3278,142 @@ class TrackEvent(TestSuite):
         "no gpu",4
         "parent",1
         "reserved","[NULL]"
-        "track_descriptor_reserved_dimension_name",1
+        "reserved ugpu",1
+        "track_descriptor_reserved_dimension_name",2
         "track_dimension_conflicting_value",1
+        """))
+
+  def test_flow_events_proto_v1_skips_ended_child_and_instant(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          track_descriptor { uuid: 1 thread { pid: 1 tid: 1 thread_name: "t1" } }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 0
+          track_descriptor { uuid: 2 thread { pid: 1 tid: 2 thread_name: "t2" } }
+        }
+        packet {
+          timestamp: 10000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ParentA"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { duration_us: 100 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 20000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ChildA"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { duration_us: 30 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 30000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "InstA"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { phase: 73 }  # 'I'
+          }
+        }
+        packet {
+          timestamp: 55000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "Flow"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { phase: 115 unscoped_id: 400 }  # 's'
+          }
+        }
+        packet {
+          timestamp: 60000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ParentB"
+            categories: "test"
+            track_uuid: 2
+            legacy_event { duration_us: 100 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 70000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ChildB"
+            categories: "test"
+            track_uuid: 2
+            legacy_event { duration_us: 10 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 90000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "Flow"
+            categories: "test"
+            track_uuid: 2
+            legacy_event { phase: 116 unscoped_id: 400 }  # 't'
+          }
+        }
+        packet {
+          timestamp: 200000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "ParentC"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { duration_us: 100 phase: 88 }  # 'X'
+          }
+        }
+        packet {
+          timestamp: 230000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "InstC"
+            categories: "test"
+            track_uuid: 1
+            legacy_event { phase: 73 }  # 'I'
+          }
+        }
+        packet {
+          timestamp: 250000
+          trusted_packet_sequence_id: 1
+          track_event {
+            name: "Flow"
+            categories: "test"
+            track_uuid: 1
+            legacy_event {
+              phase: 102  # 'f'
+              bind_to_enclosing: true
+              unscoped_id: 400
+            }
+          }
+        }
+        """),
+        query="""
+        SELECT
+          s_out.name AS slice_out,
+          s_out.ts AS out_ts,
+          s_in.name AS slice_in,
+          s_in.ts AS in_ts
+        FROM flow AS f
+        JOIN slice AS s_out ON f.slice_out = s_out.id
+        JOIN slice AS s_in ON f.slice_in = s_in.id
+        ORDER BY s_out.ts, s_in.ts;
+        """,
+        out=Csv("""
+        "slice_out","out_ts","slice_in","in_ts"
+        "ParentA",10000,"ParentB",60000
+        "ParentB",60000,"ParentC",200000
         """))

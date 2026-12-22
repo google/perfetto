@@ -122,7 +122,7 @@ void RunExecutor(benchmark::State& state,
                  const Value& value) {
   const Slices s;
   const dataframe::Dataframe& df = s.df();
-  Filter filter({{1, op, 0}}, &s.pool());
+  Filter filter({{1, op, 0}}, &s.pool(), {});
   DataframeScan scan({&df.column(kId), &df.column(column)}, df.row_count(),
                      ReadDirection::kForwards);
   ParamCaster<OneValue> caster =

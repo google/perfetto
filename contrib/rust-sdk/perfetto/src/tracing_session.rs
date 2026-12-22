@@ -271,7 +271,7 @@ mod tests {
 
     impl Drop for TeTestFixture {
         fn drop(&mut self) {
-            session_test_te_ns::unregister().expect("unregister failed");
+            session_test_te_ns::stop().expect("stop failed");
         }
     }
 

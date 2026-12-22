@@ -27,6 +27,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/assert_type.h"
 #include "src/trace_processor/core/exec/breaker.h"
@@ -210,6 +211,10 @@ core::exec::ReadDirection Lowering::QueryScanDirection(
   return plan_->bound_.planned[plan().IdOf(node)].scan_direction;
 }
 
+uint32_t Lowering::QueryBuildInput(const PlanNode& node) const {
+  return plan_->bound_.planned[plan().IdOf(node)].build_input;
+}
+
 std::optional<uint32_t> Lowering::QuerySortKeep() const {
   const std::optional<OutputProperties::OpenSort>& sort = rows_->open_sort;
   if (!sort) {
@@ -231,14 +236,16 @@ void Lowering::Apply(const input_step::Sort& step) {
   }
   if (step.keep) {
     AddOperator(New<ex::TopK>(
-        ex::TopKSpec{std::move(keys), context().pool, *step.keep}));
+        ex::TopKSpec{std::move(keys), context().pool, *step.keep, step.stage}));
     return;
   }
-  AddOperator(New<ex::Sort>(ex::SortSpec{std::move(keys), context().pool}));
+  AddOperator(
+      New<ex::Sort>(ex::SortSpec{std::move(keys), context().pool, step.stage}));
 }
 
 void Lowering::Apply(const input_step::Group& step) {
   ex::GroupedSortSpec spec;
+  spec.stage = step.stage;
   for (ColumnId key : step.keys) {
     spec.groups.push_back(QueryPosition(key));
   }
@@ -253,7 +260,7 @@ void Lowering::Apply(const input_step::Group& step) {
 
 void Lowering::Apply(const input_step::NumberTree& step) {
   AddOperator(New<ex::TreeNumberNodes>(QueryPosition(step.node),
-                                       QueryPosition(step.parent)));
+                                       QueryPosition(step.parent), step.stage));
 }
 
 void Lowering::Apply(const input_step::WalkTree& step) {
@@ -263,9 +270,9 @@ void Lowering::Apply(const input_step::WalkTree& step) {
   uint32_t node = QueryPosition(step.node_number);
   uint32_t parent = QueryPosition(step.parent_number);
   if (step.direction == TreeDirection::kUp) {
-    AddOperator(New<ex::TreeChildFirst>(node, parent));
+    AddOperator(New<ex::TreeChildFirst>(node, parent, step.stage));
   } else {
-    AddOperator(New<ex::TreeParentFirst>(node, parent));
+    AddOperator(New<ex::TreeParentFirst>(node, parent, step.stage));
   }
 }
 
@@ -291,14 +298,20 @@ void Lowering::Apply(const input_step::Convert& step) {
       plan().names().text(plan().columns()[step.column].name)));
 }
 
+std::optional<uint32_t> Lowering::QueryGroupNumbers(
+    base::Span<const ColumnId> keys) const {
+  if (keys.empty()) {
+    return std::nullopt;
+  }
+  return QueryPosition(*rows_->GroupNumbersOf(keys));
+}
+
 core::exec::IntervalLaneSpec Lowering::QueryIntervalLanes(
     ColumnId ts,
     ColumnId dur,
-    const std::vector<ColumnId>& keys) const {
+    base::Span<const ColumnId> keys) const {
   core::exec::IntervalLaneSpec spec;
-  if (!keys.empty()) {
-    spec.group_column = QueryPosition(*rows_->GroupNumbersOf(keys));
-  }
+  spec.group_column = QueryGroupNumbers(keys).value_or(0);
   spec.ts_column = QueryPosition(ts);
   spec.dur_column = QueryPosition(dur);
   for (ColumnId key : keys) {
@@ -312,8 +325,7 @@ void Lowering::Keep(std::shared_ptr<const void> object) {
 }
 
 core::FlexVector<const core::dataframe::Column*> Lowering::KeepColumns(
-    const std::vector<std::shared_ptr<const core::dataframe::Column>>&
-        columns) {
+    base::Span<const std::shared_ptr<const core::dataframe::Column>> columns) {
   core::FlexVector<const core::dataframe::Column*> out;
   out.reserve(columns.size());
   for (const auto& column : columns) {
@@ -364,9 +376,13 @@ std::optional<uint32_t> Lowering::TakeParam(const PlanNode& node,
   }
   PhysicalPlan& out = *plan_->out_;
   auto index = static_cast<uint32_t>(out.params_.size());
+  if (value.state == PlannedParam::State::kConstant &&
+      value.op.Is<core::Glob>()) {
+    ex::AttachGlob(&value.value, *context().pool, value.match_pool);
+  }
   out.params_.push_back(std::move(value.value));
-  out.param_sources_.push_back(
-      {value.state, std::move(value.literals), value.type, value.op});
+  out.param_sources_.push_back({value.state, std::move(value.literals),
+                                value.type, value.op, value.match_pool});
   value.state = PlannedParam::State::kTaken;
   return index;
 }

@@ -31,6 +31,7 @@
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/graph_tree.h"
 #include "src/trace_processor/core/exec/join.h"
+#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -64,6 +65,7 @@ class Builder {
     std::vector<NamedColumn> columns;
   };
 
+  // A stage's relation and the columns it adds, in the order it adds them.
   struct RelationWithColumns {
     Relation relation;
     std::vector<ColumnId> columns;
@@ -79,13 +81,6 @@ class Builder {
     PlanType type;
   };
 
-  struct WhereCondition {
-    ColumnId column = 0;
-    core::Op op{core::Eq{}};
-    // Empty for IsNull/IsNotNull; 1 value for scalar ops; 1+ values for IN.
-    std::vector<Literal> values;
-  };
-
   struct ComputeItem {
     NameId name = 0;
     PlanType type;
@@ -95,9 +90,14 @@ class Builder {
   struct AggregateItem {
     using Function = core::exec::AggregateCall::Function;
     NameId name = 0;
+    using Input = core::exec::AggregateCall::Input;
     Function function = Function::kCountStar;
     // Ignored for kCountStar.
     ColumnId column = 0;
+    Input input = Input::kInt64;
+    // The values carried with the rows, for a function which reads them.
+    std::optional<ColumnId> arg = std::nullopt;
+    Input arg_input = Input::kInt64;
   };
 
   struct IntervalOperand {
@@ -115,30 +115,6 @@ class Builder {
     std::optional<ColumnId> background;
   };
 
-  struct TreeKeyPathsResult {
-    Relation relation;
-    ColumnId path = 0;
-    ColumnId parent_path = 0;
-  };
-
-  struct GraphTreeResult {
-    Relation relation;
-    ColumnId parent = 0;
-  };
-
-  struct IntervalIntersectResult {
-    Relation relation;
-    ColumnId ts = 0;
-    ColumnId dur = 0;
-  };
-
-  struct IntervalFlattenResult {
-    Relation relation;
-    ColumnId ts = 0;
-    ColumnId dur = 0;
-    std::vector<ColumnId> aggregates;
-  };
-
   Builder();
   Builder(Builder&&) noexcept;
   Builder& operator=(Builder&&) noexcept;
@@ -152,6 +128,7 @@ class Builder {
 
   PlanType ColumnType(ColumnId column) const;
   base::StatusOr<PlanType> CheckExprType(const Expr& expr) const;
+  base::Status CheckCondition(const Expr& conjunct) const;
 
   // Allocates a string literal in the plan's arena.
   Literal StringLiteral(std::string_view text);
@@ -175,21 +152,30 @@ class Builder {
   // Scans a SQL relation hoisted into an argument by `ToSqliteSql()`.
   ScanResult ScanSql(std::string_view sql, base::Span<const SqlColumn> columns);
 
-  Relation Where(Relation input, std::vector<WhereCondition> conditions);
+  // Keeps the rows where each of `conjuncts` is true (see MakePredicate).
+  Relation Where(Relation input, std::vector<Expr> conjuncts);
   RelationWithColumns Compute(Relation input, std::vector<ComputeItem> items);
-  Relation Distinct(Relation input, base::Span<const ColumnId> keys);
-  RelationWithColumns Aggregate(Relation input,
-                                base::Span<const ColumnId> keys,
-                                base::Span<const AggregateItem> aggregates);
-  Relation Join(Relation left,
-                Relation right,
-                core::exec::JoinSpec::Kind kind,
-                ColumnId probe_key,
-                ColumnId build_key,
-                base::Span<const ColumnId> outputs);
+  // The keyed stages fail if they have more keys than a GroupTable holds.
+  base::StatusOr<Relation> Distinct(Relation input,
+                                    base::Span<const ColumnId> keys);
+  base::StatusOr<RelationWithColumns> Aggregate(
+      Relation input,
+      base::Span<const ColumnId> keys,
+      base::Span<const AggregateItem> aggregates);
+  base::StatusOr<Relation> Join(Relation left,
+                                Relation right,
+                                core::exec::JoinSpec::Kind kind,
+                                base::Span<const ColumnId> left_keys,
+                                base::Span<const ColumnId> right_keys,
+                                base::Span<const ColumnId> outputs);
   Relation OrderBy(Relation input, std::vector<SortKey> keys);
   // Negative `count` keeps all rows; negative `offset` skips none.
   Relation Limit(Relation input, int64_t count, int64_t offset = 0);
+  // Limit for each group of rows equal in `keys`, which must not be empty.
+  base::StatusOr<Relation> LimitPer(Relation input,
+                                    base::Span<const ColumnId> keys,
+                                    int64_t count,
+                                    int64_t offset);
 
   RelationWithColumns TreeAccumulate(
       Relation input,
@@ -197,35 +183,43 @@ class Builder {
       ColumnId node,
       ColumnId parent,
       base::Span<const AggregateItem> aggregates);
-  TreeKeyPathsResult TreeKeyPaths(Relation input,
-                                  ColumnId node,
-                                  ColumnId parent,
-                                  base::Span<const ColumnId> keys,
-                                  NameId path_name,
-                                  NameId parent_path_name);
-  GraphTreeResult GraphTree(core::exec::GraphTreeSpec::Kind kind,
-                            Relation nodes,
-                            ColumnId node,
-                            base::Span<const ColumnId> carried,
-                            Relation edges,
-                            ColumnId source,
-                            ColumnId target,
-                            Relation seeds,
-                            ColumnId seed,
-                            std::string_view parent_name = "parent_id");
-  IntervalIntersectResult IntervalIntersect(
-      const std::vector<IntervalOperand>& operands,
-      std::string_view ts_name = "ts",
-      std::string_view dur_name = "dur");
-  IntervalFlattenResult IntervalFlatten(
+  base::StatusOr<RelationWithColumns> TreeKeyPaths(
+      Relation input,
+      ColumnId node,
+      ColumnId parent,
+      base::Span<const ColumnId> keys,
+      NameId path_name,
+      NameId parent_path_name);
+  RelationWithColumns GraphTree(Relation nodes,
+                                ColumnId node,
+                                base::Span<const ColumnId> carried,
+                                Relation edges,
+                                ColumnId source,
+                                ColumnId target,
+                                Relation seeds,
+                                ColumnId seed,
+                                core::exec::GraphTreeSpec::Kind kind,
+                                NameId parent_name);
+  base::StatusOr<RelationWithColumns> IntervalIntersect(
+      base::Span<const IntervalOperand> operands,
+      NameId ts_name,
+      NameId dur_name);
+  // Every row with the key of the unbroken span of time it is part of.
+  base::StatusOr<RelationWithColumns> IntervalKeyOverlapping(
+      Relation input,
+      ColumnId ts,
+      ColumnId dur,
+      base::Span<const ColumnId> keys,
+      NameId key_name);
+  base::StatusOr<RelationWithColumns> IntervalFlatten(
       Relation input,
       ColumnId ts,
       ColumnId dur,
       base::Span<const ColumnId> keys,
       base::Span<const AggregateItem> aggregates,
-      std::string_view ts_name = "ts",
-      std::string_view dur_name = "dur");
-  RelationWithColumns IntervalFillGaps(
+      NameId ts_name,
+      NameId dur_name);
+  base::StatusOr<RelationWithColumns> IntervalFillGaps(
       Relation input,
       ColumnId ts,
       ColumnId dur,
@@ -235,6 +229,21 @@ class Builder {
       ColumnId bg_dur,
       base::Span<const ColumnId> bg_keys,
       base::Span<const FillGapsOutput> outputs);
+  // Every row with a dur to the next event in its lane, or to `close` if last.
+  base::StatusOr<RelationWithColumns> IntervalsFromEvents(
+      Relation input,
+      ColumnId ts,
+      base::Span<const ColumnId> keys,
+      std::optional<ColumnId> close,
+      NameId dur_name);
+
+  // Every row with `call`'s value, read from the rows of its partition.
+  base::StatusOr<RelationWithColumns> Window(
+      Relation input,
+      base::Span<const ColumnId> partition,
+      base::Span<const SortKey> order,
+      NameId name,
+      const core::exec::WindowCall& call);
 
   // Consumes this builder into a PreparedStatement outputting `outputs`.
   PreparedStatement Finish(Relation root,

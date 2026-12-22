@@ -17,18 +17,25 @@
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/regex.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/exec/expression.h"
+#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -47,14 +54,44 @@ struct Draft {
   std::vector<Literal> literals;
 };
 
-int64_t NegateInt64(int64_t value) {
-  return static_cast<int64_t>(0ull - static_cast<uint64_t>(value));
+// Reads an integer literal's text, negated if `negate`, as SQLite does: hex is
+// the bits of a 64-bit integer and must fit them, and a decimal past the
+// int64 range is a double. Null if the text is not a number which fits.
+std::optional<Literal> IntegerLiteral(std::string_view text, bool negate) {
+  constexpr auto kMin = std::numeric_limits<int64_t>::min();
+  bool hex = text.size() > 2 &&
+             (base::StartsWith(text, "0x") || base::StartsWith(text, "0X"));
+  std::optional<uint64_t> value = base::StringViewToNumber<uint64_t>(
+      base::StringView(text).substr(hex ? 2 : 0), hex ? 16 : 10);
+  if (hex) {
+    if (!value) {
+      return std::nullopt;
+    }
+    auto bits = static_cast<int64_t>(*value);
+    if (negate && bits == kMin) {
+      return std::nullopt;
+    }
+    return Literal::Int64(negate ? -bits : bits);
+  }
+  if (value && *value <= uint64_t{std::numeric_limits<int64_t>::max()}) {
+    auto v = static_cast<int64_t>(*value);
+    return Literal::Int64(negate ? -v : v);
+  }
+  if (value && negate && *value == uint64_t{1} << 63) {
+    return Literal::Int64(kMin);
+  }
+  std::optional<double> d = base::StringToDouble(std::string(text));
+  if (!d) {
+    return std::nullopt;
+  }
+  return Literal::Double(negate ? -*d : *d);
 }
 
-std::string StringLiteralText(const std::string& source) {
+std::string StringLiteralText(std::string_view source) {
   PERFETTO_CHECK(source.size() >= 2 && source.front() == '\'' &&
                  source.back() == '\'');
-  return base::ReplaceAll(source.substr(1, source.size() - 2), "''", "'");
+  return base::ReplaceAll(std::string(source.substr(1, source.size() - 2)),
+                          "''", "'");
 }
 
 uint32_t Push(Draft* e, ex::ExprStep node) {
@@ -62,18 +99,9 @@ uint32_t Push(Draft* e, ex::ExprStep node) {
   return static_cast<uint32_t>(e->nodes.size() - 1);
 }
 
-ex::ExprStep Node2(Op op, uint32_t a, uint32_t b) {
-  ex::ExprStep node;
-  node.op = op;
-  node.a = a;
-  node.b = b;
-  return node;
-}
-
 uint32_t PushConstant(Draft* e, Literal literal) {
-  ex::ExprStep node;
-  node.op = Op::kConstant;
-  node.a = static_cast<uint32_t>(e->literals.size());
+  ex::ExprStep node =
+      ex::MakeStep(Op::kConstant, static_cast<uint32_t>(e->literals.size()), 0);
   e->literals.push_back(literal);
   return Push(e, node);
 }
@@ -104,6 +132,10 @@ std::optional<Op> BinaryOp(SyntaqliteBinaryOp op) {
       return Op::kGt;
     case SYNTAQLITE_BINARY_OP_GE:
       return Op::kGe;
+    case SYNTAQLITE_BINARY_OP_AND:
+      return Op::kAnd;
+    case SYNTAQLITE_BINARY_OP_OR:
+      return Op::kOr;
     default:
       return std::nullopt;
   }
@@ -114,11 +146,303 @@ base::Status TranslateExprNode(Translator* t,
                                uint32_t depth,
                                Draft* e);
 
+// Translates an operand of an expression at `depth`. Returns its node.
+base::StatusOr<uint32_t> TranslateOperand(Translator* t,
+                                          uint32_t at,
+                                          uint32_t depth,
+                                          Draft* e) {
+  RETURN_IF_ERROR(TranslateExprNode(t, at, depth + 1, e));
+  return static_cast<uint32_t>(e->nodes.size() - 1);
+}
+
+// A column read, unless `copy`, else a column computed in a stage of its own.
+base::StatusOr<ColumnId> ColumnFor(Translator* t,
+                                   uint32_t expr,
+                                   pipeline::NameId name,
+                                   bool copy) {
+  if (!copy && IsColumnRef(t, expr)) {
+    return t->ResolveColumnExpr(expr);
+  }
+  pipeline::Expr e;
+  RETURN_IF_ERROR(TranslateExpr(t, expr, &e));
+  base::StatusOr<pipeline::PlanType> type = t->builder().CheckExprType(e);
+  if (!type.ok()) {
+    return t->Expected(expr, type.status().message());
+  }
+  auto computed = t->builder().Compute(t->root(), {{name, *type, e}});
+  t->SetRoot(computed.relation);
+  return computed.columns[0];
+}
+
+// Adds the Window stage computing `item` for each row, partitioned and sorted
+// as `over` says, and reads its value.
+base::Status AddWindow(Translator* t,
+                       const SyntaqliteWindowDef* over,
+                       pipeline::NameId value,
+                       const ex::WindowCall& item,
+                       Draft* e) {
+  SyntaqliteParser* p = t->parser();
+  std::vector<ColumnId> partition;
+  if (syntaqlite_node_is_present(over->partition_by)) {
+    const auto* keys = Node<SyntaqliteExprList>(p, over->partition_by);
+    for (uint32_t i = 0; i < keys->count; ++i) {
+      ASSIGN_OR_RETURN(ColumnId key,
+                       t->ResolveColumnExpr(syntaqlite_list_child_id(keys, i)));
+      partition.push_back(key);
+    }
+  }
+  std::vector<pipeline::SortKey> order;
+  if (syntaqlite_node_is_present(over->orderby)) {
+    const auto* terms = Node<SyntaqliteOrderByList>(p, over->orderby);
+    for (uint32_t i = 0; i < terms->count; ++i) {
+      uint32_t id = syntaqlite_list_child_id(terms, i);
+      const auto* term = Node<SyntaqliteOrderingTerm>(p, id);
+      if (term->nulls_order != SYNTAQLITE_NULLS_ORDER_NONE) {
+        return t->Unsupported(id, "NULLS FIRST or LAST");
+      }
+      ASSIGN_OR_RETURN(ColumnId key, t->ResolveColumnExpr(term->expr));
+      order.push_back({key, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
+    }
+  }
+  ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), partition, order,
+                                                    value, item));
+  t->SetRoot(window.relation);
+  Push(e, ex::MakeStep(Op::kColumn, window.columns[0], 0));
+  return base::OkStatus();
+}
+
+uint32_t PushNot(Draft* e, uint32_t a) {
+  return Push(e, ex::MakeStep(Op::kNot, a, 0));
+}
+
+uint32_t PushNull(Draft* e) {
+  return Push(e, ex::MakeStep(Op::kNull, 0, 0));
+}
+
+// Reads a number or string token, negated if `negate`.
+base::StatusOr<Literal> ReadLiteral(Translator* t,
+                                    uint32_t at,
+                                    const SyntaqliteLiteral& literal,
+                                    bool negate) {
+  std::string text = SpanText(t->parser(), literal.source);
+  switch (static_cast<int>(literal.literal_type)) {
+    case SYNTAQLITE_LITERAL_TYPE_INTEGER: {
+      std::optional<Literal> value = IntegerLiteral(text, negate);
+      if (!value) {
+        return t->Unsupported(at, "a number which does not fit an integer");
+      }
+      return *value;
+    }
+    case SYNTAQLITE_LITERAL_TYPE_FLOAT: {
+      std::optional<double> value = base::StringToDouble(text);
+      if (!value) {
+        return t->Unsupported(at, "a malformed number");
+      }
+      return Literal::Double(negate ? -*value : *value);
+    }
+    case SYNTAQLITE_LITERAL_TYPE_STRING:
+      return t->builder().StringLiteral(StringLiteralText(text));
+    default:
+      return t->Unsupported(at, "a literal other than a number or string");
+  }
+}
+
+// Translates an expression which must be one constant. No value is NULL.
+base::StatusOr<std::optional<Literal>> TranslateConstant(Translator* t,
+                                                         uint32_t at,
+                                                         uint32_t depth) {
+  Draft draft;
+  RETURN_IF_ERROR(TranslateExprNode(t, at, depth, &draft));
+  if (draft.nodes.size() == 1 && draft.nodes[0].op == Op::kNull) {
+    return std::optional<Literal>();
+  }
+  if (draft.nodes.size() == 1 && draft.nodes[0].op == Op::kConstant) {
+    return std::optional<Literal>(draft.literals[0]);
+  }
+  return t->Unsupported(at, "a value other than a literal");
+}
+
+// Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
+base::StatusOr<bool> TranslateIsNull(Translator* t,
+                                     uint32_t expr,
+                                     const SyntaqliteIsExpr& node,
+                                     uint32_t depth) {
+  switch (static_cast<int>(node.op)) {
+    case SYNTAQLITE_IS_OP_IS_NULL:
+      return true;
+    case SYNTAQLITE_IS_OP_NOT_NULL:
+    case SYNTAQLITE_IS_OP_NOT_NULL_SPACED:
+      return false;
+    case SYNTAQLITE_IS_OP_IS:
+    case SYNTAQLITE_IS_OP_IS_NOT: {
+      base::StatusOr<std::optional<Literal>> right =
+          TranslateConstant(t, node.right, depth + 1);
+      if (!right.ok() || *right) {
+        return t->Unsupported(expr, "IS other than IS [NOT] NULL");
+      }
+      return node.op == SYNTAQLITE_IS_OP_IS;
+    }
+    default:
+      return t->Unsupported(expr, "IS other than IS [NOT] NULL");
+  }
+}
+
+// A branch of a CASE: its condition, or ExprStep::kPresent to take the rows
+// where its value is not null, and its value.
+struct Branch {
+  uint32_t condition;
+  uint32_t value;
+};
+
+// The CASE of `branches`, else `otherwise`. Its kWhens come together, before
+// it.
+uint32_t PushCase(Draft* e,
+                  base::Span<const Branch> branches,
+                  uint32_t otherwise) {
+  auto first = static_cast<uint32_t>(e->nodes.size());
+  for (const Branch& branch : branches) {
+    Push(e, ex::MakeStep(Op::kWhen, branch.condition, branch.value));
+  }
+  ex::ExprStep node =
+      ex::MakeStep(Op::kCase, first, static_cast<uint32_t>(branches.size()));
+  node.c = otherwise;
+  return Push(e, node);
+}
+
+// `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
+// SQL: null where it is not true.
+base::Status TranslateIn(Translator* t,
+                         uint32_t at,
+                         const SyntaqliteInExpr& n,
+                         uint32_t depth,
+                         Draft* e) {
+  const auto* source = syntaqlite_node_is_present(n.source)
+                           ? Node<SyntaqliteNode>(t->parser(), n.source)
+                           : nullptr;
+  if (source && (n.bare_source || source->tag != SYNTAQLITE_NODE_EXPR_LIST)) {
+    return t->Unsupported(at, "IN other than a list of literals");
+  }
+  if (!source || source->expr_list.count == 0) {
+    // An empty list, which no value is in, not even NULL. The operand still has
+    // to be valid.
+    Draft unused;
+    RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, &unused));
+    PushConstant(e, Literal::Int64(n.negated));
+    return base::OkStatus();
+  }
+  const SyntaqliteExprList& list = source->expr_list;
+  ASSIGN_OR_RETURN(uint32_t operand, TranslateOperand(t, n.operand, depth, e));
+  ex::ExprStep in =
+      ex::MakeStep(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
+  bool nulls = false;
+  for (uint32_t i = 0; i < list.count; ++i) {
+    ASSIGN_OR_RETURN(std::optional<Literal> literal,
+                     TranslateConstant(t, list.children[i], depth + 1));
+    if (!literal) {
+      nulls = true;
+      continue;
+    }
+    e->literals.push_back(*literal);
+    ++in.c;
+  }
+  uint32_t tested;
+  if (in.c == 0) {
+    // NULL, whatever the operand is.
+    tested = PushNull(e);
+  } else {
+    tested = Push(e, in);
+    if (nulls) {
+      tested = Push(e, ex::MakeStep(Op::kOr, tested, PushNull(e)));
+    }
+  }
+  if (n.negated) {
+    PushNot(e, tested);
+  }
+  return base::OkStatus();
+}
+
+// `NAME(value, arguments...) OVER (...)` for a registered window function,
+// with arguments as it declares them, read from a Window stage.
+base::Status TranslateWindowCall(Translator* t,
+                                 uint32_t at,
+                                 const SyntaqliteFunctionCall& n,
+                                 Draft* e) {
+  SyntaqliteParser* p = t->parser();
+  std::string name = base::ToUpper(SpanText(p, n.func_name));
+  const auto* over = Node<SyntaqliteWindowDef>(p, n.over_clause);
+  std::string_view stage = t->operation();
+  if (stage != "SELECT" && stage != "EXTEND") {
+    return t->Unsupported(at, "a window function outside SELECT and EXTEND");
+  }
+  const ex::WindowFunction* function = ex::FindWindowFunction(name);
+  if (!function) {
+    return t->Unsupported(at, "window function " + name);
+  }
+  if (syntaqlite_node_is_present(n.filter_clause)) {
+    return t->Unsupported(n.filter_clause, "FILTER on a window function");
+  }
+  if (IsSpanPresent(over->ref_window_name) ||
+      IsSpanPresent(over->base_window_name)) {
+    return t->Unsupported(n.over_clause, "a named window");
+  }
+  if (syntaqlite_node_is_present(over->frame)) {
+    return t->Unsupported(over->frame, "a window frame");
+  }
+  const auto* args = syntaqlite_node_is_present(n.args)
+                         ? Node<SyntaqliteExprList>(p, n.args)
+                         : nullptr;
+  base::Span<const ex::WindowArgument> arguments = function->arguments();
+  uint32_t min = 1 + function->required_arguments();
+  auto max = static_cast<uint32_t>(1 + arguments.size());
+  if (n.flags.bits.distinct || !args || args->count < min ||
+      args->count > max) {
+    std::string counts = std::to_string(min);
+    if (min != max) {
+      counts += " to " + std::to_string(max);
+    }
+    return t->Expected(at, name + " with " + counts + " arguments");
+  }
+  pipeline::NameId value = t->Name(base::ToLower(name));
+  ex::WindowCall item;
+  item.function = function;
+  // A default is converted to a type in common with the value, so both copy.
+  bool copy = false;
+  for (uint32_t i = 1; i < args->count; ++i) {
+    copy = copy || arguments[i - 1] == ex::WindowArgument::kDefault;
+  }
+  ASSIGN_OR_RETURN(item.column, ColumnFor(t, syntaqlite_list_child_id(args, 0),
+                                          value, copy));
+  for (uint32_t i = 1; i < args->count; ++i) {
+    uint32_t arg = syntaqlite_list_child_id(args, i);
+    switch (arguments[i - 1]) {
+      case ex::WindowArgument::kOffset: {
+        base::StatusOr<int64_t> offset = TranslateInt64Literal(t, arg);
+        if (!offset.ok() || *offset < 0 || *offset > UINT32_MAX) {
+          return t->Expected(
+              arg,
+              "an offset which is an integer literal from 0 to 4294967295");
+        }
+        item.offset = static_cast<uint32_t>(*offset);
+        break;
+      }
+      case ex::WindowArgument::kDefault: {
+        ASSIGN_OR_RETURN(item.default_column,
+                         ColumnFor(t, arg, t->Name("default"), copy));
+        break;
+      }
+    }
+  }
+  return AddWindow(t, over, value, item, e);
+}
+
 base::Status TranslateFunction(Translator* t,
                                uint32_t at,
                                const SyntaqliteFunctionCall& n,
                                uint32_t depth,
                                Draft* e) {
+  if (syntaqlite_node_is_present(n.over_clause)) {
+    return TranslateWindowCall(t, at, n, e);
+  }
   std::string name = base::ToLower(SpanText(t->parser(), n.func_name));
   bool iif = name == "iif";
   bool ifnull = name == "ifnull";
@@ -127,7 +451,6 @@ base::Status TranslateFunction(Translator* t,
   }
   if (n.flags.bits.distinct || n.flags.bits.star ||
       syntaqlite_node_is_present(n.filter_clause) ||
-      syntaqlite_node_is_present(n.over_clause) ||
       !syntaqlite_node_is_present(n.args)) {
     return t->Unsupported(at, "this form of " + name);
   }
@@ -143,19 +466,56 @@ base::Status TranslateFunction(Translator* t,
   }
   std::vector<uint32_t> values;
   for (uint32_t i = 0; i < args.count; ++i) {
-    RETURN_IF_ERROR(TranslateExprNode(t, args.children[i], depth + 1, e));
-    values.push_back(static_cast<uint32_t>(e->nodes.size() - 1));
+    ASSIGN_OR_RETURN(uint32_t value,
+                     TranslateOperand(t, args.children[i], depth, e));
+    values.push_back(value);
   }
+  // They choose between their arguments, so are CASEs, as in SQL: iif's
+  // value after its condition, else the first argument which is not null.
+  std::vector<Branch> branches;
   if (iif) {
-    ex::ExprStep node = Node2(Op::kIif, values[0], values[1]);
-    node.c = values[2];
-    Push(e, node);
-    return base::OkStatus();
+    branches.push_back({values[0], values[1]});
+  } else {
+    for (uint32_t i = 0; i + 1 < args.count; ++i) {
+      branches.push_back({ex::ExprStep::kPresent, values[i]});
+    }
   }
-  uint32_t rest = values.back();
-  for (uint32_t i = args.count - 1; i-- > 0;) {
-    rest = Push(e, Node2(Op::kCoalesce, values[i], rest));
+  PushCase(e, branches, values.back());
+  return base::OkStatus();
+}
+
+// CASE [subject] WHEN ... THEN ... [ELSE ...] END. With a subject, each WHEN
+// compares it with its value.
+base::Status TranslateCase(Translator* t,
+                           const SyntaqliteCaseExpr& n,
+                           uint32_t depth,
+                           Draft* e) {
+  std::optional<uint32_t> subject;
+  if (syntaqlite_node_is_present(n.operand)) {
+    ASSIGN_OR_RETURN(subject, TranslateOperand(t, n.operand, depth, e));
   }
+  const auto& whens =
+      Node<SyntaqliteNode>(t->parser(), n.whens)->case_when_list;
+  std::vector<Branch> branches;
+  for (uint32_t i = 0; i < whens.count; ++i) {
+    const auto& when =
+        Node<SyntaqliteNode>(t->parser(), whens.children[i])->case_when;
+    ASSIGN_OR_RETURN(uint32_t condition,
+                     TranslateOperand(t, when.when_expr, depth, e));
+    if (subject) {
+      condition = Push(e, ex::MakeStep(Op::kEq, *subject, condition));
+    }
+    ASSIGN_OR_RETURN(uint32_t value,
+                     TranslateOperand(t, when.then_expr, depth, e));
+    branches.push_back({condition, value});
+  }
+  uint32_t otherwise;
+  if (syntaqlite_node_is_present(n.else_expr)) {
+    ASSIGN_OR_RETURN(otherwise, TranslateOperand(t, n.else_expr, depth, e));
+  } else {
+    otherwise = PushNull(e);
+  }
+  PushCase(e, branches, otherwise);
   return base::OkStatus();
 }
 
@@ -169,21 +529,24 @@ base::Status TranslateExprNode(Translator* t,
   const auto* node = Node<SyntaqliteNode>(t->parser(), at);
   switch (static_cast<int>(node->tag)) {
     case SYNTAQLITE_NODE_COLUMN_REF: {
+      // TRUE and FALSE are 1 and 0, as comparisons make them.
+      if (!IsColumnRef(t, at)) {
+        std::string name =
+            base::ToLower(SpanText(t->parser(), node->column_ref.column));
+        PushConstant(e, Literal::Int64(name == "true"));
+        return base::OkStatus();
+      }
       ASSIGN_OR_RETURN(ColumnId column, t->ResolveColumnExpr(at));
-      ex::ExprStep read;
-      read.op = Op::kColumn;
-      read.a = column;
-      Push(e, read);
+      Push(e, ex::MakeStep(Op::kColumn, column, 0));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_LITERAL: {
       if (node->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_NULL) {
-        ex::ExprStep null;
-        null.op = Op::kNull;
-        Push(e, null);
+        PushNull(e);
         return base::OkStatus();
       }
-      ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t, at));
+      ASSIGN_OR_RETURN(Literal literal,
+                       ReadLiteral(t, at, node->literal, /*negate=*/false));
       PushConstant(e, literal);
       return base::OkStatus();
     }
@@ -191,58 +554,74 @@ base::Status TranslateExprNode(Translator* t,
       return TranslateExprNode(t, node->paren_expr.expr, depth + 1, e);
     case SYNTAQLITE_NODE_UNARY_EXPR: {
       const SyntaqliteUnaryExpr& n = node->unary_expr;
+      if (n.op == SYNTAQLITE_UNARY_OP_NOT) {
+        ASSIGN_OR_RETURN(uint32_t operand,
+                         TranslateOperand(t, n.operand, depth, e));
+        PushNot(e, operand);
+        return base::OkStatus();
+      }
       if (n.op != SYNTAQLITE_UNARY_OP_PLUS &&
           n.op != SYNTAQLITE_UNARY_OP_MINUS) {
         return t->Unsupported(at, "this operator");
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
+      const auto* operand = Node<SyntaqliteNode>(t->parser(), n.operand);
+      if (n.op == SYNTAQLITE_UNARY_OP_MINUS &&
+          operand->tag == SYNTAQLITE_NODE_LITERAL &&
+          (operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_INTEGER ||
+           operand->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_FLOAT)) {
+        // Read as one literal: -9223372036854775808 only fits with its sign.
+        ASSIGN_OR_RETURN(Literal literal,
+                         ReadLiteral(t, at, operand->literal, /*negate=*/true));
+        PushConstant(e, literal);
+        return base::OkStatus();
+      }
+      ASSIGN_OR_RETURN(uint32_t x, TranslateOperand(t, n.operand, depth, e));
       if (n.op == SYNTAQLITE_UNARY_OP_PLUS) {
         return base::OkStatus();
       }
-      ex::ExprStep& operand = e->nodes.back();
-      if (operand.op == Op::kConstant) {
-        Literal& literal = e->literals[operand.a];
-        if (literal.is_string()) {
-          return t->Unsupported(at, "a negated string");
-        }
-        // Folded so INT64_MIN can be written without overflowing positive int.
-        literal.int_value = NegateInt64(literal.int_value);
-        literal.double_value = -literal.double_value;
-        return base::OkStatus();
-      }
       // As in SQLite, -x is x * -1 (overflows only at INT64_MIN, -0.0 kept).
-      auto x = static_cast<uint32_t>(e->nodes.size() - 1);
-      Push(e, Node2(Op::kMul, x, PushConstant(e, Literal::Int64(-1))));
+      Push(e, ex::MakeStep(Op::kMul, x, PushConstant(e, Literal::Int64(-1))));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_LIKE_EXPR: {
       const SyntaqliteLikeExpr& n = node->like_expr;
-      if (n.keyword != SYNTAQLITE_LIKE_KEYWORD_GLOB) {
+      bool glob = n.keyword == SYNTAQLITE_LIKE_KEYWORD_GLOB;
+      if (!glob && n.keyword != SYNTAQLITE_LIKE_KEYWORD_REGEXP) {
         return t->Unsupported(at, "this operator");
       }
-      if (n.negated) {
-        return t->Unsupported(at, "NOT GLOB");
+      ASSIGN_OR_RETURN(uint32_t operand,
+                       TranslateOperand(t, n.operand, depth, e));
+      ASSIGN_OR_RETURN(std::optional<Literal> pattern,
+                       TranslateConstant(t, n.pattern, depth + 1));
+      if (!pattern || !pattern->is_string()) {
+        return t->Expected(n.pattern, glob ? "a string as the pattern of GLOB"
+                                           : "a string as the pattern of "
+                                             "REGEXP");
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.operand, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      ASSIGN_OR_RETURN(Literal pattern, TranslateLiteral(t, n.pattern));
-      if (!pattern.is_string()) {
-        return t->Expected(n.pattern, "a string as the pattern of GLOB");
+      if (!glob) {
+        // As SQLite does, an invalid pattern fails before any row is read.
+        base::StatusOr<base::Regex> regex = base::Regex::Create(pattern->text);
+        if (!regex.ok()) {
+          return t->Expected(n.pattern,
+                             std::string("a regular expression which "
+                                         "compiles: ") +
+                                 regex.status().c_message());
+        }
       }
       auto index = static_cast<uint32_t>(e->literals.size());
-      e->literals.push_back(pattern);
-      Push(e, Node2(Op::kGlob, operand, index));
+      e->literals.push_back(*pattern);
+      uint32_t match =
+          Push(e, ex::MakeStep(glob ? Op::kGlob : Op::kRegexp, operand, index));
+      if (n.negated) {
+        PushNot(e, match);
+      }
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_IS_EXPR: {
       const SyntaqliteIsExpr& n = node->is_expr;
-      ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n));
-      RETURN_IF_ERROR(TranslateExprNode(t, n.left, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      ex::ExprStep test;
-      test.op = null ? Op::kIsNull : Op::kIsNotNull;
-      test.a = operand;
-      Push(e, test);
+      ASSIGN_OR_RETURN(bool null, TranslateIsNull(t, at, n, depth));
+      ASSIGN_OR_RETURN(uint32_t operand, TranslateOperand(t, n.left, depth, e));
+      Push(e, ex::MakeStep(null ? Op::kIsNull : Op::kIsNotNull, operand, 0));
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_BINARY_EXPR: {
@@ -251,15 +630,31 @@ base::Status TranslateExprNode(Translator* t,
       if (!op) {
         return t->Unsupported(at, "this operator");
       }
-      RETURN_IF_ERROR(TranslateExprNode(t, n.left, depth + 1, e));
-      auto a = static_cast<uint32_t>(e->nodes.size() - 1);
-      RETURN_IF_ERROR(TranslateExprNode(t, n.right, depth + 1, e));
-      auto b = static_cast<uint32_t>(e->nodes.size() - 1);
-      Push(e, Node2(*op, a, b));
+      ASSIGN_OR_RETURN(uint32_t a, TranslateOperand(t, n.left, depth, e));
+      ASSIGN_OR_RETURN(uint32_t b, TranslateOperand(t, n.right, depth, e));
+      Push(e, ex::MakeStep(*op, a, b));
+      return base::OkStatus();
+    }
+    case SYNTAQLITE_NODE_IN_EXPR:
+      return TranslateIn(t, at, node->in_expr, depth, e);
+    case SYNTAQLITE_NODE_BETWEEN_EXPR: {
+      // `x >= low AND x <= high`, reading x once.
+      const SyntaqliteBetweenExpr& n = node->between_expr;
+      ASSIGN_OR_RETURN(uint32_t x, TranslateOperand(t, n.operand, depth, e));
+      ASSIGN_OR_RETURN(uint32_t low, TranslateOperand(t, n.low, depth, e));
+      uint32_t above = Push(e, ex::MakeStep(Op::kGe, x, low));
+      ASSIGN_OR_RETURN(uint32_t high, TranslateOperand(t, n.high, depth, e));
+      uint32_t below = Push(e, ex::MakeStep(Op::kLe, x, high));
+      uint32_t both = Push(e, ex::MakeStep(Op::kAnd, above, below));
+      if (n.negated) {
+        PushNot(e, both);
+      }
       return base::OkStatus();
     }
     case SYNTAQLITE_NODE_FUNCTION_CALL:
       return TranslateFunction(t, at, node->function_call, depth, e);
+    case SYNTAQLITE_NODE_CASE_EXPR:
+      return TranslateCase(t, node->case_expr, depth, e);
     default:
       return t->Unsupported(at, "this expression");
   }
@@ -268,93 +663,24 @@ base::Status TranslateExprNode(Translator* t,
 }  // namespace
 
 base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
-  SyntaqliteParser* p = t->parser();
-  const auto* node = Node<SyntaqliteNode>(p, expr);
-  bool negate = false;
-  if (node->tag == SYNTAQLITE_NODE_UNARY_EXPR &&
-      node->unary_expr.op == SYNTAQLITE_UNARY_OP_MINUS) {
-    negate = true;
-    node = Node<SyntaqliteNode>(p, node->unary_expr.operand);
-  }
-  if (node->tag != SYNTAQLITE_NODE_LITERAL ||
-      node->literal.literal_type != SYNTAQLITE_LITERAL_TYPE_INTEGER) {
+  ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
+  if (!value || value->type != Literal::Type::kInt64) {
     return t->Unsupported(expr, "a value other than an integer literal");
   }
-  std::optional<int64_t> value =
-      base::StringToInt64(SpanText(p, node->literal.source));
-  if (!value) {
-    return t->Unsupported(expr, "a number which does not fit an integer");
-  }
-  return negate ? NegateInt64(*value) : *value;
+  return value->int_value;
 }
 
-base::StatusOr<pipeline::Literal> TranslateLiteral(Translator* t,
-                                                   uint32_t expr) {
-  SyntaqliteParser* p = t->parser();
-  const auto* node = Node<SyntaqliteNode>(p, expr);
-  bool negate = false;
-  if (node->tag == SYNTAQLITE_NODE_UNARY_EXPR &&
-      node->unary_expr.op == SYNTAQLITE_UNARY_OP_MINUS) {
-    negate = true;
-    node = Node<SyntaqliteNode>(p, node->unary_expr.operand);
+bool IsColumnRef(Translator* t, uint32_t expr) {
+  const auto* node = Node<SyntaqliteNode>(t->parser(), expr);
+  if (node->tag != SYNTAQLITE_NODE_COLUMN_REF) {
+    return false;
   }
-  if (node->tag != SYNTAQLITE_NODE_LITERAL) {
-    return t->Unsupported(expr, "a value other than a literal");
+  const SyntaqliteColumnRef& ref = node->column_ref;
+  if (IsSpanPresent(ref.table) || IsSpanPresent(ref.schema)) {
+    return true;
   }
-  const SyntaqliteLiteral& literal = node->literal;
-  std::string text = SpanText(p, literal.source);
-  switch (static_cast<int>(literal.literal_type)) {
-    case SYNTAQLITE_LITERAL_TYPE_INTEGER: {
-      std::optional<int64_t> value = base::StringToInt64(text);
-      if (!value && base::StartsWith(base::ToLower(text), "0x")) {
-        std::optional<uint64_t> bits = base::StringToUInt64(text.substr(2), 16);
-        if (bits) {
-          value = static_cast<int64_t>(*bits);
-        }
-      }
-      if (!value) {
-        return t->Unsupported(expr, "a number which does not fit an integer");
-      }
-      return Literal::Int64(negate ? NegateInt64(*value) : *value);
-    }
-    case SYNTAQLITE_LITERAL_TYPE_FLOAT: {
-      std::optional<double> value = base::StringToDouble(text);
-      if (!value) {
-        return t->Unsupported(expr, "a malformed number");
-      }
-      return Literal::Double(negate ? -*value : *value);
-    }
-    case SYNTAQLITE_LITERAL_TYPE_STRING:
-      if (negate) {
-        return t->Unsupported(expr, "a negated string");
-      }
-      return t->builder().StringLiteral(StringLiteralText(text));
-    default:
-      return t->Unsupported(expr, "a literal other than a number or string");
-  }
-}
-
-base::StatusOr<bool> TranslateIsNull(Translator* t,
-                                     uint32_t expr,
-                                     const SyntaqliteIsExpr& node) {
-  switch (static_cast<int>(node.op)) {
-    case SYNTAQLITE_IS_OP_IS_NULL:
-      return true;
-    case SYNTAQLITE_IS_OP_NOT_NULL:
-    case SYNTAQLITE_IS_OP_NOT_NULL_SPACED:
-      return false;
-    case SYNTAQLITE_IS_OP_IS:
-    case SYNTAQLITE_IS_OP_IS_NOT: {
-      const auto* right = Node<SyntaqliteNode>(t->parser(), node.right);
-      if (right->tag != SYNTAQLITE_NODE_LITERAL ||
-          right->literal.literal_type != SYNTAQLITE_LITERAL_TYPE_NULL) {
-        return t->Unsupported(expr, "IS other than IS [NOT] NULL");
-      }
-      return node.op == SYNTAQLITE_IS_OP_IS;
-    }
-    default:
-      return t->Unsupported(expr, "IS other than IS [NOT] NULL");
-  }
+  std::string name = base::ToLower(SpanText(t->parser(), ref.column));
+  return name != "true" && name != "false";
 }
 
 base::Status TranslateExpr(Translator* t, uint32_t expr, pipeline::Expr* out) {

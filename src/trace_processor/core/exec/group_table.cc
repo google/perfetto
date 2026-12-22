@@ -57,8 +57,7 @@ PERFETTO_ALWAYS_INLINE inline void ForEachNull(const BitVector& validity,
                                                Fn fn) {
   for (uint32_t row = 0; row < count; row += 64) {
     uint32_t n = std::min(64u, count - row);
-    uint64_t mask = n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-    uint64_t nulls = ~validity.ReadBits(start + row, n) & mask;
+    uint64_t nulls = ~validity.ReadBits(start + row, n) & LowBits(n);
     for (; nulls; nulls &= nulls - 1) {
       fn(row + base::CountTrailZeros64(nulls));
     }
@@ -137,22 +136,13 @@ std::optional<GroupTable::Kind> GroupTable::Load(const ColumnView& column,
       }
     }
   } else if (column.type().Is<String>()) {
-    // A string is compared by its interned id. A null string has the null id
-    // and is not a null key.
+    // A string is compared by its interned id, and the null id is null.
     kind = Kind::kString;
     Gather<uint32_t>(column, selection, count, keys);
-    if (const BitVector* validity = column.validity()) {
-      if (selection.prefix()) {
-        ForEachNull(*validity, column.start(), count,
-                    [keys](uint32_t row) { keys[row] = 0; });
-      } else {
-        for (uint32_t row = 0; row < count; ++row) {
-          bool valid = validity->is_set(column.Index(selection[row]));
-          keys[row] = valid ? keys[row] : 0;
-        }
-      }
+    uint64_t null_bit = uint64_t{1} << k;
+    for (uint32_t row = 0; row < count; ++row) {
+      nulls_[row] |= keys[row] == 0 ? null_bit : 0;
     }
-    return kind;
   } else {
     return std::nullopt;
   }
@@ -179,7 +169,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
     const RowBatch& batch,
     base::Span<const uint32_t> columns,
     uint32_t* groups) {
-  return FindOrCreate(batch, batch.selection(), columns, groups);
+  return Lookup<true>(batch, batch.selection(), columns, groups);
 }
 
 std::optional<uint32_t> GroupTable::FindOrCreate(
@@ -187,8 +177,22 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
     const Selection& rows,
     base::Span<const uint32_t> columns,
     uint32_t* groups) {
-  // Nulls are stored as one bit per column in a 64-bit word.
-  PERFETTO_CHECK(columns.size() <= 64);
+  return Lookup<true>(batch, rows, columns, groups);
+}
+
+std::optional<uint32_t> GroupTable::Find(const RowBatch& batch,
+                                         base::Span<const uint32_t> columns,
+                                         uint32_t* groups) {
+  PERFETTO_DCHECK(!slots_.empty());
+  return Lookup<false>(batch, batch.selection(), columns, groups);
+}
+
+template <bool kCreate>
+std::optional<uint32_t> GroupTable::Lookup(const RowBatch& batch,
+                                           const Selection& rows,
+                                           base::Span<const uint32_t> columns,
+                                           uint32_t* groups) {
+  PERFETTO_CHECK(columns.size() <= kMaxKeys);
   PERFETTO_DCHECK(kinds_.empty() || kinds_.size() == columns.size());
   uint32_t count = rows.size();
   PERFETTO_DCHECK(count <= kMaxBatchRows);
@@ -197,9 +201,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
   nulls_.resize(count);
   memset(nulls_.data(), 0, count * sizeof(uint64_t));
   bool first = kinds_.empty();
-  bool may_be_null = false;
   for (uint32_t k = 0; k < columns.size(); ++k) {
-    may_be_null |= batch.column(columns[k]).validity() != nullptr;
     std::optional<Kind> kind = Load(batch.column(columns[k]), rows, k, count);
     if (!kind || (!first && kinds_[k] != *kind)) {
       // Only keep the first batch's kinds if every column is a valid key.
@@ -214,9 +216,15 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
   }
   stride_ = static_cast<uint32_t>(columns.size()) + 1 + payload_words_;
 
-  Grow(size() + count);
-  if (key_count_ == 1 && !may_be_null) {
-    FindValues(count, groups);
+  if constexpr (kCreate) {
+    Grow(size() + count);
+  }
+  bool any_null = false;
+  for (uint32_t row = 0; row < count; ++row) {
+    any_null |= nulls_[row] != 0;
+  }
+  if (key_count_ == 1 && !any_null) {
+    FindValues<kCreate>(count, groups);
     return std::nullopt;
   }
   uint64_t mask = slots_.size() - 1;
@@ -227,6 +235,10 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
     for (uint64_t at = hash & mask;; at = (at + 1) & mask) {
       uint64_t slot = slots_[at];
       if (slot == 0) {
+        if constexpr (!kCreate) {
+          groups[row] = kNoGroup;
+          break;
+        }
         uint32_t group = Add(row, hash);
         slots_[at] = salt | (group + 1);
         groups[row] = group;
@@ -245,6 +257,7 @@ std::optional<uint32_t> GroupTable::FindOrCreate(
   return std::nullopt;
 }
 
+template <bool kCreate>
 void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
   const int64_t* keys = Keys(0);
   uint64_t mask = slots_.size() - 1;
@@ -258,6 +271,10 @@ void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
     for (uint64_t at = hash & mask;; at = (at + 1) & mask) {
       uint64_t slot = slots_[at];
       if (slot == 0) {
+        if constexpr (!kCreate) {
+          group = kNoGroup;
+          break;
+        }
         group = Add(row, hash);
         slots_[at] = salt | (group + 1);
         stored_base = group_rows_.data();

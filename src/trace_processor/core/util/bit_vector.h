@@ -35,6 +35,11 @@
 
 namespace perfetto::trace_processor::core {
 
+// A word with its low `n` (0..=64) bits set.
+PERFETTO_ALWAYS_INLINE constexpr uint64_t LowBits(uint64_t n) {
+  return n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
+}
+
 // A space-efficient vector for storing and manipulating bit values.
 //
 // BitVector provides a memory-efficient alternative to vectors of boolean
@@ -404,7 +409,7 @@ struct BitVector {
   PERFETTO_ALWAYS_INLINE void AndBits(uint64_t at, uint64_t word, uint64_t n) {
     PERFETTO_DCHECK(n <= 64 && at + n <= size_);
     PERFETTO_DCHECK(n == 64 || (word >> n) == 0);
-    uint64_t cleared = n == 64 ? ~word : ((uint64_t{1} << n) - 1) & ~word;
+    uint64_t cleared = LowBits(n) & ~word;
     uint64_t shift = at % 64;
     words_[at / 64] &= ~(cleared << shift);
     if (shift && shift + n > 64) {
@@ -469,7 +474,7 @@ struct BitVector {
     if (shift != 0 && shift + n > 64) {
       value |= words_[bit / 64 + 1] << (64 - shift);
     }
-    return n == 64 ? value : value & ((uint64_t{1} << n) - 1);
+    return value & LowBits(n);
   }
 
   // Whether the `count` bits starting at `bit` are all set.

@@ -376,6 +376,122 @@ class PerfettoPipeline(TestSuite):
         107295,0
         """))
 
+  # COUNT(column) counts the rows where the column is not NULL, and doubles
+  # and strings aggregate, in every stage which aggregates. A group with only
+  # nulls has a null result, and -0.0 is 0.
+  def test_typed_aggregates_in_every_stage(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 0 AS id, NULL AS parent_id, 1 AS k, 10 AS v, 1.5 AS d,
+          'b' AS s, 0 AS ts, 10 AS dur
+        UNION ALL SELECT 1, 0, 1, NULL, -0.0, 'a', 5, 10
+        UNION ALL SELECT 2, 0, 2, NULL, NULL, NULL, 20, 5
+        UNION ALL SELECT 3, 1, 2, 4, -2.25, 'c', 30, 5;
+
+        CREATE PERFETTO TABLE grouped AS
+        FROM t |> AGGREGATE COUNT(v) AS n, SUM(d) AS sd, MIN(d) AS lo,
+          MAX(s) AS hi GROUP BY k;
+        CREATE PERFETTO TABLE none_kept AS
+        FROM t |> WHERE id > 9 |> AGGREGATE COUNT(v) AS n, SUM(d) AS sd,
+          MIN(d) AS lo, MAX(s) AS hi;
+        CREATE PERFETTO TABLE up AS
+        FROM t |> TREE ACCUMULATE UP COUNT(v) AS n, SUM(d) AS sd,
+          MIN(d) AS lo, MAX(s) AS hi
+        |> SELECT id, n, sd, lo, hi |> ORDER BY id;
+        CREATE PERFETTO TABLE down AS
+        FROM t |> TREE ACCUMULATE DOWN COUNT(v) AS n |> SELECT id, n;
+        CREATE PERFETTO TABLE flat AS
+        FROM t |> INTERVAL FLATTEN AGGREGATE COUNT(v) AS n, SUM(d) AS sd,
+          MIN(d) AS lo, MAX(s) AS hi;
+
+        SELECT 'grouped' AS stage, k AS key, n, sd, lo, hi FROM grouped
+        UNION ALL SELECT 'none_kept', NULL, n, sd, lo, hi FROM none_kept
+        UNION ALL SELECT 'up', id, n, sd, lo, hi FROM up
+        UNION ALL SELECT 'down', id, n, NULL, NULL, NULL FROM down
+        UNION ALL SELECT 'flat', ts, n, sd, lo, hi FROM flat;
+        """,
+        out=Csv("""
+        "stage","key","n","sd","lo","hi"
+        "grouped",1,1,1.500000,0.000000,"b"
+        "grouped",2,1,-2.250000,-2.250000,"c"
+        "none_kept","[NULL]",0,"[NULL]","[NULL]","[NULL]"
+        "up",0,2,-0.750000,-2.250000,"c"
+        "up",1,1,-2.250000,-2.250000,"c"
+        "up",2,0,"[NULL]","[NULL]","[NULL]"
+        "up",3,1,-2.250000,-2.250000,"c"
+        "down",0,1,"[NULL]","[NULL]","[NULL]"
+        "down",1,1,"[NULL]","[NULL]","[NULL]"
+        "down",2,1,"[NULL]","[NULL]","[NULL]"
+        "down",3,2,"[NULL]","[NULL]","[NULL]"
+        "flat",0,1,1.500000,1.500000,"b"
+        "flat",5,1,1.500000,0.000000,"b"
+        "flat",10,0,0.000000,0.000000,"a"
+        "flat",20,0,"[NULL]","[NULL]","[NULL]"
+        "flat",30,1,-2.250000,-2.250000,"c"
+        """))
+
+  # SUM, MIN and MAX of doubles, and MIN and MAX of strings, give what SQL's
+  # do, typed as their input.
+  def test_aggregate_doubles_and_strings_match_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('example_android_trace_30s.pb'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE c AS SELECT track_id, value FROM counter;
+        CREATE PERFETTO TABLE s AS SELECT track_id, name, dur FROM slice;
+
+        CREATE PERFETTO TABLE p_c AS
+        FROM c |> AGGREGATE SUM(value) AS total, MIN(value) AS lo,
+          MAX(value) AS hi GROUP BY track_id;
+        CREATE PERFETTO TABLE p_s AS
+        FROM s |> AGGREGATE MIN(name) AS lo, MAX(name) AS hi, COUNT(name) AS n
+          GROUP BY track_id;
+
+        CREATE PERFETTO TABLE e_c AS
+        SELECT track_id, sum(value) AS total, min(value) AS lo,
+          max(value) AS hi
+        FROM c GROUP BY track_id;
+        CREATE PERFETTO TABLE e_s AS
+        SELECT track_id, min(name) AS lo, max(name) AS hi, count(name) AS n
+        FROM s GROUP BY track_id;
+
+        SELECT
+          (SELECT count(*) FROM p_c) AS counter_tracks,
+          (SELECT count(*) FROM p_s) AS slice_tracks,
+          (
+            SELECT count(*) FROM p_c JOIN e_c USING (track_id)
+            WHERE abs(p_c.total - e_c.total) > 1e-9 * abs(e_c.total)
+              OR p_c.lo != e_c.lo OR p_c.hi != e_c.hi
+          ) + (
+            SELECT count(*) FROM (
+              SELECT * FROM p_s EXCEPT SELECT * FROM e_s
+            )
+          ) + (
+            SELECT count(*) FROM (
+              SELECT * FROM e_s EXCEPT SELECT * FROM p_s
+            )
+          ) AS mismatches,
+          (SELECT typeof(total) || typeof(lo) FROM p_c LIMIT 1) AS c_types,
+          (SELECT typeof(lo) || typeof(n) FROM p_s LIMIT 1) AS s_types;
+        """,
+        out=Csv("""
+        "counter_tracks","slice_tracks","mismatches","c_types","s_types"
+        41,466,0,"realreal","textinteger"
+        """))
+
+  def test_aggregate_refuses_to_sum_strings(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
+        FROM t |> AGGREGATE SUM(s) AS x;
+        """,
+        out=ExpectedError('expected a number to sum, not a string'))
+
   # Keys come out as the types they went in as, nulls included.
   def test_aggregate_keys_keep_their_types(self):
     return DiffTestBlueprint(
@@ -399,8 +515,8 @@ class PerfettoPipeline(TestSuite):
         """))
 
   # AGGREGATE ... GROUP BY gives what SQLite's GROUP BY does.
-  # A key listed again, however it is written, groups nothing new. A stage
-  # which outputs its keys outputs one column for each listed.
+  # A key listed again, however it is written, groups nothing new and is
+  # output once.
   def test_a_repeated_key_groups_once(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -427,7 +543,7 @@ class PerfettoPipeline(TestSuite):
         |> AGGREGATE COUNT(*) AS n;
 
         SELECT
-          (SELECT group_concat(cpu || ':' || cpu2 || ':' || n, ' ')
+          (SELECT group_concat(cpu || ':' || n, ' ')
            FROM (SELECT * FROM aggregated ORDER BY cpu)) AS aggregated,
           (SELECT n FROM flattened) AS flattened,
           (SELECT n FROM intersected) AS intersected,
@@ -435,7 +551,7 @@ class PerfettoPipeline(TestSuite):
         """,
         out=Csv("""
         "aggregated","flattened","intersected","filled"
-        "1:1:2 2:2:1",4,5,5
+        "1:2 2:1",4,5,5
         """))
 
   def test_aggregate_matches_group_by(self):
@@ -632,6 +748,7 @@ class PerfettoPipeline(TestSuite):
         3,"c","z"
         """))
 
+  # A NULL key on either side matches nothing.
   def test_left_join_keeps_rows_without_a_match(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -641,7 +758,8 @@ class PerfettoPipeline(TestSuite):
         SELECT 2 AS k, 'b' AS a UNION ALL SELECT 4, 'd'
         UNION ALL SELECT NULL, 'n' UNION ALL SELECT 3, 'c';
         CREATE PERFETTO TABLE r AS
-        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z'
+        UNION ALL SELECT NULL, 'w';
         FROM l |> LEFT JOIN r USING (k) |> ORDER BY a;
         """,
         out=Csv("""
@@ -682,17 +800,49 @@ class PerfettoPipeline(TestSuite):
         2,"y"
         """))
 
-  def test_join_on_keys_not_a_sequence_is_not_supported_yet(self):
+  # Strings match by value, across tables and SQL relations.
+  def test_join_on_strings(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE r AS SELECT 1 AS k UNION ALL SELECT 5;
-        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        CREATE PERFETTO TABLE l AS
+        SELECT 'foo' AS name, 1 AS a UNION ALL SELECT 'bar', 2
+        UNION ALL SELECT NULL, 3 UNION ALL SELECT 'baz', 4;
+        FROM l
+        |> JOIN (SELECT 'bar' AS name, 20 AS b UNION ALL SELECT 'foo', 10
+                 UNION ALL SELECT NULL, 30) AS r USING (name)
+        |> ORDER BY a;
         """,
-        out=ExpectedError('keys are a sequence'))
+        out=Csv("""
+        "name","a","b"
+        "foo",1,10
+        "bar",2,20
+        """))
 
-  def test_join_on_a_string_right_side_key_is_an_error(self):
+  # Keys repeat across many batches of each side.
+  def test_join_across_batch_boundaries(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 9999)
+        SELECT i AS id, i % 7 AS k FROM n;
+        CREATE PERFETTO TABLE r AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 4999)
+        SELECT i % 5 AS k, i AS v FROM n;
+        CREATE PERFETTO TABLE j AS FROM l |> LEFT JOIN r USING (k);
+        SELECT COUNT(*) AS n, COUNT(v) AS matched, SUM(v) AS total FROM j;
+        """,
+        out=Csv("""
+        "n","matched","total"
+        7146856,7144000,17856426000
+        """))
+
+  def test_join_on_a_string_and_a_number_is_an_error(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
@@ -700,17 +850,76 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE r AS SELECT 'a' AS k;
         FROM (SELECT 1 AS k) |> JOIN r USING (k);
         """,
-        out=ExpectedError('an integer key'))
+        out=ExpectedError('holds strings in one input and numbers'))
 
-  def test_join_on_a_null_first_key_is_not_supported_yet(self):
+  def test_join_on_two_equalities(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE r AS SELECT NULL AS k UNION ALL SELECT 1;
-        FROM (SELECT 1 AS k) |> JOIN r USING (k);
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS utid, 'main' AS name UNION ALL SELECT 2, 'main'
+        UNION ALL SELECT 1, 'other';
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS id, 'main' AS thread_name, 100 AS tid
+        UNION ALL SELECT 2, 'render', 200;
+        FROM l |> JOIN r ON (utid = r.id) AND ((r.thread_name) = name)
+        |> SELECT utid, name, tid;
         """,
-        out=ExpectedError('keys are a sequence'))
+        out=Csv("""
+        "utid","name","tid"
+        1,"main",100
+        """))
+
+  # A sort can hand over the rows of a batch in any order.
+  def test_hash_join_after_reading_backwards(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS id, 10 AS k UNION ALL SELECT 2, 20
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 30 AS k, 'c' AS v UNION ALL SELECT 10, 'a'
+        UNION ALL SELECT 40, 'd';
+        FROM l |> ORDER BY id DESC |> JOIN r USING (k) |> SELECT id, v
+        |> ORDER BY id;
+        """,
+        out=Csv("""
+        "id","v"
+        1,"a"
+        3,"c"
+        4,"d"
+        """))
+
+  def test_hash_join_after_sorting_an_unordered_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 5 AS w, 10 AS k UNION ALL SELECT 9, 20 UNION ALL SELECT 1, 30;
+        CREATE PERFETTO TABLE r AS
+        SELECT 30 AS k, 'c' AS v UNION ALL SELECT 10, 'a';
+        FROM l |> ORDER BY w |> JOIN r USING (k) |> SELECT w, v
+        |> ORDER BY v;
+        """,
+        out=Csv("""
+        "w","v"
+        5,"a"
+        1,"c"
+        """))
+
+  def test_join_on_a_condition_not_an_equality_is_not_supported(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS k)
+        |> JOIN (SELECT 1 AS id) AS t ON k = t.id AND k < t.id;
+        """,
+        out=ExpectedError('columns equal to columns, joined by AND'))
 
   def test_join_using_case_insensitive_and_sql_right_side(self):
     return DiffTestBlueprint(
@@ -729,6 +938,175 @@ class PerfettoPipeline(TestSuite):
         2,"b","y"
         """))
 
+  # A left join's right side stays whole, as a condition on its columns still
+  # sees the NULLs of rows without a match.
+  def test_where_after_left_join_sees_its_nulls(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS k, 10 AS a UNION ALL SELECT 2, 20
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y' UNION ALL SELECT 3, 'z';
+        FROM l |> LEFT JOIN r USING (k) |> WHERE b IS NULL |> WHERE a > 10
+        |> SELECT k, b, a;
+        """,
+        out=Csv("""
+        "k","b","a"
+        4,"[NULL]",40
+        """))
+
+  # A comparison of a right side column with a left one drops the rows a LEFT
+  # JOIN adds without a match, so the join runs as an inner join. Rows whose
+  # right column is NULL in the table are still dropped, as SQL drops them.
+  def test_residual_where_after_left_join_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS k, 10 AS a UNION ALL SELECT 2, 20
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 15 AS b UNION ALL SELECT 2, NULL UNION ALL SELECT 3, 25;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM l |> LEFT JOIN r USING (k) |> WHERE b > a |> SELECT k, a, b;
+        CREATE PERFETTO TABLE plain AS
+        SELECT k, a, b FROM l LEFT JOIN r USING (k) WHERE b > a;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS rows,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+          AS mismatches;
+        """,
+        out=Csv("""
+        "rows","mismatches"
+        1,0
+        """))
+
+  # An OR on one side's columns moves to that side, with the rows SQL gives.
+  def test_where_or_after_join_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE l AS
+        SELECT 1 AS k, 10 AS a UNION ALL SELECT 2, NULL
+        UNION ALL SELECT 3, 30 UNION ALL SELECT 4, 40;
+        CREATE PERFETTO TABLE r AS
+        SELECT 1 AS k, 'x' AS b UNION ALL SELECT 2, 'y'
+        UNION ALL SELECT 3, NULL UNION ALL SELECT 4, 'z';
+
+        CREATE PERFETTO TABLE piped AS
+        FROM l |> JOIN r USING (k) |> WHERE a < 15 OR a IS NULL OR a > 35
+        |> WHERE b = 'x' OR NOT b < 'z' |> SELECT k, a, b;
+        CREATE PERFETTO TABLE plain AS
+        SELECT k, a, b FROM l JOIN r USING (k)
+        WHERE (a < 15 OR a IS NULL OR a > 35) AND (b = 'x' OR NOT b < 'z');
+
+        SELECT
+          (SELECT count(*) FROM piped) AS rows,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+          AS mismatches;
+        """,
+        out=Csv("""
+        "rows","mismatches"
+        2,0
+        """))
+
+  def test_join_order_keeps_the_written_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE fact AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 199)
+        SELECT i AS id, i % 20 AS mid FROM n;
+        CREATE PERFETTO TABLE mid AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 19)
+        SELECT i AS mid, i % 4 AS dim FROM n;
+        CREATE PERFETTO TABLE dim AS
+        SELECT 1 AS dim, 'a' AS name UNION ALL SELECT 2, 'b';
+        CREATE PERFETTO TABLE planned AS
+        FROM fact |> JOIN mid USING (mid) |> JOIN dim USING (dim)
+        |> WHERE name = 'b'
+        |> AGGREGATE COUNT(*) AS n, SUM(id) AS s GROUP BY name;
+        CREATE PERFETTO TABLE expected AS
+        SELECT name, COUNT(*) AS n, SUM(id) AS s
+        FROM fact JOIN mid USING (mid) JOIN dim USING (dim)
+        WHERE name = 'b' GROUP BY name;
+        SELECT p.name, p.n, p.s, e.n = p.n AND e.s = p.s AS same
+        FROM planned p JOIN expected e USING (name);
+        """,
+        out=Csv("""
+        "name","n","s","same"
+        "b",50,5000,1
+        """))
+
+  # Inner joins reordered across LEFT JOINs give SQL's rows.
+  def test_join_order_across_left_joins(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE fact AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 199)
+        SELECT i AS id, i % 20 AS mid, IIF(i % 7 = 0, NULL, i % 5) AS tag
+        FROM n;
+        CREATE PERFETTO TABLE mid AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 19)
+        SELECT i AS mid, i % 4 AS dim FROM n;
+        CREATE PERFETTO TABLE dim AS
+        SELECT 1 AS dim, 'a' AS name UNION ALL SELECT 2, 'b';
+        CREATE PERFETTO TABLE note AS
+        SELECT 1 AS tag, 10 AS w UNION ALL SELECT 1, 20 UNION ALL SELECT 3, 40;
+        CREATE PERFETTO TABLE planned AS
+        FROM fact |> LEFT JOIN note USING (tag) |> JOIN mid USING (mid)
+        |> JOIN dim USING (dim) |> WHERE name = 'b'
+        |> AGGREGATE COUNT(*) AS n, SUM(w) AS t, SUM(id) AS s;
+        CREATE PERFETTO TABLE expected AS
+        SELECT COUNT(*) AS n, SUM(w) AS t, SUM(id) AS s
+        FROM fact LEFT JOIN note USING (tag) JOIN mid USING (mid)
+        JOIN dim USING (dim) WHERE name = 'b';
+        SELECT p.n = e.n AND p.t = e.t AND p.s = e.s AS same, p.n
+        FROM planned p, expected e;
+        """,
+        out=Csv("""
+        "same","n"
+        1,59
+        """))
+
+  # An integer key equal to a double key isn't joined to other integer keys
+  # through it: 9007199254740993 has no exact double.
+  def test_join_order_keeps_integer_and_double_keys_apart(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE pa AS
+        SELECT 9007199254740993 AS ax UNION ALL SELECT 5;
+        CREATE PERFETTO TABLE pb AS
+        WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n
+                                WHERE i < 4999)
+        SELECT i AS bx FROM n;
+        CREATE PERFETTO TABLE pc AS SELECT 5.0 AS cd UNION ALL SELECT 7.0;
+        FROM pb |> JOIN pa ON ax = bx |> JOIN pc ON cd = bx
+        |> AGGREGATE COUNT(*) AS n;
+        """,
+        out=Csv("""
+        "n"
+        1
+        """))
+
   def test_join_needs_on_or_using(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -738,15 +1116,143 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('ON or USING'))
 
-  def test_interval_merge_is_not_supported_yet(self):
+  # Overlapping and abutting rows share a key, and a gap ends it. Rows without
+  # bounds are kept, with no key.
+  def test_interval_key_overlapping(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT 0 AS ts, 1 AS dur)
+        CREATE PERFETTO TABLE spans AS
+        SELECT 1 AS id, 0 AS ts, 10 AS dur, 'a' AS lane
+        UNION ALL SELECT 2, 30, 5, 'a'
+        UNION ALL SELECT 3, 5, 5, 'a'
+        UNION ALL SELECT 4, 10, 2, 'a'
+        UNION ALL SELECT 5, 5, 5, 'b'
+        UNION ALL SELECT 6, NULL, 5, 'b';
+
+        CREATE PERFETTO TABLE keyed AS
+        FROM spans AS s
+        |> INTERVAL KEY OVERLAPPING PER lane AS island
+        |> SELECT s.id, island;
+
+        SELECT
+          a.id,
+          a.island IS NULL AS no_key,
+          (SELECT GROUP_CONCAT(b.id) FROM keyed b WHERE b.island = a.island)
+            AS together
+        FROM keyed a
+        ORDER BY a.id;
+        """,
+        out=Csv("""
+        "id","no_key","together"
+        1,0,"1,3,4"
+        2,0,"2"
+        3,0,"1,3,4"
+        4,0,"1,3,4"
+        5,0,"5"
+        6,1,"[NULL]"
+        """))
+
+  def test_interval_merge_overlapping(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE states AS
+        SELECT 0 AS ts, 10 AS dur, 1 AS utid, 'R' AS state, 1 AS w
+        UNION ALL SELECT 10, 5, 1, 'R', 2
+        UNION ALL SELECT 15, 5, 1, 'S', 4
+        UNION ALL SELECT 20, 5, 1, 'R', 8
+        UNION ALL SELECT 40, 5, 1, 'R', 16
+        UNION ALL SELECT 3, 4, 2, 'R', 32
+        UNION ALL SELECT NULL, 4, 2, 'R', 64;
+
+        CREATE PERFETTO TABLE by_thread AS
+        FROM states
+        |> INTERVAL MERGE OVERLAPPING PER utid
+           AGGREGATE COUNT(*) AS n, SUM(w) AS w;
+
+        CREATE PERFETTO TABLE runs AS
+        FROM states
+        |> INTERVAL MERGE OVERLAPPING PER utid, state
+           AGGREGATE COUNT(*) AS n, SUM(w) AS w;
+
+        SELECT 'thread' AS merged, ts, dur, utid, NULL AS state, n, w
+        FROM by_thread
+        UNION ALL
+        SELECT 'run', * FROM runs
+        ORDER BY merged, utid, ts;
+        """,
+        out=Csv("""
+        "merged","ts","dur","utid","state","n","w"
+        "run",0,15,1,"R",2,3
+        "run",15,5,1,"S",1,4
+        "run",20,5,1,"R",1,8
+        "run",40,5,1,"R",1,16
+        "run",3,4,2,"R",1,32
+        "thread",0,25,1,"[NULL]",4,15
+        "thread",40,5,1,"[NULL]",1,16
+        "thread",3,4,2,"[NULL]",1,32
+        """))
+
+  def test_interval_merge_overlapping_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('example_android_trace_30s.pb'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE finished AS
+        SELECT ts, dur, utid, state FROM thread_state WHERE dur >= 0;
+
+        CREATE PERFETTO TABLE merged AS
+        FROM finished
+        |> INTERVAL MERGE OVERLAPPING PER utid, state
+           AGGREGATE COUNT(*) AS n;
+
+        CREATE PERFETTO TABLE expected AS
+        WITH bounds AS (
+          SELECT ts, utid, state, ts + dur AS ts_end FROM finished
+        ),
+        starts AS (
+          SELECT *,
+            ts > IFNULL(MAX(ts_end) OVER (
+              PARTITION BY utid, state ORDER BY ts
+              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), -1) AS is_start
+          FROM bounds
+        ),
+        islands AS (
+          SELECT *, SUM(is_start) OVER (
+            PARTITION BY utid, state ORDER BY ts ROWS UNBOUNDED PRECEDING
+          ) AS island
+          FROM starts
+        )
+        SELECT MIN(ts) AS ts, MAX(ts_end) - MIN(ts) AS dur, utid, state,
+          COUNT(*) AS n
+        FROM islands GROUP BY utid, state, island;
+
+        SELECT
+          (SELECT COUNT(*) FROM merged) > 0 AS has_rows,
+          (SELECT COUNT(*) FROM merged) < (SELECT COUNT(*) FROM finished)
+            AS some_merged,
+          (SELECT COUNT(*) FROM (SELECT * FROM merged EXCEPT
+            SELECT * FROM expected)) AS extra,
+          (SELECT COUNT(*) FROM (SELECT * FROM expected EXCEPT
+            SELECT * FROM merged)) AS missing;
+        """,
+        out=Csv("""
+        "has_rows","some_merged","extra","missing"
+        1,1,0,0
+        """))
+
+  def test_interval_merge_overlapping_refuses_unfinished_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 5 AS ts, -1 AS dur)
         |> INTERVAL MERGE OVERLAPPING AGGREGATE COUNT(*) AS n;
         """,
-        out=ExpectedError('INTERVAL MERGE is not supported yet'))
+        out=ExpectedError('ts or dur is below zero'))
 
   def test_tree_merge_paths_order_by_is_not_supported_yet(self):
     return DiffTestBlueprint(
@@ -759,15 +1265,197 @@ class PerfettoPipeline(TestSuite):
         out=ExpectedError(
             'TREE MERGE PATHS with ORDER BY is not supported yet'))
 
-  def test_intervals_from_events_is_not_supported_yet(self):
+  # Must match intervals built with LEAD(ts), the last of each track staying
+  # open. Counter tracks here run to thousands of rows, so lanes cross batches.
+  def test_intervals_from_events_matches_lead(self):
+    return DiffTestBlueprint(
+        trace=DataPath('example_android_trace_30s.pb'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT ts, track_id, value FROM counter)
+        |> INTERVALS FROM EVENTS PER track_id KEEPING LAST OPEN;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT
+          ts,
+          track_id,
+          value,
+          ifnull(lead(ts) OVER (PARTITION BY track_id ORDER BY ts) - ts, -1)
+            AS dur
+        FROM counter;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS piped_rows,
+          (SELECT count(*) FROM expected) AS expected_rows,
+          (
+            SELECT max(n) FROM (SELECT count(*) AS n FROM counter GROUP BY track_id)
+          ) AS largest_track,
+          (
+            SELECT count(*) FROM (
+              SELECT ts, track_id, value, dur FROM piped
+              EXCEPT
+              SELECT ts, track_id, value, dur FROM expected
+            )
+          ) AS only_piped,
+          (
+            SELECT count(*) FROM (
+              SELECT ts, track_id, value, dur FROM expected
+              EXCEPT
+              SELECT ts, track_id, value, dur FROM piped
+            )
+          ) AS only_expected;
+        """,
+        out=Csv("""
+        "piped_rows","expected_rows","largest_track","only_piped","only_expected"
+        15457,15457,4380,0,0
+        """))
+
+  # Each event lasts until the next in its lane, and the last stays open with
+  # dur -1. An input dur is replaced where it is.
+  def test_intervals_from_events_keeping_last_open(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS
+        SELECT 'a' AS state, 10 AS ts, 99 AS dur, 0 AS cpu
+        UNION ALL SELECT 'b', 20, 99, 0
+        UNION ALL SELECT 'c', 15, 99, 0
+        UNION ALL SELECT 'x', 12, 99, 1
+        UNION ALL SELECT 'y', 30, 99, 1
+        UNION ALL SELECT 'z', 7, 99, NULL;
+
+        FROM events
+        |> INTERVALS FROM EVENTS PER cpu KEEPING LAST OPEN
+        |> ORDER BY cpu, ts;
+        """,
+        out=Csv("""
+        "state","ts","dur","cpu"
+        "z",7,-1,"[NULL]"
+        "a",10,5,0
+        "c",15,5,0
+        "b",20,-1,0
+        "x",12,18,1
+        "y",30,-1,1
+        """))
+
+  # Only the bare dur is replaced: an alias keeps every value it had, including
+  # another name for the same column and a column dropped since.
+  def test_intervals_from_events_aliases_keep_their_columns(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS
+        SELECT 10 AS ts, 99 AS dur, 'a' AS x
+        UNION ALL SELECT 15, 98, 'b';
+
+        FROM events
+        |> SELECT ts, dur, dur AS original, x
+        |> AS e
+        |> DROP x
+        |> INTERVALS FROM EVENTS KEEPING LAST OPEN
+        |> SELECT ts, dur, e.dur AS old_dur, e.original, e.x
+        |> ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","dur","old_dur","original","x"
+        10,5,99,99,"a"
+        15,-1,98,98,"b"
+        """))
+
+  def test_intervals_from_events_two_durs_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE events AS SELECT 10 AS ts, 99 AS dur, 1 AS x;
+        FROM events
+        |> RENAME x AS dur
+        |> INTERVALS FROM EVENTS KEEPING LAST OPEN;
+        """,
+        out=ExpectedError(
+            "INTERVALS FROM EVENTS: expected the input to have only one 'dur' "
+            "for this stage to replace: it could be `events.dur` or "))
+
+  # Around a full batch of 2048 rows, an event's interval must reach the first
+  # event of the next batch.
+  def test_intervals_from_events_batch_boundaries(self):
+    sizes = [2047, 2048, 2049]
+    tables = ''.join(f"""
+        CREATE PERFETTO TABLE lane_{n} AS
+        FROM (
+          WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r
+            WHERE i + 1 < {n})
+          SELECT 2 * i AS ts FROM r
+        )
+        |> INTERVALS FROM EVENTS CLOSING LAST AT ({2 * n - 1});
+        """ for n in sizes)
+    selects = '\n        UNION ALL '.join(
+        f"SELECT {n} AS n, (SELECT count(*) FROM lane_{n} WHERE dur = 2) "
+        f"AS twos, (SELECT ts FROM lane_{n} WHERE dur = 1) AS last_ts"
+        for n in sizes)
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        {tables}
+        {selects};
+        """,
+        out=Csv("""
+        "n","twos","last_ts"
+        2047,2046,4092
+        2048,2047,4094
+        2049,2048,4096
+        """))
+
+  def test_intervals_from_events_negative_ts_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT -1 AS ts)
+        |> INTERVALS FROM EVENTS KEEPING LAST OPEN;
+        """,
+        out=ExpectedError(
+            'INTERVALS FROM EVENTS: the input has a row whose ts or dur is '
+            'below zero'))
+
+  def test_intervals_from_events_non_integer_close_errors(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts)
+        |> INTERVALS FROM EVENTS CLOSING LAST AT (1.5);
+        """,
+        out=ExpectedError(
+            'INTERVALS FROM EVENTS: expected an integer timestamp to close '
+            'the last interval at'))
+
+  def test_intervals_from_events_close_refuses_columns(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 5 AS end_ts)
+        |> INTERVALS FROM EVENTS CLOSING LAST AT (end_ts);
+        """,
+        out=ExpectedError(
+            'INTERVALS FROM EVENTS: expected a constant to close the last '
+            'interval at, not an expression which reads columns'))
+
+  def test_intervals_from_events_stop_is_not_supported_yet(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
         FROM (SELECT 0 AS ts, 1 AS cpu)
-        |> INTERVALS FROM EVENTS PER cpu CLOSING LAST AT (10);
+        |> INTERVALS FROM EVENTS PER cpu STOP (SELECT 5 AS ts, 1 AS cpu)
+           KEEPING LAST OPEN;
         """,
-        out=ExpectedError('INTERVALS FROM EVENTS is not supported yet'))
+        out=ExpectedError('INTERVALS FROM EVENTS: STOP is not supported yet'))
 
   # Must match SQL's LIMIT and OFFSET after an ORDER BY, which the LIMIT
   # keeps in front of it.
@@ -795,6 +1483,88 @@ class PerfettoPipeline(TestSuite):
         out=Csv("""
         "same_order","rows"
         1,5
+        """))
+
+  # Must keep the rows SQL numbers 2 to 4 within each track, by a window
+  # function, in the order they arrive.
+  def test_limit_per_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, track_id, dur FROM slice)
+        |> WHERE dur > 0
+        |> ORDER BY dur DESC, id
+        |> LIMIT 3 OFFSET 1 PER track_id
+        |> SELECT id;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT id FROM (
+          SELECT id, dur, row_number() OVER (
+            PARTITION BY track_id ORDER BY dur DESC, id) AS rn
+          FROM slice WHERE dur > 0)
+        WHERE rn BETWEEN 2 AND 4
+        ORDER BY dur DESC, id;
+
+        SELECT
+          (SELECT group_concat(id) FROM piped)
+            = (SELECT group_concat(id) FROM expected) AS same_order,
+          (SELECT count(*) FROM piped) > 0 AS some_rows;
+        """,
+        out=Csv("""
+        "same_order","some_rows"
+        1,1
+        """))
+
+  # Groups agree on every PER column, nulls are one group, and rows keep their
+  # order.
+  def test_limit_per_groups(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 1 AS a, 'x' AS b, 10 AS v
+          UNION ALL SELECT 1, 'y', 11
+          UNION ALL SELECT NULL, 'x', 12
+          UNION ALL SELECT 1, 'x', 13
+          UNION ALL SELECT NULL, 'x', 14
+          UNION ALL SELECT 1, 'x', 15
+          UNION ALL SELECT 1, 'y', 16)
+        |> LIMIT 2 PER a, b;
+        """,
+        out=Csv("""
+        "a","b","v"
+        1,"x",10
+        1,"y",11
+        "[NULL]","x",12
+        1,"x",13
+        "[NULL]","x",14
+        1,"y",16
+        """))
+
+  # After a join, an alias says which side's column PER reads.
+  def test_limit_per_a_qualified_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE a AS
+        SELECT 1 AS id, 7 AS g UNION ALL SELECT 2, 7 UNION ALL SELECT 3, 8;
+        CREATE PERFETTO TABLE b AS
+        SELECT 1 AS id, 5 AS g UNION ALL SELECT 2, 6 UNION ALL SELECT 3, 5;
+
+        FROM a
+        |> JOIN b USING (id)
+        |> ORDER BY id
+        |> LIMIT 1 PER b.g
+        |> SELECT id, a.g AS a_g, b.g AS b_g;
+        """,
+        out=Csv("""
+        "id","a_g","b_g"
+        1,7,5
+        2,7,6
         """))
 
   # A string is never a number: comparing the two is a mistake to report rather
@@ -1056,6 +1826,124 @@ class PerfettoPipeline(TestSuite):
         1,11815,26670,0,0,11815,26670
         """))
 
+  # Conditions other than a column tested against literals: each must keep the
+  # rows SQL's WHERE keeps.
+  def test_where_any_condition_matches_sql(self):
+    conditions = [
+        "a > 2 OR b > 2",
+        "NOT a > 2",
+        "NOT (a > 2 OR b > 2)",
+        "(a > 2 AND b IS NULL) OR (a IS NULL AND b > 2)",
+        "a > 1 AND (b = 2 OR b = 5)",
+        "a < b",
+        "a + b > 5",
+        "3 < a",
+        "a IN (3, NULL)",
+        "a NOT IN (3, NULL)",
+        "a IN (NULL)",
+        "b IN (2, 4) OR a IN (5)",
+        "a != NULL OR b = 2",
+        "a BETWEEN b AND 5",
+        "a NOT BETWEEN 2 AND 4",
+        "s NOT GLOB 'f*'",
+        "s GLOB 'f*' OR s IS NULL",
+        "s REGEXP '^f' OR a = 5",
+        "s NOT REGEXP 'a'",
+        "(a + b) IS NULL",
+        "a",
+        "NOT a - 3",
+        "d",
+        "d > 1.5 OR a = 1",
+        "a < d OR b = d",
+        "a != 0 AND 10 / a > 2",
+        "NOT FALSE AND a > 2",
+        "a IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18) "
+        "AND b IS NOT NULL",
+    ]
+    tables = "\n".join(f"""
+        CREATE PERFETTO TABLE p{i} AS FROM t |> WHERE {c} |> SELECT id;
+        CREATE PERFETTO TABLE e{i} AS SELECT id FROM t WHERE {c};"""
+                       for i, c in enumerate(conditions))
+    counts = " + ".join(
+        f"(SELECT count(*) FROM p{i})" for i in range(len(conditions)))
+    mismatches = " + ".join(
+        f"(SELECT count(*) FROM (SELECT * FROM p{i} EXCEPT SELECT * FROM e{i}))"
+        f" + (SELECT count(*) FROM (SELECT * FROM e{i} EXCEPT SELECT * FROM p{i}))"
+        for i in range(len(conditions)))
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 0 AS id, 1 AS a, NULL AS b, 0.5 AS d, 'foo' AS s
+        UNION ALL SELECT 1, NULL, 2, 2.0, 'bar'
+        UNION ALL SELECT 2, 3, NULL, NULL, NULL
+        UNION ALL SELECT 3, NULL, 4, 0.0, 'fig'
+        UNION ALL SELECT 4, 5, 5, -1.5, 'baz'
+        UNION ALL SELECT 5, 3, 1, 3.0, NULL
+        UNION ALL SELECT 6, 0, 0, NULL, 'f';
+        {tables}
+
+        SELECT {counts} AS kept, {mismatches} AS mismatches;
+        """,
+        out=Csv("""
+        "kept","mismatches"
+        64,0
+        """))
+
+  # The conditions a search answers and those it cannot, together, on a table
+  # with an index, a sorted column and many rows.
+  def test_where_any_condition_on_a_table_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE s AS SELECT id, ts, dur, track_id, depth, name FROM slice;
+        CREATE PERFETTO INDEX s_track ON s(track_id);
+
+        CREATE PERFETTO TABLE p_or AS
+        FROM s |> WHERE track_id = 7 AND (dur > 1000 OR depth = 0) |> SELECT id;
+        CREATE PERFETTO TABLE p_ts AS
+        FROM s |> WHERE ts >= 1035866000000000 AND NOT (depth > 1 OR dur < 100)
+        |> SELECT id;
+        CREATE PERFETTO TABLE p_names AS
+        FROM s |> WHERE name GLOB 'Graphics*' OR name IN ('PipelineReporter', 'x')
+        |> SELECT id;
+
+        CREATE PERFETTO TABLE e_or AS
+        SELECT id FROM s WHERE track_id = 7 AND (dur > 1000 OR depth = 0);
+        CREATE PERFETTO TABLE e_ts AS SELECT id FROM s
+        WHERE ts >= 1035866000000000 AND NOT (depth > 1 OR dur < 100);
+        CREATE PERFETTO TABLE e_names AS SELECT id FROM s
+        WHERE name GLOB 'Graphics*' OR name IN ('PipelineReporter', 'x');
+
+        SELECT
+          (SELECT count(*) FROM p_or) AS or_rows,
+          (SELECT count(*) FROM p_ts) AS ts_rows,
+          (SELECT count(*) FROM p_names) AS name_rows,
+          (SELECT count(*) FROM (SELECT * FROM p_or EXCEPT SELECT * FROM e_or))
+          + (SELECT count(*) FROM (SELECT * FROM e_or EXCEPT SELECT * FROM p_or))
+          + (SELECT count(*) FROM (SELECT * FROM p_ts EXCEPT SELECT * FROM e_ts))
+          + (SELECT count(*) FROM (SELECT * FROM e_ts EXCEPT SELECT * FROM p_ts))
+          + (SELECT count(*) FROM (SELECT * FROM p_names EXCEPT SELECT * FROM e_names))
+          + (SELECT count(*) FROM (SELECT * FROM e_names EXCEPT SELECT * FROM p_names))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "or_rows","ts_rows","name_rows","mismatches"
+        26781,37350,11462,0
+        """))
+
+  def test_where_refuses_a_bare_string(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
+        FROM t |> WHERE s;
+        """,
+        out=ExpectedError('expected numbers, not strings, as conditions'))
+
   # DISTINCT compares the columns a bare name finds, so two rows of `a`
   # meeting `b` over one region give one row.
   def test_distinct_after_intersection(self):
@@ -1261,6 +2149,19 @@ class PerfettoPipeline(TestSuite):
         "ts","dur","cpu","y_cpu"
         10,20,2,2
         """))
+
+  # PER names a column of every operand, not of one.
+  def test_interval_intersection_refuses_a_qualified_per_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE a AS SELECT 0 AS ts, 30 AS dur, 2 AS cpu;
+        CREATE PERFETTO TABLE b AS SELECT 10 AS ts, 100 AS dur, 2 AS cpu;
+
+        INTERVAL INTERSECTION OF (a AS x, b AS y) PER x.cpu;
+        """,
+        out=ExpectedError('a PER column without an alias'))
 
   def test_interval_intersection_shared_column_is_ambiguous(self):
     return DiffTestBlueprint(
@@ -1721,6 +2622,28 @@ class PerfettoPipeline(TestSuite):
         0,4,2,"off"
         """))
 
+  # A filler has its lane's PER value even in a column only its alias reaches.
+  def test_interval_fill_gaps_per_a_qualified_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE a AS SELECT 2 AS ts, 9 AS dur, 4 AS cpu;
+        CREATE PERFETTO TABLE b AS SELECT 0 AS ts, 5 AS dur, 4 AS cpu;
+
+        INTERVAL INTERSECTION OF (a AS x, b AS y) PER cpu
+        |> INTERVAL FILL GAPS WITH (SELECT 0 AS ts, 10 AS dur, 4 AS cpu)
+           PER y.cpu
+        |> SELECT ts, dur, y.cpu AS cpu
+        |> ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","dur","cpu"
+        0,2,4
+        2,3,4
+        5,5,4
+        """))
+
   # Without input, the background is filled whole.
   def test_interval_fill_gaps_without_input(self):
     return DiffTestBlueprint(
@@ -1738,8 +2661,8 @@ class PerfettoPipeline(TestSuite):
         0,4,"idle"
         """))
 
-  # Overlapping input covers its union, a dur of -1 covers to the end, and a
-  # row with a null ts covers nothing.
+  # Overlapping input covers its union, and a row with a null ts covers
+  # nothing.
   def test_interval_fill_gaps_coverage(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -1748,7 +2671,6 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE spans AS
         SELECT 2 AS ts, 3 AS dur, 1 AS id
         UNION ALL SELECT 4, 3, 2
-        UNION ALL SELECT 25, -1, 3
         UNION ALL SELECT NULL, 5, 4;
 
         FROM spans
@@ -1763,8 +2685,7 @@ class PerfettoPipeline(TestSuite):
         2,3,1
         4,3,2
         7,3,"[NULL]"
-        20,5,"[NULL]"
-        25,-1,3
+        20,10,"[NULL]"
         """))
 
   # An alias still reaches its columns.
@@ -1878,15 +2799,18 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('holds strings in one input and numbers in another'))
 
-  def test_interval_fill_gaps_refuses_a_negative_ts(self):
+  # As every interval stage, FILL GAPS refuses a dur of -1.
+  def test_interval_fill_gaps_refuses_an_unfinished_interval(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        FROM (SELECT -1 AS ts, 2 AS dur)
+        FROM (SELECT 5 AS ts, -1 AS dur)
         |> INTERVAL FILL GAPS WITH (SELECT 0 AS ts, 10 AS dur);
         """,
-        out=ExpectedError('ts is below zero'))
+        out=ExpectedError(
+            'INTERVAL FILL GAPS: the input has a row whose ts or dur is '
+            'below zero'))
 
   def test_interval_fill_gaps_refuses_overlapping_background(self):
     return DiffTestBlueprint(
@@ -2008,7 +2932,7 @@ class PerfettoPipeline(TestSuite):
         PERFETTO PRAGMA pipelines = 1;
         CREATE PERFETTO TABLE t AS SELECT 1 AS id;
         FROM t
-        |> EXTEND 0x10 AS h, -5 AS n, 2.5 AS d, -2.5 AS e, -0x8000000000000000 AS m;
+        |> EXTEND 0x10 AS h, -5 AS n, 2.5 AS d, -2.5 AS e, -9223372036854775808 AS m;
         """,
         out=Csv("""
         "id","h","n","d","e","m"
@@ -2033,7 +2957,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 1 AS id;
         FROM t |> EXTEND -'a' AS s;
         """,
-        out=ExpectedError('a negated string'))
+        out=ExpectedError('numbers, not strings, in arithmetic'))
 
   # A comparison must match what SQLite computes for the same SQL, including
   # nulls, fractions and integers a double can't hold exactly.
@@ -2103,16 +3027,6 @@ class PerfettoPipeline(TestSuite):
         FROM t |> EXTEND n = '5' AS a;
         """,
         out=ExpectedError('values of one kind to compare'))
-
-  def test_computed_comparison_refuses_an_integer_with_a_double_value(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r''),
-        query="""
-        PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 2.5 AS d;
-        FROM t |> EXTEND n > d AS a;
-        """,
-        out=ExpectedError('values of one type to compare'))
 
   def test_computed_glob_and_is_null_match_sqlite(self):
     query = """
@@ -2209,7 +3123,8 @@ class PerfettoPipeline(TestSuite):
         iif(a, b, id) AS c4, iif(b, a, b) AS c5, iif(a, s, t) AS c6,
         iif(a, NULL, b) AS c7, iif(d, e, 0.5) AS c8, a IS NULL AS c9,
         a IS NOT NULL AS c10, s GLOB '*7' AS c11, a != b AS c12, a > b AS c13,
-        a >= b AS c14, s != t AS c15
+        a >= b AS c14, s != t AS c15, coalesce(id, a) AS c16,
+        coalesce(a, id, b) AS c17
         """
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -2240,19 +3155,126 @@ class PerfettoPipeline(TestSuite):
         4997,0
         """))
 
-  def test_computed_coalesce_refuses_mixed_numbers(self):
+  # Conditions must give what SQLite does, nulls included, over rows spanning
+  # many 64-row words.
+  def test_computed_conditions_match_sqlite(self):
+    query = """
+        id, a AND b AS c1, a OR b AS c2, NOT a AS c3, a > 1 AND b < 2 AS c4,
+        NOT (a = 2 OR b IS NULL) AS c5, d AND a AS c6, d OR NULL AS c7,
+        NULL AND 0 AS c8, NULL OR 1 AS c9, NOT NULL AS c10, TRUE AS c11,
+        false OR a AS c12, a IN (1, 3) AS c13, a NOT IN (1, NULL) AS c14,
+        d IN (0.5, 2) AS c15, a BETWEEN b AND 3 AS c16,
+        a NOT BETWEEN 1 AND 2 AS c17, s NOT GLOB 'f*' AS c18,
+        s REGEXP 'o$' AS c19, s IN ('foo', 'x') AS c20, a < d AS c21, b = d AS c22,
+        a IN (TRUE, (3), -1) AS c23, a IS (NULL) AS c24, a IS NOT (NULL) AS c25,
+        a NOTNULL AS c26, NOT a IS NULL AS c27
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 5000)
+        SELECT
+          id,
+          iif(id % 3 = 0, NULL, id % 5) AS a,
+          iif(id % 7 = 0, NULL, id % 4) AS b,
+          iif(id % 11 = 0, NULL, (id % 6) * 0.5) AS d,
+          iif(id % 13 = 0, NULL, iif(id % 2 = 0, 'foo', 'bar')) AS s
+        FROM n;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t WHERE id > 3;
+        CREATE PERFETTO TABLE piped AS FROM t |> WHERE id > 3 |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        4997,0
+        """))
+
+  def test_computed_in_empty_list_refuses_a_missing_column(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
-        FROM t |> EXTEND coalesce(n, 0.0) AS a;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n;
+        FROM t |> EXTEND missing IN () AS a;
         """,
-        out=ExpectedError(
-            'expected the arguments of coalesce to have one type, but got integer and double'
-        ))
+        out=ExpectedError("no such column: 'missing'"))
 
-  def test_computed_iif_refuses_a_string_and_a_number(self):
+  def test_computed_logic_refuses_a_string(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s, 1 AS n;
+        FROM t |> EXTEND n AND s AS a;
+        """,
+        out=ExpectedError('expected numbers, not strings, as conditions'))
+
+  # CASE, iif, ifnull and coalesce give what SQLite's do.
+  def test_computed_case_matches_sqlite(self):
+    query = """
+        id,
+        CASE WHEN a > 2 THEN a * 10 WHEN b THEN b ELSE -1 END AS c1,
+        CASE a WHEN 1 THEN 'one' WHEN 3 THEN 'three' END AS c2,
+        CASE WHEN a IS NULL THEN b END AS c3,
+        CASE WHEN d THEN d WHEN NULL THEN 1.0 ELSE d * 2 END AS c4,
+        iif(a = b, a + b, a - b) AS c5,
+        ifnull(a, b * 3) AS c6,
+        coalesce(a, b, id) AS c7,
+        CASE WHEN a > 1 THEN CASE WHEN b > 1 THEN 'x' ELSE s END END AS c8
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 500)
+        SELECT
+          id,
+          iif(id % 3 = 0, NULL, id % 5) AS a,
+          iif(id % 7 = 0, NULL, id % 4) AS b,
+          iif(id % 11 = 0, NULL, (id % 6) * 0.5) AS d,
+          iif(id % 13 = 0, NULL, 's' || (id % 3)) AS s
+        FROM n;
+
+        CREATE PERFETTO TABLE plain AS SELECT {query} FROM t;
+        CREATE PERFETTO TABLE piped AS FROM t |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        500,0
+        """))
+
+  # A choice between an integer and a double is a double.
+  def test_computed_choices_widen_integers_to_doubles(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n UNION ALL SELECT NULL;
+        FROM t |> EXTEND coalesce(n, 0.5) AS a,
+          CASE WHEN n > 9 THEN 1.5 ELSE n END AS b;
+        """,
+        out=Csv("""
+        "n","a","b"
+        5,5.000000,5.000000
+        "[NULL]",0.500000,"[NULL]"
+        """))
+
+  def test_computed_case_refuses_a_string_and_a_number(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
@@ -2261,40 +3283,18 @@ class PerfettoPipeline(TestSuite):
         FROM t |> EXTEND iif(n, 1, 'x') AS a;
         """,
         out=ExpectedError(
-            'expected the arguments of iif to have one type, but got integer and string'
+            'expected values of one kind to choose from, but got a number and a string'
         ))
 
-  def test_computed_iif_refuses_a_string_condition(self):
+  def test_computed_case_refuses_a_string_condition(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
         query="""
         PERFETTO PRAGMA pipelines = 1;
         CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
-        FROM t |> EXTEND iif(s, 1, 2) AS a;
+        FROM t |> EXTEND CASE WHEN s THEN 1 ELSE 2 END AS a;
         """,
-        out=ExpectedError('a number as the condition of iif'))
-
-  # SQLite would not compute the branch on rows which don't use it, but every
-  # step here runs for every row.
-  def test_computed_iif_refuses_integer_arithmetic_in_a_branch(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r''),
-        query="""
-        PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
-        FROM t |> EXTEND iif(n, n * 2, 0) AS a;
-        """,
-        out=ExpectedError('no integer arithmetic in the arguments of iif'))
-
-  def test_computed_coalesce_refuses_integer_arithmetic_in_a_fallback(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r''),
-        query="""
-        PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
-        FROM t |> EXTEND coalesce(n, n + 1) AS a;
-        """,
-        out=ExpectedError('no integer arithmetic in the arguments of coalesce'))
+        out=ExpectedError('expected numbers, not strings, as conditions'))
 
   def test_computed_coalesce_needs_two_arguments(self):
     return DiffTestBlueprint(
@@ -2510,3 +3510,239 @@ class PerfettoPipeline(TestSuite):
         SELECT * FROM (FROM t);
         """,
         out=ExpectedError('cannot be used inside SQL'))
+
+  # LEAD and LAG must match SQLite's on input with no ties.
+  def test_window_lead_lag_match_sql(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 10 AS ts, 'a' AS k, 5 AS v
+        UNION ALL SELECT 2, 20, 'b', 6
+        UNION ALL SELECT 3, 35, 'a', NULL
+        UNION ALL SELECT 4, 40, 'b', 8
+        UNION ALL SELECT 5, 50, 'a', 9
+        UNION ALL SELECT 6, 45, 'c', 1;
+
+        CREATE PERFETTO TABLE w AS
+        FROM t
+        |> EXTEND LAG(ts) OVER (PARTITION BY k ORDER BY ts) AS prev_ts,
+             ts - LAG(ts) OVER (PARTITION BY k ORDER BY ts) AS gap,
+             LEAD(v, 1, -1) OVER (PARTITION BY k ORDER BY ts) AS next_v,
+             LAG(k, 2, 'none') OVER (ORDER BY ts DESC) AS k2,
+             LEAD(v * 2, 0) OVER (PARTITION BY k ORDER BY ts) AS same;
+
+        SELECT * FROM w ORDER BY id;
+        """,
+        out=Csv("""
+        "id","ts","k","v","prev_ts","gap","next_v","k2","same"
+        1,10,"a",5,"[NULL]","[NULL]","[NULL]","a",10
+        2,20,"b",6,"[NULL]","[NULL]",8,"b",12
+        3,35,"a","[NULL]",10,25,9,"c","[NULL]"
+        4,40,"b",8,20,20,-1,"a",16
+        5,50,"a",9,35,15,-1,"none",18
+        6,45,"c",1,"[NULL]","[NULL]",-1,"none",2
+        """))
+
+  # Rows already in the window's order are not sorted again.
+  def test_window_over_arranged_rows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 10 AS ts, 'a' AS k
+        UNION ALL SELECT 2, 20, 'b'
+        UNION ALL SELECT 3, 35, 'a'
+        UNION ALL SELECT 4, 40, 'b'
+        UNION ALL SELECT 5, 50, 'a';
+
+        CREATE PERFETTO TABLE w AS
+        FROM t
+        |> ORDER BY k, ts
+        |> SELECT id, LEAD(id, 2) OVER (PARTITION BY k ORDER BY ts) AS after2;
+
+        SELECT * FROM w ORDER BY id;
+        """,
+        out=Csv("""
+        "id","after2"
+        1,5
+        2,"[NULL]"
+        3,"[NULL]"
+        4,"[NULL]"
+        5,"[NULL]"
+        """))
+
+  # A WHERE after a window filters its output, not the rows it reads.
+  def test_window_then_where(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 10 AS ts, 'a' AS k
+        UNION ALL SELECT 2, 20, 'b'
+        UNION ALL SELECT 3, 35, 'a'
+        UNION ALL SELECT 6, 45, 'c'
+        UNION ALL SELECT 5, 50, 'a';
+
+        CREATE PERFETTO TABLE w AS
+        FROM t
+        |> EXTEND LAG(id) OVER (ORDER BY ts) AS prev_id
+        |> WHERE k = 'a';
+
+        SELECT id, prev_id FROM w ORDER BY id;
+        """,
+        out=Csv("""
+        "id","prev_id"
+        1,"[NULL]"
+        3,2
+        5,6
+        """))
+
+  # Partitions spanning batches of 2048 rows, with nulls and offsets past
+  # their ends, as SQLite computes them.
+  def test_window_partitions_across_batches(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE big AS
+        WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r
+          WHERE i + 1 < 5000)
+        SELECT i, i % 3 AS p, IIF(i % 7 = 0, NULL, i) AS v FROM r;
+
+        CREATE PERFETTO TABLE w AS
+        FROM big
+        |> ORDER BY i DESC
+        |> EXTEND LAG(v, 2) OVER (PARTITION BY p ORDER BY i) AS prev,
+             LEAD(v, 1000, 0) OVER (PARTITION BY p ORDER BY i) AS nxt;
+
+        SELECT count(*) AS n, sum(prev) AS sum_prev, sum(nxt) AS sum_next,
+          count(prev) AS prevs, count(nxt) AS nexts
+        FROM w;
+        """,
+        out=Csv("""
+        "n","sum_prev","sum_next","prevs","nexts"
+        5000,10685734,6854857,4280,4714
+        """))
+
+  def test_order_by_negative_zero_equals_zero(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT -0.0 AS x, 2 AS y UNION ALL SELECT 0.0, 1;
+        FROM t |> ORDER BY x, y |> SELECT y;
+        """,
+        out=Csv("""
+        "y"
+        1
+        2
+        """))
+
+  def test_aggregate_null_string_key_stays_null(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, NULL AS k
+        UNION ALL SELECT 2, 'a'
+        UNION ALL SELECT 3, NULL;
+        FROM t
+        |> AGGREGATE COUNT(*) AS c GROUP BY k
+        |> EXTEND k IS NULL AS n, coalesce(k, 'z') AS z
+        |> ORDER BY z;
+        """,
+        out=Csv("""
+        "k","c","n","z"
+        "a",1,0,"a"
+        "[NULL]",2,1,"z"
+        """))
+
+  def test_nan_is_null(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, NULL AS d
+        UNION ALL SELECT 2, 2.0
+        UNION ALL SELECT 3, 3.0;
+        FROM t
+        |> EXTEND d * 1e308 * 1e308 AS inf
+        |> EXTEND inf - inf AS nan
+        |> AGGREGATE COUNT(*) AS c GROUP BY nan
+        |> EXTEND nan IS NULL AS n;
+        """,
+        out=Csv("""
+        "nan","c","n"
+        "[NULL]",3,1
+        """))
+
+  def test_integer_literals_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 9223372036854775807 AS mx;
+        FROM t
+        |> EXTEND -9223372036854775808 AS mn,
+             99999999999999999999 AS big,
+             mx = 9223372036854775808 AS eq
+        |> SELECT mn, big > 1e19 AS big_is_double, eq
+        |> LIMIT -9223372036854775808;
+        """,
+        out=Csv("""
+        "mn","big_is_double","eq"
+        -9223372036854775808,1,0
+        """))
+
+  def test_where_in_empty_list(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x UNION ALL SELECT NULL;
+        CREATE PERFETTO TABLE kept AS FROM t |> WHERE x IN ();
+        SELECT count(*) AS n FROM kept;
+        """,
+        out=Csv("""
+        "n"
+        0
+        """))
+
+  def test_where_glob_needs_a_string_column(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> WHERE x GLOB '1*';
+        """,
+        out=ExpectedError('expected a string column to match with GLOB'))
+
+  def test_aggregate_more_than_64_keys(self):
+    cols = ', '.join(f'{i} AS c{i}' for i in range(65))
+    keys = ', '.join(f'c{i}' for i in range(65))
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT {cols}, 0 AS ts, 1 AS dur)
+        |> AGGREGATE COUNT(*) AS n GROUP BY {keys};
+        """,
+        out=ExpectedError('more than 64 key columns'))
+
+  def test_aggregate_without_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> AGGREGATE SUM() AS s;
+        """,
+        out=ExpectedError('expected exactly one argument'))

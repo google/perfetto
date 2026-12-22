@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 #include <algorithm>
@@ -25,16 +26,15 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
-#include "perfetto/ext/base/regex.h"
-#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
-#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/distinct.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 
@@ -43,169 +43,18 @@ namespace {
 
 using pipeline::Builder;
 using pipeline::ColumnId;
-using pipeline::Literal;
 using pipeline::NamedColumn;
 using pipeline::NameId;
 using pipeline::PlanType;
 using pipeline::SortKey;
 
-constexpr char kWhereOperators[] =
-    "an operator other than =, !=, <, <=, >, >=, GLOB, REGEXP, IN, BETWEEN "
-    "and IS [NOT] NULL";
-
-class WhereParser {
- public:
-  WhereParser(Translator* t, std::vector<Builder::WhereCondition>* out)
-      : t_(t), out_(out) {}
-
-  base::Status Condition(uint32_t expr) {
-    const auto* node = Node<SyntaqliteNode>(t_->parser(), expr);
-    if (node->tag == SYNTAQLITE_NODE_BINARY_EXPR &&
-        node->binary_expr.op == SYNTAQLITE_BINARY_OP_AND) {
-      RETURN_IF_ERROR(Condition(node->binary_expr.left));
-      return Condition(node->binary_expr.right);
-    }
-    switch (static_cast<int>(node->tag)) {
-      case SYNTAQLITE_NODE_BINARY_EXPR:
-        return Comparison(expr, node->binary_expr);
-      case SYNTAQLITE_NODE_LIKE_EXPR:
-        return Like(expr, node->like_expr);
-      case SYNTAQLITE_NODE_IN_EXPR:
-        return In(expr, node->in_expr);
-      case SYNTAQLITE_NODE_IS_EXPR:
-        return Is(expr, node->is_expr);
-      case SYNTAQLITE_NODE_BETWEEN_EXPR:
-        return Between(expr, node->between_expr);
-      default:
-        return t_->Unsupported(expr, "a condition other than column OP value");
-    }
-  }
-
- private:
-  base::Status Comparison(uint32_t expr, const SyntaqliteBinaryExpr& node) {
-    std::optional<core::Op> op = ComparisonOp(node.op);
-    if (!op) {
-      return t_->Unsupported(expr, kWhereOperators);
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.left));
-    return Add(expr, column, *op, {&node.right, &node.right + 1});
-  }
-
-  base::Status Like(uint32_t expr, const SyntaqliteLikeExpr& node) {
-    core::Op op = core::Glob{};
-    switch (static_cast<int>(node.keyword)) {
-      case SYNTAQLITE_LIKE_KEYWORD_GLOB:
-        break;
-      case SYNTAQLITE_LIKE_KEYWORD_REGEXP:
-        op = core::Regex{};
-        break;
-      default:
-        return t_->Unsupported(expr, kWhereOperators);
-    }
-    if (node.negated) {
-      return t_->Unsupported(expr,
-                             op.Is<core::Glob>() ? "NOT GLOB" : "NOT REGEXP");
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-    RETURN_IF_ERROR(Add(expr, column, op, {&node.pattern, &node.pattern + 1}));
-    const Literal& pattern = out_->back().values.back();
-    if (op.Is<core::Regex>() && pattern.is_string()) {
-      // Match SQLite REGEXP semantics: invalid patterns fail early.
-      base::StatusOr<base::Regex> regex = base::Regex::Create(pattern.text);
-      if (!regex.ok()) {
-        return t_->Expected(
-            node.pattern, std::string("a regular expression which compiles: ") +
-                              regex.status().c_message());
-      }
-    }
-    return base::OkStatus();
-  }
-
-  base::Status In(uint32_t expr, const SyntaqliteInExpr& node) {
-    if (node.negated) {
-      return t_->Unsupported(expr, "NOT IN");
-    }
-    const auto* source = Node<SyntaqliteNode>(t_->parser(), node.source);
-    if (node.bare_source || source->tag != SYNTAQLITE_NODE_EXPR_LIST) {
-      return t_->Unsupported(expr, "IN other than a list of literals");
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-    const SyntaqliteExprList& list = source->expr_list;
-    return Add(expr, column, core::In{},
-               {list.children, list.children + list.count});
-  }
-
-  base::Status Is(uint32_t expr, const SyntaqliteIsExpr& node) {
-    ASSIGN_OR_RETURN(bool null, TranslateIsNull(t_, expr, node));
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.left));
-    core::Op op = null ? core::Op(core::IsNull{}) : core::Op(core::IsNotNull{});
-    return Add(expr, column, op, {});
-  }
-
-  base::Status Between(uint32_t expr, const SyntaqliteBetweenExpr& node) {
-    if (node.negated) {
-      return t_->Unsupported(expr, "NOT BETWEEN");
-    }
-    ASSIGN_OR_RETURN(ColumnId column, t_->ResolveColumnExpr(node.operand));
-    RETURN_IF_ERROR(Add(expr, column, core::Ge{}, {&node.low, &node.low + 1}));
-    return Add(expr, column, core::Le{}, {&node.high, &node.high + 1});
-  }
-
-  base::Status Add(uint32_t at,
-                   ColumnId column,
-                   core::Op op,
-                   base::Span<const uint32_t> exprs) {
-    Builder::WhereCondition cond;
-    cond.column = column;
-    cond.op = op;
-    cond.values.reserve(exprs.size());
-    for (uint32_t expr : exprs) {
-      ASSIGN_OR_RETURN(Literal literal, TranslateLiteral(t_, expr));
-      cond.values.push_back(std::move(literal));
-    }
-    if (std::optional<core::StorageType> type =
-            t_->ColumnType(column).storage()) {
-      if (std::optional<std::string> mismatch =
-              pipeline::CheckLiteralTypes(op, cond.values, *type)) {
-        return t_->Expected(at, *mismatch);
-      }
-    }
-    out_->push_back(std::move(cond));
-    return base::OkStatus();
-  }
-
-  static std::optional<core::Op> ComparisonOp(SyntaqliteBinaryOp op) {
-    switch (static_cast<int>(op)) {
-      case SYNTAQLITE_BINARY_OP_EQ:
-      case SYNTAQLITE_BINARY_OP_EQ_DOUBLE:
-        return core::Eq{};
-      case SYNTAQLITE_BINARY_OP_NE:
-      case SYNTAQLITE_BINARY_OP_NE_ANGLE:
-        return core::Ne{};
-      case SYNTAQLITE_BINARY_OP_LT:
-        return core::Lt{};
-      case SYNTAQLITE_BINARY_OP_LE:
-        return core::Le{};
-      case SYNTAQLITE_BINARY_OP_GT:
-        return core::Gt{};
-      case SYNTAQLITE_BINARY_OP_GE:
-        return core::Ge{};
-      default:
-        return std::nullopt;
-    }
-  }
-
-  Translator* t_;
-  std::vector<Builder::WhereCondition>* out_;
-};
-
 // Adds the right side's columns to the row under the right side's alias.
-// With USING, the right side's copy of the column is only reachable through
-// the alias, so the bare name keeps referring to the input's column.
+// With USING, the right side's copies of the columns are only reachable
+// through the alias, so the bare names keep referring to the input's columns.
 base::StatusOr<Builder::ScanResult> AppendJoinRelation(
     Translator* t,
     const SyntaqlitePerfettoPipeJoin& n,
-    std::optional<NameId> using_name,
+    base::Span<const NameId> using_names,
     std::vector<ColumnId>* outputs) {
   const auto* source =
       Node<SyntaqlitePerfettoPipeSource>(t->parser(), n.operand);
@@ -219,8 +68,10 @@ base::StatusOr<Builder::ScanResult> AppendJoinRelation(
   outputs->resize(relation.columns.size());
   for (size_t i = 0; i < relation.columns.size(); ++i) {
     const NamedColumn& column = relation.columns[i];
-    t->Append(column, n.operand,
-              using_name && t->Same(column.name, *using_name));
+    bool used =
+        std::any_of(using_names.begin(), using_names.end(),
+                    [&](NameId name) { return t->Same(column.name, name); });
+    t->Append(column, n.operand, used);
     (*outputs)[i] = column.id;
   }
   if (alias) {
@@ -229,7 +80,7 @@ base::StatusOr<Builder::ScanResult> AppendJoinRelation(
   return relation;
 }
 
-bool HasColumn(const std::vector<NamedColumn>& columns, ColumnId id) {
+bool HasColumn(base::Span<const NamedColumn> columns, ColumnId id) {
   for (const NamedColumn& column : columns) {
     if (column.id == id) {
       return true;
@@ -238,37 +89,49 @@ bool HasColumn(const std::vector<NamedColumn>& columns, ColumnId id) {
   return false;
 }
 
-base::Status ResolveJoinKeys(Translator* t,
+base::Status ResolveUsingKey(Translator* t,
                              const Builder::ScanResult& relation,
-                             uint32_t match,
-                             std::optional<NameId> using_name,
-                             ColumnId* probe_key,
-                             ColumnId* build_key) {
-  if (using_name) {
-    ASSIGN_OR_RETURN(*probe_key, t->Resolve(*using_name, match));
-    std::optional<ColumnId> right =
-        t->FindColumn(relation.columns, *using_name);
-    if (!right) {
-      return t->Expected(match, "a column of each side to be equal");
+                             uint32_t node,
+                             NameId name,
+                             std::vector<ColumnId>* left_keys,
+                             std::vector<ColumnId>* right_keys) {
+  ASSIGN_OR_RETURN(ColumnId left, t->Resolve(name, node));
+  std::optional<ColumnId> right = t->FindColumn(relation.columns, name);
+  if (!right) {
+    return t->Expected(node, "a column of each side to be equal");
+  }
+  left_keys->push_back(left);
+  right_keys->push_back(*right);
+  return base::OkStatus();
+}
+
+// The key columns of an ON condition: equalities of a column of each side.
+base::Status ResolveOnKeys(Translator* t,
+                           const Builder::ScanResult& relation,
+                           uint32_t on,
+                           std::vector<ColumnId>* left_keys,
+                           std::vector<ColumnId>* right_keys) {
+  using Op = core::exec::ExprStep::Op;
+  pipeline::Expr condition;
+  RETURN_IF_ERROR(TranslateExpr(t, on, &condition));
+  for (const pipeline::Expr& conjunct : pipeline::Conjuncts(condition)) {
+    const auto& nodes = conjunct.nodes;
+    const core::exec::ExprStep& eq = nodes.back();
+    if (eq.op != Op::kEq || nodes[eq.a].op != Op::kColumn ||
+        nodes[eq.b].op != Op::kColumn) {
+      return t->Unsupported(on,
+                            "a JOIN condition other than columns equal to "
+                            "columns, joined by AND");
     }
-    *build_key = *right;
-    return base::OkStatus();
+    ColumnId a = nodes[eq.a].a;
+    ColumnId b = nodes[eq.b].a;
+    bool a_right = HasColumn(relation.columns, a);
+    if (a_right == HasColumn(relation.columns, b)) {
+      return t->Expected(on, "a column of each side to be equal");
+    }
+    left_keys->push_back(a_right ? b : a);
+    right_keys->push_back(a_right ? a : b);
   }
-  const auto* eq = Node<SyntaqliteBinaryExpr>(t->parser(), match);
-  if (eq->tag != SYNTAQLITE_NODE_BINARY_EXPR ||
-      (eq->op != SYNTAQLITE_BINARY_OP_EQ &&
-       eq->op != SYNTAQLITE_BINARY_OP_EQ_DOUBLE)) {
-    return t->Unsupported(
-        match, "a JOIN condition other than one column equal to another");
-  }
-  ASSIGN_OR_RETURN(ColumnId a, t->ResolveColumnExpr(eq->left));
-  ASSIGN_OR_RETURN(ColumnId b, t->ResolveColumnExpr(eq->right));
-  bool a_right = HasColumn(relation.columns, a);
-  if (a_right == HasColumn(relation.columns, b)) {
-    return t->Expected(match, "a column of each side to be equal");
-  }
-  *probe_key = a_right ? b : a;
-  *build_key = a_right ? a : b;
   return base::OkStatus();
 }
 
@@ -277,10 +140,16 @@ base::Status ResolveJoinKeys(Translator* t,
 base::Status TranslateWhere(Translator* t, uint32_t stage) {
   t->SetOperation("WHERE");
   const auto* n = Node<SyntaqlitePerfettoPipeWhere>(t->parser(), stage);
-  std::vector<Builder::WhereCondition> conditions;
-  WhereParser parser(t, &conditions);
-  RETURN_IF_ERROR(parser.Condition(n->condition));
-  t->SetRoot(t->builder().Where(t->root(), std::move(conditions)));
+  pipeline::Expr condition;
+  RETURN_IF_ERROR(TranslateExpr(t, n->condition, &condition));
+  std::vector<pipeline::Expr> conjuncts = pipeline::Conjuncts(condition);
+  for (const pipeline::Expr& conjunct : conjuncts) {
+    if (base::Status status = t->builder().CheckCondition(conjunct);
+        !status.ok()) {
+      return t->Expected(n->condition, status.message());
+    }
+  }
+  t->SetRoot(t->builder().Where(t->root(), std::move(conjuncts)));
   return base::OkStatus();
 }
 
@@ -288,42 +157,20 @@ base::Status TranslateAggregate(Translator* t, uint32_t stage) {
   t->SetOperation("AGGREGATE");
   const auto* n = Node<SyntaqlitePerfettoPipeAggregate>(t->parser(), stage);
 
-  std::vector<ColumnId> group_keys;
-  std::vector<std::pair<NamedColumn, uint32_t>> keys;
-  if (syntaqlite_node_is_present(n->group_by)) {
-    const auto* list =
-        Node<SyntaqlitePerfettoPipeColumnList>(t->parser(), n->group_by);
-    for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
-      uint32_t item_id = syntaqlite_list_child_id(list, i);
-      const auto* item =
-          Node<SyntaqlitePerfettoPipeColumn>(t->parser(), item_id);
-      std::optional<NameId> qualifier;
-      if (IsSpanPresent(item->qualifier)) {
-        qualifier = t->Name(item->qualifier);
-      }
-      NameId name = t->Name(item->name);
-      ASSIGN_OR_RETURN(ColumnId key, t->Resolve(qualifier, name, item_id));
-      if (IsSpanPresent(item->alias)) {
-        name = t->Name(item->alias);
-      }
-      // Groups once by each column, but outputs one column per item listed.
-      if (std::find(group_keys.begin(), group_keys.end(), key) ==
-          group_keys.end()) {
-        group_keys.push_back(key);
-      }
-      keys.push_back({NamedColumn{name, key}, item_id});
-    }
-  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> keys,
+                   t->ResolveList(n->group_by));
+  std::vector<ColumnId> group_keys = Translator::IdsOf(keys);
 
   ASSIGN_OR_RETURN(Translator::TranslatedAggregates aggs,
                    t->TranslateAggregateList(n->aggregates));
-  auto built = t->builder().Aggregate(t->root(), group_keys, aggs.items);
+  ASSIGN_OR_RETURN(auto built,
+                   t->builder().Aggregate(t->root(), group_keys, aggs.items));
   t->SetRoot(built.relation);
 
   t->ReplaceRow({});
   t->ClearAliases();
-  for (auto& [column, node] : keys) {
-    t->Append(column, node);
+  for (const Translator::ListedColumn& key : keys) {
+    t->Append(key.column, key.item);
   }
   for (size_t i = 0; i < aggs.items.size(); ++i) {
     t->Append(NamedColumn{aggs.items[i].name, built.columns[i]}, aggs.nodes[i]);
@@ -331,7 +178,7 @@ base::Status TranslateAggregate(Translator* t, uint32_t stage) {
   return base::OkStatus();
 }
 
-base::Status TranslateDistinct(Translator* t, uint32_t stage) {
+base::Status TranslateDistinct(Translator* t, uint32_t) {
   t->SetOperation("DISTINCT");
   std::vector<ColumnId> keys;
   std::vector<Translator::RowColumn> row;
@@ -343,12 +190,11 @@ base::Status TranslateDistinct(Translator* t, uint32_t stage) {
       kept.emplace_back(column.column.id, column.column.id);
     }
   }
-  if (keys.size() > core::exec::Distinct::kMaxColumns) {
-    return t->Unsupported(stage, "a row of more than 64 columns");
-  }
   t->ReplaceRow(std::move(row));
   t->ReplaceAliasColumns(kept);
-  t->SetRoot(t->builder().Distinct(t->root(), keys));
+  ASSIGN_OR_RETURN(Builder::Relation distinct,
+                   t->builder().Distinct(t->root(), keys));
+  t->SetRoot(distinct);
   return base::OkStatus();
 }
 
@@ -364,36 +210,42 @@ base::Status TranslateJoin(Translator* t, uint32_t stage) {
   if (!left && n.join_type != SYNTAQLITE_JOIN_TYPE_INNER) {
     return t->Unsupported(stage, "a JOIN other than an INNER or LEFT one");
   }
-  uint32_t match = n.on_expr;
-  std::optional<NameId> using_name;
+  std::vector<uint32_t> using_nodes;
+  std::vector<NameId> using_names;
   if (!has_on) {
     const auto* list =
         Node<SyntaqlitePerfettoPipeNameList>(t->parser(), n.using_columns);
-    if (syntaqlite_list_count(list) != 1) {
-      return t->Unsupported(n.using_columns, "a JOIN on more than one column");
+    for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
+      uint32_t item = syntaqlite_list_child_id(list, i);
+      using_nodes.push_back(item);
+      using_names.push_back(
+          t->Name(Node<SyntaqlitePerfettoPipeName>(t->parser(), item)->name));
     }
-    match = syntaqlite_list_child_id(list, 0);
-    using_name =
-        t->Name(Node<SyntaqlitePerfettoPipeName>(t->parser(), match)->name);
   }
   Builder::Relation input = t->root();
   std::vector<ColumnId> outputs;
   ASSIGN_OR_RETURN(Builder::ScanResult relation,
-                   AppendJoinRelation(t, n, using_name, &outputs));
-  ColumnId probe_key = 0;
-  ColumnId build_key = 0;
-  RETURN_IF_ERROR(
-      ResolveJoinKeys(t, relation, match, using_name, &probe_key, &build_key));
-  for (ColumnId key : {probe_key, build_key}) {
-    PlanType type = t->ColumnType(key);
-    if (type.storage() && !type.storage()->IsAnyOf<core::IntegerType>()) {
-      return t->Expected(match, "an integer key");
-    }
+                   AppendJoinRelation(t, n, using_names, &outputs));
+  std::vector<ColumnId> left_keys;
+  std::vector<ColumnId> right_keys;
+  if (has_on) {
+    RETURN_IF_ERROR(
+        ResolveOnKeys(t, relation, n.on_expr, &left_keys, &right_keys));
   }
-  t->SetRoot(t->builder().Join(input, relation.relation,
-                               left ? core::exec::JoinSpec::Kind::kLeft
-                                    : core::exec::JoinSpec::Kind::kInner,
-                               probe_key, build_key, outputs));
+  for (size_t i = 0; i < using_nodes.size(); ++i) {
+    RETURN_IF_ERROR(ResolveUsingKey(t, relation, using_nodes[i], using_names[i],
+                                    &left_keys, &right_keys));
+  }
+  base::StatusOr<Builder::Relation> joined =
+      t->builder().Join(input, relation.relation,
+                        left ? core::exec::JoinSpec::Kind::kLeft
+                             : core::exec::JoinSpec::Kind::kInner,
+                        left_keys, right_keys, outputs);
+  if (!joined.ok()) {
+    return t->Unsupported(has_on ? n.on_expr : n.using_columns,
+                          joined.status().message());
+  }
+  t->SetRoot(*joined);
   return base::OkStatus();
 }
 
@@ -424,7 +276,16 @@ base::Status TranslateLimit(Translator* t, uint32_t stage) {
   if (syntaqlite_node_is_present(n->offset)) {
     ASSIGN_OR_RETURN(offset, TranslateInt64Literal(t, n->offset));
   }
-  t->SetRoot(t->builder().Limit(t->root(), count, offset));
+  if (!syntaqlite_node_is_present(n->per)) {
+    t->SetRoot(t->builder().Limit(t->root(), count, offset));
+    return base::OkStatus();
+  }
+  ASSIGN_OR_RETURN(std::vector<Translator::ListedColumn> per,
+                   t->ResolveList(n->per));
+  std::vector<ColumnId> keys = Translator::IdsOf(per);
+  ASSIGN_OR_RETURN(Builder::Relation limited,
+                   t->builder().LimitPer(t->root(), keys, count, offset));
+  t->SetRoot(limited);
   return base::OkStatus();
 }
 

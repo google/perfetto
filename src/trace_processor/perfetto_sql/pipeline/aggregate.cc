@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -28,6 +30,22 @@
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
 namespace perfetto::trace_processor::pipeline {
+namespace {
+
+// The executor's call for `agg`, with the plan's column ids as its columns.
+core::exec::AggregateCall CallOf(const Aggregate& agg) {
+  core::exec::AggregateCall call;
+  call.function = agg.function;
+  call.column = agg.column;
+  call.input = agg.input;
+  if (agg.has_arg) {
+    call.arg_column = agg.arg;
+    call.arg_input = agg.arg_input;
+  }
+  return call;
+}
+
+}  // namespace
 
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed) {
@@ -40,27 +58,52 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
     if (agg.reads_column()) {
       (*needed)[agg.column] = true;
     }
+    if (agg.has_arg) {
+      (*needed)[agg.arg] = true;
+    }
   }
 }
 
-void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
+core::StorageType AggregateInputType(Aggregate::Input input) {
+  switch (input) {
+    case Aggregate::Input::kInt64:
+      return core::Int64{};
+    case Aggregate::Input::kDouble:
+      return core::Double{};
+    case Aggregate::Input::kString:
+      return core::String{};
+  }
+  PERFETTO_FATAL("For GCC");
+}
+
+core::StorageType AggregateOutputType(const Aggregate& agg) {
+  return core::exec::GetAggregateFunction(CallOf(agg)).output();
+}
+
+void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs) {
   for (const Aggregate& agg : aggregates) {
     if (agg.reads_column()) {
-      needs->types_then.push_back({agg.column, core::Int64{}, false});
+      needs->types_then.push_back(
+          {agg.column, AggregateInputType(agg.input), false});
+    }
+    if (agg.has_arg) {
+      needs->types_then.push_back(
+          {agg.arg, AggregateInputType(agg.arg_input), false});
     }
   }
 }
 
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
-  core::exec::AggregateCall call;
-  call.function = agg.function;
+  core::exec::AggregateCall call = CallOf(agg);
   if (agg.reads_column()) {
-    // TODO(lalitm): Replace this with numeric normalization and support
-    // Double totals. With dynamically typed input, a Double in a later batch
-    // may require promoting earlier Int64 values. Picking one numeric type
-    // for the whole column may then need a breaker that buffers the input.
     call.column = c->QueryPosition(agg.column);
+  }
+  if (agg.has_arg) {
+    call.arg_column = c->QueryPosition(agg.arg);
+  }
+  if (agg.input == Aggregate::Input::kString) {
+    call.pool = c->context().pool;
   }
   return call;
 }

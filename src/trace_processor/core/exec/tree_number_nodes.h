@@ -17,12 +17,14 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_NUMBER_NODES_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_NUMBER_NODES_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <utility>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -55,13 +57,12 @@ class TreeNumberNodes final : public Transform {
     out->added = 2;
   }
 
-  TreeNumberNodes(uint32_t id_column, uint32_t parent_column);
+  TreeNumberNodes(uint32_t id_column,
+                  uint32_t parent_column,
+                  const char* stage);
 
   OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
-
-  // Whether every id seen so far was already its own node number.
-  bool IsDenseForTesting(const OperatorState&) const;
 
  private:
   friend class PipelineFormatter;
@@ -73,9 +74,11 @@ class TreeNumberNodes final : public Transform {
     bool operator==(const Key& other) const {
       return value == other.value && is_string == other.is_string;
     }
-    template <typename H>
-    friend H PerfettoHashValue(H h, const Key& key) {
-      return H::Combine(std::move(h), key.value, key.is_string);
+  };
+  struct KeyHash {
+    size_t operator()(const Key& key) const {
+      return static_cast<size_t>(
+          base::MurmurHashCombine(key.value, key.is_string));
     }
   };
   // Where the two columns appended to the batch are written.
@@ -91,8 +94,8 @@ class TreeNumberNodes final : public Transform {
     // so the map stays empty.
     bool& dense = NewValue<bool>(true);
     uint32_t& numbered = NewValue<uint32_t>();
-    base::FlatHashMapV2<Key, uint32_t>& numbers =
-        NewForRun<base::FlatHashMapV2<Key, uint32_t>>();
+    base::FlatHashMapV2<Key, uint32_t, KeyHash>& numbers =
+        NewForRun<base::FlatHashMapV2<Key, uint32_t, KeyHash>>();
     // Which nodes have had a row of their own, to catch an id used twice.
     BitVector& has_row = NewForRun<BitVector>();
 
@@ -110,6 +113,7 @@ class TreeNumberNodes final : public Transform {
 
   uint32_t id_column_;
   uint32_t parent_column_;
+  const char* stage_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

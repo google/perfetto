@@ -26,11 +26,13 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -42,12 +44,58 @@
 
 namespace perfetto::trace_processor::core::exec::test {
 
+// Builds expression programs a step at a time; each call returns the step's
+// register.
+class ExprBuilder {
+ public:
+  using Op = ExprStep::Op;
+
+  uint32_t Column(uint32_t column) {
+    return Add(MakeStep(Op::kColumn, column, 0));
+  }
+  uint32_t Int(int64_t value) {
+    ExprStep step = MakeStep(Op::kConstant, 0, 0);
+    step.int_value = value;
+    return Add(step);
+  }
+  uint32_t Double(double value) {
+    ExprStep step = MakeStep(Op::kConstant, 0, 0);
+    step.type = ExprType::kDouble;
+    step.double_value = value;
+    return Add(step);
+  }
+  uint32_t Null() { return Add(MakeStep(Op::kNull, 0, 0)); }
+  uint32_t ToDouble(uint32_t a) {
+    ExprStep step = MakeStep(Op::kToDouble, a, 0);
+    step.type = ExprType::kDouble;
+    return Add(step);
+  }
+  uint32_t Binary(Op op, uint32_t a, uint32_t b, ExprType type) {
+    ExprStep step = MakeStep(op, a, b);
+    step.type = type;
+    return Add(step);
+  }
+  uint32_t Case(uint32_t first_when, uint32_t whens, uint32_t otherwise) {
+    ExprStep step = MakeStep(Op::kCase, first_when, whens);
+    step.c = otherwise;
+    return Add(step);
+  }
+  ExprProgram Take() { return std::move(program_); }
+
+ private:
+  uint32_t Add(const ExprStep& step) {
+    program_.steps.push_back(step);
+    return static_cast<uint32_t>(program_.steps.size() - 1);
+  }
+  ExprProgram program_;
+};
+
 // Adds to `out` a copy of `values`, present where `validity` says if not
 // null, in a buffer from `context`: how a source refilling its storage each
 // call publishes it.
 template <typename T>
 void AddCopy(Context& context,
-             const std::vector<T>& values,
+             base::Span<const T> values,
              const BitVector* validity,
              RowBatch* out) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(T));
@@ -246,7 +294,7 @@ class BatchesSource final : public Source {
 
 // `breaker` run after `before` over `input`, and before `after`, as a plan
 // runs it: the pipeline of `before` ends in it, and the pipeline of `after`
-// starts with the source serving what it built. As pipitdb's after_breaker.
+// starts with the source serving what it built.
 class AfterBreaker {
  public:
   // `breaker` and the steps must outlive it.
@@ -302,13 +350,13 @@ class AfterBreaker {
 class BreakerRun {
  public:
   // `breaker` must outlive it.
-  BreakerRun(const std::vector<RowBatch>& batches, const Breaker* breaker)
+  BreakerRun(base::Span<const RowBatch> batches, const Breaker* breaker)
       : source_(Pointers(batches)),
         run_(source_, {}, breaker),
         state_(run_.pipeline().MakeState(run_.context())) {}
   // As above, keeping `breaker` alive as long as this.
   template <typename B>
-  BreakerRun(const std::vector<RowBatch>& batches, std::unique_ptr<B> breaker)
+  BreakerRun(base::Span<const RowBatch> batches, std::unique_ptr<B> breaker)
       : BreakerRun(batches, static_cast<const Breaker*>(breaker.get())) {
     owned_ = std::move(breaker);
   }
@@ -326,7 +374,7 @@ class BreakerRun {
 
  private:
   static std::vector<const RowBatch*> Pointers(
-      const std::vector<RowBatch>& batches) {
+      base::Span<const RowBatch> batches) {
     std::vector<const RowBatch*> out;
     for (const RowBatch& batch : batches) {
       out.push_back(&batch);

@@ -23,19 +23,23 @@ Code: `/src/trace_processor/perfetto_sql/pipeline/`
    tree of `PlanNode`s, one per source or stage, each holding a
    `PlanOperation`. Names are resolved and types checked here, so errors point
    at the token at fault.
-2. **Prune.** `PruneColumns` drops what nothing reads (see
+2. **Place filters.** `SimplifyOuterJoins` makes inner each `LEFT JOIN` whose
+   unmatched rows a condition above drops, then `PlaceFilters` moves each
+   `WHERE` condition down past the stages it commutes with (see
+   [Filter placement](#filter-placement)).
+3. **Prune.** `PruneColumns` drops what nothing reads (see
    [Column pruning](#column-pruning)).
-3. **Serialize.** `SelectPipelineSql` writes the plan to bytes and wraps it in
+4. **Serialize.** `SelectPipelineSql` writes the plan to bytes and wraps it in
    a SQL statement calling the `__intrinsic_pipeline` table function. Each SQL
    source becomes an argument built by `__intrinsic_dataframe_agg` (see
    [`FROM`](#from)).
-4. **Lower.** When SQLite runs that statement, the plan is read back
+5. **Lower.** When SQLite runs that statement, the plan is read back
    (`DeserializePlan`), the SQL sources are bound as dataframes
    (`BindDataframeArgs`), the bound passes rewrite it (see
    [Bound passes](#bound-passes)), and `Lower` turns it into a
    `PhysicalPlan` of executor operators. A table read directly is checked to be the one the plan
    was compiled against.
-5. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
+6. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
    them row by row.
 
 Each `PlanOperation` says three things. `Needs` is what it needs of the rows of
@@ -64,7 +68,7 @@ steps read only through the run's `Context`. There are two kinds:
   builds it the first time the source of the pipeline after it, `Served`, asks
   for it in a run. Lowering keeps breakers among a pipeline's steps, so column
   pruning and expansion see the whole chain, and cuts the pipeline at each one
-  when it builds it. This follows pipitdb's sinks, which follow DuckDB's.
+  when it builds it, as DuckDB's sinks do.
 - An operator with more than one input, such as `INTERVAL INTERSECTION OF`,
   reads each extra input through a side pipeline (`AddSidePipeline`) lowered
   the same way. It streams the side pipeline's batches in through `Context`,
@@ -81,6 +85,42 @@ one `Selection`: increasing row indices saying which rows are live. It can only
 drop rows, so filtering copies nothing. Reordering rows, as sorting does,
 copies them into new buffers (`RowStore::Gather`).
 
+### Filter placement
+
+`PlaceFilters` moves each condition of a `WHERE` down the plan, so rows are
+dropped before any work is done on them, and a condition which reaches a scan
+can be answered by searching it (see [`WHERE`](#where)). Each operation says,
+through `MovesCondition`, which of its inputs a condition on a column can be
+tested on instead, with the same rows coming out:
+
+- `ORDER BY`: always.
+- `EXTEND` and `SELECT`: a column they don't compute.
+- `AGGREGATE` and `DISTINCT`: a group key, as the condition keeps or drops
+  whole groups.
+- `JOIN`: the side the column comes from. A `LEFT JOIN` outputs every input
+  row whatever its right side holds, so a condition on a right side column
+  stays above it.
+
+Everything else, such as `LIMIT` and the interval and tree stages, keeps its
+conditions above it. Each conjunct of a `WHERE` moves on its own, whatever its
+shape, when every column it reads moves to the same input. So an `OR` of one
+side's columns moves to that side, and a comparison of columns from both sides
+stays above the join. `WHERE`s which meet are merged. A condition moved to one
+input of a join adds a node below a node added before it. `PruneColumns`, which
+runs next, renumbers the nodes inputs first (`LogicalPlan::SortInputsFirst`).
+
+Before that, `SimplifyOuterJoins` walks down the plan collecting the columns
+whose nulls a condition drops (`RejectedNulls`): the column of every `WHERE`
+predicate but `IS NULL`, the columns compared directly by any other conjunct
+which is a comparison, and the keys of an inner join. Other conjuncts, such
+as an `OR`, may keep a null, so they reject none. A column is passed to an input
+where `MovesCondition` would move a condition on it. A `LEFT JOIN` told one of
+its right side columns is dropped when null (`RejectNulls`) becomes an inner
+join, as its unmatched rows, with nulls in every right column, would all be
+dropped. The `WHERE` stays, so a matched row with a null in the column is
+still dropped. Inner joins can then take conditions on either side, be
+reordered and build either side.
+
 ### Column pruning
 
 Before lowering, `PruneColumns` walks from the pipeline's output back to its
@@ -93,6 +133,8 @@ sources and marks the columns that are read:
   FLATTEN` and `AGGREGATE`. If no `TREE ACCUMULATE` output is read, the whole
   stage goes.
 - `INTERVAL FILL GAPS` drops outputs nobody reads.
+- `INTERVALS FROM EVENTS` goes if nothing reads its `dur`, since it passes
+  every row through unchanged.
 - `WHERE`, `ORDER BY` and `DISTINCT` keep the columns they compare, and
   `AGGREGATE` keeps its keys.
 
@@ -109,6 +151,26 @@ merge or drop nodes, using those facts. Each pass is defined beside the
 operation it rewrites. One sweep from the inputs up runs the rewrites and
 derives what each node outputs, so a rewrite at a node sees everything below it
 as final, and nothing above it has been derived yet.
+
+What a node derives includes how many rows it is expected to output
+(`OutputProperties::estimate`) and what is known of its columns' values
+(`ColumnStats`), which choices between plans read. A scan knows its rows
+exactly, and each column's distinct values and whether it is a sequence, as a
+table's ids are. A `WHERE`, or the conditions a scan searches, keeps the rows
+the dataframe's planner expects (`core::RowModel`): one row for an equality on
+a unique column, the rows of one distinct value for an equality on another
+column, and half for anything else. Conditions on one table don't compound.
+`LIMIT` caps the rows, `AGGREGATE` and `DISTINCT` keep one row per group as
+far as the keys' distinct values allow, `INTERVAL INTERSECTION` keeps its
+smallest operand's, `INTERVAL FILL GAPS` adds its background's, and other
+stages keep their first input's.
+
+A join estimates its rows from its keys (`join_planner::EstimateJoinRows`):
+its inputs' rows multiplied, divided by each key's domain, the most distinct
+values either key column has. A foreign key into a unique key thus keeps the
+share of rows a filter left of the unique key's table. The columns of a
+composite key depend on each other, so divide by at most the smaller table's
+rows. A left join keeps at least its input's rows.
 
 ---
 
@@ -235,8 +297,8 @@ still decides the rows.
 Code: `/src/trace_processor/core/exec/interval_fill_gaps.cc`
 
 The background is a side pipeline, read whole before the input. Both are
-grouped by the `PER` keys and sorted by `ts`,
-and columns shared by the two are converted to one type.
+grouped by the `PER` keys and sorted by `ts`, and columns shared by the two are
+converted to one type.
 
 `IntervalFillGaps` streams through the input, outputs every row unchanged, and
 adds a filler for each part of the background that no input row in the same
@@ -248,8 +310,45 @@ lane covers. It runs in one of two ways:
   is filled against the whole background.
 
 A filler takes each column from the background column of the same name, else
-the lane's `PER` value, else `NULL`. An input `dur` of `-1` lasts forever.
-Fillers never have zero duration, and output rows are in no particular order.
+the lane's `PER` value, else `NULL`. Fillers never have zero duration, and
+output rows are in no particular order.
+
+---
+
+## `INTERVALS FROM EVENTS`
+
+Code: `/src/trace_processor/core/exec/intervals_from_events.cc`
+
+Input is grouped by the `PER` keys and sorted by `ts` within each group, with a
+sort added only if needed. `CLOSING LAST AT` takes a constant expression, and
+one which reads a column is refused. Its value is held in a hidden column.
+
+`IntervalsFromEvents` passes every row through in order, and adds a `dur`
+column laid out like the batch's other columns. Each event's `dur` is written
+when the row after it is read: the next event's `ts` if it is in the same lane,
+else the close read from the event's own row. Rows without a `ts` sort before
+or after a lane's events, so they also end a lane.
+
+The batch's last event only gets its `dur` once the next batch arrives, so
+each batch is held until then and output one call late. Holding a batch shares
+its buffers and copies nothing. Output batches are the input's, so they stay
+full, and the output keeps the input's grouping and group numbers: a later
+interval stage with the same `PER` sorts nothing again.
+
+---
+
+## `INTERVAL KEY OVERLAPPING`
+
+Code: `/src/trace_processor/core/exec/interval_key_overlapping.cc`
+
+Input is grouped by the `PER` keys and sorted by `ts` within each group.
+`IntervalKeyOverlapping` streams through it, holding only the current lane and
+where its span ends so far. A row starts a new span when the lane changes or it
+starts after that end.
+
+An `INTERVAL MERGE OVERLAPPING` stage is an `INTERVAL KEY OVERLAPPING` stage
+followed by an `AGGREGATE` grouped by the key and the `PER` columns, which also
+takes the span's first `ts` and last end. It has no operator of its own.
 
 ---
 
@@ -321,9 +420,9 @@ executor's shared aggregate functions
 (`/src/trace_processor/core/exec/aggregate_function.h`), as `INTERVAL FLATTEN`
 and `AGGREGATE` do:
 
-- Aggregated columns are converted to flat `Int64`. A sum skips `NULL`s and
-  notes whether it added anything, so a sum of nothing is `NULL`. Overflow is
-  an error.
+- Aggregated integer columns are converted to flat `Int64`; double and string
+  columns are read as they are. A sum skips `NULL`s and notes whether it added
+  anything, so a sum of nothing is `NULL`. Integer overflow is an error.
 - Every node's aggregate states sit in one vector indexed by node number. For
   each batch, every row is added into its node's state, then states are merged
   along the batch's edges in row order:
@@ -420,11 +519,73 @@ all aliases.
 
 ---
 
+## `JOIN`
+
+Code: `operations/join.cc`, `join_planner.cc`, `join_regions.cc`,
+`/src/trace_processor/core/exec/join.cc`
+
+The build side runs first, in a pipeline of its own ending in a `JoinBuild`
+sink, which stores its rows. While its key is one integer column counting up
+by one, as a table's ids do, a key's row is found by subtracting the first
+key. Otherwise the keys are hashed in a `GroupTable`, and each key's rows are
+chained from the last to the first. The other side then streams through
+`Join`, which pairs each row with one build row per round, so no batch it
+outputs is bigger than its input. A left join outputs a batch's unmatched rows
+after its matched ones.
+
+`JOIN`'s rewrite chooses which input to build from the estimates
+(`join_planner::ChooseBuildSide`): the one cheaper to build, its rows times
+its stored columns plus one, ten times more when its key is not a sequence
+and so must be hashed, then one whose key is unique. A left join builds its
+right side. The choice is kept in `PlannedNode::build_input`, not in
+the plan, so it is made again for each run's inputs. Building the input stores
+all its columns, as probing with it passes them all on.
+
+The root `JOIN` of a region of three or more relations joined by joins also
+chooses the order they are joined in (`PlanJoinRegion`, `join_regions.cc`).
+The region's equalities become a graph between its relations. Columns equal
+through several inner joins are one equivalence set, with an edge between
+each pair of its relations, when each is compared exactly: integers with
+integers, or columns of one type. A join read by more than one node is a
+relation of its own. A `LEFT JOIN` is one edge holding all its
+equalities, whose right side is frozen as written: it is one relation of the
+region, and nothing joins into it. Its left side needs only the relations its
+keys read, so inner joins move across it, and two `LEFT JOIN`s off one
+relation commute. One that reads the right side of a `LEFT JOIN` below keeps
+their written order. These are a conservative form of Moerkotte, Fender and
+Eich's conflict rules. An inner join never reads a `LEFT JOIN`'s right side
+here, as `SimplifyOuterJoins` has made such a `LEFT JOIN` inner. The rows of a
+set of relations are estimated once, joining them in written order
+(`join_planner::SetRows`), so every tree of the set agrees on them.
+`join_planner::PlanExactly` tries every split of every set of up to 10
+relations and keeps the cheapest tree. Larger regions, up to
+64 relations, are planned by `join_planner::PlanGreedily`, which repeatedly
+joins the two trees whose join makes the fewest rows. A tree costs the rows
+each of its joins makes plus what building one side costs
+(`join_planner::BuildCost` of the side `ChooseBuildSide` picks), so ordering
+and build-side choice price joins with one function. `join_planner::SplitOf`
+decides whether two sets may be joined, for every search. A tree no cheaper
+than the written one keeps the written order. The region is rebuilt in the
+nodes its joins held, keyed on one column pair per equivalence set crossing
+each join, keeping the build side the planner chose for each join, and each
+new join outputs what is read above it. A region with two columns of one
+relation in an equivalence set keeps its written order.
+
+---
+
 ## `WHERE`
 
 Code: `operations/where.cc`, `/src/trace_processor/core/exec/filter.cc`
 
-`WHERE` lowers to one streaming `Filter`. Each comparison's literal, or `IN`
+A `WHERE` holds its condition as a list of conjuncts, the operands of its
+top-level `AND`s, each an expression. `BETWEEN` is two conjuncts, and `x OR
+NULL`, as an `IN` list with a `NULL` is, is `x`, since it keeps the same rows.
+A conjunct testing a column against literals, such as `x > 5`, `5 < x`,
+`x IN (1, 2)`, `x GLOB 'a*'` or `x IS NULL`, is a predicate (`MatchPredicate`).
+Every pass asks the same matcher which conjuncts are predicates, so none keeps
+a second form of them.
+
+The `WHERE` lowers to one streaming `Filter`. Each predicate's literal, or `IN`
 list, is cast to its column's type once, during lowering, and stored with the
 plan (`PhysicalPlan::filter_values()`). A string is cast to its id in the
 string pool, so `=` and `!=` compare ids, and a string no row holds matches
@@ -432,9 +593,16 @@ nothing. Casting during lowering is safe because a plan is lowered for each
 cursor, after its inputs are bound, so every string they hold is in the pool. A
 column with no known type is first converted to the literals' type, a string
 if any literal is one. `IS [NOT] NULL` reads any column, including one carrying
-a type per row. `BETWEEN` is two comparisons. `Filter` compares with the same
-kernels as the dataframe's own filters and narrows each batch's selection, so
-nothing is copied.
+a type per row. `Filter` compares with the same kernels as the dataframe's own
+filters and narrows each batch's selection, so nothing is copied.
+
+A `GLOB` runs its pattern on each row's string, or first on every string in the
+pool, after which each row is a bit test. Matching the pool first costs less
+when there are more rows than strings, so planning chooses it when at least as
+many rows are expected to reach the `GLOB` as the pool has strings
+(`OutputProperties::ShouldMatchPool`). A string interned after the pool was
+matched is matched when read. A `GLOB` inside an expression chooses the same
+way.
 
 A bound pass (`SearchScans`) moves into each scan a `WHERE` reads directly the
 conditions the scan can answer by searching, choosing as the dataframe's own
@@ -451,8 +619,16 @@ planner does (`SortedFilterStrategy`, `GetBestIndexForFilterSpecs`):
   index made after a pipeline was written is still used.
 
 A `Filter` after the scan tests the rest, and a `WHERE` left with nothing to
-test is dropped. Only conditions on columns read as the table stores them are
+test is dropped. Only predicates on columns read as the table stores them are
 searched; one converted first is left to the `Filter`.
+
+The other conjuncts are each typed as a program, which the `Filter` runs after
+its predicates, one conjunct after another, through `KeepWhereTrue`
+(`expression.cc`). Each program is computed as `EXTEND` would compute it, for
+the rows the conjuncts before it kept, and keeps the rows where it is true.
+`AND`, `OR` and `NOT` follow SQL's three-valued logic, as in any expression.
+Every step of a conjunct is computed for every row it is given, so an overflow
+in one part of an `OR` fails the query even on a row the other part keeps.
 
 ---
 
@@ -525,7 +701,8 @@ when it was set.
   lists, including those from `<alias>.*`, can then be found by bare name.
 
 `AGGREGATE`, `INTERVAL FLATTEN` and `INTERVAL FILL GAPS` also rebuild the row
-and aliases.
+and aliases. `INTERVALS FROM EVENTS` points the row's `dur` at its own, or adds
+one, and leaves aliases alone.
 
 When compiling ends, the columns of the row that are not `qualified_only`
 become the pipeline's output. Pruning starts from those, and lowering maps each

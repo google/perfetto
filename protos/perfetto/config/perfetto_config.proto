@@ -418,6 +418,16 @@ enum VmCursorEnum {
   VM_CURSOR_UNSPECIFIED = 0;
   VM_CURSOR_SRC = 1;
   VM_CURSOR_DST = 2;
+
+  // This cursor is valid for VmOpSelect only. It moves SRC and DST along the
+  // same relative_path. For each path component, the VM enters SRC first and
+  // then DST. If SRC does not have the field or element, the VM does not enter
+  // DST for that component. With create_if_not_exist=true on a multi-component
+  // path, earlier components can still create nodes in DST if a later component
+  // is missing in SRC.
+  //
+  // This cursor supports only field_id and array_index path components. The
+  // decoder rejects is_repeated and map_key_field_id.
   VM_CURSOR_BOTH = 3;
 }
 
@@ -5451,6 +5461,9 @@ message DataSourceConfig {
     // - -1: one position, so it asks before every new chunk.
     // Flushes, and writers that wait for space, still ask for a drain at once.
     // The service rejects other values.
+    //
+    // This threshold also sets how often the service returns chunks to
+    // writers during a drain pass.
     //
     // As for chunk_size_options, the first instance that selects v2 sets it
     // for the connection, and the values of later instances have no effect.

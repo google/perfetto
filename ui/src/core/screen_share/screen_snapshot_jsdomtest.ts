@@ -14,8 +14,12 @@
 
 import m from 'mithril';
 import {featureName, type FeatureName} from '../../base/feature_name';
+import {
+  OWNER_IS_OVERLAY_ATTRIBUTE,
+  withOwner,
+} from '../../base/owner_attribute';
 import {Portal} from '../../widgets/portal';
-import {attributionKey, UNATTRIBUTED} from '../ownership';
+import {attributionKey, CORE_OWNER, UNATTRIBUTED} from '../ownership';
 import {ScreenSnapshot} from './screen_snapshot';
 
 let root: HTMLElement;
@@ -180,6 +184,51 @@ describe('ScreenSnapshot.take', () => {
       labeled.append(overlay());
       root.append(overlay(), labeled);
       expect(readBoxes().map((b) => b.owner)).toEqual([UNATTRIBUTED, 'a']);
+    });
+
+    test('inherit owner from a withOwner wrapper', () => {
+      m.render(root, [
+        withOwner(
+          CORE_OWNER,
+          m('.core-modal', {[OWNER_IS_OVERLAY_ATTRIBUTE]: ''}),
+        ),
+        withOwner('dev.perfetto.Timeline', m('.background')),
+        withOwner(
+          'dev.perfetto.Foo',
+          m('.plugin-modal', {[OWNER_IS_OVERLAY_ATTRIBUTE]: ''}),
+        ),
+      ]);
+      try {
+        layout(
+          root.querySelector('.core-modal') as HTMLElement,
+          0,
+          0,
+          100,
+          100,
+        );
+        layout(
+          root.querySelector('.background') as HTMLElement,
+          0,
+          0,
+          100,
+          100,
+        );
+        layout(
+          root.querySelector('.plugin-modal') as HTMLElement,
+          10,
+          10,
+          90,
+          90,
+        );
+        const snapshot = ScreenSnapshot.take();
+        // The fullscreen overlay paints above the later background element
+        // with the core owner, while the nested plugin overlay attributes to
+        // its plugin.
+        expect(snapshot.findOwnerAt(5, 5)).toBe(CORE_OWNER);
+        expect(snapshot.findOwnerAt(50, 50)).toBe('dev.perfetto.Foo');
+      } finally {
+        m.render(root, null);
+      }
     });
 
     test('discovers portals and paints them in the overlay layer with origin attribution', () => {

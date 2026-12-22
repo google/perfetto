@@ -747,7 +747,7 @@ TEST_F(PerfettoSqlParserTest, PipelineSyntaxDoesNotLeakIntoSql) {
       testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
   ASSERT_THAT(
       *Parse(SqlSource::FromExecuteQuery(
-          "SELECT merge, overlapping, consecutive, intervals, events, "
+          "SELECT merge, overlapping, intervals, events, "
           "stop, keeping, last, open, closing, at FROM t")),
       testing::ElementsAre(testing::VariantWith<SqliteSql>(SqliteSql{})));
   ASSERT_THAT(
@@ -763,7 +763,7 @@ TEST_F(PerfettoSqlParserTest, TreeFindOnlyTakesLeft) {
     std::string sql = std::string("FROM (SELECT 1 AS a) AS s |> ") + keyword +
                       " TREE FIND t AS y NEAREST ANCESTOR WHERE y.a = 1";
     EXPECT_THAT(Parse(SqlSource::FromExecuteQuery(sql)).status().message(),
-                HasSubstr("TREE FIND can only be preceded by LEFT"))
+                HasSubstr("TREE FIND: expected INNER or LEFT before it"))
         << sql;
   }
   for (const char* keyword : {"LEFT", "left", "INNER"}) {
@@ -802,22 +802,11 @@ TEST_F(PerfettoSqlParserTest, StagesNotSupportedYet) {
     const char* name;
   };
   for (const Case& c : std::initializer_list<Case>{
-           {"INTERVAL MERGE OVERLAPPING AGGREGATE COUNT(*) AS n",
-            "INTERVAL MERGE"},
-           {"INTERVAL MERGE OVERLAPPING PER a, b AGGREGATE COUNT(*) AS n",
-            "INTERVAL MERGE"},
-           {"INTERVAL MERGE CONSECUTIVE BY a AGGREGATE MIN(b) AS b",
-            "INTERVAL MERGE"},
-           {"INTERVAL MERGE CONSECUTIVE BY a, b PER c AGGREGATE SUM(x) AS x",
-            "INTERVAL MERGE"},
-           {"INTERVALS FROM EVENTS KEEPING LAST OPEN", "INTERVALS FROM EVENTS"},
-           {"INTERVALS FROM EVENTS PER a CLOSING LAST AT (trace_end())",
-            "INTERVALS FROM EVENTS"},
            {"INTERVALS FROM EVENTS PER a, b STOP (SELECT 1 AS ts) AS s "
             "CLOSING LAST AT (100)",
-            "INTERVALS FROM EVENTS"},
+            "INTERVALS FROM EVENTS: STOP"},
            {"INTERVALS FROM EVENTS STOP t KEEPING LAST OPEN",
-            "INTERVALS FROM EVENTS"},
+            "INTERVALS FROM EVENTS: STOP"},
            {"TREE FIND t AS y NEAREST ANCESTOR WHERE y.a = 1", "TREE FIND"},
            {"TREE FIND t AS y NEAREST ANCESTOR OR SELF WHERE y.a = 1",
             "TREE FIND"},
@@ -876,9 +865,10 @@ TEST_F(PerfettoSqlParserTest, StageSyntaxErrors) {
            "FROM s |> , t USING (a)",
            "FROM s |> INTERVALS FROM EVENTS PER a",
            "FROM s |> INTERVALS FROM EVENTS CLOSING LAST AT 100",
-           "FROM s |> INTERVAL MERGE CONSECUTIVE",
+           "FROM s |> INTERVAL KEY OVERLAPPING",
+           "FROM s |> INTERVAL KEY OVERLAPPING AS k PER a",
            "FROM s |> INTERVAL MERGE OVERLAPPING",
-           "FROM s |> INTERVAL MERGE CONSECUTIVE BY a PER b",
+           "FROM s |> INTERVAL MERGE CONSECUTIVE BY a AGGREGATE COUNT(*) AS n",
        }) {
     EXPECT_FALSE(Parse(SqlSource::FromExecuteQuery(sql)).ok()) << sql;
   }

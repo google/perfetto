@@ -45,6 +45,7 @@ pb_msg!(DataSourceConfigExperimentalTracingV2ConfigChunkSizeOption {
 pb_msg!(DataSourceConfigExperimentalTracingV2Config {
     use_v2_probability_percent: u32, primitive, 1,
     chunk_size_options: DataSourceConfigExperimentalTracingV2ConfigChunkSizeOption, msg, 2,
+    drain_occupancy_percent: i32, primitive, 3,
 });
 
 pb_msg!(DataSourceConfig {
@@ -58,6 +59,7 @@ pb_msg!(DataSourceConfig {
     tracing_session_id: u64, primitive, 4,
     buffer_exhausted_policy: DataSourceConfigBufferExhaustedPolicy, enum, 9,
     supports_tracing_v2: bool, primitive, 147,
+    shared_ring_buffer_size_kb: u32, primitive, 152,
     experimental_tracing_v2: DataSourceConfigExperimentalTracingV2Config, msg, 148,
     track_event_config: TrackEventConfig, msg, 113,
     for_testing: TestConfig, msg, 1001,

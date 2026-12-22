@@ -25,6 +25,7 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
@@ -89,9 +90,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(s.context(), s.ids, nullptr, &out);
-    test::AddCopy(s.context(), s.parents, &s.validity, &out);
-    test::AddCopy(s.context(), s.payloads, nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.ids), nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.parents), &s.validity, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.payloads), nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -176,7 +177,7 @@ Output Drain(const Source& source) {
 
 FlexVector<Pipeline::Step> Number(ObjectArena& arena) {
   FlexVector<Pipeline::Step> ops;
-  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   return ops;
 }
 
@@ -200,12 +201,12 @@ Output NumberAndOrder(const Source& input, Direction direction) {
   if (direction == Direction::kChildFirst) {
     // Child first holds every row, so ends the pipeline numbering them.
     test::AfterBreaker run(input, Number(arena),
-                           arena.New<TreeChildFirst>(3u, 4u));
+                           arena.New<TreeChildFirst>(3u, 4u, "TREE"));
     Execution execution(run.pipeline(), run.pipelines());
     return Drain(&execution);
   }
   FlexVector<Pipeline::Step> ops = Number(arena);
-  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
   Pipeline order(input, std::move(ops));
   return Drain(order);
 }
@@ -339,9 +340,9 @@ TEST(TreeOrderTest, DownThenUpOverAnImplicitIdColumn) {
   DataframeScan scan({&df.column(0), &df.column(1), &df.column(2)},
                      df.row_count(), ReadDirection::kForwards);
   auto ops = Number(arena);
-  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
   test::AfterBreaker order(scan, std::move(ops),
-                           arena.New<TreeChildFirst>(3u, 4u));
+                           arena.New<TreeChildFirst>(3u, 4u, "TREE"));
 
   Execution run(order.pipeline(), order.pipelines());
   std::vector<uint32_t> ids;

@@ -155,8 +155,9 @@ TEST_F(PipelineApiTest, BuilderExecuteBatchesAndRowsMatch) {
   dataframe::Dataframe df = MakeSampleDataframe();
   Builder b;
   auto [rel, cols] = b.Scan(df);
-  rel = b.Where(rel, {{cols[0].id, core::Ge{}, {Literal::Int64(10)}},
-                      {cols[3].id, core::IsNotNull{}, {}}});
+  rel =
+      b.Where(rel, {MakePredicate(cols[0].id, core::Ge{}, {Literal::Int64(10)}),
+                    MakePredicate(cols[3].id, core::IsNotNull{}, {})});
   rel = b.OrderBy(rel, {{cols[3].id, /*descending=*/true}});
   rel = b.Limit(rel, 10, 0);
   std::vector<ColumnId> outputs = {cols[0].id, cols[2].id, cols[3].id};
@@ -202,8 +203,9 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   Builder b;
   std::vector<uint32_t> scan_cols = {0, 2, 3, 4};  // includes hidden _auto_id
   auto [rel, cols] = b.Scan(df, scan_cols);
-  rel = b.Where(rel, {{cols[0].id, core::Eq{}, {Literal::Bound(0)}},
-                      {cols[1].id, core::Glob{}, {Literal::External(1)}}});
+  rel = b.Where(
+      rel, {MakePredicate(cols[0].id, core::Eq{}, {Literal::Bound(0)}),
+            MakePredicate(cols[1].id, core::Glob{}, {Literal::External(1)})});
   std::vector<ColumnId> out_cols = {cols[3].id, cols[1].id, cols[2].id};
   PreparedStatement original = b.Finish(rel, out_cols);
 
@@ -291,7 +293,9 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     Builder b;
     auto [rel, cols] = b.Scan(df);
     std::vector<ColumnId> keys = {cols[0].id};
-    rel = b.Distinct(rel, keys);
+    auto distinct = b.Distinct(rel, keys);
+    ASSERT_TRUE(distinct.ok());
+    rel = *distinct;
     rel = b.OrderBy(rel, {{cols[0].id, false}});
     PreparedStatement stmt = b.Finish(rel, keys);
 
@@ -310,7 +314,9 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     std::vector<Builder::AggregateItem> aggs = {
         {b.InternName("cnt"), core::exec::AggregateCall::Function::kCountStar,
          0}};
-    auto agg = b.Aggregate(rel, keys, aggs);
+    auto agg_or = b.Aggregate(rel, keys, aggs);
+    ASSERT_TRUE(agg_or.ok());
+    auto agg = *agg_or;
     auto sorted = b.OrderBy(agg.relation, {{cols[0].id, false}});
     std::vector<ColumnId> out_cols = {cols[0].id, agg.columns[0]};
     PreparedStatement stmt = b.Finish(sorted, out_cols);
@@ -339,10 +345,13 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     auto [left, lcols] = b.Scan(df, left_cols);
     auto [right, rcols] = b.Scan(*right_df);
     std::vector<ColumnId> right_outs = {rcols[1].id};
+    std::vector<ColumnId> probe_keys = {lcols[0].id};
+    std::vector<ColumnId> build_keys = {rcols[0].id};
     auto joined = b.Join(left, right, core::exec::JoinSpec::Kind::kLeft,
-                         lcols[0].id, rcols[0].id, right_outs);
+                         probe_keys, build_keys, right_outs);
+    ASSERT_TRUE(joined.ok());
     std::vector<ColumnId> out_cols = {lcols[0].id, lcols[1].id, rcols[1].id};
-    PreparedStatement stmt = b.Finish(joined, out_cols);
+    PreparedStatement stmt = b.Finish(*joined, out_cols);
 
     const dataframe::Dataframe* args[] = {&df, &*right_df};
     auto it = std::move(stmt).ExecuteRows(

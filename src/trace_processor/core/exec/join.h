@@ -18,39 +18,46 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_JOIN_H_
 
 #include <cstdint>
+#include <optional>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
-// The build (right) side of a join. It holds the right side's rows and checks
-// that their keys are consecutive, as a table's ids are. That way the row for
-// a key is found by subtracting the first key, with no hash table. Keys that
-// aren't consecutive are not supported yet.
+// A join's build side: keys counting up by one are found by subtraction, others
+// by hash.
 class JoinBuild final : public Sink {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  // `key` is the column holding the Int64 join keys. `unread[c]` is true for
+  // `keys` are the columns holding the join keys. `unread[c]` is true for
   // each column the join doesn't output; those columns aren't stored.
-  JoinBuild(uint32_t key, BitVector unread);
+  JoinBuild(FlexVector<uint32_t> keys, BitVector unread);
 
   OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const override;
-  base::Status FinalizeSink(OperatorState& state) const override;
 
   // The rows built and how to find them by key, which Join reads.
   struct Built;
 
  private:
-  uint32_t key_;
+  bool Continues(const RowBatch& in, Built& b) const;
+  base::Status Hash(const RowBatch& in,
+                    base::Span<const uint32_t> keys,
+                    Built& b,
+                    uint32_t first) const;
+  base::Status HashSequence(Built& b) const;
+
+  FlexVector<uint32_t> keys_;
   BitVector unread_;
 };
 
@@ -64,18 +71,15 @@ struct JoinSpec {
   };
 
   Kind kind = Kind::kInner;
-  // The input column holding the join key. It must be an integer.
-  uint32_t probe_key = 0;
+  // The input columns holding the join keys, in the order of the build's.
+  FlexVector<uint32_t> probe_keys;
   // Which of the plan's pipelines ends in the JoinBuild.
   uint32_t build = 0;
   FlexVector<Output> outputs;
 };
 
-// Joins each input row to the build row with the same key (see JoinBuild) and
-// appends that row's columns. An inner join drops input rows with no match. A
-// left join keeps them, with nulls in the build columns, and outputs them
-// after the matched rows of the same batch. Build keys are unique, so each
-// input row is output at most once.
+// Joins each input row to every build row with the same non-null keys, a build
+// row per input row a round, so no output is bigger than its input.
 class Join final : public Operator {
  public:
   static constexpr char kType = 0;
@@ -93,15 +97,17 @@ class Join final : public Operator {
   friend class PipelineFormatter;
   struct State;
 
-  // Outputs the rows of `in` that have a match. For a left join where some
-  // rows didn't match, it arranges for the next call to output those.
-  void OutputMatched(const RowBatch& in,
-                     JoinBuild::Built& b,
-                     RowBatch& out,
-                     State& s) const;
-  // Outputs the rows that didn't match in the previous call, with nulls in
-  // the build columns.
-  void OutputMissed(const JoinBuild::Built& b, RowBatch& out, State& s) const;
+  bool Start(const RowBatch& in, JoinBuild::Built& b, State& s) const;
+  // Narrows `out` to the rows paired this round. Returns nullopt if none, else
+  // whether another round follows.
+  std::optional<bool> NextRound(const JoinBuild::Built& b,
+                                State& s,
+                                RowBatch& out) const;
+  void Pair(JoinBuild::Built& b, State& s, RowBatch& out) const;
+  void FinishInput(const JoinBuild::Built& b,
+                   State& s,
+                   const RowBatch& in,
+                   RowBatch& out) const;
 
   JoinSpec spec_;
 };

@@ -40,10 +40,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using test::ArraySource;
-using test::FailingSource;
-using test::Sequence;
-
 // Buffers every value and serves them back to front, which is only possible
 // once the whole input is in. A negative value is refused.
 class Reverse final : public Breaker {
@@ -58,7 +54,7 @@ class Reverse final : public Breaker {
   uint32_t column_;
 
   struct State : Breaker::State {
-    using Breaker::State::State;
+    explicit State(Context& context) : Breaker::State(context) {}
     FlexVector<int64_t>& values = NewForRun<FlexVector<int64_t>>();
     uint32_t& served = NewValue<uint32_t>();
   };
@@ -127,7 +123,7 @@ const Served* EndIn(ObjectArena& arena,
 
 TEST(BreakerTest, ServesOnlyOnceTheWholeInputIsIn) {
   ObjectArena arena;
-  ArraySource source(Sequence(kMaxBatchRows * 2 + 7));
+  test::ArraySource source(test::Sequence(kMaxBatchRows * 2 + 7));
   Pipelines pipelines;
   const Served* reverse = EndIn(arena, pipelines, source, arena.New<Reverse>());
   std::vector<int64_t> values = DrainValues(*reverse, pipelines);
@@ -140,8 +136,8 @@ TEST(BreakerTest, ServesOnlyOnceTheWholeInputIsIn) {
 // all the first serves before serving anything itself.
 TEST(BreakerTest, ConsecutiveBreakersEachEndAPipeline) {
   ObjectArena arena;
-  auto expected = Sequence(kMaxBatchRows * 2 + 7);
-  ArraySource source(expected);
+  auto expected = test::Sequence(kMaxBatchRows * 2 + 7);
+  test::ArraySource source(expected);
   Pipelines pipelines;
   const Served* first = EndIn(arena, pipelines, source, arena.New<Reverse>());
   const Served* second =
@@ -161,7 +157,7 @@ TEST(BreakerTest, ConsecutiveBreakersEachEndAPipeline) {
 
 TEST(BreakerTest, AFailedInputFailsTheSourceServingIt) {
   ObjectArena arena;
-  FailingSource source;
+  test::FailingSource source;
   Pipelines pipelines;
   const Served* reverse = EndIn(arena, pipelines, source, arena.New<Reverse>());
   RowCursor cursor(*reverse, pipelines);
@@ -242,12 +238,12 @@ class WithTotal final : public Transform {
 TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
   ObjectArena arena;
   uint32_t builds = 0;
-  ArraySource summed(Sequence(kMaxBatchRows + 4));
+  test::ArraySource summed(test::Sequence(kMaxBatchRows + 4));
   Pipelines pipelines;
   uint32_t total =
       pipelines.Add(arena.New<Pipeline>(summed, FlexVector<Pipeline::Step>()),
                     arena.New<Total>(&builds));
-  ArraySource rows(Sequence(kMaxBatchRows * 2));
+  test::ArraySource rows(test::Sequence(kMaxBatchRows * 2));
   FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<WithTotal>(total));
   Pipeline reads(rows, std::move(steps));
@@ -266,7 +262,7 @@ TEST(SinkTest, BuildsOnceARunWhenFirstRead) {
   }
 
   // A step given no rows never reads it, so it is not built.
-  ArraySource none(std::vector<int64_t>{});
+  test::ArraySource none(std::vector<int64_t>{});
   FlexVector<Pipeline::Step> empty_steps;
   empty_steps.push_back(arena.New<WithTotal>(total));
   Pipeline empty(none, std::move(empty_steps));
@@ -308,7 +304,7 @@ class CountEndRuns final : public Transform {
 TEST(SinkTest, EndPipelineRunEndsItsStepsRunsOnce) {
   ObjectArena arena;
   uint32_t ends = 0;
-  ArraySource rows(Sequence(kMaxBatchRows * 2));
+  test::ArraySource rows(test::Sequence(kMaxBatchRows * 2));
   FlexVector<Pipeline::Step> steps;
   steps.push_back(arena.New<CountEndRuns>(&ends));
   Pipelines pipelines;

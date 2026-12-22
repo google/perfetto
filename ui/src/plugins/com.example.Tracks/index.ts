@@ -585,6 +585,30 @@ async function addCounterTracks(trace: Trace): Promise<void> {
     }),
   });
 
+  // Counter track containing +Infinity, -Infinity, adjacent +/-Infinity, and
+  // NULL intervals (SQLite represents +/-Infinity as +/-9e999).
+  const uri13 = 'com.example.Tracks#CounterTrackInfinities';
+  trace.tracks.registerTrack({
+    uri: uri13,
+    renderer: CounterTrack.create({
+      trace,
+      uri: uri13,
+      sqlSource: `
+        select
+          ts,
+          case
+            when id between 300 and 550 then 9e999
+            when id between 800 and 1050 then -9e999
+            when id between 1300 and 1400 then 9e999
+            when id between 1401 and 1500 then -9e999
+            when id between 1700 and 1800 then null
+            else value
+          end as value
+        from ${tableName}
+      `,
+    }),
+  });
+
   const ws = trace.defaultWorkspace;
   ws.addChildInOrder(new TrackNode({uri: uri1, name: 'Sine Wave Counter'}));
   ws.addChildInOrder(
@@ -611,5 +635,8 @@ async function addCounterTracks(trace: Trace): Promise<void> {
   ws.addChildInOrder(new TrackNode({uri: uri11, name: 'Duration Counter (s)'}));
   ws.addChildInOrder(
     new TrackNode({uri: uri12, name: 'Frame Rate Counter (fps)'}),
+  );
+  ws.addChildInOrder(
+    new TrackNode({uri: uri13, name: 'Infinity Values Counter (+/-Inf)'}),
   );
 }

@@ -30,6 +30,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/variant.h"
@@ -213,6 +214,35 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
   }
   const std::optional<Bindings::Dataframe>& data =
       c.bound().bindings.dataframes[c.self()];
+  for (uint32_t i = 0; data && i < columns_.size(); ++i) {
+    const dataframe::Column& column = *data->columns[i];
+    bool unique = column.duplicate_state.Is<core::NoDuplicates>();
+    if (unique) {
+      out.unique.push_back(columns_[i].id);
+    }
+    auto rows = static_cast<double>(data->row_count);
+    out.stats.push_back(
+        {columns_[i].id,
+         unique ? rows : static_cast<double>(column.estimated_distinct),
+         !search_ && column.storage.type().Is<core::Id>()});
+  }
+  if (data) {
+    out.estimate = core::RowModel(static_cast<double>(data->row_count));
+  }
+  if (search_ && search_->kind == ScanSearch::Kind::kEmpty) {
+    if (out.estimate) {
+      out.estimate->ApplyZeroRows();
+    }
+  } else if (search_) {
+    const std::vector<PlannedParam>& values = c.params();
+    for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
+      const WherePredicate& p = search_->predicates[i];
+      out.EstimateCondition(p.column, p.op,
+                            i < values.size()
+                                ? base::Span<const Literal>(values[i].literals)
+                                : base::Span<const Literal>());
+    }
+  }
   // An index is read in its own order, not the table's.
   if (search_ && search_->kind == ScanSearch::Kind::kIndex) {
     return out;
@@ -318,7 +348,7 @@ uint32_t Scan::Position(ColumnId column) const {
 }
 
 std::optional<Scan::SearchPlan> Scan::PlanSearch(
-    const std::vector<Condition>& conditions,
+    base::Span<const Condition> conditions,
     const Bindings::Dataframe& data) const {
   if (conditions.empty()) {
     return std::nullopt;

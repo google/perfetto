@@ -25,6 +25,7 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/dataframe/types.h"
@@ -144,7 +145,7 @@ class Scan final : public PlanOperation {
   // choosing as the dataframe's own planner does: no rows at all if a
   // condition can match none, else binary searches of sorted columns and then
   // an index on the equalities left. nullopt if it can answer none.
-  std::optional<SearchPlan> PlanSearch(const std::vector<Condition>& conditions,
+  std::optional<SearchPlan> PlanSearch(base::Span<const Condition> conditions,
                                        const Bindings::Dataframe& data) const;
 
   // Makes the scan answer `search` instead of reading every row.
@@ -166,6 +167,7 @@ class Scan final : public PlanOperation {
   friend class TestCatalog;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
+  bool FiltersRows() const override { return true; }
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;

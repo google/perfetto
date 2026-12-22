@@ -17,6 +17,7 @@
 #include "src/trace_processor/core/exec/row_store.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -35,11 +36,9 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 // Points a batch at a single int64 column, the way a source would.
 void Fill(RowBatch* batch,
-          const std::vector<int64_t>& values,
+          base::Span<const int64_t> values,
           uint32_t offset,
           uint32_t count) {
   batch->Reset();
@@ -52,7 +51,7 @@ void Fill(RowBatch* batch,
 // of its own, taken afresh for each batch.
 void FillBuffer(Context& context,
                 RowBatch* batch,
-                const std::vector<int64_t>& values) {
+                base::Span<const int64_t> values) {
   batch->Reset();
   ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   int64_t* data = buffer.chunk().Values<int64_t>();
@@ -60,6 +59,13 @@ void FillBuffer(Context& context,
   batch->AddColumn(ColumnView::Reference(StorageType{Int64{}}, data),
                    std::move(buffer));
   batch->SetRowCount(static_cast<uint32_t>(values.size()));
+}
+
+void FillBuffer(Context& context,
+                RowBatch* batch,
+                std::initializer_list<int64_t> values) {
+  FillBuffer(context, batch,
+             base::Span<const int64_t>(values.begin(), values.end()));
 }
 
 // Gathers `rows` of the store.
@@ -152,8 +158,10 @@ TEST(RowStoreTest, RetainedViewsSurviveGatherClearAndDestruction) {
     FillBuffer(context, &input, {40, 50, 60});
     ASSERT_TRUE(store.Append(input, context).ok());
   }
-  EXPECT_THAT(test::ReadColumn<int64_t>(range, 0), ElementsAre(10, 20, 30));
-  EXPECT_THAT(test::ReadColumn<int64_t>(gathered, 0), ElementsAre(30, 10, 30));
+  EXPECT_THAT(test::ReadColumn<int64_t>(range, 0),
+              testing::ElementsAre(10, 20, 30));
+  EXPECT_THAT(test::ReadColumn<int64_t>(gathered, 0),
+              testing::ElementsAre(30, 10, 30));
 }
 
 // Rows gathered from several batches keep their values and their nulls,
@@ -178,7 +186,7 @@ TEST(RowStoreTest, GathersAcrossBatchesWithAndWithoutNulls) {
   RowBatch out;
   ASSERT_EQ(Gather(context, store, &out, {4, 0, 3, 2, 3}), 5u);
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 0),
-              ElementsAre(std::nullopt, 1, 200, 3, 200));
+              testing::ElementsAre(std::nullopt, 1, 200, 3, 200));
 }
 
 // A batch keeping most of a batch's worth of rows is held as it is.
@@ -233,11 +241,12 @@ TEST(RowStoreTest, PacksAFewRowsOfABatchWithBuffers) {
   RowBatch out;
   ASSERT_EQ(store.View(&out, 0, 2), 2u);
   EXPECT_NE(out.column(0).data(), data);
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(20, 30));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), testing::ElementsAre(20, 30));
   EXPECT_THAT(ReadAll(store, 0).back(), 40);
   RowBatch gathered;
   ASSERT_EQ(Gather(context, store, &gathered, {kMaxBatchRows + 2, 0, 5}), 3u);
-  EXPECT_THAT(test::ReadColumn<int64_t>(gathered, 0), ElementsAre(40, 20, 7));
+  EXPECT_THAT(test::ReadColumn<int64_t>(gathered, 0),
+              testing::ElementsAre(40, 20, 7));
 }
 
 // Rows of batches shared are placed where they are held, in any order.
@@ -263,7 +272,7 @@ TEST(RowStoreTest, PlacesRowsOfSharedBatches) {
     EXPECT_EQ(batch.column(0).data(), values.data());
     read.push_back(batch.column(0).At<int64_t>(placed.row[i]));
   }
-  EXPECT_THAT(read, ElementsAre(5, 2, 4, 3));
+  EXPECT_THAT(read, testing::ElementsAre(5, 2, 4, 3));
 }
 
 // Rows packed are not placed: their columns can differ in kind from those of
@@ -299,7 +308,7 @@ TEST(RowStoreTest, GathersARunOfOneBatchWithoutCopying) {
   EXPECT_EQ(
       static_cast<const int64_t*>(out.column(0).data()) + out.column(0).start(),
       data + 5);
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(5, 6, 7));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), testing::ElementsAre(5, 6, 7));
 }
 
 // Rows kept in any order are held, and read back, in that order, whether the
@@ -328,12 +337,12 @@ TEST(RowStoreTest, HoldsRowsInTheOrderKept) {
   EXPECT_EQ(all[0], int64_t{kMaxBatchRows} - 1);
   EXPECT_EQ(all[kMaxBatchRows - 1], 0);
   EXPECT_THAT(std::vector<int64_t>(all.end() - 2, all.end()),
-              ElementsAre(30, 10));
+              testing::ElementsAre(30, 10));
   RowBatch out;
   ASSERT_EQ(Gather(context, store, &out, {5, 6, 7}), 3u);
   int64_t last = int64_t{kMaxBatchRows} - 1;
   EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
-              ElementsAre(last - 5, last - 6, last - 7));
+              testing::ElementsAre(last - 5, last - 6, last - 7));
 }
 
 // Rows asked for from one batch held, in any order, are viewed where they are
@@ -357,7 +366,8 @@ TEST(RowStoreTest, GathersRowsOfOneBatchInAnyOrderWithoutCopying) {
                                 context),
             4u);
   EXPECT_EQ(out.column(0).data(), data);
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(7, 5, 6, 100));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
+              testing::ElementsAre(7, 5, 6, 100));
 }
 
 // A gather turns an implicit id into a stored one, so a stream can carry both.
@@ -390,14 +400,15 @@ TEST(RowStoreTest, DoesNotHoldColumnsNeverReadBack) {
 
   RowBatch out;
   ASSERT_EQ(store.View(&out, 1, 2), 2u);
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), testing::ElementsAre(1, 2));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 1),
-              ElementsAre(std::nullopt, std::nullopt));
+              testing::ElementsAre(std::nullopt, std::nullopt));
   RowBatch gathered;
   ASSERT_EQ(Gather(context, store, &gathered, {5, 0}), 2u);
-  EXPECT_THAT(test::ReadColumn<int64_t>(gathered, 0), ElementsAre(5, 0));
+  EXPECT_THAT(test::ReadColumn<int64_t>(gathered, 0),
+              testing::ElementsAre(5, 0));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(gathered, 1),
-              ElementsAre(std::nullopt, std::nullopt));
+              testing::ElementsAre(std::nullopt, std::nullopt));
 }
 
 TEST(RowStoreTest, AnImplicitIdColumnCanBecomeAStoredOne) {
@@ -419,7 +430,8 @@ TEST(RowStoreTest, AnImplicitIdColumnCanBecomeAStoredOne) {
 
   RowBatch out;
   ASSERT_EQ(Gather(context, store, &out, {3, 0, 2, 1}), 4u);
-  EXPECT_THAT(test::ReadColumn<uint32_t>(out, 0), ElementsAre(41, 5, 40, 6));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(out, 0),
+              testing::ElementsAre(41, 5, 40, 6));
 }
 
 }  // namespace

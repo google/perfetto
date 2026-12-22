@@ -21,24 +21,17 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_or.h"
-#include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
-#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 
 namespace perfetto::trace_processor::pipesql {
 
 class Translator;
 
-// Reads an integer literal (optionally negated) at AST node `expr`.
+// Translates AST node `expr`, which must be one integer constant.
 base::StatusOr<int64_t> TranslateInt64Literal(Translator*, uint32_t expr);
 
-// Reads a number (optionally negated) or string literal at AST node `expr`.
-base::StatusOr<pipeline::Literal> TranslateLiteral(Translator*, uint32_t expr);
-
-// Returns true for IS NULL, false for IS NOT NULL; rejects other IS forms.
-base::StatusOr<bool> TranslateIsNull(Translator*,
-                                     uint32_t expr,
-                                     const SyntaqliteIsExpr& node);
+// Whether AST node `expr` reads a column: TRUE and FALSE are values.
+bool IsColumnRef(Translator*, uint32_t expr);
 
 // Translates scalar expression AST node `expr` into `out` in the builder's
 // arena.

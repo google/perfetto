@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -66,6 +68,7 @@ class AccumulateState : public OperatorState {
   // The edges of the batch's rows with a parent, in row order.
   FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
   AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
+  AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
   // The rows kept's results, before they're written at the batch's rows.
   FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
   BitVector& valid = NewScratch<BitVector>();
@@ -95,7 +98,7 @@ FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
   FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(&GetAggregateFunction(call.function));
+    functions.push_back(&GetAggregateFunction(call));
   }
   return functions;
 }
@@ -145,7 +148,12 @@ bool Accumulate(const TreeAccumulateSpec& spec,
       s.input.Load(batch.column(spec.aggregates[a].column), selection, nullptr,
                    count, &input);
     }
+    if (const std::optional<uint32_t>& arg = spec.aggregates[a].arg_column) {
+      s.arg_input.LoadArgs(batch.column(*arg), selection, nullptr, count,
+                           &input);
+    }
     GroupStates states{s.states.data() + offset, stride};
+    states.pool = spec.aggregates[a].pool;
     offset += function.state_words();
     if (function.tracks_seen()) {
       states.seen = s.seen[a]->For(static_cast<uint32_t>(nodes_needed),
@@ -156,26 +164,31 @@ bool Accumulate(const TreeAccumulateSpec& spec,
                      states, &overflow);
 
     // Written at the batch's rows, as every column of it is.
-    ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
-    ColumnChunk& chunk = buffer.chunk();
-    int64_t* values = chunk.Values<int64_t>();
-    chunk.SizeValidity();
     if (selection.prefix()) {
-      function.Finalize(states, nodes, count, values, &chunk.validity);
+      ColumnBuffer buffer =
+          FinalizeToBuffer(s.context(), function, states, nodes, count);
+      ColumnView view = ResultView(function, buffer);
+      batch.AddColumn(view, std::move(buffer));
     } else {
+      ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
+      ColumnChunk& chunk = buffer.chunk();
+      chunk.SizeValidity();
+      chunk.validity.ClearAllBits();
       s.values.resize(count);
       s.valid.resize(count);
       function.Finalize(states, nodes, count, s.values.data(), &s.valid);
+      StoreResults(function, s.values.data(), count);
       const uint16_t* indices = selection.indices();
-      const int64_t* kept_values = s.values.data();
+      const auto* kept = reinterpret_cast<const uint8_t*>(s.values.data());
+      auto* to = chunk.Values<uint8_t>();
+      size_t width = ValueWidth(function.output());
       for (uint32_t row = 0; row < count; ++row) {
-        values[indices[row]] = kept_values[row];
+        memcpy(to + indices[row] * width, kept + row * width, width);
         chunk.validity.change(indices[row], s.valid.is_set(row));
       }
+      ColumnView view = ResultView(function, buffer);
+      batch.AddColumn(view, std::move(buffer));
     }
-    batch.AddColumn(
-        ColumnView::Reference(StorageType{Int64{}}, values, &chunk.validity),
-        std::move(buffer));
   }
   if (overflow) {
     s.Fail(base::ErrStatus("TREE ACCUMULATE: integer overflow"));

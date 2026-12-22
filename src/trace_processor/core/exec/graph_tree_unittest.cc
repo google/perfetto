@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -36,8 +37,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-using ::testing::HasSubstr;
 using Kind = GraphTreeSpec::Kind;
 using Column = std::vector<std::optional<int64_t>>;
 
@@ -74,7 +73,7 @@ class ColumnsSource final : public Source {
         values[row] = value.value_or(0);
         present.change(row, value.has_value());
       }
-      test::AddCopy(s.context(), values, &present, &out);
+      test::AddCopy(s.context(), base::MakeSpan(values), &present, &out);
     }
     out.SetRowCount(count);
     s.offset += count;
@@ -103,16 +102,17 @@ struct Row {
     return id == o.id && payload == o.payload && parent == o.parent &&
            number == o.number && parent_number == o.parent_number;
   }
-  friend std::ostream& operator<<(std::ostream& os, const Row& r) {
-    os << "{" << r.id << ", " << r.payload << ", ";
-    if (r.parent) {
-      os << *r.parent;
-    } else {
-      os << "null";
-    }
-    return os << ", " << r.number << ", " << r.parent_number << "}";
-  }
 };
+
+std::ostream& operator<<(std::ostream& os, const Row& r) {
+  os << "{" << r.id << ", " << r.payload << ", ";
+  if (r.parent) {
+    os << *r.parent;
+  } else {
+    os << "null";
+  }
+  return os << ", " << r.number << ", " << r.parent_number << "}";
+}
 
 class GraphTreeTest : public ::testing::Test {
  protected:
@@ -210,34 +210,36 @@ class GraphTreeTest : public ::testing::Test {
 // 1 -> 5 arrives before 1 -> 3, so 5 is searched first and is 7's parent.
 TEST_F(GraphTreeTest, BfsFollowsEdgesInTheOrderTheyArrive) {
   SetExample({1});
-  EXPECT_THAT(
-      Run(Kind::kBfs),
-      ElementsAre(Row{1, 10, std::nullopt, 0, kNoNode}, Row{5, 50, 1, 1, 0},
-                  Row{3, 30, 1, 2, 0}, Row{7, 70, 5, 3, 1}));
+  EXPECT_THAT(Run(Kind::kBfs),
+              ::testing::ElementsAre(Row{1, 10, std::nullopt, 0, kNoNode},
+                                     Row{5, 50, 1, 1, 0}, Row{3, 30, 1, 2, 0},
+                                     Row{7, 70, 5, 3, 1}));
 }
 
 TEST_F(GraphTreeTest, DominatorEverySeedIsARoot) {
   SetExample({9, 1});
-  EXPECT_THAT(
-      Run(Kind::kDominator),
-      ElementsAre(Row{9, 90, std::nullopt, 0, kNoNode},
-                  Row{1, 10, std::nullopt, 1, kNoNode}, Row{5, 50, 1, 2, 1},
-                  Row{7, 70, 1, 3, 1}, Row{3, 30, 1, 4, 1}));
+  EXPECT_THAT(Run(Kind::kDominator),
+              ::testing::ElementsAre(Row{9, 90, std::nullopt, 0, kNoNode},
+                                     Row{1, 10, std::nullopt, 1, kNoNode},
+                                     Row{5, 50, 1, 2, 1}, Row{7, 70, 1, 3, 1},
+                                     Row{3, 30, 1, 4, 1}));
 }
 
 TEST_F(GraphTreeTest, IgnoresEdgesAndSeedsNamingNoNode) {
   SetGraph({1, 2}, {10, 20}, {1, std::nullopt, 1, 4}, {4, 2, 2, 2},
            {std::nullopt, 8, 1, 1});
-  EXPECT_THAT(Run(Kind::kBfs), ElementsAre(Row{1, 10, std::nullopt, 0, kNoNode},
-                                           Row{2, 20, 1, 1, 0}));
+  EXPECT_THAT(Run(Kind::kBfs),
+              ::testing::ElementsAre(Row{1, 10, std::nullopt, 0, kNoNode},
+                                     Row{2, 20, 1, 1, 0}));
 }
 
 TEST_F(GraphTreeTest, TwoNodesWithOneIdFail) {
   SetGraph({1, 2, 1}, {10, 20, 30}, {1}, {2}, {1});
   base::Status status;
   EXPECT_TRUE(Run(Kind::kDominator, &status).empty());
-  EXPECT_THAT(status.message(),
-              HasSubstr("GRAPH DOMINATOR TREE: two nodes have the id 1"));
+  EXPECT_THAT(
+      status.message(),
+      ::testing::HasSubstr("GRAPH DOMINATOR TREE: two nodes have the id 1"));
 }
 
 TEST_F(GraphTreeTest, ManyBatchesAndRewind) {

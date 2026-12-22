@@ -370,7 +370,10 @@ base::Status RedactProcessEvents::OnPrint(
                            print.id());
   }
 
-  if (filter_->Includes(context, ts, pid.as_int32())) {
+  // Print events on process synthetic threads are already rewritten and
+  // allowlisted (e.g. foreign AIDL slices rewritten by RedactBinderEvents).
+  if (IsProcessSyntheticTid(context, pid.as_int32()) ||
+      filter_->Includes(context, ts, pid.as_int32())) {
     proto_util::AppendField(print, parent_message);
   }
 

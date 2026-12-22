@@ -26,6 +26,9 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
+#include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -33,13 +36,9 @@
 namespace perfetto::trace_processor::pipeline {
 namespace {
 
-bool Contains(const std::vector<ColumnId>& columns, ColumnId column) {
-  return std::find(columns.begin(), columns.end(), column) != columns.end();
-}
-
 // Returns `keys` without the keys on columns in `drop`.
-std::vector<SortKey> Without(const std::vector<SortKey>& keys,
-                             const std::vector<ColumnId>& drop) {
+std::vector<SortKey> Without(base::Span<const SortKey> keys,
+                             base::Span<const ColumnId> drop) {
   std::vector<SortKey> kept;
   for (const SortKey& key : keys) {
     if (!Contains(drop, key.column)) {
@@ -94,6 +93,7 @@ class InputPlanner {
   }
 
   void Meet(const InputNeeds& needs) {
+    stage_ = needs.stage;
     Types(needs.types_first);
     if (needs.arranged) {
       Arrange(needs.arranged->grouped_by, needs.arranged->sorted_by);
@@ -117,7 +117,7 @@ class InputPlanner {
   PlannedInput Take() { return std::move(out_); }
 
  private:
-  void Types(const std::vector<InputNeeds::Type>& types) {
+  void Types(base::Span<const InputNeeds::Type> types) {
     for (const InputNeeds::Type& need : types) {
       if (!need.if_unknown || !out_.rows.TypeOf(need.column).storage()) {
         RequireType(need.column, need.type);
@@ -143,7 +143,7 @@ class InputPlanner {
   }
 
   // A sort key of unknown type must hold integers.
-  void RequireSortKeyTypes(const std::vector<SortKey>& keys) {
+  void RequireSortKeyTypes(base::Span<const SortKey> keys) {
     for (const SortKey& key : keys) {
       if (!out_.rows.TypeOf(key.column).storage()) {
         RequireType(key.column, core::Int64{});
@@ -173,7 +173,7 @@ class InputPlanner {
 
   // Reads the scan the rows come from backwards, if that sorts them by
   // `sorted_by`. Rows which tie come out in the reverse of the scan's order.
-  bool ReadBackwards(const std::vector<SortKey>& sorted_by) {
+  bool ReadBackwards(base::Span<const SortKey> sorted_by) {
     OutputProperties& rows = out_.rows;
     if (!rows.reversible_scan) {
       return false;
@@ -231,7 +231,8 @@ class InputPlanner {
       sort.walk = rows.tree->walk;
       rows.tree->walk.reset();
     }
-    out_.steps.push_back(input_step::Sort{keys, !rows.full_batches});
+    out_.steps.push_back(
+        input_step::Sort{keys, !rows.full_batches, std::nullopt, stage_});
     rows.reversible_scan.reset();
     rows.full_batches = true;
     rows.arrangements = {{{}, keys}};
@@ -243,8 +244,8 @@ class InputPlanner {
     RequireSortKeyTypes(sorted_by);
     OutputProperties& rows = out_.rows;
     ColumnId numbers = NewPlanColumn(bound_, node_);
-    out_.steps.push_back(
-        input_step::Group{keys, sorted_by, numbers, !rows.full_batches});
+    out_.steps.push_back(input_step::Group{keys, sorted_by, numbers,
+                                           !rows.full_batches, stage_});
     rows.columns.push_back({numbers, core::Uint32{}});
     rows.full_batches = true;
     rows.open_sort.reset();
@@ -284,8 +285,8 @@ class InputPlanner {
     if (!same_tree) {
       ColumnId node_number = NewPlanColumn(bound_, node_);
       ColumnId parent_number = NewPlanColumn(bound_, node_);
-      out_.steps.push_back(input_step::NumberTree{walk.node, walk.parent,
-                                                  node_number, parent_number});
+      out_.steps.push_back(input_step::NumberTree{
+          walk.node, walk.parent, node_number, parent_number, stage_});
       rows.columns.push_back({node_number, core::Uint32{}});
       rows.columns.push_back({parent_number, core::Uint32{}});
       rows.tree = OutputProperties::Tree{walk.node, walk.parent, std::nullopt,
@@ -296,7 +297,7 @@ class InputPlanner {
     bool up = walk.direction == TreeDirection::kUp;
     out_.steps.push_back(
         input_step::WalkTree{rows.tree->node_number, rows.tree->parent_number,
-                             walk.direction, up && !rows.full_batches});
+                             walk.direction, up && !rows.full_batches, stage_});
     rows.full_batches = up;
     rows.open_sort.reset();
     rows.reversible_scan.reset();
@@ -307,13 +308,14 @@ class InputPlanner {
   BoundPlan* bound_;
   PlanNodeId node_;
   uint32_t input_;
+  const char* stage_ = "";
   PlannedInput out_;
 };
 
 }  // namespace
 
-bool OutputProperties::IsArranged(const std::vector<ColumnId>& keys,
-                                  const std::vector<SortKey>& sorted_by) const {
+bool OutputProperties::IsArranged(base::Span<const ColumnId> keys,
+                                  base::Span<const SortKey> sorted_by) const {
   // Sort keys on group columns are constant within a group, so ignore them.
   std::vector<SortKey> wanted = Without(sorted_by, keys);
   if (keys.empty() && wanted.empty()) {
@@ -352,7 +354,7 @@ bool OutputProperties::IsArranged(const std::vector<ColumnId>& keys,
 }
 
 std::vector<SortKey> OutputProperties::SortedBy(
-    const std::vector<ColumnId>& allowed) const {
+    base::Span<const ColumnId> allowed) const {
   std::vector<SortKey> longest;
   for (const Arrangement& arrangement : arrangements) {
     if (!arrangement.grouped_by.empty()) {
@@ -389,6 +391,28 @@ std::optional<uint32_t> OutputProperties::PositionOf(ColumnId column) const {
   return static_cast<uint32_t>(it - columns.begin());
 }
 
+bool OutputProperties::IsUnique(ColumnId column) const {
+  return Contains(unique, column);
+}
+
+bool OutputProperties::AnyUnique(base::Span<const ColumnId> ids) const {
+  return std::any_of(ids.begin(), ids.end(),
+                     [this](ColumnId column) { return IsUnique(column); });
+}
+
+bool OutputProperties::IsSequence(ColumnId column) const {
+  const ColumnStats* s = StatsOf(column);
+  return s && s->sequence;
+}
+
+std::vector<ColumnId> OutputProperties::ColumnIds() const {
+  std::vector<ColumnId> ids;
+  for (const Column& column : columns) {
+    ids.push_back(column.id);
+  }
+  return ids;
+}
+
 const PlanType& OutputProperties::TypeOf(ColumnId column) const {
   std::optional<uint32_t> position = PositionOf(column);
   PERFETTO_CHECK(position);
@@ -396,7 +420,7 @@ const PlanType& OutputProperties::TypeOf(ColumnId column) const {
 }
 
 std::optional<ColumnId> OutputProperties::GroupNumbersOf(
-    const std::vector<ColumnId>& keys) const {
+    base::Span<const ColumnId> keys) const {
   for (const GroupNumbers& numbers : group_numbers) {
     if (std::is_permutation(numbers.keys.begin(), numbers.keys.end(),
                             keys.begin(), keys.end())) {
@@ -404,6 +428,67 @@ std::optional<ColumnId> OutputProperties::GroupNumbersOf(
     }
   }
   return std::nullopt;
+}
+
+const OutputProperties::ColumnStats* OutputProperties::StatsOf(
+    ColumnId column) const {
+  auto it = std::find_if(stats.begin(), stats.end(),
+                         [&](const ColumnStats& s) { return s.id == column; });
+  return it == stats.end() ? nullptr : &*it;
+}
+
+double OutputProperties::DistinctValues(ColumnId column) const {
+  const ColumnStats* s = StatsOf(column);
+  if (s && s->distinct > 0) {
+    return s->distinct;
+  }
+  return IsUnique(column) && estimate ? estimate->max() : 0;
+}
+
+void OutputProperties::EstimateCondition(ColumnId column,
+                                         core::Op op,
+                                         base::Span<const Literal> literals) {
+  if (!estimate) {
+    return;
+  }
+  core::DuplicateState duplicates =
+      IsUnique(column) ? core::DuplicateState(core::NoDuplicates{})
+                       : core::DuplicateState(core::HasDuplicates{});
+  double distinct = DistinctValues(column);
+  if (op.Is<core::Eq>()) {
+    estimate->ApplyEqualityFilter(duplicates, distinct);
+  } else if (op.Is<core::In>()) {
+    bool given = literals.size() == 1 && literals[0].is_given();
+    estimate->ApplyInFilter(duplicates, distinct,
+                            given ? core::kAssumedInListSize
+                                  : static_cast<double>(literals.size()));
+  } else {
+    estimate->ApplyNonEqualityFilter();
+  }
+}
+
+bool OutputProperties::ShouldMatchPool(const StringPool& pool) const {
+  return estimate && estimate->estimated() >= static_cast<double>(pool.size());
+}
+
+std::optional<core::RowModel> OutputProperties::EstimateGroups(
+    base::Span<const ColumnId> keys) const {
+  if (!estimate) {
+    return std::nullopt;
+  }
+  if (keys.empty()) {
+    return core::RowModel(1);
+  }
+  double groups = 1;
+  for (ColumnId key : keys) {
+    double distinct = DistinctValues(key);
+    if (distinct <= 0) {
+      return core::RowModel(estimate->max(), estimate->estimated());
+    }
+    groups *= distinct;
+  }
+  return core::RowModel(estimate->max(),
+                        std::min(estimate->estimated(), groups));
 }
 
 void OutputProperties::DropRows() {
@@ -449,14 +534,23 @@ void DeriveContext::Fail(base::Status status) {
   pipeline::Fail(bound_, std::move(status));
 }
 
-InputNeeds IntervalLaneNeeds(ColumnId ts,
-                             ColumnId dur,
-                             const std::vector<ColumnId>& keys) {
+InputNeeds EventLaneNeeds(const char* stage,
+                          ColumnId ts,
+                          const std::vector<ColumnId>& keys) {
   InputNeeds needs;
+  needs.stage = stage;
   needs.types_first.push_back({ts, core::Int64{}, false});
-  needs.types_first.push_back({dur, core::Int64{}, false});
   needs.arranged = OutputProperties::Arrangement{keys, {{ts, false}}};
   needs.group_numbers = true;
+  return needs;
+}
+
+InputNeeds IntervalLaneNeeds(const char* stage,
+                             ColumnId ts,
+                             ColumnId dur,
+                             const std::vector<ColumnId>& keys) {
+  InputNeeds needs = EventLaneNeeds(stage, ts, keys);
+  needs.types_first.push_back({dur, core::Int64{}, false});
   return needs;
 }
 
@@ -506,6 +600,26 @@ void PlanNodeInputs(BoundPlan* bound,
   }
   DeriveContext derive(bound, id, context);
   OutputProperties output = op.Derive(derive);
+  const std::vector<PlannedInput>& planned = bound->planned[id].inputs;
+  if (!output.estimate && !planned.empty()) {
+    output.estimate = planned[0].rows.estimate;
+  }
+  // Only conditions on one table share a selective base.
+  if (output.estimate && !op.FiltersRows()) {
+    output.estimate->ResetSelectiveBase();
+  }
+  for (const PlannedInput& input : planned) {
+    for (const OutputProperties::ColumnStats& s : input.rows.stats) {
+      if (output.PositionOf(s.id) && !output.StatsOf(s.id)) {
+        output.stats.push_back(s);
+      }
+    }
+  }
+  if (!op.IsRowWise()) {
+    for (OutputProperties::ColumnStats& s : output.stats) {
+      s.sequence = false;
+    }
+  }
   bound->planned[id].output = std::move(output);
 }
 

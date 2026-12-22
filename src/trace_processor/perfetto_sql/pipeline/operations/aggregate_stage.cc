@@ -41,6 +41,13 @@ std::optional<uint32_t> AggregateStage::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+std::optional<uint32_t> AggregateStage::MovesCondition(ColumnId column) const {
+  if (!Contains(keys_, column)) {
+    return std::nullopt;
+  }
+  return 0;
+}
+
 InputNeeds AggregateStage::Needs(uint32_t) const {
   InputNeeds needs;
   AddAggregateNeeds(aggregates_, &needs);
@@ -62,6 +69,10 @@ OutputProperties AggregateStage::Derive(DeriveContext& c) const {
   if (!sorted.empty()) {
     out.arrangements.push_back({{}, std::move(sorted)});
   }
+  if (keys_.size() == 1) {
+    out.unique.push_back(keys_[0]);
+  }
+  out.estimate = c.input(0).EstimateGroups(keys_);
   return out;
 }
 

@@ -18,12 +18,13 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -37,8 +38,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-
-using ::testing::ElementsAre;
 
 // Emits id, parent id and a key, `chunk_rows` rows at a time.
 class KeyedRows final : public Source {
@@ -82,9 +81,9 @@ class KeyedRows final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(s.context(), s.ids, nullptr, &out);
-    test::AddCopy(s.context(), s.parents, &s.validity, &out);
-    test::AddCopy(s.context(), s.keys, nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.ids), nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.parents), &s.validity, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.keys), nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -110,14 +109,15 @@ struct Paths {
   std::vector<std::optional<int64_t>> parent_keys;
 };
 
-Paths KeyPaths(const std::vector<int64_t>& parents,
-               const std::vector<int64_t>& keys,
+Paths KeyPaths(std::vector<int64_t> parents,
+               std::vector<int64_t> keys,
                uint32_t chunk_rows) {
   ObjectArena arena;
-  KeyedRows source(parents, keys, chunk_rows);
+  size_t rows = parents.size();
+  KeyedRows source(std::move(parents), std::move(keys), chunk_rows);
   FlexVector<Pipeline::Step> ops;
-  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u));
-  ops.push_back(arena.New<TreeParentFirst>(3u, 4u));
+  ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
+  ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
   ops.push_back(arena.New<TreeKeyPaths>(TreeKeyPathsSpec{3, 4, {2}}));
   Pipeline pipeline(source, std::move(ops));
 
@@ -125,8 +125,8 @@ Paths KeyPaths(const std::vector<int64_t>& parents,
   OperatorState* state = pipeline.MakeState(context);
   RowBatch batch;
   Paths result;
-  result.keys.assign(parents.size(), -1);
-  result.parent_keys.assign(parents.size(), std::nullopt);
+  result.keys.assign(rows, -1);
+  result.parent_keys.assign(rows, std::nullopt);
   while (pipeline.GetData(batch, *state)) {
     FlatColumnReader<int64_t> ids(batch, 0);
     FlatColumnReader<int64_t> path(batch, 5);
@@ -152,8 +152,9 @@ constexpr int64_t kRoot = -1;
 TEST(TreeKeyPathsTest, CousinsWithSamePathShareAKey) {
   // Two 1 nodes under the root, and a 2 under each.
   Paths paths = KeyPaths({kRoot, 0, 0, 1, 2}, {0, 1, 1, 2, 2}, 2048);
-  EXPECT_THAT(paths.keys, ElementsAre(0, 1, 1, 2, 2));
-  EXPECT_THAT(paths.parent_keys, ElementsAre(std::nullopt, 0, 0, 1, 1));
+  EXPECT_THAT(paths.keys, ::testing::ElementsAre(0, 1, 1, 2, 2));
+  EXPECT_THAT(paths.parent_keys,
+              ::testing::ElementsAre(std::nullopt, 0, 0, 1, 1));
 }
 
 TEST(TreeKeyPathsTest, SameKeyUnderDifferentPathsDiffers) {
@@ -161,15 +162,15 @@ TEST(TreeKeyPathsTest, SameKeyUnderDifferentPathsDiffers) {
   Paths paths = KeyPaths({kRoot, 0, 0, 1, 2}, {0, 1, 2, 7, 7}, 2048);
   EXPECT_NE(paths.keys[3], paths.keys[4]);
   EXPECT_THAT(paths.parent_keys,
-              ElementsAre(std::nullopt, paths.keys[0], paths.keys[0],
-                          paths.keys[1], paths.keys[2]));
+              ::testing::ElementsAre(std::nullopt, paths.keys[0], paths.keys[0],
+                                     paths.keys[1], paths.keys[2]));
 }
 
 TEST(TreeKeyPathsTest, RootsAreKeyedByTheirColumns) {
   Paths paths = KeyPaths({kRoot, kRoot, kRoot}, {5, 6, 5}, 2048);
-  EXPECT_THAT(paths.keys, ElementsAre(0, 1, 0));
+  EXPECT_THAT(paths.keys, ::testing::ElementsAre(0, 1, 0));
   EXPECT_THAT(paths.parent_keys,
-              ElementsAre(std::nullopt, std::nullopt, std::nullopt));
+              ::testing::ElementsAre(std::nullopt, std::nullopt, std::nullopt));
 }
 
 TEST(TreeKeyPathsTest, ChainWithinABatchAndAcrossBatches) {
@@ -201,13 +202,13 @@ TEST(TreeKeyPathsTest, MatchesTheDefinitionAcrossBatchSizes) {
     keys.push_back(static_cast<int64_t>((rand >> 20) % 3));
   }
 
-  std::map<std::pair<int64_t, int64_t>, int64_t> numbers;
+  base::FlatHashMapV2<std::pair<int64_t, int64_t>, int64_t> numbers;
   std::vector<int64_t> expected;
   for (size_t i = 0; i < parents.size(); ++i) {
     int64_t parent = parents[i] < 0 ? -1 : expected[size_t(parents[i])];
-    auto [it, inserted] = numbers.emplace(std::make_pair(parent, keys[i]),
-                                          int64_t(numbers.size()));
-    expected.push_back(it->second);
+    auto [number, inserted] = numbers.Insert(std::make_pair(parent, keys[i]),
+                                             int64_t(numbers.size()));
+    expected.push_back(*number);
   }
 
   for (uint32_t chunk_rows : {1u, 13u, 2048u}) {

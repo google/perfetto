@@ -18,12 +18,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -58,7 +60,8 @@ std::optional<uint32_t> IntervalIntersect::Prune(std::vector<bool>* needed) {
 
 InputNeeds IntervalIntersect::Needs(uint32_t input) const {
   const Operand& operand = operands_[input];
-  return IntervalLaneNeeds(operand.ts, operand.dur, operand.keys);
+  return IntervalLaneNeeds("INTERVAL INTERSECTION", operand.ts, operand.dur,
+                           operand.keys);
 }
 
 std::vector<std::vector<InputColumn>> IntervalIntersect::CommonTypes() const {
@@ -93,9 +96,7 @@ OutputProperties IntervalIntersect::Derive(DeriveContext& c) const {
   std::vector<ColumnId> carried_keys;
   for (size_t k = 0; k < key_count; ++k) {
     for (const Operand& operand : operands_) {
-      const auto& carried = operand.carried;
-      if (std::find(carried.begin(), carried.end(), operand.keys[k]) !=
-          carried.end()) {
+      if (Contains(operand.carried, operand.keys[k])) {
         carried_keys.push_back(operand.keys[k]);
         break;
       }
@@ -104,6 +105,18 @@ OutputProperties IntervalIntersect::Derive(DeriveContext& c) const {
   if (key_count > 0 && carried_keys.size() == key_count) {
     out.arrangements.push_back({carried_keys, {}});
   }
+  // Each region starts at an operand's bound.
+  double max = 0;
+  double estimated = std::numeric_limits<double>::infinity();
+  for (uint32_t i = 0; i < operands_.size(); ++i) {
+    const std::optional<core::RowModel>& in = c.input(i).estimate;
+    if (!in) {
+      return out;
+    }
+    max += in->max();
+    estimated = std::min(estimated, in->estimated());
+  }
+  out.estimate = core::RowModel(max, std::min(estimated, max));
   return out;
 }
 

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
@@ -107,7 +108,7 @@ class Translator {
   }
 
   std::optional<pipeline::ColumnId> FindColumn(
-      const std::vector<pipeline::NamedColumn>& columns,
+      base::Span<const pipeline::NamedColumn> columns,
       pipeline::NameId name) const;
   const Alias* FindAlias(pipeline::NameId name) const;
   base::StatusOr<size_t> FindInRow(pipeline::NameId name, uint32_t at) const;
@@ -125,6 +126,17 @@ class Translator {
       pipeline::NameId name,
       uint32_t at) const;
 
+  // A column a PER or column list names, and the item naming it first.
+  struct ListedColumn {
+    pipeline::NamedColumn column;
+    uint32_t item = 0;
+  };
+  // The columns `list` names, each once however often it is listed. None if the
+  // list was left out.
+  base::StatusOr<std::vector<ListedColumn>> ResolveList(uint32_t list);
+  static std::vector<pipeline::ColumnId> IdsOf(
+      base::Span<const ListedColumn> listed);
+
   SqlSource SourceForNode(uint32_t node) const;
   base::Status Err(uint32_t at,
                    Error,
@@ -133,7 +145,7 @@ class Translator {
   base::Status Expected(uint32_t at, std::string_view what) const;
   base::Status Unsupported(uint32_t at, std::string_view what) const;
   std::string AmbiguousCandidates(
-      const std::vector<const RowColumn*>& matches) const;
+      base::Span<const RowColumn* const> matches) const;
 
   void SetOperation(const char* operation);
   void ReplaceRow(std::vector<RowColumn> row);
@@ -151,13 +163,13 @@ class Translator {
   // `name.column`.
   void AddAlias(pipeline::NameId name, size_t first_column);
   void ReplaceAliasColumns(
-      const std::vector<std::pair<pipeline::ColumnId, pipeline::ColumnId>>&
+      base::Span<const std::pair<pipeline::ColumnId, pipeline::ColumnId>>
           replaced);
   void RemoveAlias(pipeline::NameId name);
 
   SyntaqliteParser* parser() const { return p_; }
   const Catalog& catalog() const { return catalog_; }
-  const std::vector<RowColumn>& row() const { return scope_.row; }
+  base::Span<const RowColumn> row() const { return scope_.row; }
   const char* operation() const { return scope_.operation; }
 
  private:
@@ -215,6 +227,9 @@ base::Status TranslateGraphTree(Translator*, uint32_t node);
 base::Status TranslateIntervalIntersect(Translator*, uint32_t node);
 base::Status TranslateIntervalFlatten(Translator*, uint32_t stage);
 base::Status TranslateIntervalFillGaps(Translator*, uint32_t stage);
+base::Status TranslateIntervalKeyOverlapping(Translator*, uint32_t stage);
+base::Status TranslateIntervalMergeOverlapping(Translator*, uint32_t stage);
+base::Status TranslateIntervalsFromEvents(Translator*, uint32_t stage);
 
 }  // namespace perfetto::trace_processor::pipesql
 
