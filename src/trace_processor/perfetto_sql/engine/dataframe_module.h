@@ -17,18 +17,21 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_DATAFRAME_MODULE_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_DATAFRAME_MODULE_H_
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/compiler.h"
+#include "perfetto/base/logging.h"
 #include "src/trace_processor/containers/null_term_string_view.h"
-#include "src/trace_processor/core/dataframe/cursor.h"
+#include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
-#include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_type.h"
@@ -59,7 +62,13 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
         : sqlite::ModuleStateManager<DataframeModule>(store) {}
     std::unique_ptr<State> temporary_create_state;
   };
-  struct SqliteValueFetcher : dataframe::ValueFetcher {
+  struct SqliteValueFetcher : core::ValueFetcher {
+    // Reads `args` until the next Reset().
+    void Reset(sqlite3_value** args) {
+      values = args;
+      argv = args;
+    }
+
     using Type = sqlite::Type;
     static const Type kInt64 = sqlite::Type::kInteger;
     static const Type kDouble = sqlite::Type::kFloat;
@@ -67,25 +76,42 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
     static const Type kNull = sqlite::Type::kNull;
 
     int64_t GetInt64Value(uint32_t idx) const {
-      return sqlite::value::Int64(sqlite_value[idx]);
+      return sqlite::value::Int64(values[idx]);
     }
     double GetDoubleValue(uint32_t idx) const {
-      return sqlite::value::Double(sqlite_value[idx]);
+      return sqlite::value::Double(values[idx]);
     }
     const char* GetStringValue(uint32_t idx) const {
-      return sqlite::value::Text(sqlite_value[idx]);
+      return sqlite::value::Text(values[idx]);
     }
     Type GetValueType(uint32_t idx) const {
-      return sqlite::value::Type(sqlite_value[idx]);
+      return sqlite::value::Type(values[idx]);
     }
     bool IteratorInit(uint32_t idx) {
-      return sqlite3_vtab_in_first(argv[idx], &sqlite_value[idx]) == SQLITE_OK;
+      sqlite3_value* first;
+      if (sqlite3_vtab_in_first(argv[idx], &first) != SQLITE_OK) {
+        return false;
+      }
+      in_values.assign(argv, argv + idx + 1);
+      in_values[idx] = first;
+      values = in_values.data();
+      return true;
     }
     bool IteratorNext(uint32_t idx) {
-      return sqlite3_vtab_in_next(argv[idx], &sqlite_value[idx]) == SQLITE_OK;
+      PERFETTO_DCHECK(values == in_values.data());
+      if (sqlite3_vtab_in_next(argv[idx], &in_values[idx]) == SQLITE_OK) {
+        return true;
+      }
+      values = argv;
+      return false;
     }
-    std::array<sqlite3_value*, 16> sqlite_value;
-    sqlite3_value** argv;
+
+   private:
+    // Where values are read: `argv`, or `in_values` while iterating a list.
+    sqlite3_value** values = nullptr;
+    sqlite3_value** argv = nullptr;
+    // The values read while an IN list is iterated.
+    std::vector<sqlite3_value*> in_values;
   };
   struct SqliteResultCallback : dataframe::CellCallback {
     void OnCell(int64_t v) const { sqlite::result::Long(ctx, v); }
@@ -98,18 +124,40 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
     void OnCell(int32_t v) const { sqlite::result::Long(ctx, v); }
     sqlite3_context* ctx;
   };
+  struct ExecQuery;
   struct Vtab : sqlite::Module<DataframeModule>::Vtab {
     sqlite::ModuleStateManager<DataframeModule>::PerVtabState* state;
+    // Queries of closed cursors, by idxStr, for the next cursor to reuse.
+    std::vector<std::pair<std::string, std::unique_ptr<ExecQuery>>> spare;
     std::string name;
     int best_idx_num = 0;
     uint32_t id_col_idx = 0;
   };
-  using DfCursor = dataframe::Cursor<SqliteValueFetcher>;
+
+  struct ExecQuery {
+    // Negative, so telling it apart is a sign test.
+    static constexpr int32_t kUnread = -1;
+
+    ExecQuery(pipeline::RowIterator r,
+              std::vector<int32_t> col_map,
+              uint32_t id_col)
+        : rows(std::move(r)),
+          params(rows.MakeBindings<SqliteValueFetcher>()),
+          col_to_batch(std::move(col_map)),
+          id_batch_col(id_col) {}
+
+    pipeline::RowIterator rows;
+    pipeline::ParamBindings<SqliteValueFetcher> params;
+    SqliteValueFetcher fetcher;
+    // By SQLite column, the column of the batches holding it, or kUnread.
+    std::vector<int32_t> col_to_batch;
+    uint32_t id_batch_col = 0;
+  };
+
   struct Cursor : sqlite::Module<DataframeModule>::Cursor {
-    const dataframe::Dataframe* dataframe;
-    DfCursor df_cursor;
     const char* last_idx_str = nullptr;
-    uint32_t id_col_idx = 0;
+    std::unique_ptr<ExecQuery> exec;
+    bool eof = true;
   };
 
   static int Create(sqlite3*,
