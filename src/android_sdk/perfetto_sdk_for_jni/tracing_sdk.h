@@ -314,10 +314,7 @@ class CorrelationId {
     delete static_cast<CorrelationId*>(ptr);
   }
 
-  const char* set_str(std::string_view val) {
-    str_ = val;
-    return str_.c_str();
-  }
+  std::string* mutable_str() { return &str_; }
   PerfettoTeHlExtraCorrelationIdUnion* get() { return &correlation_id_; }
 
  private:
@@ -337,10 +334,7 @@ class DebugArg {
   static void delete_arg(void* ptr) { delete static_cast<DebugArg*>(ptr); }
 
   const char* name() const { return name_.c_str(); }
-  const char* set_value(std::string_view val) {
-    value_ = val;
-    return value_.c_str();
-  }
+  std::string* mutable_value() { return &value_; }
   PerfettoTeHlExtraDebugArgUnion* get() { return &arg_; }
 
  private:
@@ -356,10 +350,7 @@ class ProtoField {
   ProtoField& operator=(const ProtoField&) = delete;
   static void delete_field(void* ptr) { delete static_cast<ProtoField*>(ptr); }
 
-  const char* set_str(std::string_view val) {
-    str_ = val;
-    return str_.c_str();
-  }
+  std::string* mutable_str() { return &str_; }
 
   uint8_t* set_bytes(uint32_t id, size_t len) {
     bytes_.reset(len > 0 ? new uint8_t[len] : nullptr);
