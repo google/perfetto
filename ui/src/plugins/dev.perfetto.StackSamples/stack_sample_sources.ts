@@ -28,6 +28,7 @@ export const STACK_SAMPLE_SOURCE_SCHEMAS: ReadonlyArray<StackSampleSourceSchema>
     {source: 'gecko', title: 'Gecko CPU Profile', order: 20},
     {source: 'simpleperf', title: 'Simpleperf CPU Profile', order: 20},
     {source: 'perf_text', title: 'Perf Text CPU Profile', order: 20},
+    {source: 'windows.etw', title: 'Event Tracing for Windows', order: 20},
   ];
 
 const SCHEMA_BY_SOURCE = new Map(

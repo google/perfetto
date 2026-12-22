@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/string_view.h"
@@ -32,6 +33,7 @@
 #include "src/trace_processor/importers/common/tracks.h"
 #include "src/trace_processor/importers/etw/disk_io_tracker.h"
 #include "src/trace_processor/importers/etw/file_io_tracker.h"
+#include "src/trace_processor/importers/etw/stack_walk_tracker.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 
@@ -69,7 +71,8 @@ EtwParser::EtwParser(TraceProcessorContext* context)
     : context_(context),
       anonymized_process_string_id_(
           context->storage->InternString("Anonymized Process")),
-      disk_io_tracker_(context) {}
+      disk_io_tracker_(context),
+      stack_walk_tracker_(context) {}
 
 base::Status EtwParser::ParseEtwEvent(uint32_t cpu,
                                       int64_t ts,
@@ -118,6 +121,15 @@ base::Status EtwParser::ParseEtwEvent(uint32_t cpu,
 
   if (decoder.has_disk_io()) {
     disk_io_tracker_.ParseDiskIo(ts, utid, decoder.disk_io());
+  }
+
+  if (decoder.has_stack_walk()) {
+    stack_walk_tracker_.ParseStackWalk(ts, cpu, utid, decoder.stack_walk(),
+                                       data.sequence_state.get());
+  } else {
+    // Keep track of the latest event so that if a `StackWalk` event with the
+    // same timestamp follows, its call stack can be attached to this event.
+    stack_walk_tracker_.SetLatestEvent(ts, decoder);
   }
 
   return base::OkStatus();

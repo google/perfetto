@@ -57,16 +57,14 @@ WITH RECURSIVE
   referenced(id) AS (
     SELECT tc.async_context_id
     FROM __intrinsic_profiler_sample AS ps
-    JOIN __intrinsic_profiler_task_context AS tc
-      ON tc.id = ps.task_context_id
+    JOIN __intrinsic_profiler_task_context AS tc ON tc.id = ps.task_context_id
     WHERE
       ps.callsite_id IS NOT NULL
       AND tc.async_context_id IS NOT NULL
     UNION
     SELECT ac.parent_id
     FROM __intrinsic_profiler_async_context AS ac
-    JOIN referenced AS r
-      ON ac.id = r.id
+    JOIN referenced AS r ON ac.id = r.id
     WHERE
       ac.parent_id IS NOT NULL
   )
@@ -139,7 +137,9 @@ CREATE PERFETTO VIEW stack_sample(
   -- The captured callstack.
   callsite_id JOINID(stack_profile_callsite.id),
   -- The sampling session this sample came from, if known.
-  session_id JOINID(stack_sample_session.id)
+  session_id JOINID(stack_sample_session.id),
+  -- An optional display name for the sample, to override the default "Sample".
+  name STRING
 )
 AS
 SELECT
@@ -149,7 +149,8 @@ SELECT
   task_context_id,
   execution_context_id,
   callsite_id,
-  session_id
+  session_id,
+  name
 FROM __intrinsic_profiler_sample
 WHERE
   callsite_id IS NOT NULL;
@@ -204,8 +205,7 @@ WHERE
     FROM __intrinsic_profiler_sample AS ps
     JOIN __intrinsic_profiler_counter_set AS pcs
       ON pcs.counter_set_id = ps.counter_set_id
-    JOIN counter AS c
-      ON c.id = pcs.counter_id
+    JOIN counter AS c ON c.id = pcs.counter_id
     WHERE
       ps.callsite_id IS NOT NULL
   );
@@ -227,7 +227,6 @@ SELECT c.id, ps.id AS stack_sample_id, c.track_id, c.value
 FROM __intrinsic_profiler_sample AS ps
 JOIN __intrinsic_profiler_counter_set AS pcs
   ON pcs.counter_set_id = ps.counter_set_id
-JOIN __intrinsic_counter AS c
-  ON c.id = pcs.counter_id
+JOIN __intrinsic_counter AS c ON c.id = pcs.counter_id
 WHERE
   ps.callsite_id IS NOT NULL;
