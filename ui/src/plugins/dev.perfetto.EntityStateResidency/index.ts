@@ -30,14 +30,6 @@ export default class implements PerfettoPlugin {
   static readonly dependencies = [StandardGroupsPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    ctx.selection.registerAreaSelectionTab(
-      createAggregationTab(
-        ctx,
-        new EntityStateResidencySelectionAggregator(),
-        200,
-      ),
-    );
-
     const result = await ctx.engine.query(`
           INCLUDE PERFETTO MODULE android.entity_state_residency;
           SELECT
@@ -50,6 +42,18 @@ export default class implements PerfettoPlugin {
           ORDER BY
             entity_name, state_name
         `);
+
+    if (result.numRows() === 0) {
+      return;
+    }
+
+    ctx.selection.registerAreaSelectionTab(
+      createAggregationTab(
+        ctx,
+        new EntityStateResidencySelectionAggregator(),
+        200,
+      ),
+    );
 
     let entityResidencyGroup: TrackNode | undefined;
     let currentGroup: TrackNode | undefined;
