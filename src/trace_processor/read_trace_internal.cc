@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
@@ -173,14 +174,23 @@ std::optional<std::string> GetPermalinkHash(const std::string& url) {
   return std::nullopt;
 }
 
-#if PERFETTO_TP_HTTP_IMPORT_SUPPORTED()
-
 // GCS bucket that backs ui.perfetto.dev share links. A permalink hash resolves
 // to a small JSON object stored at <kPermalinkBucketUrl><hash>, which in turn
 // references the underlying trace via its "traceUrl" field. Keep in sync with
 // ui/src/base/gcs_uploader.ts and ui/src/frontend/permalink.ts.
 constexpr char kPermalinkBucketUrl[] =
     "https://storage.googleapis.com/perfetto-ui-data/";
+
+// Allowed prefixes for the "traceUrl" field resolved from a permalink. Anyone
+// can upload a permalink JSON, so refuse to fetch arbitrary URLs (including
+// curl flags or non-HTTP schemes). Keep in sync with ALLOWED_TRACE_URLS in
+// python/perfetto/tools/download_trace.py.
+constexpr std::string_view kAllowedPermalinkTraceUrls[] = {
+    kPermalinkBucketUrl,
+    "https://storage.googleapis.com/perfetto-misc/",
+};
+
+#if PERFETTO_TP_HTTP_IMPORT_SUPPORTED()
 
 #if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
 constexpr char kPathSep = '\\';
@@ -238,11 +248,7 @@ std::optional<std::string> CachePathForUrl(const std::string& url) {
   return *dir + kPathSep + name.c_str();
 }
 
-// Builds curl to fetch `url` with its stderr redirected to `stderr_wr`. The
-// flags keep curl quiet: -L follows redirects, -f makes it fail (non-zero exit,
-// empty body) on HTTP errors and -sS suppresses the progress meter while still
-// emitting actual error messages on stderr (which we capture rather than let
-// leak to the terminal).
+// Builds curl to fetch `url` with its stderr redirected to `stderr_wr`.
 //
 // If `if_modified_since_file` is set, curl issues a conditional GET (-z), using
 // that file's modification time as the If-Modified-Since value. The server then
@@ -253,12 +259,7 @@ base::Subprocess MakeCurl(
     const std::optional<std::string>& if_modified_since_file,
     base::ScopedPlatformHandle stderr_wr) {
   base::Subprocess curl;
-  curl.args.exec_cmd = {"curl", "-L", "-f", "-sS"};
-  if (if_modified_since_file) {
-    curl.args.exec_cmd.push_back("-z");
-    curl.args.exec_cmd.push_back(*if_modified_since_file);
-  }
-  curl.args.exec_cmd.push_back(url);
+  curl.args.exec_cmd = BuildCurlArgs(url, if_modified_since_file);
   curl.args.stdin_mode = base::Subprocess::InputMode::kDevNull;
   curl.args.stdout_mode = base::Subprocess::OutputMode::kBuffer;
   curl.args.stderr_mode = base::Subprocess::OutputMode::kFd;
@@ -426,6 +427,11 @@ base::StatusOr<std::string> ResolvePermalink(const std::string& hash) {
         "contain saved UI state).",
         hash.c_str());
   }
+  if (!IsAllowedPermalinkTraceUrl(*trace_url)) {
+    return base::ErrStatus(
+        "Perfetto UI permalink '%s' points to a disallowed trace URL: '%s'",
+        hash.c_str(), trace_url->c_str());
+  }
   return *trace_url;
 }
 
@@ -533,6 +539,35 @@ base::Status ReadTraceUsingRead(
   return base::OkStatus();
 }
 }  // namespace
+
+bool IsAllowedPermalinkTraceUrl(std::string_view url) {
+  for (std::string_view prefix : kAllowedPermalinkTraceUrls) {
+    if (base::StartsWith(url, prefix))
+      return true;
+  }
+  return false;
+}
+
+std::vector<std::string> BuildCurlArgs(
+    const std::string& url,
+    const std::optional<std::string>& if_modified_since_file) {
+  // --disable must be first so curl ignores user curlrc files. --globoff
+  // disables URL globbing, -L follows redirects, -f fails on HTTP errors, -sS
+  // suppresses the progress meter while keeping error messages on stderr,
+  // --proto/--proto-redir restrict schemes to HTTP(S) even across redirects,
+  // and --url prevents curl from parsing `url` as a command-line option.
+  std::vector<std::string> args = {
+      "curl",    "--disable",   "--globoff",     "-L",          "-f", "-sS",
+      "--proto", "=http,https", "--proto-redir", "=http,https",
+  };
+  if (if_modified_since_file) {
+    args.push_back("-z");
+    args.push_back(*if_modified_since_file);
+  }
+  args.push_back("--url");
+  args.push_back(url);
+  return args;
+}
 
 base::Status ReadTraceUnfinalized(
     TraceProcessor* tp,
