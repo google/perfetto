@@ -94,9 +94,8 @@ Pipelines do not do everything SQL does yet. Split the work like this:
 | Sorting by numeric columns | `\|> ORDER BY col [DESC]` |
 | Sorting by strings or expressions, or `LIMIT` | In SQL over the table the pipeline saves. |
 
-A pipeline can be a statement on its own or the body of
-`CREATE [OR REPLACE] PERFETTO TABLE`. It cannot yet be the body of a view,
-function or `WITH` clause.
+A pipeline can be written wherever SQL takes a `SELECT`, so a query can move
+to pipe syntax one subquery, view or `WITH` clause at a time.
 
 ---
 

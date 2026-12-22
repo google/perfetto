@@ -46,8 +46,8 @@
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
+#include "src/trace_processor/perfetto_sql/pipesql/translator.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_window_function.h"
@@ -187,11 +187,18 @@ class PerfettoSqlConnection {
   base::StatusOr<SqliteConnection::PreparedStatement> PrepareSqliteStatement(
       SqlSource sql);
 
-  // Loads a serialized pipeline statement and executes it into a RowIterator,
-  // binding `args` as its positional dataframe arguments.
+  // Runs the pipeline `text`, nested in SQL, reading the relations `passed`
+  // from `args`: compiled, or as compiled before while the tables it reads
+  // are unchanged. Fails if its outputs are no longer named `outputs`, as
+  // when the SQL around it was written.
   base::StatusOr<pipeline::RowIterator> LoadPipeline(
-      std::string_view serialized,
+      std::string_view text,
+      std::string_view outputs,
+      const std::vector<uint32_t>& passed,
       base::Span<const dataframe::Dataframe* const> args);
+
+  // The most compiled pipelines kept.
+  static constexpr size_t kMaxCompiledPipelines = 1024;
 
   // Registers a virtual table module with the given name.
   //
@@ -501,16 +508,22 @@ class PerfettoSqlConnection {
                               const PerfettoSqlParser& parser);
 
   // Creates a runtime table and registers it with SQLite.
-  base::Status ExecuteCreateTable(PerfettoSqlParser::CreateTable create_table,
-                                  const SqlSource& statement_sql);
+  base::Status ExecuteCreateTable(PerfettoSqlParser::CreateTable create_table);
+
+  // A pipeline nested in SQL, compiled.
+  struct CompiledPipeline {
+    pipeline::PreparedStatement statement;
+    // The SQL building each relation it reads from SQL, as a view.
+    std::vector<std::string> sql_args;
+  };
+  base::StatusOr<pipeline::RowIterator> RunPipeline(
+      const CompiledPipeline&,
+      std::string_view outputs,
+      base::Span<const dataframe::Dataframe* const> args);
 
   base::Status ExecuteCreateView(const PerfettoSqlParser::CreateView&);
 
   base::Status ExecuteCreateMacro(const PerfettoSqlParser::CreateMacro&);
-
-  base::StatusOr<SqliteConnection::PreparedStatement> PreparePipeline(
-      pipeline::PreparedStatement,
-      const SqlSource&);
 
   base::Status ExecuteCreateIndex(const PerfettoSqlParser::CreateIndex&);
 
@@ -693,8 +706,9 @@ class PerfettoSqlConnection {
   bool interrupt_includes_ = false;
   // Passed to every parser, for compiling pipelines.
   std::unique_ptr<ConnectionCatalog> catalog_;
-  // Stamps the pipeline plans this connection writes into SQL.
-  pipeline::PlanKey plan_key_ = pipeline::PlanKey::Random();
+  // By text and the tags of the relations passed.
+  base::FlatHashMap<std::string, std::unique_ptr<CompiledPipeline>>
+      compiled_pipelines_;
 
   // Reused across Execute() calls via Reset() to avoid the syntaqlite
   // create/destroy round-trip. Re-entrant Execute() and include frames

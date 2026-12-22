@@ -37,6 +37,7 @@
 #include "src/trace_processor/perfetto_sql/engine/sqlite_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
+#include "src/trace_processor/perfetto_sql/pipesql/translator.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_value.h"
 #include "src/trace_processor/sqlite/sqlite_utils.h"
@@ -52,18 +53,21 @@ constexpr char kDataframesPointerType[] = "PIPELINE_DATAFRAMES";
 // Shared, so a cursor keeps the dataframes it loaded alive.
 using SharedDataframe = std::shared_ptr<const dataframe::Dataframe>;
 
-// What __intrinsic_dataframes gives: the dataframes, in the order the statement
-// numbers them, null for a relation with no rows.
+// What __intrinsic_dataframes gives: the relations a pipeline reads as `&N`,
+// each with its tag N and its rows, null if it has none.
 struct DataframeList {
+  std::vector<uint32_t> tags;
   std::vector<SharedDataframe> dataframes;
 };
 
-// The table function's arguments: the statement, then the list of dataframes it
-// reads. They come before the outputs: SQLite only says which of a table's
-// first 63 columns a query reads, and those are best spent on the outputs.
-constexpr int kPlanColumn = 0;
-constexpr int kDataframesColumn = 1;
-constexpr int kFirstOutputColumn = 2;
+// The table function's arguments: the pipeline's text, its outputs, then the
+// list of the relations it reads. They come before the outputs: SQLite only
+// says which of a table's first 63 columns a query reads, and those are best
+// spent on the outputs.
+constexpr int kTextColumn = 0;
+constexpr int kOutputsColumn = 1;
+constexpr int kDataframesColumn = 2;
+constexpr int kFirstOutputColumn = 3;
 
 // idxNum: whether dataframes are given.
 constexpr int kHasDataframes = 1;
@@ -82,7 +86,8 @@ struct SqliteCellCallback {
 
 std::string Schema() {
   // Public names (which may repeat) are applied by the outer SELECT.
-  std::vector<std::string> columns{"pipeline HIDDEN", "dataframes HIDDEN"};
+  std::vector<std::string> columns{"pipeline HIDDEN", "outputs HIDDEN",
+                                   "dataframes HIDDEN"};
   for (uint32_t i = 0; i < pipeline::kMaxPipelineColumns; ++i) {
     columns.push_back("c" + std::to_string(i));
   }
@@ -96,34 +101,40 @@ int CheckStatus(PipelineModule::Cursor* cursor) {
                      : sqlite::utils::SetError(cursor->pVtab, status);
 }
 
-// The slow path of Filter: loads the statement in `argv[0]`, reading `args`,
-// into `c`.
+std::string_view TextOf(sqlite3_value* value) {
+  return std::string_view(
+      reinterpret_cast<const char*>(sqlite3_value_text(value)),
+      static_cast<size_t>(sqlite3_value_bytes(value)));
+}
+
+// The slow path of Filter: loads the pipeline `argv` gives into `c`.
 PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
                             int idx_num,
                             sqlite3_value** argv) {
-  if (sqlite3_value_type(argv[0]) != SQLITE_BLOB) {
-    return sqlite::utils::SetError(c->pVtab,
-                                   "__intrinsic_pipeline: expected a plan");
+  if (sqlite3_value_type(argv[0]) != SQLITE_TEXT ||
+      sqlite3_value_type(argv[1]) != SQLITE_TEXT) {
+    return sqlite::utils::SetError(
+        c->pVtab, "__intrinsic_pipeline: expected a pipeline and its outputs");
   }
   // Only alive while Load runs: once bound, the iterator shares ownership of
   // each column it reads, so nothing needs to keep the dataframes alive.
-  std::vector<const dataframe::Dataframe*> inputs;
+  const DataframeList no_relations;
+  const DataframeList* list = &no_relations;
   if (idx_num & kHasDataframes) {
-    const auto* list =
-        sqlite::value::Pointer<DataframeList>(argv[1], kDataframesPointerType);
+    list =
+        sqlite::value::Pointer<DataframeList>(argv[2], kDataframesPointerType);
     if (!list) {
       return sqlite::utils::SetError(
           c->pVtab, "__intrinsic_pipeline: expected dataframes");
     }
-    for (const SharedDataframe& input : list->dataframes) {
-      inputs.push_back(input.get());
-    }
+  }
+  std::vector<const dataframe::Dataframe*> inputs;
+  for (const SharedDataframe& input : list->dataframes) {
+    inputs.push_back(input.get());
   }
   PipelineModule::Context* context = PipelineModule::GetVtab(c->pVtab)->context;
   auto rows = context->connection->LoadPipeline(
-      std::string_view(static_cast<const char*>(sqlite3_value_blob(argv[0])),
-                       static_cast<size_t>(sqlite3_value_bytes(argv[0]))),
-      inputs);
+      TextOf(argv[0]), TextOf(argv[1]), list->tags, inputs);
   if (!rows.ok()) {
     return sqlite::utils::SetError(c->pVtab, rows.status());
   }
@@ -133,20 +144,30 @@ PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
 
 }  // namespace
 
+std::shared_ptr<const dataframe::Dataframe> DataframeOfArg(sqlite3_stmt* stmt) {
+  const auto* dataframe = sqlite::value::Pointer<SharedDataframe>(
+      sqlite3_column_value(stmt, 0), kDataframePointerType);
+  return dataframe ? *dataframe : nullptr;
+}
+
 void DataframesFunction::Step(sqlite3_context* ctx,
                               int argc,
                               sqlite3_value** argv) {
   auto list = std::make_unique<DataframeList>();
-  list->dataframes.reserve(static_cast<size_t>(argc));
-  for (int i = 0; i < argc; ++i) {
+  for (int i = 0; i + 1 < argc; i += 2) {
     // A pointer reads as NULL, so only a NULL without one is no rows.
-    const auto* dataframe =
-        sqlite::value::Pointer<SharedDataframe>(argv[i], kDataframePointerType);
-    if (!dataframe && !sqlite::value::IsNull(argv[i])) {
-      return sqlite::utils::SetError(
-          ctx, base::ErrStatus("%s: expected dataframes", kName));
+    const auto* dataframe = sqlite::value::Pointer<SharedDataframe>(
+        argv[i + 1], kDataframePointerType);
+    if (sqlite3_value_type(argv[i]) != SQLITE_INTEGER ||
+        (!dataframe && !sqlite::value::IsNull(argv[i + 1]))) {
+      break;
     }
+    list->tags.push_back(static_cast<uint32_t>(sqlite3_value_int64(argv[i])));
     list->dataframes.push_back(dataframe ? *dataframe : nullptr);
+  }
+  if (list->tags.size() * 2 != static_cast<size_t>(argc)) {
+    return sqlite::utils::SetError(
+        ctx, base::ErrStatus("%s: expected tags and dataframes", kName));
   }
   return sqlite::result::UniquePointer(ctx, std::move(list),
                                        kDataframesPointerType);
@@ -217,19 +238,21 @@ int PipelineModule::Disconnect(sqlite3_vtab* vtab) {
 }
 
 int PipelineModule::BestIndex(sqlite3_vtab*, sqlite3_index_info* info) {
-  int plan = -1;
+  int text = -1;
+  int outputs = -1;
   int dataframes = -1;
   for (int i = 0; i < info->nConstraint; ++i) {
     const auto& constraint = info->aConstraint[i];
     if (constraint.op != SQLITE_INDEX_CONSTRAINT_EQ) {
       continue;
     }
-    // Without the plan and its arguments there is nothing to run.
-    if (constraint.iColumn == kPlanColumn) {
+    // Without the pipeline and its arguments there is nothing to run.
+    if (constraint.iColumn == kTextColumn ||
+        constraint.iColumn == kOutputsColumn) {
       if (!constraint.usable) {
         return SQLITE_CONSTRAINT;
       }
-      plan = i;
+      (constraint.iColumn == kTextColumn ? text : outputs) = i;
     }
     if (constraint.iColumn == kDataframesColumn) {
       if (!constraint.usable) {
@@ -238,12 +261,14 @@ int PipelineModule::BestIndex(sqlite3_vtab*, sqlite3_index_info* info) {
       dataframes = i;
     }
   }
-  if (plan == -1) {
+  if (text == -1 || outputs == -1) {
     return SQLITE_CONSTRAINT;
   }
   int argc = 0;
-  info->aConstraintUsage[plan].argvIndex = ++argc;
-  info->aConstraintUsage[plan].omit = true;
+  info->aConstraintUsage[text].argvIndex = ++argc;
+  info->aConstraintUsage[text].omit = true;
+  info->aConstraintUsage[outputs].argvIndex = ++argc;
+  info->aConstraintUsage[outputs].omit = true;
   info->idxNum = 0;
   if (dataframes != -1) {
     info->aConstraintUsage[dataframes].argvIndex = ++argc;

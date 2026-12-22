@@ -34,7 +34,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/test_catalog.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/sqlite/sqlite_connection.h"
@@ -70,28 +69,26 @@ class PlanSerializationTest : public ::testing::Test {
   // The plan as it is written into SQL, reading its SQL sources as dataframe
   // arguments, whose dataframes are built into `dataframes_`.
   LogicalPlan Compile(const std::string& sql) {
-    PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
-    parser.Reset(SqlSource::FromExecuteQuery(sql));
-    PERFETTO_CHECK(parser.Next());
-    LogicalPlan plan = TestCatalog::ExtractPlan(
-        std::move(std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement())
-                      .statement));
+    auto statement = PerfettoSqlParser::TranslatePipelineText(
+        SqlSource::FromExecuteQuery(sql), catalog_, {});
+    PERFETTO_CHECK(statement.ok());
+    LogicalPlan plan = TestCatalog::ExtractPlan(std::move(*statement));
     auto dataframes =
         TestCatalog::BuildSqlSources(connection_.get(), &pool_, plan);
     PERFETTO_CHECK(dataframes.ok());
     dataframes_ = std::move(*dataframes);
-    return MoveSqlSourcesToDataframeArgs(std::move(plan)).plan;
+    MoveSqlSourcesToDataframeArgs(&plan, 0);
+    return plan;
   }
 
   std::string Serialize(const std::string& sql) {
-    return SerializePlan(Compile(sql), &key_);
+    return SerializePlan(Compile(sql));
   }
 
   base::StatusOr<BoundPlan> Deserialize(const std::string& bytes) {
-    return DeserializePlan(bytes, key_, catalog_);
+    return ResolveCompiledPlan(DeserializePlan(bytes), catalog_);
   }
 
-  PlanKey key_{1, 2};
   StringPool pool_;
   std::unique_ptr<SqliteConnection> connection_;
   TestCatalog catalog_;
@@ -145,61 +142,14 @@ TEST_F(PlanSerializationTest, PlansRoundTrip) {
   }
 }
 
-TEST_F(PlanSerializationTest, ChangedTablesAreRefused) {
-  std::string bytes = Serialize(
-      "FROM df |> TREE ACCUMULATE UP SUM(self) AS total |> SELECT id, total");
-  catalog_.RemoveTable("df");
-  EXPECT_THAT(Deserialize(bytes).status().message(),
-              HasSubstr("'df' no longer exists"));
-  catalog_.AddTable("df", {"id", "parent_id", "other"}, {{0, std::nullopt, 1}});
-  EXPECT_THAT(Deserialize(bytes).status().message(),
-              HasSubstr("'df' has changed"));
-  catalog_.RemoveTable("df");
-  catalog_.AddTable("df", {"id", "parent_id"}, {{0, std::nullopt}});
-  EXPECT_THAT(Deserialize(bytes).status().message(),
-              HasSubstr("'df' has changed"));
-}
-
-// A table made again as it was is read as before, as a view persists.
-TEST_F(PlanSerializationTest, RemadeTablesAreRead) {
-  std::string bytes = Serialize("FROM df |> SELECT id, self");
-  catalog_.RemoveTable("df");
-  catalog_.AddTable("df", {"id", "parent_id", "self"},
-                    {{1, 0, 5}, {0, std::nullopt, 6}});
-  EXPECT_TRUE(Deserialize(bytes).ok());
-}
-
-// Anyone can write bytes into SQL, so only bytes the key stamped are read.
-TEST_F(PlanSerializationTest, UnstampedPlansAreRefused) {
-  for (const char* sql : kPipelines) {
-    std::string bytes = Serialize(sql);
-    for (size_t size = 0; size < bytes.size(); ++size) {
-      EXPECT_FALSE(Deserialize(bytes.substr(0, size)).ok())
-          << sql << " cut to " << size;
-    }
-    EXPECT_FALSE(Deserialize(bytes + '\0').ok()) << sql;
-    for (size_t at = 0; at < bytes.size(); ++at) {
-      std::string corrupt = bytes;
-      corrupt[at] = static_cast<char>(corrupt[at] ^ 1);
-      EXPECT_FALSE(Deserialize(corrupt).ok()) << sql << " at " << at;
-    }
-    EXPECT_FALSE(DeserializePlan(bytes, PlanKey(1, 3), catalog_).ok()) << sql;
-  }
-}
-
-TEST_F(PlanSerializationTest, PlansWithTooManyOutputsAreNotWritten) {
-  const dataframe::Dataframe* df = catalog_.FindDataframe("df");
-  ASSERT_NE(df, nullptr);
-  auto make_stmt = [&](uint32_t output_count) {
-    Builder b;
-    std::vector<uint32_t> cols = {0};
-    auto scanned = b.Scan(*df, cols);
-    std::vector<ColumnId> outputs(output_count, scanned.columns[0].id);
-    return b.Finish(scanned.relation, outputs);
-  };
-
-  EXPECT_TRUE(make_stmt(kMaxPipelineColumns).ToSqliteSql(key_).ok());
-  EXPECT_FALSE(make_stmt(kMaxPipelineColumns + 1).ToSqliteSql(key_).ok());
+TEST_F(PlanSerializationTest, PipelinesWithTooManyOutputsAreNotWritten) {
+  EXPECT_TRUE(NestedPipelineSql(
+                  "", std::vector<std::string>(kMaxPipelineColumns, "a"), {})
+                  .ok());
+  EXPECT_FALSE(
+      NestedPipelineSql(
+          "", std::vector<std::string>(kMaxPipelineColumns + 1, "a"), {})
+          .ok());
 }
 
 // A lookup checks no two operations share the tag it finds.

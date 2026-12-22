@@ -52,7 +52,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -94,38 +93,12 @@ PlanType ColumnType(const dataframe::Dataframe& dataframe, uint32_t i) {
   return PlanType(type.Is<core::Id>() ? StorageType{core::Uint32{}} : type);
 }
 
-// The stamp of a table's name and of the index, name and type of each column
-// a scan reads, by which a read plan tells whether the table has changed. In
-// the host's byte order, as only the process which wrote it checks it.
-class TableStamp {
- public:
-  PERFETTO_NO_INLINE explicit TableStamp(std::string_view table) {
-    AddString(table);
-  }
-
-  PERFETTO_NO_INLINE void AddColumn(uint32_t index,
-                                    std::string_view name,
-                                    const PlanType& type) {
-    data_.append(reinterpret_cast<const char*>(&index), sizeof(index));
-    AddString(name);
-    PERFETTO_DCHECK(type.is_null() || type.storage());
-    data_.push_back(
-        type.is_null() ? '\0' : static_cast<char>(type.storage()->index() + 1));
-  }
-
-  uint64_t Stamp(const PlanKey& key) const {
-    return key.Stamp(PlanKey::Use(PlanKey::TableStamp{}), data_);
-  }
-
- private:
-  void AddString(std::string_view text) {
-    auto size = static_cast<uint32_t>(text.size());
-    data_.append(reinterpret_cast<const char*>(&size), sizeof(size));
-    data_.append(text);
-  }
-
-  std::string data_;
-};
+bool SameType(const PlanType& a, const PlanType& b) {
+  std::optional<StorageType> x = a.storage();
+  std::optional<StorageType> y = b.storage();
+  return a.is_null() == b.is_null() && x.has_value() == y.has_value() &&
+         (!x || x->index() == y->index());
+}
 
 }  // namespace
 
@@ -416,10 +389,9 @@ const OperationRegistration& Scan::registration() const {
   return kRegistration;
 }
 
-base::Status Scan::ResolveDataframes(const LogicalPlan&,
+base::Status Scan::ResolveDataframes(const LogicalPlan& plan,
                                      PlanNodeId self,
                                      const Catalog* catalog,
-                                     const PlanKey* key,
                                      Bindings* bindings) const {
   auto* data = std::get_if<Scan::Dataframe>(&source_);
   if (!data) {
@@ -436,22 +408,17 @@ base::Status Scan::ResolveDataframes(const LogicalPlan&,
                            static_cast<int>(data->name.size()),
                            data->name.data());
   }
-  // A plan written into SQL may be read after the table changed.
-  if (key) {
-    const std::vector<std::string>& names = dataframe->column_names();
-    TableStamp stamp(data->name);
-    bool in_range = true;
-    PERFETTO_NO_VECTORIZE_LOOP
-    for (const ScanDataframeColumn& column : data->read) {
-      uint32_t i = column.index;
-      in_range = in_range && i < names.size();
-      if (in_range) {
-        stamp.AddColumn(i, names[i], ColumnType(*dataframe, i));
-      }
-    }
-    if (!in_range || stamp.Stamp(*key) != data->stamp) {
+  // A compiled plan is kept, and run again after the table may have been
+  // replaced: it must still have each column read, as it was.
+  const std::vector<std::string>& names = dataframe->column_names();
+  for (uint32_t i = 0; i < data->read.size(); ++i) {
+    uint32_t index = data->read[i].index;
+    if (index >= names.size() ||
+        names[index] != plan.names().text(data->read[i].name) ||
+        !SameType(ColumnType(*dataframe, index),
+                  plan.columns()[columns_[i].id].type)) {
       return base::ErrStatus(
-          "Pipeline: table '%.*s' has changed since the pipeline was written",
+          "Pipeline: table '%.*s' has changed since the pipeline was compiled",
           static_cast<int>(data->name.size()), data->name.data());
     }
   }
@@ -536,6 +503,7 @@ base::Status Scan::BindDataframeArgs(
 }
 
 void Scan::MoveSqlSourcesToDataframeArgs(const NameTable& table,
+                                         uint32_t first,
                                          std::vector<std::string>* sql_args) {
   auto& args = *sql_args;
   auto& scan = *this;
@@ -552,7 +520,22 @@ void Scan::MoveSqlSourcesToDataframeArgs(const NameTable& table,
   args.push_back("SELECT " + std::string(kDataframeAggFunction) + "(" +
                  QuoteString(base::Join(names, ",")) + ", " +
                  base::Join(references, ", ") + ") FROM " + from);
-  scan.source_ = Scan::DataframeArg{static_cast<uint32_t>(args.size() - 1), {}};
+  scan.source_ =
+      Scan::DataframeArg{first + static_cast<uint32_t>(args.size() - 1), {}};
+}
+
+void Scan::ArgColumns(const NameTable& table,
+                      std::vector<std::vector<std::string>>* columns) const {
+  const auto* arg = std::get_if<DataframeArg>(&source_);
+  if (!arg) {
+    return;
+  }
+  if (columns->size() <= arg->index) {
+    columns->resize(arg->index + 1);
+  }
+  for (const NamedColumn& column : columns_) {
+    (*columns)[arg->index].push_back(table.text(column.name));
+  }
 }
 
 void Scan::Serialize(PlanCodec& c) {
@@ -582,25 +565,6 @@ void Scan::Serialize(PlanCodec& c) {
   auto& data = std::get<Dataframe>(source_);
   c.Str(&data.name);
   c.Vec(&data.read);
-  uint64_t stamp = data.stamp;
-  if (!c.reading()) {
-    if (c.has_key()) {
-      TableStamp table_stamp(data.name);
-      PERFETTO_NO_VECTORIZE_LOOP
-      for (uint32_t i = 0; i < columns_.size(); ++i) {
-        table_stamp.AddColumn(data.read[i].index,
-                              c.plan().names().text(data.read[i].name),
-                              c.plan().columns()[columns_[i].id].type);
-      }
-      stamp = table_stamp.Stamp(c.key());
-    } else {
-      stamp = 0;
-    }
-  }
-  c.Pod(&stamp);
-  if (c.reading()) {
-    data.stamp = stamp;
-  }
 }
 
 }  // namespace perfetto::trace_processor::pipeline
