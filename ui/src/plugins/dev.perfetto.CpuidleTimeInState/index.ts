@@ -124,24 +124,27 @@ export default class implements PerfettoPlugin {
   }
 
   async onTraceLoad(ctx: Trace): Promise<void> {
-    const group = new TrackNode({
-      name: 'CPU Idle Time In State',
-      isSummary: true,
-    });
-
     const e = ctx.engine;
-    const numMachines = await getMachineCount(e);
-    await e.query(`INCLUDE PERFETTO MODULE linux.cpu.idle_time_in_state;`);
-    const states = await e.query(
-      `select distinct
+    const states = await e.query(`
+      INCLUDE PERFETTO MODULE linux.cpu.idle_time_in_state;
+      select distinct
          c.machine_id as machineId,
          machine.name as machineName,
          machine.label_index as machineLabelIndex,
          c.state
        from linux_cpu_idle_time_in_state_counters c
        left join machine on machine.id = c.machine_id
-       order by c.machine_id, c.state`,
-    );
+       order by c.machine_id, c.state
+    `);
+    if (states.numRows() === 0) {
+      return;
+    }
+
+    const numMachines = await getMachineCount(e);
+    const group = new TrackNode({
+      name: 'CPU Idle Time In State',
+      isSummary: true,
+    });
     const it = states.iter({
       machineId: NUM,
       machineName: STR_NULL,
