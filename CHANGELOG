@@ -23,6 +23,10 @@ Unreleased:
      one column and `IN` with more than 64 values on the next, e.g.
      `a = 1 AND b IN (SELECT ...)`, returning rows which did not match
      the `=`.
+   * Added `--align-starts` and `--overlay` to `trace_processor util merge`.
+     They line up the first events of traces whose clocks cannot place
+     them, and `--overlay` also keeps each trace on its own machine to
+     overlay runs recorded at different times.
    * Fixed the `android_startup` metric, and anything else that includes
      `android.frames.timeline`, using over 10x more memory than in v58 on
      some traces, enough to run out of memory (regression introduced in
