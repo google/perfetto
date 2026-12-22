@@ -297,6 +297,49 @@ TEST_F(RelationAnalyzerTest, ReadsWithinPipeStages) {
 
 // What is read at a node of a statement sees the CTEs in scope there, and only
 // those.
+// A query read inside an expression, or a statement other than a select,
+// sees the CTEs in scope there.
+TEST_F(RelationAnalyzerTest, ReadsWithinExpressionsAndStatements) {
+  const std::string kHere = "SELECT 1 AS here";
+  const std::string kWith = "WITH t AS (SELECT id FROM slice) ";
+  for (const std::string& sql : {
+           "SELECT * FROM thread WHERE utid IN (SELECT 1 AS here)",
+           "SELECT * FROM thread WHERE EXISTS (SELECT 1 AS here)",
+           "SELECT (SELECT 1 AS here) FROM thread",
+           "SELECT * FROM thread WHERE utid = 1 AND (SELECT 1 AS here)",
+           "SELECT * FROM thread JOIN slice ON (SELECT 1 AS here)",
+           "SELECT utid FROM thread GROUP BY utid HAVING (SELECT 1 AS here)",
+           "SELECT * FROM thread ORDER BY CASE WHEN (SELECT 1 AS here) THEN 1 "
+           "END",
+           "SELECT * FROM thread LIMIT (SELECT 1 AS here)",
+           "SELECT 1 UNION ALL SELECT abs((SELECT 1 AS here))",
+           "SELECT (SELECT (SELECT 1 AS here))",
+       }) {
+    EXPECT_THAT(ReadAt(kWith + sql, kHere, "t"),
+                testing::ElementsAre("id=slice.id"))
+        << sql;
+  }
+  EXPECT_THAT(ReadAt("INSERT INTO x WITH t AS (SELECT id FROM slice) "
+                     "SELECT * FROM (SELECT 1 AS here)",
+                     kHere, "t"),
+              testing::ElementsAre("id=slice.id"));
+  EXPECT_THAT(
+      ReadAt("CREATE TRIGGER tr AFTER INSERT ON x BEGIN "
+             "DELETE FROM x WHERE id IN (SELECT 1 AS here); END",
+             kHere, "slice"),
+      testing::ElementsAre("id=slice.id", "ts=slice.ts", "name=slice.name"));
+  // A CTE of an expression's subquery is in scope there and not in another.
+  const std::string kSiblings = R"(
+    SELECT
+      (WITH s AS (SELECT id FROM slice) SELECT * FROM (SELECT 1 AS here)),
+      (SELECT 1 AS there)
+  )";
+  EXPECT_THAT(ReadAt(kSiblings, kHere, "s"),
+              testing::ElementsAre("id=slice.id"));
+  EXPECT_THAT(ReadAt(kSiblings, "SELECT 1 AS there", "s"),
+              testing::ElementsAre("!relation analysis: 's' is not known"));
+}
+
 TEST_F(RelationAnalyzerTest, ReadsSeeTheCtesInScope) {
   const std::string kHere = "SELECT 1 AS here";
   // Through statements, compound selects and joins; the innermost CTE of a
@@ -339,11 +382,10 @@ TEST_F(RelationAnalyzerTest, ReadsSeeTheCtesInScope) {
       testing::ElementsAre("!relation analysis: CTE 'c' has unknown shape"));
   EXPECT_THAT(ReadAt(kDefinition, kHere, "s"),
               testing::ElementsAre("!relation analysis: 's' is not known"));
-  // A node where no query can be read has no known scope.
+  // Inside an expression, only the CTEs around it.
   EXPECT_THAT(
       ReadAt("SELECT * FROM slice WHERE id IN (SELECT 1 AS here)", kHere, "t"),
-      testing::ElementsAre("!relation analysis: could not find the scope of "
-                           "the node being read"));
+      testing::ElementsAre("!relation analysis: 't' is not known"));
 }
 
 TEST_F(RelationAnalyzerTest, KeepsEveryOriginOfAmbiguousJoinColumn) {

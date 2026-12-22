@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -103,12 +104,14 @@ bool IsNatural(SyntaqliteJoinType type) {
          type == SYNTAQLITE_JOIN_TYPE_NATURAL_FULL;
 }
 
-// The CTE definitions of `with`, in order.
-std::vector<const SyntaqliteCteDefinition*> CteDefinitions(
-    SyntaqliteParser* p,
-    const SyntaqliteWithClause& with) {
+// The CTE definitions of the list `ctes`, in order.
+std::vector<const SyntaqliteCteDefinition*> CteDefinitions(SyntaqliteParser* p,
+                                                           uint32_t ctes) {
   std::vector<const SyntaqliteCteDefinition*> out;
-  const void* list = syntaqlite_parser_node(p, with.ctes);
+  if (!syntaqlite_node_is_present(ctes)) {
+    return out;
+  }
+  const void* list = syntaqlite_parser_node(p, ctes);
   uint32_t count = list ? syntaqlite_list_count(list) : 0;
   for (uint32_t i = 0; i < count; ++i) {
     const SyntaqliteNode* node = Node(p, syntaqlite_list_child_id(list, i));
@@ -117,6 +120,145 @@ std::vector<const SyntaqliteCteDefinition*> CteDefinitions(
     }
   }
   return out;
+}
+
+// The children of `node` a query can be read through: every child of a
+// statement, select or expression, and the sources of a pipeline. Lists and
+// the CTEs of WITH, INSERT, UPDATE and DELETE are walked by the caller.
+std::vector<uint32_t> QueryChildren(const SyntaqliteNode& node) {
+  switch (static_cast<int>(node.tag)) {
+    case SYNTAQLITE_NODE_EXPLAIN_STMT:
+      return {node.explain_stmt.stmt};
+    case SYNTAQLITE_NODE_CREATE_VIEW_STMT:
+      return {node.create_view_stmt.select};
+    case SYNTAQLITE_NODE_CREATE_TABLE_STMT:
+      return {node.create_table_stmt.as_select};
+    case SYNTAQLITE_NODE_CREATE_TRIGGER_STMT:
+      return {node.create_trigger_stmt.when_expr,
+              node.create_trigger_stmt.body};
+    case SYNTAQLITE_NODE_CREATE_PERFETTO_VIEW_STMT:
+      return {node.create_perfetto_view_stmt.select};
+    case SYNTAQLITE_NODE_CREATE_PERFETTO_TABLE_STMT:
+      return {node.create_perfetto_table_stmt.select};
+    case SYNTAQLITE_NODE_CREATE_PERFETTO_FUNCTION_STMT:
+      return {node.create_perfetto_function_stmt.select};
+    case SYNTAQLITE_NODE_SELECT_STMT: {
+      const auto& n = node.select_stmt;
+      return {n.columns, n.from_clause, n.where_clause, n.groupby,
+              n.having,  n.orderby,     n.limit_clause, n.window_clause};
+    }
+    case SYNTAQLITE_NODE_COMPOUND_SELECT: {
+      const auto& n = node.compound_select;
+      return {n.left, n.right, n.orderby, n.limit_clause};
+    }
+    case SYNTAQLITE_NODE_VALUES_CLAUSE:
+      return {node.values_clause.rows};
+    case SYNTAQLITE_NODE_RESULT_COLUMN:
+      return {node.result_column.expr};
+    case SYNTAQLITE_NODE_ORDERING_TERM:
+      return {node.ordering_term.expr};
+    case SYNTAQLITE_NODE_LIMIT_CLAUSE:
+      return {node.limit_clause.limit, node.limit_clause.offset};
+    case SYNTAQLITE_NODE_JOIN_CLAUSE:
+      return {node.join_clause.left, node.join_clause.right,
+              node.join_clause.on_expr};
+    case SYNTAQLITE_NODE_JOIN_PREFIX:
+      return {node.join_prefix.source};
+    case SYNTAQLITE_NODE_PAREN_TABLE_SOURCE:
+      return {node.paren_table_source.source};
+    case SYNTAQLITE_NODE_SUBQUERY_TABLE_SOURCE:
+      return {node.subquery_table_source.select};
+    case SYNTAQLITE_NODE_TABLE_REF:
+      return {node.table_ref.args};
+    case SYNTAQLITE_NODE_UPSERT_CLAUSE: {
+      const auto& n = node.upsert_clause;
+      return {n.target_where, n.setlist, n.update_where};
+    }
+    case SYNTAQLITE_NODE_SET_CLAUSE:
+      return {node.set_clause.value};
+    case SYNTAQLITE_NODE_SUBQUERY_EXPR:
+      return {node.subquery_expr.select};
+    case SYNTAQLITE_NODE_EXISTS_EXPR:
+      return {node.exists_expr.select};
+    case SYNTAQLITE_NODE_IN_EXPR:
+      return {node.in_expr.operand, node.in_expr.source};
+    case SYNTAQLITE_NODE_BINARY_EXPR:
+      return {node.binary_expr.left, node.binary_expr.right};
+    case SYNTAQLITE_NODE_IS_EXPR:
+      return {node.is_expr.left, node.is_expr.right};
+    case SYNTAQLITE_NODE_UNARY_EXPR:
+      return {node.unary_expr.operand};
+    case SYNTAQLITE_NODE_PAREN_EXPR:
+      return {node.paren_expr.expr};
+    case SYNTAQLITE_NODE_CAST_EXPR:
+      return {node.cast_expr.expr};
+    case SYNTAQLITE_NODE_COLLATE_EXPR:
+      return {node.collate_expr.expr};
+    case SYNTAQLITE_NODE_ROW_VALUE:
+      return {node.row_value.items};
+    case SYNTAQLITE_NODE_BETWEEN_EXPR: {
+      const auto& n = node.between_expr;
+      return {n.operand, n.low, n.high};
+    }
+    case SYNTAQLITE_NODE_LIKE_EXPR: {
+      const auto& n = node.like_expr;
+      return {n.operand, n.pattern, n.escape};
+    }
+    case SYNTAQLITE_NODE_CASE_EXPR: {
+      const auto& n = node.case_expr;
+      return {n.operand, n.whens, n.else_expr};
+    }
+    case SYNTAQLITE_NODE_CASE_WHEN:
+      return {node.case_when.when_expr, node.case_when.then_expr};
+    case SYNTAQLITE_NODE_FUNCTION_CALL: {
+      const auto& n = node.function_call;
+      return {n.args, n.filter_clause, n.over_clause};
+    }
+    case SYNTAQLITE_NODE_AGGREGATE_FUNCTION_CALL: {
+      const auto& n = node.aggregate_function_call;
+      return {n.args, n.orderby, n.filter_clause, n.over_clause};
+    }
+    case SYNTAQLITE_NODE_ORDERED_SET_FUNCTION_CALL: {
+      const auto& n = node.ordered_set_function_call;
+      return {n.args, n.orderby_expr, n.filter_clause, n.over_clause};
+    }
+    case SYNTAQLITE_NODE_RAISE_EXPR:
+      return {node.raise_expr.error_message};
+    case SYNTAQLITE_NODE_FILTER_OVER:
+      return {node.filter_over.filter_expr, node.filter_over.over_def};
+    case SYNTAQLITE_NODE_WINDOW_DEF: {
+      const auto& n = node.window_def;
+      return {n.partition_by, n.orderby, n.frame};
+    }
+    case SYNTAQLITE_NODE_NAMED_WINDOW_DEF:
+      return {node.named_window_def.window_def};
+    case SYNTAQLITE_NODE_FRAME_SPEC:
+      return {node.frame_spec.start_bound, node.frame_spec.end_bound};
+    case SYNTAQLITE_NODE_FRAME_BOUND:
+      return {node.frame_bound.expr};
+    // A pipeline is read through its sources, and the stages which read
+    // another relation, like FILL GAPS its background.
+    case SYNTAQLITE_NODE_PERFETTO_PIPELINE: {
+      const auto& n = node.perfetto_pipeline;
+      return {n.from, n.intersection, n.graph, n.stages};
+    }
+    case SYNTAQLITE_NODE_PERFETTO_PIPE_SOURCE:
+      return {node.perfetto_pipe_source.select};
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:
+      return {node.perfetto_interval_fill_gaps.background};
+    case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
+      return {node.perfetto_intervals_from_events.stop};
+    case SYNTAQLITE_NODE_PERFETTO_PIPE_JOIN:
+      return {node.perfetto_pipe_join.operand};
+    case SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE: {
+      const auto& n = node.perfetto_graph_tree;
+      return {n.nodes, n.edges, n.seeds};
+    }
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION:
+      return {node.perfetto_interval_intersection.operands};
+    default:
+      return {};
+  }
 }
 
 bool ContainsName(const std::vector<std::string_view>& names,
@@ -236,7 +378,7 @@ class RelationAnalyzer::Impl {
   // must all be in scope before any body is analyzed. One read before it is
   // worked out has unknown shape, so it fails rather than reading a relation
   // of the same name.
-  size_t DeclareCtes(SyntaqliteParser* p, const SyntaqliteWithClause& with);
+  size_t DeclareCtes(SyntaqliteParser* p, uint32_t ctes);
   // Works out the columns of the CTE declared at `ctes_[slot]`.
   void DefineCte(SyntaqliteParser* p,
                  const SyntaqliteCteDefinition& cte,
@@ -247,7 +389,12 @@ class RelationAnalyzer::Impl {
   // compound selects, FROM clauses and pipeline sources. Returns whether `at`
   // was reached; if not, the CTEs in scope are unchanged.
   bool Within(SyntaqliteParser* p, uint32_t id, uint32_t at);
-  bool WithinSources(SyntaqliteParser* p, uint32_t id, uint32_t at);
+  // Whether `at` is within the CTEs of the list `ctes` or within `body`, the
+  // nodes those CTEs are in scope in, bringing them into scope if so.
+  bool WithinCtes(SyntaqliteParser* p,
+                  uint32_t ctes,
+                  std::initializer_list<uint32_t> body,
+                  uint32_t at);
   // The innermost CTE in scope named `name`, if any.
   const Cte* FindCte(std::string_view name) const;
   // Renames `columns` to the names listed at `names`, if there is a list, as
@@ -270,10 +417,9 @@ class RelationAnalyzer::Impl {
   bool preserves_rows_ = true;
 };
 
-size_t RelationAnalyzer::Impl::DeclareCtes(SyntaqliteParser* p,
-                                           const SyntaqliteWithClause& with) {
+size_t RelationAnalyzer::Impl::DeclareCtes(SyntaqliteParser* p, uint32_t ctes) {
   size_t first = ctes_.size();
-  for (const SyntaqliteCteDefinition* cte : CteDefinitions(p, with)) {
+  for (const SyntaqliteCteDefinition* cte : CteDefinitions(p, ctes)) {
     ctes_.push_back({Text(p, cte->cte_name), std::nullopt});
   }
   return first;
@@ -301,103 +447,66 @@ bool RelationAnalyzer::Impl::Within(SyntaqliteParser* p,
   if (!node) {
     return false;
   }
-  switch (static_cast<int>(node->tag)) {
-    case SYNTAQLITE_NODE_CREATE_VIEW_STMT:
-      return Within(p, node->create_view_stmt.select, at);
-    case SYNTAQLITE_NODE_CREATE_PERFETTO_VIEW_STMT:
-      return Within(p, node->create_perfetto_view_stmt.select, at);
-    case SYNTAQLITE_NODE_CREATE_PERFETTO_TABLE_STMT:
-      return Within(p, node->create_perfetto_table_stmt.select, at);
-    case SYNTAQLITE_NODE_CREATE_PERFETTO_FUNCTION_STMT:
-      return Within(p, node->create_perfetto_function_stmt.select, at);
-    case SYNTAQLITE_NODE_CREATE_TABLE_STMT:
-      return Within(p, node->create_table_stmt.as_select, at);
-    case SYNTAQLITE_NODE_SELECT_STMT:
-      return WithinSources(p, node->select_stmt.from_clause, at);
-    case SYNTAQLITE_NODE_COMPOUND_SELECT:
-      return Within(p, node->compound_select.left, at) ||
-             Within(p, node->compound_select.right, at);
-    case SYNTAQLITE_NODE_PERFETTO_PIPELINE:
-      return Within(p, node->perfetto_pipeline.from, at) ||
-             Within(p, node->perfetto_pipeline.intersection, at) ||
-             Within(p, node->perfetto_pipeline.graph, at) ||
-             Within(p, node->perfetto_pipeline.stages, at);
-    case SYNTAQLITE_NODE_PERFETTO_PIPE_STAGE_LIST: {
-      const void* list = syntaqlite_parser_node(p, id);
-      for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
-        if (Within(p, syntaqlite_list_child_id(list, i), at)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    // A stage that reads another relation, like FILL GAPS reads its
-    // background.
-    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:
-      return Within(p, node->perfetto_interval_fill_gaps.background, at);
-    case SYNTAQLITE_NODE_PERFETTO_INTERVALS_FROM_EVENTS:
-      return Within(p, node->perfetto_intervals_from_events.stop, at);
-    case SYNTAQLITE_NODE_PERFETTO_PIPE_JOIN:
-      return Within(p, node->perfetto_pipe_join.operand, at);
-    case SYNTAQLITE_NODE_PERFETTO_GRAPH_TREE:
-      return Within(p, node->perfetto_graph_tree.nodes, at) ||
-             Within(p, node->perfetto_graph_tree.edges, at) ||
-             Within(p, node->perfetto_graph_tree.seeds, at);
-    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION: {
-      const void* list = syntaqlite_parser_node(
-          p, node->perfetto_interval_intersection.operands);
-      uint32_t count = list ? syntaqlite_list_count(list) : 0;
-      for (uint32_t i = 0; i < count; ++i) {
-        if (Within(p, syntaqlite_list_child_id(list, i), at)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    case SYNTAQLITE_NODE_PERFETTO_PIPE_SOURCE:
-      return Within(p, node->perfetto_pipe_source.select, at);
-    case SYNTAQLITE_NODE_WITH_CLAUSE: {
-      const SyntaqliteWithClause& with = node->with_clause;
-      size_t outer = DeclareCtes(p, with);
-      size_t slot = outer;
-      for (const SyntaqliteCteDefinition* cte : CteDefinitions(p, with)) {
-        if (Within(p, cte->select, at)) {
-          return true;
-        }
-        DefineCte(p, *cte, slot++, 0);
-      }
-      if (Within(p, with.select, at)) {
+  if (syntaqlite_perfetto_dialect_template()->list_tags[node->tag]) {
+    const void* list = syntaqlite_parser_node(p, id);
+    for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
+      if (Within(p, syntaqlite_list_child_id(list, i), at)) {
         return true;
       }
-      ctes_.resize(outer);
-      return false;
     }
-    default:
-      return false;
-  }
-}
-
-bool RelationAnalyzer::Impl::WithinSources(SyntaqliteParser* p,
-                                           uint32_t id,
-                                           uint32_t at) {
-  if (id == at) {
-    return true;
-  }
-  const SyntaqliteNode* node = Node(p, id);
-  if (!node) {
     return false;
   }
   switch (static_cast<int>(node->tag)) {
-    case SYNTAQLITE_NODE_JOIN_CLAUSE:
-      return WithinSources(p, node->join_clause.left, at) ||
-             WithinSources(p, node->join_clause.right, at);
-    case SYNTAQLITE_NODE_JOIN_PREFIX:
-      return WithinSources(p, node->join_prefix.source, at);
-    case SYNTAQLITE_NODE_SUBQUERY_TABLE_SOURCE:
-      return Within(p, node->subquery_table_source.select, at);
+    case SYNTAQLITE_NODE_WITH_CLAUSE:
+      return WithinCtes(p, node->with_clause.ctes, {node->with_clause.select},
+                        at);
+    case SYNTAQLITE_NODE_INSERT_STMT: {
+      const auto& n = node->insert_stmt;
+      return WithinCtes(p, n.with_ctes, {n.source, n.upsert, n.returning}, at);
+    }
+    case SYNTAQLITE_NODE_UPDATE_STMT: {
+      const auto& n = node->update_stmt;
+      return WithinCtes(p, n.with_ctes,
+                        {n.setlist, n.from_clause, n.where_clause, n.orderby,
+                         n.limit_clause, n.returning},
+                        at);
+    }
+    case SYNTAQLITE_NODE_DELETE_STMT: {
+      const auto& n = node->delete_stmt;
+      return WithinCtes(
+          p, n.with_ctes,
+          {n.where_clause, n.orderby, n.limit_clause, n.returning}, at);
+    }
     default:
-      return false;
+      break;
   }
+  for (uint32_t child : QueryChildren(*node)) {
+    if (Within(p, child, at)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool RelationAnalyzer::Impl::WithinCtes(SyntaqliteParser* p,
+                                        uint32_t ctes,
+                                        std::initializer_list<uint32_t> body,
+                                        uint32_t at) {
+  size_t outer = DeclareCtes(p, ctes);
+  size_t slot = outer;
+  for (const SyntaqliteCteDefinition* cte : CteDefinitions(p, ctes)) {
+    if (Within(p, cte->select, at)) {
+      return true;
+    }
+    DefineCte(p, *cte, slot++, 0);
+  }
+  for (uint32_t id : body) {
+    if (Within(p, id, at)) {
+      return true;
+    }
+  }
+  ctes_.resize(outer);
+  return false;
 }
 
 base::StatusOr<std::vector<ColumnLineage>> RelationAnalyzer::Impl::Read(
@@ -678,10 +787,10 @@ RelationAnalyzer::Impl::Select(SyntaqliteParser* p, uint32_t id, int depth) {
       return SelectStmt(p, node->select_stmt, depth);
     case SYNTAQLITE_NODE_WITH_CLAUSE: {
       preserves_rows_ = false;
-      size_t outer = DeclareCtes(p, node->with_clause);
+      size_t outer = DeclareCtes(p, node->with_clause.ctes);
       size_t slot = outer;
       for (const SyntaqliteCteDefinition* cte :
-           CteDefinitions(p, node->with_clause)) {
+           CteDefinitions(p, node->with_clause.ctes)) {
         DefineCte(p, *cte, slot++, depth);
       }
       base::StatusOr<std::vector<ColumnLineage>> columns =
