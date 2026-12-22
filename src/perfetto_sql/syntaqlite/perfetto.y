@@ -197,16 +197,40 @@ perfetto_pipe_source(A) ::= nm(N) dbnm(D) perfetto_pipe_alias(Z). {
         schema = SYNQ_NO_SPAN;
     }
     A = synq_parse_perfetto_pipe_source(pCtx, table_name, schema,
-        SYNTAQLITE_NULL_NODE, Z);
+        SYNTAQLITE_NULL_NODE, Z, SYNQ_NO_SPAN, SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE);
+    synq_parser_expand_node(pCtx, A, "pipe source", 11);
+}
+perfetto_pipe_source(A) ::= nm(N) LP exprlist(X) RP perfetto_pipe_alias(Z). {
+    A = synq_parse_perfetto_pipe_source(pCtx, synq_span_dequote(pCtx, N),
+        SYNQ_NO_SPAN, SYNTAQLITE_NULL_NODE, Z, SYNQ_NO_SPAN,
+        SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_TRUE, X);
+    synq_parser_expand_node(pCtx, A, "pipe source", 11);
 }
 perfetto_pipe_source(A) ::= LP select(S) RP perfetto_pipe_alias(Z). {
     A = synq_parse_perfetto_pipe_source(pCtx, SYNQ_NO_SPAN, SYNQ_NO_SPAN,
-        S, Z);
+        S, Z, SYNQ_NO_SPAN, SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE);
+    synq_parser_expand_node(pCtx, A, "pipe source", 11);
+}
+perfetto_pipe_source(A) ::= BITAND INTEGER(N) LP perfetto_pipe_name_list(C) RP
+                           perfetto_pipe_alias(Z). {
+    A = synq_parse_perfetto_pipe_source(pCtx, SYNQ_NO_SPAN, SYNQ_NO_SPAN,
+        SYNTAQLITE_NULL_NODE, Z, synq_span(pCtx, N), C, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE);
+}
+// A pipeline read by another is translated with it, so is not expanded.
+// `(FROM ...)` read by a pipeline is such a pipeline rather than a select:
+// PIPE_SQL ranks below RP, so the parser shifts RP instead of reducing the
+// pipeline to a select.
+%nonassoc PIPE_SQL.
+%nonassoc RP.
+perfetto_pipe_source(A) ::= LP perfetto_from_pipeline(S) RP
+                           perfetto_pipe_alias(Z). {
+    A = synq_parse_perfetto_pipe_source(pCtx, SYNQ_NO_SPAN, SYNQ_NO_SPAN,
+        S, Z, SYNQ_NO_SPAN, SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE);
 }
 perfetto_pipe_source(A) ::= LP perfetto_keyword_pipeline(S) RP
                            perfetto_pipe_alias(Z). {
     A = synq_parse_perfetto_pipe_source(pCtx, SYNQ_NO_SPAN, SYNQ_NO_SPAN,
-        S, Z);
+        S, Z, SYNQ_NO_SPAN, SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE);
 }
 
 %type perfetto_tree_direction {int}
@@ -670,8 +694,15 @@ perfetto_keyword_pipeline(A) ::= GRAPH perfetto_graph_tree_kind(K) TREE
         SYNTAQLITE_NULL_NODE, src, S);
 }
 
-select(A) ::= perfetto_from_pipeline(P). { A = P; }
-cmd(A) ::= perfetto_keyword_pipeline(P). { A = P; }
+// Where a pipeline is used as SQL, it is expanded into SQL reading it.
+select(A) ::= perfetto_from_pipeline(P). [PIPE_SQL] {
+    A = P;
+    synq_parser_expand_node(pCtx, P, "pipeline", 8);
+}
+cmd(A) ::= perfetto_keyword_pipeline(P). {
+    A = P;
+    synq_parser_expand_node(pCtx, P, "pipeline", 8);
+}
 
 // ---------- PERFETTO PRAGMA ----------
 
@@ -699,6 +730,7 @@ cmd(A) ::= CREATE perfetto_or_replace(R) PERFETTO TABLE nm(N)
 cmd(A) ::= CREATE perfetto_or_replace(R) PERFETTO TABLE nm(N)
            perfetto_table_impl(I) perfetto_table_schema(S)
            AS perfetto_keyword_pipeline(P). {
+    synq_parser_expand_node(pCtx, P, "pipeline", 8);
     A = synq_parse_create_perfetto_table_stmt(pCtx,
         synq_span(pCtx, N),
         R ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
