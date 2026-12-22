@@ -34,6 +34,7 @@
 
 namespace perfetto {
 namespace protovm {
+namespace test {
 
 constexpr uint8_t kHasInitialStateFlag = 0x40;
 
@@ -98,6 +99,7 @@ inline void SerializeAndCheckClone(const Vm& vm) {
   PERFETTO_CHECK(!clone->ApplyPatch({nullptr, 0}).IsOk());
 }
 
+}  // namespace test
 }  // namespace protovm
 }  // namespace perfetto
 

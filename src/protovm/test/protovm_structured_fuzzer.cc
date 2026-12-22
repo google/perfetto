@@ -35,6 +35,7 @@
 
 namespace perfetto {
 namespace protovm {
+namespace test {
 namespace {
 
 using protos::pbzero::VmCursorEnum;
@@ -206,8 +207,8 @@ int FuzzProtoVm(const uint8_t* data, size_t size) {
     initial_state_bytes = ToBytes(initial_state);
   }
 
-  auto vm = CreateVm(ToBytes(program), limit, initial_state_bytes);
-  PERFETTO_CHECK(vm);
+  auto vm =
+      Vm::Create(ToBytes(program), limit, initial_state_bytes).ValueOrDie();
 
   const uint64_t base_usage = vm->GetMemoryUsageBytes();
   while (!in.empty()) {
@@ -221,11 +222,12 @@ int FuzzProtoVm(const uint8_t* data, size_t size) {
 }
 
 }  // namespace
+}  // namespace test
 }  // namespace protovm
 }  // namespace perfetto
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  return perfetto::protovm::FuzzProtoVm(data, size);
+  return perfetto::protovm::test::FuzzProtoVm(data, size);
 }

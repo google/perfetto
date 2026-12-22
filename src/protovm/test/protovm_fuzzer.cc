@@ -35,6 +35,7 @@
 
 namespace perfetto {
 namespace protovm {
+namespace test {
 namespace {
 
 int FuzzProtoVm(const uint8_t* data, size_t size) {
@@ -69,11 +70,12 @@ int FuzzProtoVm(const uint8_t* data, size_t size) {
 }
 
 }  // namespace
+}  // namespace test
 }  // namespace protovm
 }  // namespace perfetto
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  return perfetto::protovm::FuzzProtoVm(data, size);
+  return perfetto::protovm::test::FuzzProtoVm(data, size);
 }
