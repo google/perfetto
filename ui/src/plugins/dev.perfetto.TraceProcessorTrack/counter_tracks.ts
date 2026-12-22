@@ -197,16 +197,6 @@ export const COUNTER_TRACK_SCHEMAS: ReadonlyArray<CounterTrackTypeSchema> = [
     group: undefined,
   },
   {
-    type: 'ion_change',
-    topLevelGroup: 'THREAD',
-    group: undefined,
-  },
-  {
-    type: 'ion',
-    topLevelGroup: 'MEMORY',
-    group: undefined,
-  },
-  {
     type: 'json_counter_thread_fallback',
     topLevelGroup: 'THREAD',
     group: undefined,
@@ -398,16 +388,6 @@ export const COUNTER_TRACK_SCHEMAS: ReadonlyArray<CounterTrackTypeSchema> = [
   {
     type: 'battery_plugged_status',
     topLevelGroup: 'POWER',
-    group: undefined,
-  },
-  {
-    type: 'ion',
-    topLevelGroup: 'MEMORY',
-    group: undefined,
-  },
-  {
-    type: 'ion_change',
-    topLevelGroup: 'MEMORY',
     group: undefined,
   },
   {

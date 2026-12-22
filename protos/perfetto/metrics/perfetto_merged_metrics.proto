@@ -1647,8 +1647,9 @@ message AndroidIoUnaggregated {
 
 // Begin of protos/perfetto/metrics/android/ion_metric.proto
 
-// ion memory stats on Android.
+// Deprecated: Android ION support has been removed.
 message AndroidIonMetric {
+  option deprecated = true;
   message Buffer {
     optional string name = 1;
     optional double avg_size_bytes = 2;
@@ -2029,10 +2030,10 @@ message AndroidLmkReasonMetric {
     // OOM score adj of the LMK'ed process.
     optional int32 oom_score_adj = 1;
 
-    // Total size of the ION heap in bytes during this LMK.
-    optional int64 ion_heaps_bytes = 4;
-    // Deprecated. Prefer ion_heaps_bytes.
-    optional int64 system_ion_heap_size = 2;
+    // Deprecated: Android ION support has been removed.
+    optional int64 ion_heaps_bytes = 4 [deprecated = true];
+    // Deprecated: Android ION support has been removed.
+    optional int64 system_ion_heap_size = 2 [deprecated = true];
 
     // Processes present during this LMK.
     repeated Process processes = 3;
@@ -3378,8 +3379,8 @@ message TraceMetrics {
   // Package list.
   optional AndroidPackageList android_package_list = 12;
 
-  // ion buffer memory metrics.
-  optional AndroidIonMetric android_ion = 9;
+  // Deprecated: Android ION support has been removed.
+  optional AndroidIonMetric android_ion = 9 [deprecated = true];
 
   // fastrpc subsystem memory metrics.
   optional AndroidFastrpcMetric android_fastrpc = 31;

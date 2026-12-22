@@ -207,10 +207,15 @@ function heapDumps(): RecordProbe {
 
 function meminfo(): RecordProbe {
   const meminfoCounters = new Map<string, protos.MeminfoCounters>();
+  const deprecatedMeminfo = new Set<protos.MeminfoCounters>([
+    protos.MeminfoCounters.MEMINFO_ION_HEAP,
+    protos.MeminfoCounters.MEMINFO_ION_HEAP_POOL,
+  ]);
   for (const x in protos.MeminfoCounters) {
     if (
       typeof protos.MeminfoCounters[x] === 'number' &&
-      !`${x}`.endsWith('_UNSPECIFIED')
+      !`${x}`.endsWith('_UNSPECIFIED') &&
+      !deprecatedMeminfo.has(protos.MeminfoCounters[x])
     ) {
       meminfoCounters.set(
         x.replace('MEMINFO_', '').toLowerCase(),
@@ -243,10 +248,15 @@ function meminfo(): RecordProbe {
 
 function vmstat(): RecordProbe {
   const vmstatCounters = new Map<string, protos.VmstatCounters>();
+  const deprecatedVmstat = new Set<protos.VmstatCounters>([
+    protos.VmstatCounters.VMSTAT_NR_ION_HEAP,
+    protos.VmstatCounters.VMSTAT_NR_ION_HEAP_POOL,
+  ]);
   for (const x in protos.VmstatCounters) {
     if (
       typeof protos.VmstatCounters[x] === 'number' &&
-      !`${x}`.endsWith('_UNSPECIFIED')
+      !`${x}`.endsWith('_UNSPECIFIED') &&
+      !deprecatedVmstat.has(protos.VmstatCounters[x])
     ) {
       vmstatCounters.set(
         x.replace('VMSTAT_', '').toLowerCase(),
@@ -288,17 +298,14 @@ function hifreq(): RecordProbe {
     dependencies: [ADV_PROC_ASSOC_PROBE_ID],
     description:
       'Allows to track short memory spikes and transitories through ' +
-      "ftrace's mm_event, rss_stat and ion events. Available only " +
+      "ftrace's mm_event, rss_stat and dmabuf_heap events. Available only " +
       'on recent Android Q+ kernels',
     supportedPlatforms: ['ANDROID'],
     genConfig: function (tc: TraceConfigBuilder) {
       tc.addFtraceEvents(
         'mm_event/mm_event_record',
         'kmem/rss_stat',
-        'ion/ion_stat',
         'dmabuf_heap/dma_heap_stat',
-        'kmem/ion_heap_grow',
-        'kmem/ion_heap_shrink',
       );
     },
   };

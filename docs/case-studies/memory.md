@@ -207,8 +207,7 @@ data_sources: {
         ftrace_config {
             ftrace_events: "mm_event/mm_event_record"
             ftrace_events: "kmem/rss_stat"
-            ftrace_events: "kmem/ion_heap_grow"
-            ftrace_events: "kmem/ion_heap_shrink"
+            ftrace_events: "dmabuf_heap/dma_heap_stat"
         }
     }
 }
@@ -221,7 +220,7 @@ While it is running, take a photo if you are following along.
 
 Pull the file using `adb pull /data/misc/perfetto-traces/trace ~/mem-trace` and
 upload to the [Perfetto UI](https://ui.perfetto.dev). This will show overall
-stats about system ION usage, and per-process stats to expand. Scroll
+stats about system DMA-BUF heap usage, and per-process stats to expand. Scroll
 down (or Ctrl-F for) to `com.google.android.GoogleCamera` and expand. This will
 show a timeline for various memory stats for camera.
 

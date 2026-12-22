@@ -20,72 +20,13 @@ from python.generators.diff_tests.testing import TestSuite
 
 
 class MemoryMetrics(TestSuite):
-  # Contains test for Android memory metrics. ION metric
+
   def test_android_ion(self):
     return DiffTestBlueprint(
-        trace=Path('android_ion.py'),
+        trace=TextProto(r""),
         query=Metric('android_ion'),
         out=TextProto(r"""
         android_ion {
-          buffer {
-            name: "adsp"
-            avg_size_bytes: 1000.0
-            min_size_bytes: 1000.0
-            max_size_bytes: 1100.0
-            total_alloc_size_bytes: 1100.0
-          }
-          buffer {
-            name: "system"
-            avg_size_bytes: 1497.4874371859296
-            min_size_bytes: 1000.0
-            max_size_bytes: 2000.0
-            total_alloc_size_bytes: 2000.0
-          }
-        }
-        """))
-
-  def test_android_ion_stat(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r"""
-        packet {
-          ftrace_events {
-            cpu: 0
-            event {
-              timestamp: 100
-              pid: 1
-              ion_stat {
-                buffer_id: 123
-                len: 1000
-                total_allocated: 2000
-              }
-            }
-          }
-        }
-        packet {
-          ftrace_events {
-            cpu: 0
-            event {
-              timestamp: 200
-              pid: 1
-              ion_stat {
-                buffer_id: 123
-                len: -1000
-                total_allocated: 1000
-              }
-            }
-          }
-        }
-        """),
-        query=Metric('android_ion'),
-        out=TextProto(r"""
-        android_ion {
-          buffer {
-            name: "all"
-            avg_size_bytes: 2000.0
-            min_size_bytes: 1000.0
-            max_size_bytes: 2000.0
-            total_alloc_size_bytes: 1000.0
-          }
         }
         """))
 

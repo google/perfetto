@@ -76,10 +76,14 @@ VmallocTotal:   258867136 kB
 VmallocUsed:           0 kB
 VmallocChunk:          0 kB
 CmaTotal:         196608 kB
-CmaFree:              60 kB)";
+CmaFree:              60 kB
+ION_heap:           1024 kB
+ION_heap_pool:       512 kB)";
 
 const char kMockVmstat[] = R"(
 nr_free_pages 16449
+nr_ion_heap 256
+nr_ion_heap_pool 128
 nr_alloc_batch 79
 nr_inactive_anon 112545
 nr_active_anon 322027
@@ -333,6 +337,8 @@ TEST_F(SysStatsDataSourceTest, Meminfo) {
   sys_cfg.add_meminfo_counters(C::MEMINFO_ACTIVE_ANON);
   sys_cfg.add_meminfo_counters(C::MEMINFO_INACTIVE_FILE);
   sys_cfg.add_meminfo_counters(C::MEMINFO_CMA_FREE);
+  sys_cfg.add_meminfo_counters(C::MEMINFO_ION_HEAP);
+  sys_cfg.add_meminfo_counters(C::MEMINFO_ION_HEAP_POOL);
   config.set_sys_stats_config_raw(sys_cfg.SerializeAsString());
   auto data_source = GetSysStatsDataSource(config);
 
@@ -376,6 +382,10 @@ TEST_F(SysStatsDataSourceTest, MeminfoAll) {
   EXPECT_EQ(sys_stats.cpu_stat_size(), 0);
   EXPECT_EQ(sys_stats.devfreq_size(), 0);
   EXPECT_GE(sys_stats.meminfo_size(), 10);
+  for (const auto& kv : sys_stats.meminfo()) {
+    EXPECT_NE(kv.key(), protos::gen::MeminfoCounters::MEMINFO_ION_HEAP);
+    EXPECT_NE(kv.key(), protos::gen::MeminfoCounters::MEMINFO_ION_HEAP_POOL);
+  }
 }
 
 TEST_F(SysStatsDataSourceTest, Vmstat) {
@@ -388,6 +398,8 @@ TEST_F(SysStatsDataSourceTest, Vmstat) {
   sys_cfg.add_vmstat_counters(C::VMSTAT_PGMIGRATE_FAIL);
   sys_cfg.add_vmstat_counters(C::VMSTAT_PGSTEAL_DIRECT);
   sys_cfg.add_vmstat_counters(C::VMSTAT_VMA_LOCK_ABORT);
+  sys_cfg.add_vmstat_counters(C::VMSTAT_NR_ION_HEAP);
+  sys_cfg.add_vmstat_counters(C::VMSTAT_NR_ION_HEAP_POOL);
   config.set_sys_stats_config_raw(sys_cfg.SerializeAsString());
   auto data_source = GetSysStatsDataSource(config);
 
@@ -431,6 +443,10 @@ TEST_F(SysStatsDataSourceTest, VmstatAll) {
   EXPECT_EQ(sys_stats.devfreq_size(), 0);
   EXPECT_EQ(sys_stats.buddy_info_size(), 0);
   EXPECT_GE(sys_stats.vmstat_size(), 10);
+  for (const auto& kv : sys_stats.vmstat()) {
+    EXPECT_NE(kv.key(), protos::gen::VmstatCounters::VMSTAT_NR_ION_HEAP);
+    EXPECT_NE(kv.key(), protos::gen::VmstatCounters::VMSTAT_NR_ION_HEAP_POOL);
+  }
 }
 
 TEST_F(SysStatsDataSourceTest, BuddyinfoAll) {

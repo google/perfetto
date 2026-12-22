@@ -98,7 +98,6 @@
 #include "protos/perfetto/trace/ftrace/google_irm_trace.pbzero.h"
 #include "protos/perfetto/trace/ftrace/gpu_mem.pbzero.h"
 #include "protos/perfetto/trace/ftrace/i2c.pbzero.h"
-#include "protos/perfetto/trace/ftrace/ion.pbzero.h"
 #include "protos/perfetto/trace/ftrace/irq.pbzero.h"
 #include "protos/perfetto/trace/ftrace/kgsl.pbzero.h"
 #include "protos/perfetto/trace/ftrace/kmem.pbzero.h"
@@ -974,18 +973,6 @@ base::Status FtraceParser::ParseFtraceEvent(uint32_t cpu,
       case FtraceEvent::kRssStatThrottledFieldNumber:
       case FtraceEvent::kRssStatFieldNumber: {
         rss_stat_tracker_.ParseRssStat(ts, fld.id(), pid, fld_bytes);
-        break;
-      }
-      case FtraceEvent::kIonHeapGrowFieldNumber: {
-        ParseIonHeapGrowOrShrink(ts, pid, fld_bytes, true);
-        break;
-      }
-      case FtraceEvent::kIonHeapShrinkFieldNumber: {
-        ParseIonHeapGrowOrShrink(ts, pid, fld_bytes, false);
-        break;
-      }
-      case FtraceEvent::kIonStatFieldNumber: {
-        ParseIonStat(ts, pid, fld_bytes);
         break;
       }
       case FtraceEvent::kDmaHeapStatFieldNumber: {
@@ -2335,122 +2322,6 @@ void FtraceParser::ParseGoogleIrmEvent(int64_t timestamp, ConstBytes blob) {
       context_->storage->InternString(base::StringView(evt.event()));
   context_->slice_tracker->Scoped(timestamp, track_id, google_irm_event_id_,
                                   slice_name_id, 0);
-}
-
-namespace {
-
-constexpr auto kIonBlueprint = tracks::CounterBlueprint(
-    "ion",
-    tracks::UnknownUnitBlueprint(),
-    tracks::DimensionBlueprints(tracks::StringDimensionBlueprint("heap_name")),
-    tracks::FnNameBlueprint([](base::StringView heap_name) {
-      if (heap_name.size() > 0) {
-        return base::StackString<255>("mem.ion.%.*s", int(heap_name.size()),
-                                      heap_name.data());
-      }
-      return base::StackString<255>("mem.ion");
-    }));
-
-constexpr auto kIonChangeBlueprint = tracks::CounterBlueprint(
-    "ion_change",
-    tracks::UnknownUnitBlueprint(),
-    tracks::DimensionBlueprints(tracks::StringDimensionBlueprint("heap_name"),
-                                tracks::kThreadDimensionBlueprint),
-    tracks::FnNameBlueprint([](base::StringView heap_name, uint32_t) {
-      if (heap_name.size() > 0) {
-        return base::StackString<255>("mem.ion_change.%.*s",
-                                      int(heap_name.size()), heap_name.data());
-      }
-      return base::StackString<255>("mem.ion_change");
-    }));
-
-}  // namespace
-
-/** Parses ion heap events present in Pixel kernels. */
-void FtraceParser::ParseIonHeapGrowOrShrink(int64_t timestamp,
-                                            uint32_t pid,
-                                            ConstBytes blob,
-                                            bool grow) {
-  protos::pbzero::IonHeapGrowFtraceEvent::Decoder ion(blob);
-
-  // The total_allocated ftrace event reports the value before the
-  // atomic_long_add / sub takes place.
-  int64_t change_bytes = static_cast<int64_t>(ion.len()) * (grow ? 1 : -1);
-  int64_t total_bytes = ion.total_allocated() + change_bytes;
-
-  base::StringView heap =
-      ion.has_heap_name() ? base::StringView(ion.heap_name()) : "unknown";
-
-  // Push the global counter.
-  TrackId track = context_->track_tracker->InternTrack(
-      kIonBlueprint, tracks::Dimensions(heap));
-  context_->event_tracker->PushCounter(timestamp,
-                                       static_cast<double>(total_bytes), track);
-
-  // Push the change counter.
-  // TODO(b/121331269): these should really be instant events.
-  UniqueTid utid = context_->process_tracker->GetOrCreateThread(pid);
-  track = context_->track_tracker->InternTrack(kIonChangeBlueprint,
-                                               tracks::Dimensions(heap, utid));
-  context_->event_tracker->PushCounter(
-      timestamp, static_cast<double>(change_bytes), track);
-
-  // We are reusing the same function for ion_heap_grow and ion_heap_shrink.
-  // It is fine as the arguments are the same, but we need to be sure that the
-  // protobuf field id for both are the same.
-  static_assert(
-      static_cast<int>(
-          protos::pbzero::IonHeapGrowFtraceEvent::kTotalAllocatedFieldNumber) ==
-              static_cast<int>(protos::pbzero::IonHeapShrinkFtraceEvent::
-                                   kTotalAllocatedFieldNumber) &&
-          static_cast<int>(
-              protos::pbzero::IonHeapGrowFtraceEvent::kLenFieldNumber) ==
-              static_cast<int>(
-                  protos::pbzero::IonHeapShrinkFtraceEvent::kLenFieldNumber) &&
-          static_cast<int>(
-              protos::pbzero::IonHeapGrowFtraceEvent::kHeapNameFieldNumber) ==
-              static_cast<int>(protos::pbzero::IonHeapShrinkFtraceEvent::
-                                   kHeapNameFieldNumber),
-      "ION field mismatch");
-}
-
-/** Parses ion heap events (introduced in 4.19 kernels). */
-void FtraceParser::ParseIonStat(int64_t timestamp,
-                                uint32_t pid,
-                                protozero::ConstBytes data) {
-  protos::pbzero::IonStatFtraceEvent::Decoder ion(data);
-
-  // Push the global counter.
-  TrackId track = context_->track_tracker->InternTrack(
-      kIonBlueprint, tracks::Dimensions(base::StringView()));
-  context_->event_tracker->PushCounter(
-      timestamp, static_cast<double>(ion.total_allocated()), track);
-
-  // Push the change counter.
-  // TODO(b/121331269): these should really be instant events.
-  UniqueTid utid = context_->process_tracker->GetOrCreateThread(pid);
-  track = context_->track_tracker->InternTrack(
-      kIonChangeBlueprint, tracks::Dimensions(base::StringView(), utid));
-  context_->event_tracker->PushCounter(timestamp,
-                                       static_cast<double>(ion.len()), track);
-
-  static constexpr auto kBlueprint = TrackCompressor::SliceBlueprint(
-      "android_ion_allocations", tracks::DimensionBlueprints(),
-      tracks::StaticNameBlueprint("mem.ion_buffer"));
-
-  // Global track for individual buffer tracking
-  if (ion.len() > 0) {
-    TrackId id = context_->track_compressor->InternBegin(
-        kBlueprint, tracks::Dimensions(), ion.buffer_id());
-    std::string buf = std::to_string(ion.len() / 1024) + " kB";
-    context_->slice_tracker->Begin(
-        timestamp, id, kNullStringId,
-        context_->storage->InternString(base::StringView(buf)));
-  } else {
-    TrackId id = context_->track_compressor->InternEnd(
-        kBlueprint, tracks::Dimensions(), ion.buffer_id());
-    context_->slice_tracker->End(timestamp, id);
-  }
 }
 
 void FtraceParser::ParseBclIrq(int64_t ts, protozero::ConstBytes data) {

@@ -18,8 +18,9 @@ syntax = "proto2";
 
 package perfetto.protos;
 
-// ion memory stats on Android.
+// Deprecated: Android ION support has been removed.
 message AndroidIonMetric {
+  option deprecated = true;
   message Buffer {
     optional string name = 1;
     optional double avg_size_bytes = 2;
