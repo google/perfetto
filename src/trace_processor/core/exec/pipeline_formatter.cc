@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
@@ -137,9 +138,11 @@ std::string Keys(base::Span<const SortKey> keys) {
 std::string Aggregates(base::Span<const AggregateCall> calls) {
   std::string out;
   for (const AggregateCall& call : calls) {
-    out += (out.empty() ? "" : ", ") +
-           call.function->ToString(Column(call.column),
-                                   Column(call.arg_column.value_or(0)));
+    std::vector<std::string> columns;
+    for (uint32_t i = 0; i < call.function->columns().size(); ++i) {
+      columns.push_back(Column(call.columns[i]));
+    }
+    out += (out.empty() ? "" : ", ") + call.function->ToString(columns);
   }
   return out;
 }

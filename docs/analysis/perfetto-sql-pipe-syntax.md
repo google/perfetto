@@ -269,7 +269,10 @@ Diagram(Choice(0,
   Sequence(
     Choice(0, Terminal('COUNT'), Terminal('SUM'), Terminal('MIN'),
            Terminal('MAX')),
-    Terminal('('), NonTerminal('column'), Terminal(')'))))
+    Terminal('('), NonTerminal('column'), Terminal(')')),
+  Sequence(
+    Terminal('ARG_MAX'), Terminal('('), NonTerminal('arg'), Terminal(','),
+    NonTerminal('value'), Terminal(')'))))
 ```
 
 - **Forms:** Each aggregate needs an `AS` name. Expressions, `DISTINCT`,
@@ -278,13 +281,21 @@ Diagram(Choice(0,
   is not `NULL`.
 - **`SUM`, `MIN` and `MAX`** skip `NULL`s and return `NULL` if every value is
   `NULL`.
+- **`ARG_MAX(arg, value)`** gives `arg` on the row with the largest `value`,
+  such as the name of the longest slice. Rows whose `value` is `NULL` are
+  skipped, and it returns `NULL` if every `value` is. Of rows tied for the
+  largest, the first to arrive wins in `AGGREGATE`; elsewhere which one wins is
+  not defined. ClickHouse calls it `argMax`, DuckDB `arg_max`, and Trino, Spark
+  and Snowflake `max_by`.
 - **Types:** `COUNT`, `MIN` and `MAX` take any column, and `SUM` a numeric one.
-  A column from a SQL source whose type is not known in advance is read as
-  integers, checked when the query runs.
+  `ARG_MAX` takes any `arg` and a numeric `value`. A column from a SQL source
+  whose type is not known in advance is read as integers, checked when the query
+  runs.
 - **Results:** Counts are `LONG`. `SUM`, `MIN` and `MAX` give the type of their
-  column: `MIN` and `MAX` compare strings by their bytes, and doubles with
-  `-0.0` equal to `0.0`. An integer `SUM` which overflows is an error; a double
-  `SUM` adds its values in the order they arrive.
+  column, and `ARG_MAX` that of its `arg`. `MIN` and `MAX` compare strings by
+  their bytes, and doubles with `-0.0` equal to `0.0`. An integer `SUM` which
+  overflows is an error; a double `SUM` adds its values in the order they
+  arrive.
 - **Scope:** Every aggregate reads the row from before the stage, so one
   aggregate cannot read another.
 - **Names:** An aggregate can take a name another column has. That name is then

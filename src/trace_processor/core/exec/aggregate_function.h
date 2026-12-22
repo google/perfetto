@@ -17,18 +17,22 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_AGGREGATE_FUNCTION_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_AGGREGATE_FUNCTION_H_
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -37,69 +41,72 @@ namespace perfetto::trace_processor::core::exec {
 
 class AggregateFunction;
 
+// The most columns an aggregate reads.
+inline constexpr uint32_t kMaxAggregateColumns = 2;
+
 // One aggregate an operator computes, as its spec names it.
 struct AggregateCall {
   const AggregateFunction* function = nullptr;
-  // The column aggregated, if `function` reads one.
-  uint32_t column = 0;
-  // The strings of a String column.
+  // The columns read, as many as `function` has.
+  std::array<uint32_t, kMaxAggregateColumns> columns = {};
+  // The strings of its String columns.
   const StringPool* pool = nullptr;
-  // The column of values carried with the rows aggregated. Set exactly when
-  // `function` reads one.
-  std::optional<uint32_t> arg_column = std::nullopt;
 };
 
 // Adds the columns `aggregates` read to `out`.
 void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
                             StepColumns* out);
 
-// What an aggregate reads of one batch: a value a row, contiguous, and
-// which rows hold one. A double is its bits, and a string its pool id.
+// What an aggregate reads of one batch.
 struct AggregateInput {
-  const int64_t* values = nullptr;
-  // Bit r set if row r holds a value; null if every row does.
-  const uint64_t* valid = nullptr;
+  // A value a row, contiguous, and which rows hold one. A double is its bits,
+  // and a string its pool id.
+  struct Column {
+    const int64_t* values = nullptr;
+    // Bit r set if row r holds a value; null if every row does.
+    const uint64_t* valid = nullptr;
+  };
+  // Each column the function reads.
+  std::array<Column, kMaxAggregateColumns> columns;
   uint32_t rows = 0;
-  // The values carried with each row, and which rows hold one, as above, for
-  // a function which reads them.
-  const int64_t* args = nullptr;
-  const uint64_t* args_valid = nullptr;
 };
 
-// Loads a batch's column at the rows it keeps into the shape AggregateInput
-// describes, pointing at the column's own values when they are the first
-// rows and copying them otherwise.
+// Loads a batch's columns at the rows it keeps into the shape AggregateInput
+// describes, pointing at a column's own values when they are the first rows
+// and copying them otherwise.
 class AggregateInputLoader {
  public:
-  // Loads `count` selected rows. If `rows` is given, it lists which selected
-  // rows to load. Otherwise the first `count` are loaded. The planner
-  // guarantees the column is flat Int64, Double or String.
-  void Load(const ColumnView& column,
-            const Selection& selection,
+  // Loads the columns of `call` at `count` selected rows. If `rows` is given,
+  // it lists which selected rows to load. Otherwise the first `count` are
+  // loaded. The planner guarantees each is flat Int64, Double or String.
+  void Load(const RowBatch& batch,
+            const AggregateCall& call,
             const uint32_t* rows,
             uint32_t count,
             AggregateInput* out);
-  // As Load, into `out`'s args rather than its values.
-  void LoadArgs(const ColumnView& column,
-                const Selection& selection,
-                const uint32_t* rows,
-                uint32_t count,
-                AggregateInput* out) {
-    AggregateInput loaded;
-    Load(column, selection, rows, count, &loaded);
-    out->args = loaded.values;
-    out->args_valid = loaded.valid;
-  }
 
   // Ends a run (see NewForRun()).
   void EndRun(uint64_t kept) {
-    Empty(&values_, kept);
-    Empty(&valid_, kept);
+    for (Copy& copy : copies_) {
+      Empty(&copy.values, kept);
+      Empty(&copy.valid, kept);
+    }
   }
 
  private:
-  FlexVector<int64_t> values_;
-  FlexVector<uint64_t> valid_;
+  // A column's values where they are copied.
+  struct Copy {
+    FlexVector<int64_t> values;
+    FlexVector<uint64_t> valid;
+  };
+
+  static AggregateInput::Column LoadColumn(const ColumnView& column,
+                                           const Selection& selection,
+                                           const uint32_t* rows,
+                                           uint32_t count,
+                                           Copy* copy);
+
+  std::array<Copy, kMaxAggregateColumns> copies_;
 };
 
 // Where each group's state for one aggregate is: group g's words start at
@@ -154,16 +161,15 @@ class AggregateFunction {
 
   // As written in SQL, in upper case.
   std::string_view name() const { return name_; }
-  // The type the column aggregated is read as, or none if Update reads no
-  // column, as for COUNT(*). Every integer is read as an Int64.
-  std::optional<StorageType> input() const { return input_; }
-  // The type of the values carried with each row, which Update reads from
-  // AggregateInput::args, or none if it reads none.
-  std::optional<StorageType> arg() const { return arg_; }
+  // The type each column is read as, in the order a call lists them. None for
+  // COUNT(*). Every integer is read as an Int64.
+  base::Span<const StorageType> columns() const {
+    return {columns_.data(), columns_.data() + column_count_};
+  }
   // The type of its results.
   StorageType output() const { return output_; }
-  // A call as written in SQL, with only those of `column` and `arg` it reads.
-  std::string ToString(std::string_view column, std::string_view arg) const;
+  // A call reading `columns`, as written in SQL.
+  std::string ToString(base::Span<const std::string> columns) const;
 
   // How many words of state each group keeps.
   virtual uint32_t state_words() const = 0;
@@ -208,34 +214,38 @@ class AggregateFunction {
 
  protected:
   AggregateFunction(std::string_view name,
-                    std::optional<StorageType> arg,
-                    std::optional<StorageType> input,
+                    std::initializer_list<StorageType> columns,
                     StorageType output)
-      : name_(name), arg_(arg), input_(input), output_(output) {}
+      : name_(name),
+        columns_{Int64{}, Int64{}},
+        column_count_(static_cast<uint32_t>(columns.size())),
+        output_(output) {
+    PERFETTO_CHECK(columns.size() <= columns_.size());
+    std::copy(columns.begin(), columns.end(), columns_.begin());
+  }
   ~AggregateFunction() = default;
 
  private:
   std::string_view name_;
-  std::optional<StorageType> arg_;
-  std::optional<StorageType> input_;
+  std::array<StorageType, kMaxAggregateColumns> columns_;
+  uint32_t column_count_;
   StorageType output_;
 };
 
 // Every function.
 base::Span<const AggregateFunction* const> AggregateFunctions();
 
-// The first function called `name` (case-insensitive) which reads a column, or
-// which reads none if not `reads_column`. Null if there is none. The others
+// The first function called `name` (case-insensitive) which reads columns, or
+// which reads none if not `reads_columns`. Null if there is none. The others
 // like it differ only in the types they read.
 const AggregateFunction* FindAggregateFunction(std::string_view name,
-                                               bool reads_column);
+                                               bool reads_columns);
 
-// The function called `name` (case-insensitive) which reads exactly these
-// types, or null if there is none.
+// The function called `name` (case-insensitive) which reads exactly `columns`,
+// or null if there is none.
 const AggregateFunction* FindAggregateOverload(
     std::string_view name,
-    std::optional<StorageType> arg,
-    std::optional<StorageType> input);
+    base::Span<const StorageType> columns);
 
 // Writes `function`'s result for each of `groups` into a buffer from
 // `context` and returns it. Use ResultView to get a view of the buffer.

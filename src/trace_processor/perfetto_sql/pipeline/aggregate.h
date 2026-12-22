@@ -17,7 +17,6 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 
-#include <optional>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
@@ -31,15 +30,13 @@ struct InputNeeds;
 class PlanCodec;
 
 // One aggregate a stage computes, e.g. `SUM(dur) AS total`: one of the
-// executor's shared functions, the column it reads and the column it adds.
+// executor's shared functions, the columns it reads and the column it adds.
 // Every stage which aggregates lists these, so a function added to the
 // executor needs no stage of its own changed.
 struct Aggregate {
   const core::exec::AggregateFunction* function = nullptr;
-  // Read if `function` reads a column.
-  ColumnId column = 0;
-  // The values carried with the rows, if `function` reads them.
-  std::optional<ColumnId> arg = std::nullopt;
+  // Those `function` reads, in its order.
+  std::vector<ColumnId> columns;
   ColumnId output = 0;
 };
 
@@ -52,7 +49,8 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
-// The executor's call for the aggregate, its column at its lowered position.
+// The executor's call for the aggregate, its columns at their lowered
+// positions.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.
