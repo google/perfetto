@@ -47,12 +47,11 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using F = AggregateCall::Function;
-
 // The first `count` of the aggregates listed at the top.
 FlexVector<AggregateCall> FirstCalls(uint32_t count) {
   FlexVector<AggregateCall> calls = {
-      {F::kCountStar, 0}, {F::kSum, 1}, {F::kSum, 2}, {F::kSum, 3}};
+      test::CountStar(), test::IntAggregate("SUM", 1),
+      test::IntAggregate("SUM", 2), test::IntAggregate("SUM", 3)};
   calls.resize(count);
   return calls;
 }
@@ -117,7 +116,8 @@ BENCHMARK(BM_HashAggregateNoKeys)->DenseRange(1, 4);
 // where a quarter of the rows are null.
 void BM_HashAggregateNoKeysMinMax(benchmark::State& state) {
   uint32_t column = state.range(0) ? 2 : 1;
-  Run(state, false, 1, 16, {{F::kMin, column}, {F::kMax, column}});
+  Run(state, false, 1, 16,
+      {test::IntAggregate("MIN", column), test::IntAggregate("MAX", column)});
 }
 BENCHMARK(BM_HashAggregateNoKeysMinMax)->DenseRange(0, 1);
 

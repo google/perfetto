@@ -77,7 +77,7 @@ IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
     : spec_(std::move(spec)), keyed_(!spec_.lanes.key_columns.empty()) {
   subtract_ = true;
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call));
+    functions_.push_back(call.function);
     subtract_ &= functions_.back()->can_subtract();
     offsets_.push_back(stride_);
     stride_ += functions_.back()->state_words();
@@ -299,7 +299,7 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
     const AggregateFunction& function = *functions_[i];
     AggregateInput input;
     input.rows = rows;
-    if (rows && function.reads_input()) {
+    if (rows && function.input()) {
       s.input.Load(in->column(spec_.aggregates[i].column), in->selection(),
                    s.rows.data(), rows, &input);
     }

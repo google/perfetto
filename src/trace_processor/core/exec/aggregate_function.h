@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -33,42 +35,23 @@
 
 namespace perfetto::trace_processor::core::exec {
 
+class AggregateFunction;
+
 // One aggregate an operator computes, as its spec names it.
 struct AggregateCall {
-  enum class Function : uint8_t { kCountStar, kSum, kCount, kMin, kMax };
-  // What the column aggregated holds: integers are read as Int64.
-  enum class Input : uint8_t { kInt64, kDouble, kString };
-  Function function = Function::kCountStar;
-  // The column aggregated; unused by COUNT(*).
+  const AggregateFunction* function = nullptr;
+  // The column aggregated, if `function` reads one.
   uint32_t column = 0;
-  Input input = Input::kInt64;
-  // The strings of a kString column.
+  // The strings of a String column.
   const StringPool* pool = nullptr;
-  // The column of values carried with the rows aggregated, for a function
-  // which reads one (see AggregateFunction::reads_arg), and what it holds.
+  // The column of values carried with the rows aggregated. Set exactly when
+  // `function` reads one.
   std::optional<uint32_t> arg_column = std::nullopt;
-  Input arg_input = Input::kInt64;
 };
 
-// Whether `function` can read `input`: strings can't be summed.
-inline bool CanAggregate(AggregateCall::Function function,
-                         AggregateCall::Input input) {
-  return function != AggregateCall::Function::kSum ||
-         input != AggregateCall::Input::kString;
-}
-
 // Adds the columns `aggregates` read to `out`.
-inline void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
-                                   StepColumns* out) {
-  for (const AggregateCall& call : aggregates) {
-    if (call.function != AggregateCall::Function::kCountStar) {
-      out->reads.push_back(call.column);
-    }
-    if (call.arg_column) {
-      out->reads.push_back(*call.arg_column);
-    }
-  }
-}
+void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
+                            StepColumns* out);
 
 // What an aggregate reads of one batch: a value a row, contiguous, and
 // which rows hold one. A double is its bits, and a string its pool id.
@@ -157,10 +140,11 @@ struct GroupMerge {
   uint32_t from;
 };
 
-// An aggregate function, e.g. SUM. Each operator keeps a state for each of
-// its groups, starting zeroed, and the function says how many words it needs
-// and how to update, merge and read it. Every method takes a whole batch, so
-// a call costs once a batch rather than once a row.
+// An aggregate function, e.g. SUM of doubles: one SQL name has a function for
+// each type it reads. Functions hold nothing, so each is shared. Each operator
+// keeps a state for each of its groups, starting zeroed, and the function says
+// how many words it needs and how to update, merge and read it. Every method
+// takes a whole batch, so a call costs once a batch rather than once a row.
 class AggregateFunction {
  public:
   AggregateFunction(const AggregateFunction&) = delete;
@@ -168,15 +152,21 @@ class AggregateFunction {
   AggregateFunction(AggregateFunction&&) = delete;
   AggregateFunction& operator=(AggregateFunction&&) = delete;
 
+  // As written in SQL, in upper case.
+  std::string_view name() const { return name_; }
+  // The type the column aggregated is read as, or none if Update reads no
+  // column, as for COUNT(*). Every integer is read as an Int64.
+  std::optional<StorageType> input() const { return input_; }
+  // The type of the values carried with each row, which Update reads from
+  // AggregateInput::args, or none if it reads none.
+  std::optional<StorageType> arg() const { return arg_; }
   // The type of its results.
-  virtual StorageType output() const = 0;
+  StorageType output() const { return output_; }
+  // A call as written in SQL, with only those of `column` and `arg` it reads.
+  std::string ToString(std::string_view column, std::string_view arg) const;
+
   // How many words of state each group keeps.
   virtual uint32_t state_words() const = 0;
-  // Whether Update reads an input column (COUNT(*) doesn't).
-  virtual bool reads_input() const = 0;
-  // Whether Update also reads values carried with each row, from
-  // AggregateCall::arg_column into AggregateInput::args.
-  virtual bool reads_arg() const { return false; }
   // Whether the function needs GroupStates::seen.
   virtual bool tracks_seen() const = 0;
   // Adds each row of `in` into the state of its group `groups[row]`.
@@ -217,14 +207,35 @@ class AggregateFunction {
                         BitVector* valid) const = 0;
 
  protected:
-  AggregateFunction() = default;
+  AggregateFunction(std::string_view name,
+                    std::optional<StorageType> arg,
+                    std::optional<StorageType> input,
+                    StorageType output)
+      : name_(name), arg_(arg), input_(input), output_(output) {}
   ~AggregateFunction() = default;
+
+ private:
+  std::string_view name_;
+  std::optional<StorageType> arg_;
+  std::optional<StorageType> input_;
+  StorageType output_;
 };
 
-// The function `call` names, for its inputs. `call` must name an arg column
-// exactly when the function reads one. Functions hold nothing, so each is
-// shared.
-const AggregateFunction& GetAggregateFunction(const AggregateCall& call);
+// Every function.
+base::Span<const AggregateFunction* const> AggregateFunctions();
+
+// The first function called `name` (case-insensitive) which reads a column, or
+// which reads none if not `reads_column`. Null if there is none. The others
+// like it differ only in the types they read.
+const AggregateFunction* FindAggregateFunction(std::string_view name,
+                                               bool reads_column);
+
+// The function called `name` (case-insensitive) which reads exactly these
+// types, or null if there is none.
+const AggregateFunction* FindAggregateOverload(
+    std::string_view name,
+    std::optional<StorageType> arg,
+    std::optional<StorageType> input);
 
 // Writes `function`'s result for each of `groups` into a buffer from
 // `context` and returns it. Use ResultView to get a view of the buffer.

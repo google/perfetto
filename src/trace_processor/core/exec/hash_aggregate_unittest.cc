@@ -35,8 +35,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using F = AggregateCall::Function;
-
 using Columns = std::vector<std::vector<std::optional<int64_t>>>;
 
 // Runs `spec` over `batches`, ending a pipeline in it as a plan does. Returns
@@ -86,9 +84,9 @@ TEST(HashAggregateTest, FoldsGroupsInTheOrderFirstSeen) {
         StorageType{Int64{}}, values.data(), &value_valid, at));
     in[i].SetRowCount(i == 0 ? 4 : 3);
   }
-  Columns out =
-      Aggregate(HashAggregateSpec{{0}, {{F::kCountStar, 0}, {F::kSum, 1}}},
-                {&in[0], &in[1]});
+  Columns out = Aggregate(
+      HashAggregateSpec{{0}, {test::CountStar(), test::IntAggregate("SUM", 1)}},
+      {&in[0], &in[1]});
   // Groups 3, 1, 2 and null. A sum of only nulls is null.
   EXPECT_THAT(out[0], testing::ElementsAre(3, 1, 2, std::nullopt));
   EXPECT_THAT(out[1], testing::ElementsAre(2, 2, 1, 2));
@@ -96,7 +94,7 @@ TEST(HashAggregateTest, FoldsGroupsInTheOrderFirstSeen) {
 }
 
 TEST(HashAggregateTest, NoKeysIsOneGroupEvenWithoutRows) {
-  HashAggregateSpec spec{{}, {{F::kCountStar, 0}, {F::kSum, 0}}};
+  HashAggregateSpec spec{{}, {test::CountStar(), test::IntAggregate("SUM", 0)}};
   // With no rows, COUNT is 0 and SUM is null.
   Columns out = Aggregate(spec, {});
   EXPECT_THAT(out[0], testing::ElementsAre(0));
@@ -126,13 +124,13 @@ TEST(HashAggregateTest, NoKeysFoldsEachBatchAtOnce) {
         ColumnView::Reference(StorageType{Int64{}}, values.data(), &valid, at));
     in[i].SetRowCount(i == 0 ? 4 : 3);
   }
-  Columns out = Aggregate(HashAggregateSpec{{},
-                                            {{F::kCountStar, 0},
-                                             {F::kCount, 0},
-                                             {F::kSum, 0},
-                                             {F::kMin, 0},
-                                             {F::kMax, 0}}},
-                          {&in[0], &in[1]});
+  Columns out = Aggregate(
+      HashAggregateSpec{
+          {},
+          {test::CountStar(), test::IntAggregate("COUNT", 0),
+           test::IntAggregate("SUM", 0), test::IntAggregate("MIN", 0),
+           test::IntAggregate("MAX", 0)}},
+      {&in[0], &in[1]});
   EXPECT_THAT(out[0], testing::ElementsAre(7));
   EXPECT_THAT(out[1], testing::ElementsAre(5));
   EXPECT_THAT(out[2], testing::ElementsAre(-4));
@@ -151,12 +149,25 @@ TEST(HashAggregateTest, NoKeysSumFailsPastInt64) {
   in[1].AddBorrowedColumn(
       ColumnView::Reference(StorageType{Int64{}}, one.data()));
   in[1].SetRowCount(1);
-  HashAggregateSpec spec{{}, {{F::kSum, 0}}};
+  HashAggregateSpec spec{{}, {test::IntAggregate("SUM", 0)}};
   base::Status status;
   Aggregate(spec, {&in[0]}, &status);
   EXPECT_TRUE(status.ok());
   Aggregate(spec, {&in[0], &in[1]}, &status);
   EXPECT_FALSE(status.ok());
+}
+
+TEST(HashAggregateTest, FindAggregateCaseInsensitive) {
+  const AggregateFunction* sum = FindAggregateFunction("SUM", true);
+  ASSERT_NE(sum, nullptr);
+  EXPECT_EQ(FindAggregateFunction("sum", true), sum);
+  EXPECT_EQ(FindAggregateFunction("Sum", true), sum);
+
+  const AggregateFunction* sum_i64 =
+      FindAggregateOverload("SUM", std::nullopt, Int64{});
+  ASSERT_NE(sum_i64, nullptr);
+  EXPECT_EQ(FindAggregateOverload("sum", std::nullopt, Int64{}), sum_i64);
+  EXPECT_EQ(FindAggregateOverload("SuM", std::nullopt, Int64{}), sum_i64);
 }
 
 }  // namespace

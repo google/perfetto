@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 
+#include <optional>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
@@ -34,31 +35,18 @@ class PlanCodec;
 // Every stage which aggregates lists these, so a function added to the
 // executor needs no stage of its own changed.
 struct Aggregate {
-  using Function = core::exec::AggregateCall::Function;
-  using Input = core::exec::AggregateCall::Input;
-  // Unused by COUNT(*).
+  const core::exec::AggregateFunction* function = nullptr;
+  // Read if `function` reads a column.
   ColumnId column = 0;
-  // The values carried with the rows, if `has_arg`.
-  ColumnId arg = 0;
+  // The values carried with the rows, if `function` reads them.
+  std::optional<ColumnId> arg = std::nullopt;
   ColumnId output = 0;
-  Function function = Function::kCountStar;
-  Input input = Input::kInt64;
-  Input arg_input = Input::kInt64;
-  bool has_arg = false;
-
-  bool reads_column() const { return function != Function::kCountStar; }
 };
 
 // Drops the aggregates whose outputs aren't `needed`, and marks the columns
 // the rest read.
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed);
-
-// The type `input` is read as.
-core::StorageType AggregateInputType(Aggregate::Input input);
-
-// The type of what `agg` gives.
-core::StorageType AggregateOutputType(const Aggregate& agg);
 
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,

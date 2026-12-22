@@ -490,7 +490,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
         FROM t |> AGGREGATE SUM(s) AS x;
         """,
-        out=ExpectedError('expected a number to sum, not a string'))
+        out=ExpectedError('expected a number for SUM, not a string'))
 
   # Keys come out as the types they went in as, nulls included.
   def test_aggregate_keys_keep_their_types(self):

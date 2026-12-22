@@ -20,9 +20,14 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -207,16 +212,15 @@ void FinalizeSeen(GroupStates states,
 // hold a value.
 class Count final : public AggregateFunction {
  public:
-  explicit Count(bool star) : star_(star) {}
-  StorageType output() const override { return Int64{}; }
+  explicit Count(std::optional<StorageType> input)
+      : AggregateFunction("COUNT", std::nullopt, input, Int64{}) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return !star_; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
-    if (star_ || !in.valid) {
+    if (!input() || !in.valid) {
       for (uint32_t row = 0; row < in.rows; ++row) {
         ++states.words[groups[row] * states.stride];
       }
@@ -231,7 +235,7 @@ class Count final : public AggregateFunction {
                    uint32_t group,
                    GroupStates states,
                    bool*) const override {
-    states.words[group * states.stride] += star_ ? in.rows : CountValid(in);
+    states.words[group * states.stride] += input() ? CountValid(in) : in.rows;
   }
   void Combine(const GroupMerge* merges,
                uint32_t count,
@@ -270,18 +274,14 @@ class Count final : public AggregateFunction {
     }
     valid->FillBits(0, count, true);
   }
-
- private:
-  const bool star_;
 };
 
 // SUM: the total of a group's values, null if it holds none. State: the
 // total.
 class Sum final : public AggregateFunction {
  public:
-  StorageType output() const override { return Int64{}; }
+  Sum() : AggregateFunction("SUM", std::nullopt, Int64{}, Int64{}) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return true; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
@@ -400,12 +400,9 @@ class Sum final : public AggregateFunction {
 template <bool kDoubles>
 class Extreme final : public AggregateFunction {
  public:
-  explicit Extreme(uint64_t mask) : mask_(mask) {}
-  StorageType output() const override {
-    return kDoubles ? StorageType{Double{}} : StorageType{Int64{}};
-  }
+  Extreme(std::string_view name, uint64_t mask)
+      : AggregateFunction(name, std::nullopt, Type(), Type()), mask_(mask) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return true; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
@@ -474,6 +471,9 @@ class Extreme final : public AggregateFunction {
   }
 
  private:
+  static StorageType Type() {
+    return kDoubles ? StorageType{Double{}} : StorageType{Int64{}};
+  }
   static uint64_t Encode(int64_t value, uint64_t mask) {
     return static_cast<uint64_t>(kDoubles ? DoubleKey(value) : value) ^ mask;
   }
@@ -484,9 +484,8 @@ class Extreme final : public AggregateFunction {
 // SUM of doubles, added in arrival order, so it cannot subtract exactly.
 class DoubleSum final : public AggregateFunction {
  public:
-  StorageType output() const override { return Double{}; }
+  DoubleSum() : AggregateFunction("SUM", std::nullopt, Double{}, Double{}) {}
   uint32_t state_words() const override { return 2; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
@@ -545,10 +544,9 @@ class DoubleSum final : public AggregateFunction {
 // if it holds none. State: the string's pool id, 0 for none.
 class StringExtreme final : public AggregateFunction {
  public:
-  explicit StringExtreme(bool max) : max_(max) {}
-  StorageType output() const override { return String{}; }
+  StringExtreme(std::string_view name, bool max)
+      : AggregateFunction(name, std::nullopt, String{}, String{}), max_(max) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
@@ -616,63 +614,82 @@ class StringExtreme final : public AggregateFunction {
   const bool max_;
 };
 
-const AggregateFunction& FindFunction(const AggregateCall& call) {
-  using Input = AggregateCall::Input;
+}  // namespace
+
+void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
+                            StepColumns* out) {
+  for (const AggregateCall& call : aggregates) {
+    if (call.function->input()) {
+      out->reads.push_back(call.column);
+    }
+    PERFETTO_CHECK(call.function->arg().has_value() ==
+                   call.arg_column.has_value());
+    if (call.arg_column) {
+      out->reads.push_back(*call.arg_column);
+    }
+  }
+}
+
+std::string AggregateFunction::ToString(std::string_view column,
+                                        std::string_view arg) const {
+  std::string out(name_);
+  out += "(";
+  if (arg_) {
+    out += arg;
+    out += ", ";
+  }
+  out += input_ ? column : "*";
+  out += ")";
+  return out;
+}
+
+base::Span<const AggregateFunction* const> AggregateFunctions() {
   // Flips every bit but the sign: the smallest value is the largest word.
   static constexpr uint64_t kMinMask = ~(uint64_t{1} << 63);
   // Flips the sign: words order as the values do, the least being zero.
   static constexpr uint64_t kMaxMask = uint64_t{1} << 63;
-  PERFETTO_DCHECK(CanAggregate(call.function, call.input));
-  switch (call.function) {
-    case AggregateCall::Function::kCountStar: {
-      static const Count kCountStar(/*star=*/true);
-      return kCountStar;
-    }
-    case AggregateCall::Function::kSum: {
-      static const Sum kSum{};
-      static const DoubleSum kDoubleSum{};
-      return call.input == Input::kDouble
-                 ? static_cast<const AggregateFunction&>(kDoubleSum)
-                 : kSum;
-    }
-    case AggregateCall::Function::kCount: {
-      static const Count kCount(/*star=*/false);
-      return kCount;
-    }
-    case AggregateCall::Function::kMin: {
-      static const Extreme</*kDoubles=*/false> kMin(kMinMask);
-      static const Extreme</*kDoubles=*/true> kDoubleMin(kMinMask);
-      static const StringExtreme kStringMin(/*max=*/false);
-      if (call.input == Input::kString) {
-        return kStringMin;
-      }
-      if (call.input == Input::kDouble) {
-        return kDoubleMin;
-      }
-      return kMin;
-    }
-    case AggregateCall::Function::kMax: {
-      static const Extreme</*kDoubles=*/false> kMax(kMaxMask);
-      static const Extreme</*kDoubles=*/true> kDoubleMax(kMaxMask);
-      static const StringExtreme kStringMax(/*max=*/true);
-      if (call.input == Input::kString) {
-        return kStringMax;
-      }
-      if (call.input == Input::kDouble) {
-        return kDoubleMax;
-      }
-      return kMax;
-    }
-  }
-  PERFETTO_FATAL("For GCC");
+  static const Count kCountStar(std::nullopt);
+  static const Count kCount(Int64{});
+  static const Count kDoubleCount(Double{});
+  static const Count kStringCount(String{});
+  static const Sum kSum{};
+  static const DoubleSum kDoubleSum{};
+  static const Extreme</*kDoubles=*/false> kMin("MIN", kMinMask);
+  static const Extreme</*kDoubles=*/true> kDoubleMin("MIN", kMinMask);
+  static const StringExtreme kStringMin("MIN", /*max=*/false);
+  static const Extreme</*kDoubles=*/false> kMax("MAX", kMaxMask);
+  static const Extreme</*kDoubles=*/true> kDoubleMax("MAX", kMaxMask);
+  static const StringExtreme kStringMax("MAX", /*max=*/true);
+  static const AggregateFunction* const kAll[] = {
+      &kCountStar, &kCount,     &kDoubleCount, &kStringCount,
+      &kSum,       &kDoubleSum, &kMin,         &kDoubleMin,
+      &kStringMin, &kMax,       &kDoubleMax,   &kStringMax,
+  };
+  return kAll;
 }
 
-}  // namespace
+const AggregateFunction* FindAggregateFunction(std::string_view name,
+                                               bool reads_column) {
+  for (const AggregateFunction* function : AggregateFunctions()) {
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
+        function->input().has_value() == reads_column) {
+      return function;
+    }
+  }
+  return nullptr;
+}
 
-const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
-  const AggregateFunction& function = FindFunction(call);
-  PERFETTO_CHECK(function.reads_arg() == call.arg_column.has_value());
-  return function;
+const AggregateFunction* FindAggregateOverload(
+    std::string_view name,
+    std::optional<StorageType> arg,
+    std::optional<StorageType> input) {
+  for (const AggregateFunction* function : AggregateFunctions()) {
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
+        function->arg() == arg && function->input() == input) {
+      return function;
+    }
+  }
+  return nullptr;
 }
 
 ColumnBuffer FinalizeToBuffer(Context& context,
