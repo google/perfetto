@@ -674,6 +674,10 @@ base::StatusOr<base::Span<const uint32_t>> CallArguments(
   if (syntaqlite_node_is_present(call.filter_clause)) {
     return t->Unsupported(call.filter_clause, "FILTER");
   }
+  if (call.flags.bits.star != takes.star) {
+    return t->Expected(at, takes.star ? name + "(*)"
+                                      : name + " to have " + takes.ToString());
+  }
   base::Span<const uint32_t> args;
   if (syntaqlite_node_is_present(call.args)) {
     const auto& list = Node<SyntaqliteNode>(t->parser(), call.args)->expr_list;

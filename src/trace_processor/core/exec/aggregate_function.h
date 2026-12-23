@@ -170,7 +170,7 @@ class AggregateFunction {
     return {columns_.data(), columns_.data() + column_count_};
   }
   FunctionArguments arguments() const {
-    return {column_count_, column_count_, std::nullopt};
+    return {column_count_, column_count_, std::nullopt, column_count_ == 0};
   }
   // The type of its results.
   StorageType output() const { return output_; }
