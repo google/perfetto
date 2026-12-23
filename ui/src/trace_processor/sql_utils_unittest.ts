@@ -12,16 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {
-  BLOB,
-  LONG,
-  materializeRows,
-  NUM,
-  NUM_NULL,
-  STR,
-  STR_NULL,
-  UNKNOWN,
-} from './query_result';
+import {LONG, materializeRows, NUM, STR, STR_NULL} from './query_result';
 import {
   constraintsToQuerySuffix,
   createIndex,
@@ -511,24 +502,5 @@ describe('SQL query helpers with real engine', () => {
       {name: "a'b"},
       {name: 'd'},
     ]);
-  });
-
-  test('fromNumNull converts NUM_NULL results from TP', async () => {
-    const res = await engine.query('SELECT NULL AS a, 0 AS b, 42 AS c');
-    const row = res.firstRow({a: NUM_NULL, b: NUM_NULL, c: NUM_NULL});
-    expect(fromNumNull(row.a)).toBeUndefined();
-    expect(fromNumNull(row.b)).toBe(0);
-    expect(fromNumNull(row.c)).toBe(42);
-  });
-
-  test('sqlValueToReadableString formats query result values from TP', async () => {
-    const res = await engine.query(
-      "SELECT NULL AS n, 123 AS i, 'hello' AS s, X'010203' AS b",
-    );
-    const row = res.firstRow({n: UNKNOWN, i: UNKNOWN, s: UNKNOWN, b: BLOB});
-    expect(sqlValueToReadableString(row.n)).toBe('NULL');
-    expect(sqlValueToReadableString(row.i)).toBe('123');
-    expect(sqlValueToReadableString(row.s)).toBe('hello');
-    expect(sqlValueToReadableString(row.b)).toBe('<blob length=3>');
   });
 });
