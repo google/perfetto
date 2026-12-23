@@ -252,44 +252,49 @@ bool Window::StartEmit(State& s) const {
   return true;
 }
 
-bool Window::Emit(RowBatch& out, State& s) const {
-  uint32_t first = s.emitted;
-  s.rows.View(&out, first, kMaxBatchRows);
+void Window::EmitCalls(RowBatch& out, State& s, uint32_t first) const {
+  if (spec_.calls.empty()) {
+    return;
+  }
   uint32_t size = out.size();
-  if (!spec_.calls.empty()) {
-    uint32_t held =
-        static_cast<uint32_t>(s.rows.Sources(spec_.calls[0].column).size());
-    s.kept.resize(size);
-    std::iota(s.kept.data(), s.kept.data() + size, uint16_t{0});
-    const Selection& selection = out.selection();
-    const uint16_t* kept =
-        selection.prefix() ? s.kept.data() : selection.indices();
-    s.places.resize(out.row_count());
-    s.reads.resize(size);
-    uint64_t partition = s.rows.size();
-    const GatherSource* sources = s.sources.data();
-    for (uint32_t c = 0; c < spec_.calls.size(); ++c) {
-      const WindowCall& call = spec_.calls[c];
-      call.function->Rows(call, s.prepared[c], first, size, s.reads.data());
-      for (uint32_t i = 0; i < size; ++i) {
-        uint64_t row = s.reads[i];
-        uint32_t place = (2 * held) << kPlaceRowBits;
-        if (row < partition) {
-          place = s.rows.RowPlace(static_cast<uint32_t>(row));
-        } else if (call.default_column) {
-          place = s.rows.RowPlace(first + i) + (held << kPlaceRowBits);
-        }
-        s.places[kept[i]] = place;
+  uint32_t held =
+      static_cast<uint32_t>(s.rows.Sources(spec_.calls[0].column).size());
+  s.kept.resize(size);
+  std::iota(s.kept.data(), s.kept.data() + size, uint16_t{0});
+  const Selection& selection = out.selection();
+  const uint16_t* kept =
+      selection.prefix() ? s.kept.data() : selection.indices();
+  s.places.resize(out.row_count());
+  s.reads.resize(size);
+  uint64_t partition = s.rows.size();
+  const GatherSource* sources = s.sources.data();
+  for (uint32_t c = 0; c < spec_.calls.size(); ++c) {
+    const WindowCall& call = spec_.calls[c];
+    call.function->Rows(call, s.prepared[c], first, size, s.reads.data());
+    for (uint32_t i = 0; i < size; ++i) {
+      uint64_t row = s.reads[i];
+      uint32_t place = (2 * held) << kPlaceRowBits;
+      if (row < partition) {
+        place = s.rows.RowPlace(static_cast<uint32_t>(row));
+      } else if (call.default_column) {
+        place = s.rows.RowPlace(first + i) + (held << kPlaceRowBits);
       }
-      const ColumnView& like = s.rows.shape()->column(call.column);
-      ColumnBuffer values = s.context().TakeBuffer(ValueWidth(like));
-      ColumnChunk& chunk = values.chunk();
-      chunk.Gather(like, sources, s.places.data(), kept, size, out.row_count(),
-                   /*nullable=*/true,
-                   /*sequence=*/ValueWidth(like) == sizeof(uint32_t));
-      out.AddColumn(chunk.View(like, /*nullable=*/true), std::move(values));
-      sources += 2 * held + 1;
+      s.places[kept[i]] = place;
     }
+    const ColumnView& like = s.rows.shape()->column(call.column);
+    ColumnBuffer values = s.context().TakeBuffer(ValueWidth(like));
+    ColumnChunk& chunk = values.chunk();
+    chunk.Gather(like, sources, s.places.data(), kept, size, out.row_count(),
+                 /*nullable=*/true,
+                 /*sequence=*/ValueWidth(like) == sizeof(uint32_t));
+    out.AddColumn(chunk.View(like, /*nullable=*/true), std::move(values));
+    sources += 2 * held + 1;
+  }
+}
+
+void Window::EmitAggregates(RowBatch& out, State& s, uint32_t first) const {
+  if (spec_.aggregates.empty()) {
+    return;
   }
   auto ties = static_cast<uint32_t>(s.states.size() / std::max(stride_, 1u));
   for (uint32_t a = 0; a < spec_.aggregates.size(); ++a) {
@@ -297,7 +302,14 @@ bool Window::Emit(RowBatch& out, State& s) const {
                States(s, a, ties, /*nulls=*/false), s.row_ties.data() + first,
                &out, &s.values, &s.valid);
   }
-  s.emitted += size;
+}
+
+bool Window::Emit(RowBatch& out, State& s) const {
+  uint32_t first = s.emitted;
+  s.rows.View(&out, first, kMaxBatchRows);
+  EmitCalls(out, s, first);
+  EmitAggregates(out, s, first);
+  s.emitted += out.size();
   if (s.emitted < s.rows.size()) {
     return true;
   }

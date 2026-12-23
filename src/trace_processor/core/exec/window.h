@@ -69,6 +69,8 @@ class Window final : public Operator {
   bool StartEmit(State&) const;
   // Outputs the next batch of the partition held. False once it is all out.
   bool Emit(RowBatch& out, State&) const;
+  void EmitCalls(RowBatch& out, State&, uint32_t first) const;
+  void EmitAggregates(RowBatch& out, State&, uint32_t first) const;
 
   WindowSpec spec_;
   // Each aggregate's offset in a tie's `stride_` words of state.
