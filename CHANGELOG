@@ -67,6 +67,7 @@ Unreleased:
      They now match SQLite.
    * Added import of the memcg values recorded by the `linux.cgroup` data
      source, as counter tracks per cgroup.
+   * Fixed a crash when loading traces with more than 2GB of unique strings.
   UI:
    * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
      `Embedder.branding.badge`. `Embedder.branding` can also replace the

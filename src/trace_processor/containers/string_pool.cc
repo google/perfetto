@@ -48,25 +48,18 @@ StringPool::Id StringPool::InsertString(base::StringView str) {
   }
 
   // If the current block does not have enough space, go to the next block.
-  uint8_t* max_pos = block_end_ptrs_[block_index_] + str.size() + kMetadataSize;
-  if (PERFETTO_UNLIKELY(max_pos >
-                        blocks_[block_index_].get() + kBlockSizeBytes)) {
-    uint32_t new_index = ++block_index_;
-    if (PERFETTO_UNLIKELY(new_index >= kMaxBlockCount)) {
-      PERFETTO_FATAL(
-          "StringPool exceeded maximum number of blocks. This means the bytes "
-          "consumed by of unique strings interned in the pool exceeded %u MB. "
-          "If your workload legitimately requires more unique strings, "
-          "please file a bug. For workarounds, consider turning off parsing "
-          "of raw ftrace events as this can generate a very large number of "
-          "unique strings. How you do this varies depending on how you are "
-          "using trace processor: 1) for the CLI, use the "
-          "--no-ftrace-raw flag; 2) for the Python API, set the "
-          "ingest_ftrace_in_raw flag to false in TraceProcessorConfig (this "
-          "is also the default) 3) for the C++ API, set the "
-          "ingest_ftrace_in_raw flag to false in TraceProcessorConfig.",
-          (kMaxBlockCount * kBlockSizeBytes) / (1024 * 1024));
+  const size_t used = static_cast<size_t>(block_end_ptrs_[block_index_] -
+                                          blocks_[block_index_].get());
+  const size_t needed = used + str.size() + kMetadataSize;
+  if (PERFETTO_UNLIKELY(block_index_ == kMaxBlockCount - 1)) {
+    // There is no next block so treat strings which don't fit as large strings.
+    // Never fill the last block completely, as code looking for the end of the
+    // small strings would then have to deal with a block which cannot exist.
+    if (needed >= kBlockSizeBytes) {
+      return InsertLargeString(str);
     }
+  } else if (PERFETTO_UNLIKELY(needed > kBlockSizeBytes)) {
+    uint32_t new_index = ++block_index_;
     blocks_[new_index] =
         std::unique_ptr<uint8_t[]>(new uint8_t[kBlockSizeBytes]);
     block_end_ptrs_[new_index] = blocks_[new_index].get();
