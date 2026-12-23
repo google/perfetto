@@ -223,14 +223,13 @@ bool Window::StartEmit(State& s) const {
   return true;
 }
 
-bool Window::Emit(RowBatch& out, State& s) const {
-  uint32_t held =
-      spec_.calls.empty()
-          ? 0
-          : static_cast<uint32_t>(s.rows.Sources(spec_.calls[0].column).size());
-  uint32_t first = s.emitted;
-  s.rows.View(&out, first, kMaxBatchRows);
+void Window::EmitCalls(RowBatch& out, State& s, uint32_t first) const {
+  if (spec_.calls.empty()) {
+    return;
+  }
   uint32_t size = out.size();
+  uint32_t held =
+      static_cast<uint32_t>(s.rows.Sources(spec_.calls[0].column).size());
   s.kept.resize(size);
   std::iota(s.kept.data(), s.kept.data() + size, uint16_t{0});
   const Selection& selection = out.selection();
@@ -262,12 +261,25 @@ bool Window::Emit(RowBatch& out, State& s) const {
     out.AddColumn(chunk.View(like, /*nullable=*/true), std::move(values));
     sources += 2 * held + 1;
   }
+}
+
+void Window::EmitAggregates(RowBatch& out, State& s, uint32_t first) const {
+  if (spec_.aggregates.empty()) {
+    return;
+  }
   uint32_t stride = aggregates_.state_words();
   auto ties = static_cast<uint32_t>(s.states.size() / std::max(stride, 1u));
   s.aggregates.AddResults(s.row_ties.data() + first,
                           {s.states.data(), stride, ties}, /*no_rows=*/false,
                           s.context(), &out);
-  s.emitted += size;
+}
+
+bool Window::Emit(RowBatch& out, State& s) const {
+  uint32_t first = s.emitted;
+  s.rows.View(&out, first, kMaxBatchRows);
+  EmitCalls(out, s, first);
+  EmitAggregates(out, s, first);
+  s.emitted += out.size();
   if (s.emitted < s.rows.size()) {
     return true;
   }
