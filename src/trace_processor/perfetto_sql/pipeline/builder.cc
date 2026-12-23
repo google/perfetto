@@ -61,7 +61,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/window_aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/outer_join_simplification.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -525,9 +524,7 @@ base::StatusOr<Builder::RelationWithColumns> Builder::Window(
   window.partition_.assign(partition.begin(), partition.end());
   window.order_.assign(order.begin(), order.end());
   ColumnId value = plan_->AddColumn(name, ColumnType(call.column));
-  window.call_ = call;
-  window.constant_ = constant;
-  window.value_ = value;
+  window.calls_.push_back({call, constant, value});
   PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
   return RelationWithColumns{Relation{node_id}, {value}};
 }
@@ -536,15 +533,15 @@ base::StatusOr<Builder::RelationWithColumns> Builder::WindowAggregate(
     Relation input,
     base::Span<const ColumnId> partition,
     base::Span<const SortKey> order,
-    const AggregateItem& item) {
+    base::Span<const AggregateItem> items) {
   PERFETTO_CHECK(plan_ != nullptr);
   RETURN_IF_ERROR(CheckKeyCount(partition.size()));
   RETURN_IF_ERROR(CheckKeyCount(order.size()));
-  pipeline::WindowAggregate window;
+  pipeline::Window window;
   window.partition_.assign(partition.begin(), partition.end());
   window.order_.assign(order.begin(), order.end());
   std::vector<ColumnId> columns =
-      AddAggregates(plan_.get(), {&item, &item + 1}, &window.aggregates_);
+      AddAggregates(plan_.get(), items, &window.aggregates_);
   PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
   return RelationWithColumns{Relation{node_id}, std::move(columns)};
 }
