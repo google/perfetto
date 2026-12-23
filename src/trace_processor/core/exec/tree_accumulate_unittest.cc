@@ -44,7 +44,7 @@ namespace perfetto::trace_processor::core::exec {
 namespace {
 
 AggregateCall Sum(uint32_t column) {
-  return {AggregateCall::Function::kSum, column};
+  return test::IntAggregate("SUM", column);
 }
 
 // Emits id, parent id and a value, in whatever order the rows were given.
@@ -277,8 +277,8 @@ TEST(TreeAccumulateTest, IntegerOverflowIsReported) {
 TEST(TreeAccumulateTest, NullsAreSkipped) {
   // A root with no value and two children, in both directions. An aggregate
   // over only nulls is null.
-  AggregateCall min{AggregateCall::Function::kMin, 2};
-  AggregateCall max{AggregateCall::Function::kMax, 2};
+  AggregateCall min = test::IntAggregate("MIN", 2);
+  AggregateCall max = test::IntAggregate("MAX", 2);
   std::vector<uint32_t> up_nodes = {1, 2, 0};
   std::vector<uint32_t> up_parents = {0, 0, kNoNode};
   std::vector<int64_t> up_values = {-3, 4, 0};

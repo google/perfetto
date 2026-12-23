@@ -75,7 +75,7 @@ auto TraceBlobViewReader::SliceOffImpl(const size_t offset,
   // reject such traces before slicing, so we should never reach here with one.
   PERFETTO_CHECK(offset <= std::numeric_limits<size_t>::max() - length);
 
-  PERFETTO_DCHECK(offset >= start_offset());
+  PERFETTO_CHECK(offset >= start_offset());
 
   // Fast path: the slice fits entirely inside the first TBV, we can just slice
   // that directly without doing any searching. This will happen most of the

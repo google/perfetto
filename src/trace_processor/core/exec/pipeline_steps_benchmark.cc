@@ -184,7 +184,7 @@ void BM_StepsTreeAccumulateDown(benchmark::State& state) {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeAccumulateDown>(TreeAccumulateSpec{
-            kNode, kParentNode, {{AggregateCall::Function::kSum, kValue}}}));
+            kNode, kParentNode, {test::IntAggregate("SUM", kValue)}}));
         return steps;
       },
       nullptr);
@@ -199,7 +199,7 @@ void BM_StepsTreeAccumulateUp(benchmark::State& state) {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeAccumulateUp>(TreeAccumulateSpec{
-            kNode, kParentNode, {{AggregateCall::Function::kSum, kValue}}}));
+            kNode, kParentNode, {test::IntAggregate("SUM", kValue)}}));
         return steps;
       },
       nullptr);

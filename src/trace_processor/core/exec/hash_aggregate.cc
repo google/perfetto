@@ -80,7 +80,7 @@ ColumnView WriteKeys(const GroupTable& groups,
 
 HashAggregate::HashAggregate(HashAggregateSpec spec) : spec_(std::move(spec)) {
   for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call));
+    functions_.push_back(call.function);
     offsets_.push_back(state_words_);
     state_words_ += functions_.back()->state_words();
   }
@@ -142,19 +142,12 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
   for (uint32_t a = 0; a < functions_.size(); ++a) {
     const AggregateFunction& function = *functions_[a];
     AggregateInput input;
-    input.rows = rows;
-    if (function.reads_input()) {
-      s.input.Load(in.column(spec_.aggregates[a].column), in.selection(),
-                   nullptr, rows, &input);
-    }
-    if (const std::optional<uint32_t>& arg = spec_.aggregates[a].arg_column) {
-      s.arg_input.LoadArgs(in.column(*arg), in.selection(), nullptr, rows,
-                           &input);
-    }
+    s.input.Load(in, spec_.aggregates[a], nullptr, rows, &input);
     GroupStates states{payloads + offsets_[a], stride};
     states.pool = spec_.aggregates[a].pool;
     if (function.tracks_seen()) {
-      states.seen = s.seen[a]->For(GroupCount(s), input.valid != nullptr);
+      states.seen =
+          s.seen[a]->For(GroupCount(s), input.columns[0].valid != nullptr);
     }
     if (row_groups) {
       function.Update(input, row_groups, states, &overflow);

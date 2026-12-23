@@ -52,6 +52,11 @@
       1fr;
     grid-template-areas: "indent shell canvas";
 
+    // Keep the row at --height so the bottom border stays visible.
+    > * {
+      min-height: 0;
+    }
+
     &::before {
       content: "";
       grid-area: indent;

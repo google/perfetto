@@ -75,8 +75,7 @@ bool TreeAccumulate::CommutesWith(const TreeAccumulate& below) const {
   }
   for (const Aggregate& agg : aggregates_) {
     for (const Aggregate& out : below.aggregates_) {
-      if ((agg.reads_column() && agg.column == out.output) ||
-          (agg.has_arg && agg.arg == out.output)) {
+      if (std::count(agg.columns.begin(), agg.columns.end(), out.output)) {
         return false;
       }
     }

@@ -68,7 +68,6 @@ class AccumulateState : public OperatorState {
   // The edges of the batch's rows with a parent, in row order.
   FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
   AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
-  AggregateInputLoader& arg_input = NewScratch<AggregateInputLoader>();
   // The rows kept's results, before they're written at the batch's rows.
   FlexVector<int64_t>& values = NewScratch<FlexVector<int64_t>>();
   BitVector& valid = NewScratch<BitVector>();
@@ -98,7 +97,7 @@ FlexVector<const AggregateFunction*> MakeFunctions(
     const TreeAccumulateSpec& spec) {
   FlexVector<const AggregateFunction*> functions;
   for (const AggregateCall& call : spec.aggregates) {
-    functions.push_back(&GetAggregateFunction(call));
+    functions.push_back(call.function);
   }
   return functions;
 }
@@ -143,21 +142,13 @@ bool Accumulate(const TreeAccumulateSpec& spec,
   for (uint32_t a = 0; a < functions.size(); ++a) {
     const AggregateFunction& function = *functions[a];
     AggregateInput input;
-    input.rows = count;
-    if (function.reads_input()) {
-      s.input.Load(batch.column(spec.aggregates[a].column), selection, nullptr,
-                   count, &input);
-    }
-    if (const std::optional<uint32_t>& arg = spec.aggregates[a].arg_column) {
-      s.arg_input.LoadArgs(batch.column(*arg), selection, nullptr, count,
-                           &input);
-    }
+    s.input.Load(batch, spec.aggregates[a], nullptr, count, &input);
     GroupStates states{s.states.data() + offset, stride};
     states.pool = spec.aggregates[a].pool;
     offset += function.state_words();
     if (function.tracks_seen()) {
       states.seen = s.seen[a]->For(static_cast<uint32_t>(nodes_needed),
-                                   input.valid != nullptr);
+                                   input.columns[0].valid != nullptr);
     }
     function.Update(input, nodes, states, &overflow);
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),

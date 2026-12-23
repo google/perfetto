@@ -22,12 +22,14 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
@@ -43,6 +45,21 @@
 #include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec::test {
+
+// `name` of the Int64 `column`, e.g. SUM.
+inline AggregateCall IntAggregate(std::string_view name, uint32_t column) {
+  const StorageType columns[] = {Int64{}};
+  AggregateCall call;
+  call.function = FindAggregateOverload(name, columns);
+  call.columns[0] = column;
+  return call;
+}
+
+inline AggregateCall CountStar() {
+  AggregateCall call;
+  call.function = FindAggregateOverload("COUNT", {});
+  return call;
+}
 
 // Builds expression programs a step at a time; each call returns the step's
 // register.

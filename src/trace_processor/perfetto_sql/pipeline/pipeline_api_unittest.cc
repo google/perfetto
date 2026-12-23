@@ -312,8 +312,9 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     auto [rel, cols] = b.Scan(df);
     std::vector<ColumnId> keys = {cols[0].id};
     std::vector<Builder::AggregateItem> aggs = {
-        {b.InternName("cnt"), core::exec::AggregateCall::Function::kCountStar,
-         0}};
+        {b.InternName("cnt"),
+         core::exec::FindAggregateOverload("COUNT", {}),
+         {}}};
     auto agg_or = b.Aggregate(rel, keys, aggs);
     ASSERT_TRUE(agg_or.ok());
     auto agg = *agg_or;

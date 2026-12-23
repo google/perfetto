@@ -47,6 +47,33 @@ class PerfettoPipeline(TestSuite):
         "root",10,100,10
         """))
 
+  # Each node gives the id of the heaviest node below it, or on its path.
+  def test_tree_accumulate_arg_max(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE tree AS
+        SELECT 0 AS id, NULL AS parent_id, 'root' AS name, 10 AS self
+        UNION ALL SELECT 1, 0, 'a', 20
+        UNION ALL SELECT 2, 0, 'b', 30
+        UNION ALL SELECT 3, 1, 'c', 40;
+
+        CREATE PERFETTO TABLE heaviest AS
+        FROM tree
+        |> TREE ACCUMULATE UP ARG_MAX(id, self) AS below
+        |> TREE ACCUMULATE DOWN ARG_MAX(id, self) AS path;
+
+        SELECT name, below, path FROM heaviest ORDER BY name;
+        """,
+        out=Csv("""
+        "name","below","path"
+        "a",3,1
+        "b",2,2
+        "c",3,3
+        "root",3,0
+        """))
+
   def test_tree_key_paths(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -490,7 +517,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
         FROM t |> AGGREGATE SUM(s) AS x;
         """,
-        out=ExpectedError('expected a number to sum, not a string'))
+        out=ExpectedError('expected a number for SUM, not a string'))
 
   # Keys come out as the types they went in as, nulls included.
   def test_aggregate_keys_keep_their_types(self):
@@ -552,6 +579,111 @@ class PerfettoPipeline(TestSuite):
         out=Csv("""
         "aggregated","flattened","intersected","filled"
         "1:2 2:1",4,5,5
+        """))
+
+  # Must give, for each track, the id of its longest slice, the first by id
+  # when several tie.
+  def test_arg_max_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, track_id, dur FROM slice ORDER BY id)
+        |> AGGREGATE ARG_MAX(id, dur) AS longest GROUP BY track_id;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT track_id, (
+          SELECT id FROM slice AS s
+          WHERE s.track_id = t.track_id
+          ORDER BY dur DESC, id LIMIT 1) AS longest
+        FROM (SELECT DISTINCT track_id FROM slice) AS t;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS tracks,
+          (
+            SELECT count(*) FROM (
+              SELECT track_id, longest FROM piped
+              EXCEPT SELECT track_id, longest FROM expected
+            )
+          ) + (
+            SELECT count(*) FROM (
+              SELECT track_id, longest FROM expected
+              EXCEPT SELECT track_id, longest FROM piped
+            )
+          ) AS mismatches;
+        """,
+        out=Csv("""
+        "tracks","mismatches"
+        67,0
+        """))
+
+  # The arg can be of any type, and gives the result's; the value is a number.
+  def test_arg_max_types(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS k, 'a' AS name, 1.5 AS d, 1 AS n
+        UNION ALL SELECT 1, 'b', -2.25, 7
+        UNION ALL SELECT 2, 'c', -3.5, 5
+        UNION ALL SELECT 2, NULL, -1.25, 4
+        UNION ALL SELECT 3, 'e', NULL, NULL;
+
+        FROM t
+        |> AGGREGATE ARG_MAX(name, n) AS s, ARG_MAX(name, d) AS s_by_d,
+             ARG_MAX(d, n) AS d, ARG_MAX(n, d) AS n GROUP BY k
+        |> ORDER BY k;
+        """,
+        out=Csv("""
+        "k","s","s_by_d","d","n"
+        1,"b","a",-2.250000,1
+        2,"c","[NULL]",-3.500000,4
+        3,"[NULL]","[NULL]","[NULL]","[NULL]"
+        """))
+
+  def test_arg_max_refuses_a_string_value(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s, 1 AS n;
+        FROM t |> AGGREGATE ARG_MAX(n, s) AS x;
+        """,
+        out=ExpectedError('expected a number for ARG_MAX, not a string'))
+
+  def test_arg_max_needs_two_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n;
+        FROM t |> AGGREGATE ARG_MAX(n) AS x;
+        """,
+        out=ExpectedError('exactly 2 arguments'))
+
+  # In INTERVAL FLATTEN, each segment gives the arg of the row covering it
+  # with the largest value.
+  def test_arg_max_in_interval_flatten(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 0 AS ts, 10 AS dur, 1 AS id, 5 AS prio
+          UNION ALL SELECT 5, 10, 2, 8
+          UNION ALL SELECT 12, 5, 3, 1)
+        |> INTERVAL FLATTEN AGGREGATE ARG_MAX(id, prio) AS top
+        |> SELECT ts, dur, top;
+        """,
+        out=Csv("""
+        "ts","dur","top"
+        0,5,1
+        5,5,2
+        10,2,2
+        12,3,2
+        15,2,3
         """))
 
   def test_aggregate_matches_group_by(self):

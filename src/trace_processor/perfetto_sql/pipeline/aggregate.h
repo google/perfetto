@@ -30,23 +30,14 @@ struct InputNeeds;
 class PlanCodec;
 
 // One aggregate a stage computes, e.g. `SUM(dur) AS total`: one of the
-// executor's shared functions, the column it reads and the column it adds.
+// executor's shared functions, the columns it reads and the column it adds.
 // Every stage which aggregates lists these, so a function added to the
 // executor needs no stage of its own changed.
 struct Aggregate {
-  using Function = core::exec::AggregateCall::Function;
-  using Input = core::exec::AggregateCall::Input;
-  // Unused by COUNT(*).
-  ColumnId column = 0;
-  // The values carried with the rows, if `has_arg`.
-  ColumnId arg = 0;
+  const core::exec::AggregateFunction* function = nullptr;
+  // Those `function` reads, in its order.
+  std::vector<ColumnId> columns;
   ColumnId output = 0;
-  Function function = Function::kCountStar;
-  Input input = Input::kInt64;
-  Input arg_input = Input::kInt64;
-  bool has_arg = false;
-
-  bool reads_column() const { return function != Function::kCountStar; }
 };
 
 // Drops the aggregates whose outputs aren't `needed`, and marks the columns
@@ -54,17 +45,12 @@ struct Aggregate {
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed);
 
-// The type `input` is read as.
-core::StorageType AggregateInputType(Aggregate::Input input);
-
-// The type of what `agg` gives.
-core::StorageType AggregateOutputType(const Aggregate& agg);
-
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
-// The executor's call for the aggregate, its column at its lowered position.
+// The executor's call for the aggregate, its columns at their lowered
+// positions.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.
