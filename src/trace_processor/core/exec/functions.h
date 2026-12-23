@@ -46,6 +46,8 @@ struct FunctionArguments {
   // The argument which must be a constant, if one must. The function checks and
   // keeps it itself, as it is bound. The others are values read from each row.
   std::optional<uint32_t> constant;
+  // Whether the function takes `*` instead of arguments (e.g. COUNT(*)).
+  bool star = false;
 
   bool Allows(uint32_t count) const {
     return count >= min && (!max || count <= *max);

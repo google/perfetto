@@ -302,8 +302,8 @@ class AggregateFunction {
       : name_(name),
         columns_{Int64{}, Int64{}},
         column_count_(static_cast<uint32_t>(columns.size())),
-        arguments_(arguments.value_or(
-            FunctionArguments{column_count_, column_count_, std::nullopt})),
+        arguments_(arguments.value_or(FunctionArguments{
+            column_count_, column_count_, std::nullopt, column_count_ == 0})),
         output_(output) {
     PERFETTO_CHECK(columns.size() <= columns_.size());
     std::copy(columns.begin(), columns.end(), columns_.begin());
