@@ -27,7 +27,7 @@
 
 namespace {
 
-static void BM_PacketStreamValidator(benchmark::State& state) {
+static void BM_PacketStreamValidator_Ftrace(benchmark::State& state) {
   using namespace perfetto;
 
   // Create a packet that resembles a ftrace sched bundle. A ftrace page is
@@ -68,6 +68,32 @@ static void BM_PacketStreamValidator(benchmark::State& state) {
   PERFETTO_CHECK(res);
 }
 
+static void BM_PacketStreamValidator_TrackEvent(benchmark::State& state) {
+  using namespace perfetto;
+
+  // Small single-slice TrackEvent packet with top-level field IDs in 3..141
+  // so the reserved-field lookup runs on every field.
+  const uint8_t payload[32] = {1};
+  protozero::HeapBuffered<protos::pbzero::TracePacket> packet;
+  packet->set_timestamp(1000000);
+  packet->set_sequence_flags(2);
+  packet->AppendBytes(protos::pbzero::TracePacket::kTrackEventFieldNumber,
+                      payload, sizeof(payload));
+  std::vector<uint8_t> buf = packet.SerializeAsArray();
+
+  Slices slices;
+  Slice slice = Slice::Allocate(buf.size());
+  memcpy(slice.own_data(), buf.data(), buf.size());
+  slices.emplace_back(std::move(slice));
+
+  bool res = true;
+  while (state.KeepRunning()) {
+    res &= PacketStreamValidator::Validate(slices);
+  }
+  PERFETTO_CHECK(res);
+}
+
 }  // namespace
 
-BENCHMARK(BM_PacketStreamValidator);
+BENCHMARK(BM_PacketStreamValidator_Ftrace);
+BENCHMARK(BM_PacketStreamValidator_TrackEvent);
