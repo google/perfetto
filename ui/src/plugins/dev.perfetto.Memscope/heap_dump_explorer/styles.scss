@@ -405,10 +405,9 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 10px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   background: var(--pf-color-background-secondary);
   border-bottom: 1px solid var(--pf-color-border);
-  font-size: var(--pf-font-size-s);
 
   &--card {
     background: var(--pf-color-background);
@@ -435,7 +434,6 @@
   }
 
   &__label {
-    font-size: var(--pf-font-size-xs);
     font-weight: 500;
     color: var(--pf-color-text-muted);
     white-space: nowrap;
