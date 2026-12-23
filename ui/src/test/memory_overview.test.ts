@@ -35,12 +35,12 @@ test('memscope trace with multiple smaps and java heaps opens Summary', async ({
     ),
   ).toHaveText('Summary');
   await expect(page.locator('.pf-memscope-default-page-callout')).toContainText(
-    'This page is now the default for traces with smaps snapshots or multiple heap dumps.',
+    'This page is now the default for traces with smaps snapshots or heap dumps.',
   );
   expect(errors).toEqual([]);
 });
 
-test('single hprof opens Java Heap Overview', async ({page}) => {
+test('single hprof opens Summary', async ({page}) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const pth = new PerfettoTestHelper(page);
@@ -50,15 +50,15 @@ test('single hprof opens Java Heap Overview', async ({page}) => {
   await expect(page.locator('.pf-memscope-workspace-header')).toBeVisible();
   const hash = await page.evaluate(() => location.hash);
   expect(hash).toMatch(
-    /^#!\/memory\/upid\/\d+\/snapshot\/1\/java\/overview;default_callout=1(?:[?#]|$)/,
+    /^#!\/memory\/upid\/\d+\/snapshot\/1;default_callout=1(?:[?#]|$)/,
   );
   await expect(
     page.locator(
       '.pf-memscope-sidebar__item.pf-active .pf-memscope-sidebar__label',
     ),
-  ).toHaveText('Overview');
+  ).toHaveText('Summary');
   await expect(page.locator('.pf-memscope-default-page-callout')).toContainText(
-    'This page is now the default for single Java heap dump traces.',
+    'This page is now the default for traces with smaps snapshots or heap dumps.',
   );
   expect(errors).toEqual([]);
 });
@@ -81,14 +81,12 @@ test('single java heap dump with smaps opens Summary', async ({page}) => {
     ),
   ).toHaveText('Summary');
   await expect(page.locator('.pf-memscope-default-page-callout')).toContainText(
-    'This page is now the default for traces with smaps snapshots or multiple heap dumps.',
+    'This page is now the default for traces with smaps snapshots or heap dumps.',
   );
   expect(errors).toEqual([]);
 });
 
-test('single pftrace java heap dump opens Java Heap Overview', async ({
-  page,
-}) => {
+test('single pftrace java heap dump opens Summary', async ({page}) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const pth = new PerfettoTestHelper(page);
@@ -98,15 +96,15 @@ test('single pftrace java heap dump opens Java Heap Overview', async ({
   await expect(page.locator('.pf-memscope-workspace-header')).toBeVisible();
   const hash = await page.evaluate(() => location.hash);
   expect(hash).toMatch(
-    /^#!\/memory\/upid\/\d+\/snapshot\/1\/java\/overview;default_callout=1(?:[?#]|$)/,
+    /^#!\/memory\/upid\/\d+\/snapshot\/1;default_callout=1(?:[?#]|$)/,
   );
   await expect(
     page.locator(
       '.pf-memscope-sidebar__item.pf-active .pf-memscope-sidebar__label',
     ),
-  ).toHaveText('Overview');
+  ).toHaveText('Summary');
   await expect(page.locator('.pf-memscope-default-page-callout')).toContainText(
-    'This page is now the default for single Java heap dump traces.',
+    'This page is now the default for traces with smaps snapshots or heap dumps.',
   );
   expect(errors).toEqual([]);
 });
@@ -142,7 +140,7 @@ test('multiple java heap dumps without smaps opens Summary', async ({page}) => {
     ),
   ).toHaveText('Summary');
   await expect(page.locator('.pf-memscope-default-page-callout')).toContainText(
-    'This page is now the default for traces with smaps snapshots or multiple heap dumps.',
+    'This page is now the default for traces with smaps snapshots or heap dumps.',
   );
   expect(errors).toEqual([]);
 });
@@ -180,7 +178,7 @@ test('java heap dump and smaps with timeline data opens Summary', async ({
     ),
   ).toHaveText('Summary');
   await expect(page.locator('.pf-memscope-default-page-callout')).toContainText(
-    'This page is now the default for traces with smaps snapshots or multiple heap dumps.',
+    'This page is now the default for traces with smaps snapshots or heap dumps.',
   );
   expect(errors).toEqual([]);
 });
@@ -267,12 +265,12 @@ test('shorthand memory routes redirect cleanly on a memscope trace', async ({
     );
   }
 
-  // #!/memory/upid/:upid/snapshot/:snap/java resolves to java/overview
+  // #!/memory/upid/:upid/snapshot/:snap/java resolves to java/flamegraph
   // in-place without rewriting hash.
   await page.evaluate((u) => {
     location.hash = `#!/memory/upid/${u}/snapshot/1/java`;
   }, upid);
-  await expect(activeNavLabel).toHaveText('Overview');
+  await expect(activeNavLabel).toHaveText('Flamegraph');
   await pth.waitForPerfettoIdle();
   expect(await page.evaluate(() => location.hash)).toMatch(
     new RegExp(`^#!/memory/upid/${upid}/snapshot/1/java(?:[?#]|$)`),

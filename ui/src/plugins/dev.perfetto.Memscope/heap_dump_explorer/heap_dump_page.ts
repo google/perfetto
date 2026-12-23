@@ -18,10 +18,7 @@ import {formatDuration} from '../../../components/time_utils';
 import {EmptyState} from '../../../widgets/empty_state';
 import {Icon} from '../../../widgets/icon';
 import type {RouteHandler, RouterContext} from '../../../widgets/router';
-import {
-  DEFAULT_PAGE_CALLOUT_PARAM,
-  memoryOverviewHref,
-} from '../views/landing_page/memory_overview_route';
+import {memoryOverviewHref} from '../views/landing_page/memory_overview_route';
 import type {
   SnapshotCluster,
   SnapshotSelection,
@@ -43,7 +40,6 @@ import {DominatorsView} from './views/dominators_view';
 import {FlamegraphObjectsView} from './views/flamegraph_objects_view';
 import {FlamegraphView} from './views/flamegraph_view';
 import {ObjectView} from './views/object_view';
-import {OverviewView} from './views/overview_view';
 import {StringsView} from './views/strings_view';
 
 export interface HeapViewsOpts {
@@ -52,15 +48,12 @@ export interface HeapViewsOpts {
   readonly snapSelection: SnapshotSelection;
   readonly activeCluster: SnapshotCluster;
   readonly baseCluster?: SnapshotCluster;
-  // Optional banner rendered at the top of the Java Overview view.
-  readonly overviewCallout?: m.Children;
   // Optional outer wrapper applied around every rendered HDE route (e.g.
   // Memscope's `main.pf-memscope-main.pf-memscope-main--fill`).
   readonly wrap?: (content: m.Children) => m.Children;
 }
 
 export interface HeapViews {
-  readonly overview: RouteHandler;
   readonly flamegraph: RouteHandler;
   readonly classes: RouteHandler;
   readonly objects: RouteHandler;
@@ -149,14 +142,7 @@ interface HeapViewRenderArgs {
 // Builds the route handlers for every Heap Dump Explorer view, bound to the
 // active snapshot cluster's resolved Java dump.
 export function createHeapViews(opts: HeapViewsOpts): HeapViews {
-  const {
-    session,
-    upid,
-    snapSelection,
-    activeCluster,
-    baseCluster,
-    overviewCallout,
-  } = opts;
+  const {session, upid, snapSelection, activeCluster, baseCluster} = opts;
   const wrap = opts.wrap ?? ((content: m.Children) => content);
   const {engine, trace} = session;
 
@@ -234,19 +220,6 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
     );
 
   return {
-    overview: heapRoute(({ctx, activeDump, links}) =>
-      m(OverviewView, {
-        engine,
-        activeDump,
-        hasFieldValues: session.hasFieldValues,
-        links,
-        callout:
-          ctx.query[DEFAULT_PAGE_CALLOUT_PARAM] === '1'
-            ? overviewCallout
-            : undefined,
-      }),
-    ),
-
     flamegraph: heapRoute(({activeDump}) =>
       m(FlamegraphView, {
         trace,
