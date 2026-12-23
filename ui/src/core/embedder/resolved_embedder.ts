@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {assertFalse} from '../../base/assert';
 import {assetSrc} from '../../base/assets';
 import type {Embedder} from './embedder';
 
@@ -19,6 +20,18 @@ const DEFAULT_SIDEBAR_LOGO = 'assets/brand.png';
 const DEFAULT_HOME_PAGE_LOGO = 'assets/logo-3d.png';
 const DEFAULT_FAVICON = 'assets/favicon.png';
 
+function resolveBrandingAsset(value: string): string {
+  if (value.startsWith('data:')) {
+    return value;
+  }
+  assertFalse(
+    value.startsWith('http://') ||
+      value.startsWith('https://') ||
+      value.startsWith('//'),
+    `Branding asset must be a bundled relative path or data: URI, got: ${value}`,
+  );
+  return assetSrc(value);
+}
 /**
  * Resolves an {@link Embedder} implementation once at boot so UI callers read
  * defaults and resolved asset URLs from one place instead of duplicating
@@ -32,9 +45,13 @@ export function resolveEmbedder(raw: Embedder) {
     defaultPlugins: raw.defaultPlugins,
     branding: {
       badge: b?.badge,
-      sidebarLogoUrl: assetSrc(b?.sidebarLogo ?? DEFAULT_SIDEBAR_LOGO),
-      homePageLogoUrl: assetSrc(b?.homePageLogo ?? DEFAULT_HOME_PAGE_LOGO),
-      faviconUrl: assetSrc(b?.favicon ?? DEFAULT_FAVICON),
+      sidebarLogoUrl: resolveBrandingAsset(
+        b?.sidebarLogo ?? DEFAULT_SIDEBAR_LOGO,
+      ),
+      homePageLogoUrl: resolveBrandingAsset(
+        b?.homePageLogo ?? DEFAULT_HOME_PAGE_LOGO,
+      ),
+      faviconUrl: resolveBrandingAsset(b?.favicon ?? DEFAULT_FAVICON),
     },
   } as const;
 }

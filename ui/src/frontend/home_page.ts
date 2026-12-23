@@ -54,7 +54,7 @@ export class HomePage implements m.ClassComponent {
       '.pf-home-page',
       m(
         '.pf-home-page__center',
-        m('.pf-home-page__title', m(`img.logo[src=${logoUrl}]`), 'Perfetto'),
+        m('.pf-home-page__title', m('img.logo', {src: logoUrl}), 'Perfetto'),
         m(Hints),
         m(ChannelSelect),
       ),
