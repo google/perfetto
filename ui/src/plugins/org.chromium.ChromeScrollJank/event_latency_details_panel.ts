@@ -36,7 +36,13 @@ import {
   TreeTable,
   type TreeTableAttrs,
 } from '../../components/widgets/treetable';
-import {LONG, NUM, NUM_NULL, STR} from '../../trace_processor/query_result';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+  STR,
+} from '../../trace_processor/query_result';
 import {DetailsShell} from '../../widgets/details_shell';
 import {GridLayout, GridLayoutColumn} from '../../widgets/grid_layout';
 import {Section} from '../../widgets/section';
@@ -130,7 +136,7 @@ export class EventLatencySliceDetailsPanel implements TrackEventDetailsPanel {
 
   private references?: {
     // Values from `EVENT_LATENCY_TRACK.tableName[id=this.id]`:
-    scrollUpdateId: bigint;
+    scrollUpdateId: bigint | undefined;
     parent: undefined | {kind: 'EventLatency' | 'stage'; id: number};
 
     // References to the corresponding slices in `SCROLL_TIMELINE_TRACK` and
@@ -250,14 +256,14 @@ export class EventLatencySliceDetailsPanel implements TrackEventDetailsPanel {
         ON model.parent_id = parent_model.id
       WHERE model.id = ${this.id}`);
     const row = queryResult.firstRow({
-      scroll_update_id: LONG,
+      scroll_update_id: LONG_NULL,
       parent_id: NUM_NULL,
       grandparent_id: NUM_NULL,
       scroll_update_plugin_slice_id: NUM_NULL,
       presented_in_frame_plugin_slice_id: NUM_NULL,
     });
     this.references = {
-      scrollUpdateId: row.scroll_update_id,
+      scrollUpdateId: row.scroll_update_id ?? undefined,
       parent:
         row.parent_id === null
           ? undefined
@@ -571,6 +577,9 @@ export class EventLatencySliceDetailsPanel implements TrackEventDetailsPanel {
 
   private renderStdlibReferences(): m.Child {
     const references = ensureExists(this.references);
+    if (references.scrollUpdateId === undefined) {
+      return undefined;
+    }
     return m(
       TreeNode,
       {

@@ -1,4 +1,14 @@
-# Recording In-App Traces with Perfetto
+# Recording In-App Traces with Perfetto (C++ SDK)
+
+NOTE: For new C and C++ projects, start with the
+[Perfetto C SDK](/docs/getting-started/c-sdk.md). The C SDK is
+under active development (with C ABI stability targeted for the end of 27Q1),
+compiles faster with smaller call sites, and has first-class support for newer
+TrackEvent primitives like inline nested track ordering and correlation IDs. The
+C++ Client API documented on this page is in maintenance mode with no new
+features planned or active development. See
+[Choosing a tracing SDK](/docs/instrumentation/choosing-an-sdk.md) for a full
+comparison.
 
 In this guide, you'll learn how to:
 
@@ -227,6 +237,18 @@ TAB: C++
 ```
 
 </tabs?>
+
+For longer traces, pass an open file descriptor to `Setup()` so Perfetto streams
+trace packets directly to disk instead of buffering the whole trace in RAM:
+
+```cpp
+int fd = open("example.pftrace", O_RDWR | O_CREAT | O_TRUNC, 0600);
+tracing_session->Setup(cfg, fd);
+tracing_session->StartBlocking();
+// ...
+tracing_session->StopBlocking();
+close(fd);
+```
 
 ## Visualizing your first app trace
 

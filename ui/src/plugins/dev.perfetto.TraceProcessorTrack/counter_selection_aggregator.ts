@@ -39,32 +39,37 @@ export class CounterSelectionAggregator implements Aggregator {
     return {
       getGridConfig: () => this.getGridConfig(),
       prepareData: async (engine: Engine) => {
-        const duration = area.end - area.start;
-        const durationSec = Duration.toSeconds(duration);
+        const durationSec = Duration.toSeconds(area.end - area.start);
 
         await engine.query(`include perfetto module counters.intervals`);
 
         // TODO(lalitm): Rewrite this query in a way that is both simpler and faster
+        // Compute counter_leading_intervals! before filtering out NULL values
+        // so that NULL rows terminate the preceding non-null interval's dur.
         let query;
         if (trackIds.length === 1) {
           // Optimized query for the special case where there is only 1 track id.
           query = `
             WITH
               res AS (
-                select c.*
-                from counter_leading_intervals!((
+                SELECT
+                  c.ts,
+                  c.value,
+                  MIN(c.ts + c.dur, ${area.end}) - MAX(c.ts, ${area.start}) AS overlap
+                FROM counter_leading_intervals!((
                   SELECT counter.*
                   FROM counter
                   WHERE counter.track_id = ${trackIds[0]}
                     AND counter.ts <= ${area.end}
                 )) c
-                WHERE c.ts + c.dur >= ${area.start}
+                WHERE (c.ts + c.dur > ${area.start} OR c.ts = ${area.start})
+                  AND c.value IS NOT NULL
               ),
               aggregated AS (
                 SELECT
                   COUNT(1) AS count,
-                  ROUND(SUM(
-                    (MIN(ts + dur, ${area.end}) - MAX(ts,${area.start}))*value)/${duration},
+                  ROUND(
+                    SUM(overlap * value) / NULLIF(SUM(overlap), 0),
                     2
                   ) AS avg_value,
                   value_at_max_ts(ts, value) AS last_value,
@@ -75,29 +80,44 @@ export class CounterSelectionAggregator implements Aggregator {
               )
             SELECT
               (SELECT name FROM counter_track WHERE id = ${trackIds[0]}) AS name,
-              *,
-              MAX(last_value) - MIN(first_value) AS delta_value,
-              ROUND((MAX(last_value) - MIN(first_value))/${durationSec}, 2) AS rate
-            FROM aggregated`;
+              count,
+              avg_value,
+              last_value,
+              first_value,
+              last_value - first_value AS delta_value,
+              ROUND(
+                (last_value - first_value) / NULLIF(${durationSec}, 0),
+                2
+              ) AS rate,
+              min_value,
+              max_value
+            FROM aggregated
+            WHERE count > 0`;
         } else {
-          // Slower, but general purspose query that can aggregate multiple tracks
+          // Slower, but general purpose query that can aggregate multiple tracks
           query = `
             WITH
               res AS (
-                select c.*
-                from counter_leading_intervals!((
+                SELECT
+                  c.track_id,
+                  c.ts,
+                  c.value,
+                  MIN(c.ts + c.dur, ${area.end}) - MAX(c.ts, ${area.start}) AS overlap
+                FROM counter_leading_intervals!((
                   SELECT counter.*
                   FROM counter
-                  WHERE counter.track_id in (${trackIds})
+                  WHERE counter.track_id IN (${trackIds})
                     AND counter.ts <= ${area.end}
                 )) c
-                where c.ts + c.dur >= ${area.start}
+                WHERE (c.ts + c.dur > ${area.start} OR c.ts = ${area.start})
+                  AND c.value IS NOT NULL
               ),
               aggregated AS (
-                SELECT track_id,
+                SELECT
+                  track_id,
                   COUNT(1) AS count,
-                  ROUND(SUM(
-                    (MIN(ts + dur, ${area.end}) - MAX(ts,${area.start}))*value)/${duration},
+                  ROUND(
+                    SUM(overlap * value) / NULLIF(SUM(overlap), 0),
                     2
                   ) AS avg_value,
                   value_at_max_ts(-ts, value) AS first,
@@ -114,12 +134,11 @@ export class CounterSelectionAggregator implements Aggregator {
               last AS last_value,
               first AS first_value,
               last - first AS delta_value,
-              ROUND((last - first)/${durationSec}, 2) AS rate,
+              ROUND((last - first) / NULLIF(${durationSec}, 0), 2) AS rate,
               min_value,
               max_value
-            FROM aggregated JOIN counter_track ON
-              track_id = counter_track.id
-            GROUP BY track_id`;
+            FROM aggregated
+            JOIN counter_track ON track_id = counter_track.id`;
         }
         const table = await createPerfettoTable({engine, as: query});
         return createAggregationData(table);

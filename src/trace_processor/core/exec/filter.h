@@ -20,44 +20,32 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
-// Keeps the rows of each batch for which every condition holds. Nothing is
-// copied: the batch's selection is narrowed.
+// Keeps the rows of each batch which pass every condition, then every
+// program, by narrowing its selection.
 //
-// A condition compares a column with one of the run's params (see
-// Context::SetParams) by =, !=, <, <=, >, >=, IN or, for a string
-// column, GLOB, or tests it with IS [NOT] NULL. The values come already cast
-// for the column and comparison, so a Filter only compares.
+// A condition compares a column with a run's param, cast for it, exactly as a
+// dataframe's filter does.
 //
-// A condition means exactly what the same filter on a dataframe means: no
-// comparison is true of a null, and an integer column compared with 2.5 keeps
-// the rows SQL would.
-//
-// Columns must be flat or Id sequences, of the storage type their values were
-// cast for. IS [NOT] NULL also reads variant columns.
+// A program is an integer condition, such as an OR, true unless it is zero.
 class Filter final : public Transform {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
-  void DescribeColumns(StepColumns* out) const override {
-    for (const Condition& condition : conditions_) {
-      out->reads.push_back(condition.column);
-      out->reads_sparse.push_back(condition.column);
-    }
-  }
+  void DescribeColumns(StepColumns* out) const override;
 
   struct Condition {
     uint32_t column = 0;
@@ -66,29 +54,37 @@ class Filter final : public Transform {
     uint32_t param = 0;
   };
 
-  // `pool` holds the strings of the columns, and must outlive the filter.
-  Filter(std::vector<Condition> conditions, const StringPool* pool);
-  ~Filter() override;
+  // `pool` holds the strings of the columns and programs, and must outlive
+  // the filter.
+  Filter(FlexVector<Condition> conditions,
+         const StringPool* pool,
+         std::vector<ExprProgram> programs);
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch& batch, OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    explicit State(const Context& c) : context(&c) {}
-    ~State() override;
-    // Where the run's params are.
-    const Context* context;
+    explicit State(Context& context) : OperatorState(context) {}
     // The batch rows still kept, increasing.
-    CallScratch<std::array<uint32_t, kMaxBatchRows>> rows;
+    std::array<uint32_t, kMaxBatchRows>& rows =
+        NewForState<std::array<uint32_t, kMaxBatchRows>>();
     // By batch row, the values of a sparse column or a sequence at the rows
     // kept.
-    CallScratch<std::array<uint64_t, kMaxBatchRows>> sparse_values;
+    std::array<uint64_t, kMaxBatchRows>& sparse_values =
+        NewForState<std::array<uint64_t, kMaxBatchRows>>();
+    // By program, what computes it.
+    std::vector<ExprEvaluator*>& evaluators =
+        NewForState<std::vector<ExprEvaluator*>>();
   };
 
-  std::vector<Condition> conditions_;
+  void KeepConditions(RowBatch& batch, State& state) const;
+  bool KeepPrograms(RowBatch& batch, State& state) const;
+
+  FlexVector<Condition> conditions_;
+  std::vector<ExprProgram> programs_;
   const StringPool* pool_;
 };
 

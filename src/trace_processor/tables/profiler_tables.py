@@ -1513,7 +1513,7 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
         ),
         C('source', CppString()),
         C('operation', CppString()),
-        C('timestamp', CppInt64()),
+        C('timestamp', CppInt64(), cpp_access=CppAccess.READ),
         C('upid', CppOptional(CppUint32())),
         C(
             'utid',
@@ -1532,6 +1532,11 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
             'offset',
             CppOptional(CppInt64()),
             cpp_access=CppAccess.READ,
+        ),
+        C(
+            'cluster',
+            CppOptional(CppString()),
+            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
         ),
         C('scope', CppString()),
     ],
@@ -1554,6 +1559,7 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
             'memory_address': '''''',
             'memory_size': '''''',
             'offset': '''Offset within device_memory (in bytes).''',
+            'cluster': '''Usage category cluster.''',
             'scope': ''''''
         }))
 

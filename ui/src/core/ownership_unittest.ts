@@ -13,12 +13,18 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {featureName} from '../base/feature_name';
 import {withOwner} from '../base/owner_attribute';
+import {FeatureArea} from '../widgets/feature_area';
 import {Portal} from '../widgets/portal';
 import {
+  attributionKey,
   carryOwner,
   findAttributionForElement,
+  findAttributionForEventTarget,
+  formatAttribution,
   getOwner,
+  parseAttributionKey,
   setOwner,
   UNATTRIBUTED,
 } from './ownership';
@@ -157,5 +163,239 @@ describe('findAttributionForElement', () => {
       m('', {'data-owner': 'com.example.A'}, m(Portal, m('.target'))),
     );
     expect(ownerOf('.target')).toBe('com.example.A');
+  });
+
+  test('finds a feature inside an owner and on the same element as the owner', () => {
+    const f = featureName('estimates_tab');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(FeatureArea, {name: f}, m('.inside')),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.inside')),
+    ).toEqual({
+      owner: 'com.example.A',
+      feature: f,
+    });
+
+    m.render(container, withOwner('com.example.A', m('.same'), f));
+    expect(findAttributionForElement(document.querySelector('.same'))).toEqual({
+      owner: 'com.example.A',
+      feature: f,
+    });
+  });
+
+  test('the innermost feature label wins within an owner', () => {
+    const outer = featureName('estimates_tab');
+    const inner = featureName('estimates_tab/cpu_chart');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(
+          FeatureArea,
+          {name: outer},
+          m(FeatureArea, {name: inner}, m('.target')),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.A',
+      feature: inner,
+    });
+  });
+
+  test('a nested owner does not inherit a feature from an outer owner', () => {
+    const outerFeature = featureName('outer_feature');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          FeatureArea,
+          {name: outerFeature},
+          m('', {'data-owner': 'com.example.Inner'}, m('.target')),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.Inner',
+    });
+  });
+
+  test('a feature label without an enclosing owner is unattributed', () => {
+    m.render(
+      container,
+      m(FeatureArea, {name: featureName('orphan')}, m('.target')),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: UNATTRIBUTED,
+    });
+  });
+
+  test('content moved by a portal gets both owner and feature', () => {
+    const f = featureName('popup_menu');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(FeatureArea, {name: f}, m(Portal, m('.target'))),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.A',
+      feature: f,
+    });
+  });
+
+  test('nested portals inherit owner and feature through multiple hops', () => {
+    const f = featureName('nested_menu');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.A'},
+        m(
+          FeatureArea,
+          {name: f},
+          m(Portal, m('.outer', m(Portal, m('.inner')))),
+        ),
+      ),
+    );
+    expect(findAttributionForElement(document.querySelector('.inner'))).toEqual(
+      {
+        owner: 'com.example.A',
+        feature: f,
+      },
+    );
+  });
+
+  test('portal respects owner boundaries for features', () => {
+    const outerFeature = featureName('outer_feature');
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          FeatureArea,
+          {name: outerFeature},
+          m('', {'data-owner': 'com.example.Inner'}, m(Portal, m('.target'))),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.Inner',
+    });
+
+    m.render(
+      container,
+      m(
+        '',
+        {'data-owner': 'com.example.Outer'},
+        m(
+          FeatureArea,
+          {name: outerFeature},
+          m(Portal, m('', {'data-owner': 'com.example.Inner'}, m('.target'))),
+        ),
+      ),
+    );
+    expect(
+      findAttributionForElement(document.querySelector('.target')),
+    ).toEqual({
+      owner: 'com.example.Inner',
+    });
+  });
+
+  test('reflects ancestor owner and feature changes without portal re-render', () => {
+    const f1 = featureName('tab_one');
+    const f2 = featureName('tab_two');
+    m.render(
+      container,
+      m(
+        '.owner-host',
+        {'data-owner': 'com.example.A'},
+        m('.feature-host', {'data-feature': f1}, m(Portal, m('.target'))),
+      ),
+    );
+    const ownerHost = container.querySelector('.owner-host')!;
+    const featureHost = container.querySelector('.feature-host')!;
+    const target = document.querySelector('.target');
+
+    expect(findAttributionForElement(target)).toEqual({
+      owner: 'com.example.A',
+      feature: f1,
+    });
+
+    // Mutate ancestor attributes directly without re-rendering the Portal.
+    ownerHost.setAttribute('data-owner', 'com.example.B');
+    featureHost.setAttribute('data-feature', f2);
+    expect(findAttributionForElement(target)).toEqual({
+      owner: 'com.example.B',
+      feature: f2,
+    });
+
+    featureHost.removeAttribute('data-feature');
+    expect(findAttributionForElement(target)).toEqual({
+      owner: 'com.example.B',
+    });
+
+    ownerHost.removeAttribute('data-owner');
+    expect(findAttributionForElement(target)).toEqual({
+      owner: UNATTRIBUTED,
+    });
+  });
+});
+
+describe('attributionKey / parseAttributionKey / formatAttribution', () => {
+  test('round-trips an owner without a feature', () => {
+    const attr = {owner: 'com.example.A'};
+    const key = attributionKey(attr);
+    expect(key).toBe('com.example.A');
+    expect(parseAttributionKey(key)).toEqual(attr);
+    expect(formatAttribution(attr)).toBe('com.example.A');
+  });
+
+  test('round-trips an owner with a slashed feature path', () => {
+    const attr = {
+      owner: 'com.example.A',
+      feature: featureName('estimates_tab/cpu_chart'),
+    };
+    const key = attributionKey(attr);
+    expect(parseAttributionKey(key)).toEqual(attr);
+    expect(formatAttribution(attr)).toBe(
+      'com.example.A/estimates_tab/cpu_chart',
+    );
+  });
+});
+
+describe('findAttributionForEventTarget', () => {
+  test('resolves an Element, a Text node inside it, and non-Node targets', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-owner', 'com.example.A');
+    const text = document.createTextNode('hello');
+    el.appendChild(text);
+
+    expect(findAttributionForEventTarget(el).owner).toBe('com.example.A');
+    expect(findAttributionForEventTarget(text).owner).toBe('com.example.A');
+    expect(findAttributionForEventTarget(window).owner).toBe(UNATTRIBUTED);
+    expect(findAttributionForEventTarget(null).owner).toBe(UNATTRIBUTED);
   });
 });

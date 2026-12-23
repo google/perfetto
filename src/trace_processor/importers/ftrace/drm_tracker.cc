@@ -202,7 +202,8 @@ void DrmTracker::DrmVblankEventDelivered(int64_t timestamp,
 }
 
 DrmTracker::SchedRing& DrmTracker::GetSchedRingByName(base::StringView name) {
-  auto* iter = sched_rings_.Find(name);
+  StringId name_id = context_->storage->InternString(name);
+  auto* iter = sched_rings_.Find(name_id);
   if (iter)
     return **iter;
 
@@ -210,10 +211,9 @@ DrmTracker::SchedRing& DrmTracker::GetSchedRingByName(base::StringView name) {
   ring->track_id = context_->track_tracker->InternTrack(
       kSchedRingBlueprint, tracks::Dimensions(name));
 
-  SchedRing& ret = *ring;
-  sched_rings_.Insert(name, std::move(ring));
-
-  return ret;
+  auto [it, inserted] = sched_rings_.Insert(name_id, std::move(ring));
+  PERFETTO_CHECK(inserted);
+  return **it;
 }
 
 void DrmTracker::InsertSchedJobArgs(ArgsInserter* inserter,

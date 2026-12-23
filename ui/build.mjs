@@ -84,6 +84,7 @@ const cfg = {
   noSourceMaps: false,
   noTreeshake: false,
   noTraceconv: false,
+  noCatapult: false,
   watch: false,
   verbose: false,
   debug: false,
@@ -225,6 +226,10 @@ Env-var overrides:
     action: 'store_true',
     help: 'Skip traceconv. The UI then cannot convert traces (JSON, pprof)',
   });
+  parser.add_argument('--no-catapult', {
+    action: 'store_true',
+    help: 'Skip the legacy Catapult trace viewer assets and UI entry points',
+  });
   parser.add_argument('--run-unittests', '-t', {action: 'store_true'});
   parser.add_argument('--debug', '-d', {action: 'store_true'});
   parser.add_argument('--bigtrace', {action: 'store_true'});
@@ -363,6 +368,7 @@ Env-var overrides:
   cfg.titleOverride = args.title || '';
   cfg.experimentalMithrilHmr = !!args.experimental_mithril_hmr;
   cfg.noTraceconv = !!args.no_traceconv;
+  cfg.noCatapult = !!args.no_catapult;
   cfg.wasmModules = ['proto_utils', 'trace_processor_memory64'];
   if (!cfg.noTraceconv) {
     cfg.wasmModules.push('traceconv');
@@ -444,7 +450,9 @@ Env-var overrides:
     scanDir('ui/src/assets');
     scanDir('ui/src/chrome_extension');
     scanDir('buildtools/typefaces');
-    scanDir('buildtools/catapult_trace_viewer');
+    if (!cfg.noCatapult) {
+      scanDir('buildtools/catapult_trace_viewer');
+    }
     compileProtos();
     generateStdlibDocs();
     generateUiSkills();
@@ -762,11 +770,7 @@ function buildWasm(skipWasmBuild) {
 function copySyntaqliteRuntime() {
   const srcDir = pjoin(ROOT_DIR, 'ui/node_modules/syntaqlite/wasm');
   const dstDir = pjoin(cfg.outDistDir, 'assets');
-  for (const fname of [
-    'syntaqlite-runtime.js',
-    'syntaqlite-runtime.wasm',
-    'syntaqlite-sqlite.wasm',
-  ]) {
+  for (const fname of ['syntaqlite-runtime.js', 'syntaqlite-runtime.wasm']) {
     addTask(cp, [pjoin(srcDir, fname), pjoin(dstDir, fname)]);
     // The bigtrace bundle resolves assets against its own serving root.
     if (cfg.bigtrace) {
@@ -875,6 +879,8 @@ function runVite() {
     NO_TREESHAKE: cfg.noTreeshake ? 'true' : '',
     MINIFY_JS: cfg.minifyJs || '',
     IS_MEMORY64_ONLY: cfg.onlyWasmMemory64 ? 'true' : '',
+    NO_TRACECONV: cfg.noTraceconv ? 'true' : '',
+    NO_CATAPULT: cfg.noCatapult ? 'true' : '',
   };
   const bundles = ['engine', 'service_worker', 'chrome_extension'];
   if (!cfg.useHmr) bundles.unshift('frontend');
@@ -932,6 +938,8 @@ function genServiceWorkerManifestJson() {
 async function startViteDevServer() {
   // vite.config.mjs reads these at import time; set before createServer().
   if (cfg.onlyWasmMemory64) process.env.IS_MEMORY64_ONLY = 'true';
+  if (cfg.noTraceconv) process.env.NO_TRACECONV = 'true';
+  if (cfg.noCatapult) process.env.NO_CATAPULT = 'true';
   if (cfg.noSourceMaps) process.env.NO_SOURCE_MAPS = 'true';
   if (cfg.noTreeshake) process.env.NO_TREESHAKE = 'true';
   if (cfg.minifyJs) process.env.MINIFY_JS = cfg.minifyJs;
@@ -964,7 +972,16 @@ async function startViteDevServer() {
       allowedHosts: cfg.allowAllHosts ? true : undefined,
       // Vite needs to read source files outside its root (ui/src/assets,
       // ui/src/gen via the symlink to out/, buildtools/, etc.).
-      fs: {allow: [ROOT_DIR]},
+      // PERFETTO_UI_FS_ALLOW may list additional directories (separated by
+      // path.delimiter) containing symlinked overlay sources.
+      fs: {
+        allow: [
+          ROOT_DIR,
+          ...(process.env.PERFETTO_UI_FS_ALLOW ?? '')
+            .split(path.delimiter)
+            .filter((x) => x),
+        ],
+      },
     },
   });
 

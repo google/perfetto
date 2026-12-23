@@ -22,7 +22,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "src/trace_processor/core/common/storage_types.h"
@@ -52,8 +51,8 @@ class Intervals final : public Source {
       key_.push_back(int64_t{i % 64});
     }
   }
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -77,6 +76,7 @@ class Intervals final : public Source {
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t next = 0;
   };
   std::vector<int64_t> ts_;
@@ -85,9 +85,11 @@ class Intervals final : public Source {
 };
 
 // Streams `source` in, as lowering plans an operand.
-CollectedInputSpec Operand(Pipelines& pipelines, const Intervals& source) {
+CollectedInputSpec Operand(ObjectArena& arena,
+                           Pipelines& pipelines,
+                           const Intervals& source) {
   CollectedInputSpec operand;
-  operand.pipeline = test::AddStream(pipelines, source);
+  operand.pipeline = test::AddStream(arena, pipelines, source);
   operand.lanes.ts_column = 0;
   operand.lanes.dur_column = 1;
   operand.lanes.key_columns = {2};
@@ -96,10 +98,14 @@ CollectedInputSpec Operand(Pipelines& pipelines, const Intervals& source) {
 }
 
 void Run(benchmark::State& state, uint32_t rows) {
+  ObjectArena arena;
   Intervals a(rows);
   Intervals b(rows);
   Pipelines pipelines;
-  IntervalIntersect intersect({Operand(pipelines, a), Operand(pipelines, b)});
+  std::vector<CollectedInputSpec> operands;
+  operands.push_back(Operand(arena, pipelines, a));
+  operands.push_back(Operand(arena, pipelines, b));
+  IntervalIntersect intersect(std::move(operands));
   // Before every batch and state, which hold its buffers.
   Context context;
   context.SetPipelines(&pipelines);

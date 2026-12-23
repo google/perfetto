@@ -28,7 +28,7 @@ use std::{
     marker::PhantomData,
     os::raw::{c_char, c_void},
     ptr,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::Duration,
 };
 use thiserror::Error;
@@ -135,12 +135,15 @@ pub type CategoryCallback = Box<dyn FnMut(u32, bool, bool) + Send + Sync + 'stat
 /// Recommended usage is the track_event_categories macro instead of using
 /// this struct directly.
 pub struct TrackEventCategory {
-    enabled: *mut bool,
-    impl_: *mut PerfettoTeCategoryImpl,
+    enabled: AtomicPtr<bool>,
+    impl_: AtomicPtr<PerfettoTeCategoryImpl>,
     desc: PerfettoTeCategoryDescriptor,
-    cat_iid: u64,
     _marker: PhantomData<&'static ()>,
 }
+
+// SAFETY: methods taking `&self` only touch the C category through atomics or
+// thread-safe C SDK calls; mutation of the descriptor requires `&mut self`.
+unsafe impl Sync for TrackEventCategory {}
 
 impl TrackEventCategory {
     /// Creates a new category that can be registered.
@@ -150,27 +153,26 @@ impl TrackEventCategory {
     /// - `tags` must be a number of null-terminated C strings.
     pub const unsafe fn new(name: &CStr, desc: &CStr, tags: &[*const c_char]) -> Self {
         Self {
-            enabled: &raw mut perfetto_atomic_false,
-            impl_: ptr::null_mut(),
+            enabled: AtomicPtr::new(&raw mut perfetto_atomic_false),
+            impl_: AtomicPtr::new(ptr::null_mut()),
             desc: PerfettoTeCategoryDescriptor {
                 name: name.as_ptr() as *const c_char,
                 desc: desc.as_ptr() as *const c_char,
                 tags: tags.as_ptr() as *mut *const c_char,
                 num_tags: tags.len(),
             },
-            cat_iid: 0,
             _marker: PhantomData,
         }
     }
 
     /// Returns a boolean that tells if the category is enabled or not.
+    #[inline]
     pub fn is_enabled(&self) -> bool {
-        // SAFETY: `self.enabled` must be a pointer to a primitive with layout that matches C11
-        // atomic_bool.
-        unsafe {
-            let atomic_ptr = self.enabled as *const AtomicBool;
-            (*atomic_ptr).load(Ordering::Relaxed)
-        }
+        let enabled = self.enabled.load(Ordering::Acquire);
+        // SAFETY: `enabled` points either to `perfetto_atomic_false` or into a
+        // category impl, which is never freed while reachable through `&self`.
+        // Both have a layout that matches C11 atomic_bool.
+        unsafe { AtomicBool::from_ptr(enabled).load(Ordering::Relaxed) }
     }
 
     /// Registers the category.
@@ -183,20 +185,66 @@ impl TrackEventCategory {
         // - tags field set to an array of null-terminated C strings.
         // - num_tags field set to the number of items in the tags array.
         unsafe {
-            self.impl_ = PerfettoTeCategoryImplCreate(&raw mut self.desc);
-            self.enabled = PerfettoTeCategoryImplGetEnabled(self.impl_);
-            self.cat_iid = PerfettoTeCategoryImplGetIid(self.impl_);
+            let impl_ = PerfettoTeCategoryImplCreate(&raw mut self.desc);
+            *self.impl_.get_mut() = impl_;
+            *self.enabled.get_mut() = PerfettoTeCategoryImplGetEnabled(impl_);
         }
     }
 
     /// Unregisters the category. Must have been previously registered.
     pub fn unregister(&mut self) {
-        assert!(!self.impl_.is_null());
-        // SAFETY: `self.impl_` must be previously created using PerfettoTeCategoryImplCreate.
-        unsafe { PerfettoTeCategoryImplDestroy(self.impl_) };
-        self.impl_ = ptr::null_mut();
-        self.enabled = &raw mut perfetto_atomic_false;
-        self.cat_iid = 0;
+        let impl_ = std::mem::replace(self.impl_.get_mut(), ptr::null_mut());
+        assert!(!impl_.is_null());
+        *self.enabled.get_mut() = &raw mut perfetto_atomic_false;
+        // SAFETY: `impl_` was created using PerfettoTeCategoryImplCreate and
+        // `&mut self` guarantees no event is being emitted on it.
+        unsafe { PerfettoTeCategoryImplDestroy(impl_) };
+    }
+
+    /// Registers a category that lives forever, reusing the impl created by a
+    /// previous registration so that concurrent emitters never observe a freed
+    /// impl.
+    ///
+    /// # Safety
+    ///
+    /// Calls to this and `__stop_static` must not race with each other.
+    #[doc(hidden)]
+    pub unsafe fn __register_static(&'static self) {
+        assert!(!self.desc.name.is_null());
+        assert!(!self.desc.desc.is_null());
+        let mut impl_ = self.impl_.load(Ordering::Relaxed);
+        if impl_.is_null() {
+            // SAFETY: `self.desc` is a valid descriptor (see `register`) and,
+            // being `'static`, outlives the impl. C only reads through it.
+            impl_ = unsafe { PerfettoTeCategoryImplCreate(&raw const self.desc as *mut _) };
+            self.impl_.store(impl_, Ordering::Release);
+        }
+        // SAFETY: `impl_` was created using PerfettoTeCategoryImplCreate.
+        let enabled = unsafe { PerfettoTeCategoryImplGetEnabled(impl_) };
+        self.enabled.store(enabled, Ordering::Release);
+    }
+
+    /// Stops emission on a category registered with `__register_static`.
+    ///
+    /// In-flight emissions racing with this call can still finish. The impl is
+    /// intentionally leaked so concurrent emitters never observe freed memory:
+    /// it stays registered in the C SDK (and is reused by the next
+    /// `__register_static`), and the C SDK can still read the original
+    /// descriptor storage after this call, so it is not safe to unload the
+    /// defining library while the registry is live.
+    ///
+    /// # Safety
+    ///
+    /// Calls to this and `__register_static` must not race with each other.
+    #[doc(hidden)]
+    pub unsafe fn __stop_static(&'static self) {
+        self.enabled
+            .store(&raw mut perfetto_atomic_false, Ordering::Release);
+        let impl_ = self.impl_.load(Ordering::Relaxed);
+        if !impl_.is_null() {
+            // SAFETY: `impl_` was created using PerfettoTeCategoryImplCreate.
+            unsafe { PerfettoTeCategoryImplSetCallback(impl_, None, ptr::null_mut()) };
+        }
     }
 
     unsafe extern "C" fn callback_trampoline(
@@ -223,95 +271,41 @@ impl TrackEventCategory {
     ///
     /// - `callback` must be kept alive until replaced by a new callback or
     ///   category has been unregistered.
-    pub unsafe fn set_callback(&mut self, callback: &mut CategoryCallback) {
-        assert!(!self.impl_.is_null());
+    pub unsafe fn set_callback(&self, callback: &mut CategoryCallback) {
+        let impl_ = self.impl_.load(Ordering::Acquire);
+        assert!(!impl_.is_null());
         let user_arg = crate::__box_as_mut_ptr(callback) as *mut c_void;
         // SAFETY:
-        // - `self.impl_` must be previously created using PerfettoTeCategoryImplCreate.
+        // - `impl_` must be previously created using PerfettoTeCategoryImplCreate.
         // - `user_arg` must be a CategoryCallback.
         unsafe {
-            PerfettoTeCategoryImplSetCallback(self.impl_, Some(Self::callback_trampoline), user_arg)
+            PerfettoTeCategoryImplSetCallback(impl_, Some(Self::callback_trampoline), user_arg)
         };
     }
 
-    /// Emit track event of a specific type.
-    pub fn emit(&mut self, variant: TrackEventType, ctx: &mut EventContext) {
-        assert!(!self.impl_.is_null());
-        let te_type = match variant {
-            TrackEventType::Instant(_) => PerfettoTeType_PERFETTO_TE_TYPE_INSTANT,
-            TrackEventType::SliceBegin(_) => PerfettoTeType_PERFETTO_TE_TYPE_SLICE_BEGIN,
-            TrackEventType::SliceEnd => PerfettoTeType_PERFETTO_TE_TYPE_SLICE_END,
-            TrackEventType::Counter => PerfettoTeType_PERFETTO_TE_TYPE_COUNTER,
+    /// Emit track event of a specific type. No-op if the category is not
+    /// registered.
+    #[inline]
+    pub fn emit(&self, variant: TrackEventType, ctx: &mut EventContext) {
+        let impl_ = self.impl_.load(Ordering::Acquire);
+        if impl_.is_null() {
+            return;
+        }
+        let (te_type, te_name) = match variant {
+            TrackEventType::Instant(name) => (PerfettoTeType_PERFETTO_TE_TYPE_INSTANT, name),
+            TrackEventType::SliceBegin(name) => (PerfettoTeType_PERFETTO_TE_TYPE_SLICE_BEGIN, name),
+            TrackEventType::SliceEnd => (PerfettoTeType_PERFETTO_TE_TYPE_SLICE_END, ptr::null()),
+            TrackEventType::Counter => (PerfettoTeType_PERFETTO_TE_TYPE_COUNTER, ptr::null()),
         };
-        let te_name = match variant {
-            TrackEventType::Instant(name) => Some(name),
-            TrackEventType::SliceBegin(name) => Some(name),
-            _ => None,
-        };
-        let mut te_extras: Vec<*mut PerfettoTeHlExtra> = ctx
-            .extras
-            .iter_mut()
-            .map(|e| match e {
-                TeHlExtra::Flush(te_flush) => te_flush as *mut PerfettoTeHlExtra,
-                TeHlExtra::NoIntern(te_no_intern) => te_no_intern as *mut PerfettoTeHlExtra,
-                TeHlExtra::Timestamp(te_timstamp) => {
-                    &mut te_timstamp.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgBool(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgUint64(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgInt64(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgDouble(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgString(te_debug_arg, _, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::DebugArgPointer(te_debug_arg, _) => {
-                    &mut te_debug_arg.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::Track(te_track) => &mut te_track.header as *mut PerfettoTeHlExtra,
-                TeHlExtra::NamedTrack(te_track, _) => {
-                    &mut te_track.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::Flow(te_flow) => &mut te_flow.header as *mut PerfettoTeHlExtra,
-                TeHlExtra::CounterInt64(te_counter) => {
-                    &mut te_counter.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::CounterDouble(te_counter) => {
-                    &mut te_counter.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::ProtoFields(te_fields, _, _) => {
-                    &mut te_fields.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::ProtoTrack(te_fields, _, _) => {
-                    &mut te_fields.header as *mut PerfettoTeHlExtra
-                }
-                TeHlExtra::NestedTracks(te_fields, _, _) => {
-                    &mut te_fields.header as *mut PerfettoTeHlExtra
-                }
-            })
-            .collect();
-        te_extras.push(ptr::null_mut());
-
-        // SAFETY:
-        // - `self.impl_` must be previously created using PerfettoTeCategoryImplCreate.
-        // - `te_type` must be a valid PerfettoTeType_* value.
-        // - `name` must be a null-terminated C string or null.
-        // - `te_extras` must be a null-terminated array of PerfettoTeHlExtra pointers.
-        unsafe {
-            PerfettoTeHlEmitImpl(
-                self.impl_,
-                te_type as i32,
-                te_name.unwrap_or(ptr::null_mut()),
-                te_extras.as_ptr(),
-            )
-        };
+        ctx.with_extra_ptrs(|extras| {
+            // SAFETY:
+            // - `impl_` was created using PerfettoTeCategoryImplCreate and is
+            //   not freed while reachable through `&self`.
+            // - `te_type` must be a valid PerfettoTeType_* value.
+            // - `te_name` must be a null-terminated C string or null.
+            // - `extras` must be a null-terminated array of PerfettoTeHlExtra pointers.
+            unsafe { PerfettoTeHlEmitImpl(impl_, te_type as i32, te_name, extras) };
+        });
     }
 
     /// Calls `cb` for all active track event data source instances for this category.
@@ -319,13 +313,17 @@ impl TrackEventCategory {
     where
         F: FnMut(&mut TraceContext),
     {
+        let impl_ = self.impl_.load(Ordering::Acquire);
+        if impl_.is_null() {
+            return;
+        }
         // SAFETY: FFI call with no outstanding preconditions.
         let timestamp = unsafe { PerfettoTeGetTimestamp() };
 
         // SAFETY:
-        // - `self.impl_` must be previously created using PerfettoTeCategoryImplCreate.
+        // - `impl_` must be previously created using PerfettoTeCategoryImplCreate.
         // - `timestamp` must be timestamp from PerfettoTeGetTimestamp().
-        let mut iterator = unsafe { PerfettoTeLlImplBegin(self.impl_, timestamp) };
+        let mut iterator = unsafe { PerfettoTeLlImplBegin(impl_, timestamp) };
         loop {
             if iterator.ds.tracer.is_null() {
                 break;
@@ -340,11 +338,11 @@ impl TrackEventCategory {
             cb(&mut ctx);
 
             // SAFETY:
-            // - `self.impl_` must be previously created using PerfettoTeCategoryImplCreate.
+            // - `impl_` must be previously created using PerfettoTeCategoryImplCreate.
             // - `timestamp` must be timestamp from PerfettoTeGetTimestamp().
             // - `iterator` must be a value returned from PerfettoTeLlImplBegin or
             //   PerfettoTeLlImplNext with a non-null `iterator.ds.tracer`.
-            unsafe { PerfettoTeLlImplNext(self.impl_, timestamp, &raw mut iterator) };
+            unsafe { PerfettoTeLlImplNext(impl_, timestamp, &raw mut iterator) };
         }
     }
 }
@@ -422,9 +420,10 @@ macro_rules! track_event_categories {
                     )
                 ),+
             ];
-            // Note: `CATEGORIES` are not guarded by a Mutex to allow `enabled` fields
-            // to be checked using atomics.
-            static mut CATEGORIES: [TrackEventCategory; CATEGORY_COUNT] = [
+            // Emitting only needs shared access: the hot path is an atomic
+            // load plus the C call, like PERFETTO_TE(). The mutex serializes
+            // (un)registration and callback changes only.
+            static CATEGORIES: [TrackEventCategory; CATEGORY_COUNT] = [
                 $(
                     // SAFETY: `CATEGORY_TAGS` must be a null-terminated array of C strings.
                     unsafe {
@@ -436,9 +435,8 @@ macro_rules! track_event_categories {
                     }
                 ),+
             ];
-            static CATEGORIES_REGISTERED: Mutex<bool> = Mutex::new(false);
-            static CATEGORY_CALLBACKS: Mutex<[Option<CategoryCallback>; CATEGORY_COUNT]> =
-                Mutex::new([const { None }; CATEGORY_COUNT]);
+            static CATEGORIES_STATE: Mutex<(bool, [Option<CategoryCallback>; CATEGORY_COUNT])> =
+                Mutex::new((false, [const { None }; CATEGORY_COUNT]));
 
             const fn str_eq(a: &str, b: &str) -> bool {
                 let a_bytes = a.as_bytes();
@@ -458,28 +456,20 @@ macro_rules! track_event_categories {
 
             #[allow(unused)]
             $vis fn register() -> Result<(), TrackEventError> {
-                let mut registered = CATEGORIES_REGISTERED.lock().unwrap();
+                let mut state = CATEGORIES_STATE.lock().unwrap();
+                let (registered, callbacks) = &mut *state;
                 if *registered {
                     return Err(TrackEventError::CategoriesAlreadyRegisteredError);
                 }
                 *registered = true;
-                // SAFETY:
-                //
-                // - Requires exclusive access to `CATEGORIES`, which is provided by
-                //   `CATEGORIES_REGISTERED`.
-                unsafe {
-                    #[allow(static_mut_refs)]
-                    for c in &mut CATEGORIES {
-                        c.register();
-                    }
+                for c in &CATEGORIES {
+                    // SAFETY: serialized by `CATEGORIES_STATE`.
+                    unsafe { c.__register_static() };
                 }
-                let mut callbacks = CATEGORY_CALLBACKS.lock().unwrap();
                 for category_index in 0..CATEGORY_COUNT {
                     if let Some(boxed_cb) = callbacks[category_index].as_mut() {
-                        // SAFETY:
-                        //
-                        // - Requires exclusive access to `CATEGORIES`, which is
-                        //   provided by `CATEGORIES_REGISTERED`.
+                        // SAFETY: the callback is kept alive in `CATEGORIES_STATE`
+                        // until replaced or the category is stopped.
                         unsafe { CATEGORIES[category_index].set_callback(boxed_cb) };
                     }
                 }
@@ -487,25 +477,34 @@ macro_rules! track_event_categories {
                 Ok(())
             }
 
+            /// Stops tracing on the categories without removing them from the C
+            /// registry.
+            ///
+            /// In-flight emissions racing with this call can still finish. The
+            /// categories stay known to the C SDK (keeping a small allocation
+            /// each), and the C SDK can still read the original descriptor
+            /// storage after this call, so it is not safe to unload the
+            /// defining library while the registry is live.
             #[allow(unused)]
-            $vis fn unregister() -> Result<(), TrackEventError> {
-                let mut registered = CATEGORIES_REGISTERED.lock().unwrap();
-                if !*registered {
+            $vis fn stop() -> Result<(), TrackEventError> {
+                let mut state = CATEGORIES_STATE.lock().unwrap();
+                if !state.0 {
                     return Err(TrackEventError::CategoriesNotRegisteredError);
                 }
-                *registered = false;
-                // SAFETY:
-                //
-                // - Requires exclusive access to `CATEGORIES`, which is provided by
-                //   `CATEGORIES_REGISTERED`.
-                unsafe {
-                    #[allow(static_mut_refs)]
-                    for c in &mut CATEGORIES {
-                        c.unregister();
-                    }
+                state.0 = false;
+                for c in &CATEGORIES {
+                    // SAFETY: serialized by `CATEGORIES_STATE`.
+                    unsafe { c.__stop_static() };
                 }
                 TrackEvent::publish_categories();
                 Ok(())
+            }
+
+            /// Deprecated alias for [`stop`].
+            #[allow(unused)]
+            #[deprecated(note = "use `stop()` instead")]
+            $vis fn unregister() -> Result<(), TrackEventError> {
+                stop()
             }
 
             // allow unused_assignments for last iteration
@@ -521,12 +520,9 @@ macro_rules! track_event_categories {
 
             /// Safe to call this before categories have been registered.
             #[allow(unused)]
+            #[inline]
             $vis fn is_category_enabled(category_index: usize) -> bool {
-                assert!(category_index < CATEGORY_COUNT);
-                // SAFETY:
-                //
-                // - Safe to call on any thread as it uses atomics.
-                unsafe { CATEGORIES[category_index].is_enabled() }
+                CATEGORIES[category_index].is_enabled()
             }
 
             #[allow(unused)]
@@ -535,36 +531,30 @@ macro_rules! track_event_categories {
                 F: FnMut(u32, bool, bool) + Send + Sync + 'static,
             {
                 assert!(category_index < CATEGORY_COUNT);
-                let registered = CATEGORIES_REGISTERED.lock().unwrap();
+                let mut state = CATEGORIES_STATE.lock().unwrap();
+                let (registered, callbacks) = &mut *state;
                 let boxed: Box<CategoryCallback> = Box::new(Box::new(cb));
-                let mut callbacks = CATEGORY_CALLBACKS.lock().unwrap();
                 // Drop old callback after having set a new callback.
                 let _old = callbacks[category_index].replace(boxed);
                 if *registered {
                     if let Some(boxed_cb) = callbacks[category_index].as_mut() {
-                        // SAFETY:
-                        //
-                        // - Requires exclusive access to `CATEGORIES`, which is
-                        //   provided by `CATEGORIES_REGISTERED`.
+                        // SAFETY: the callback is kept alive in `CATEGORIES_STATE`
+                        // until replaced or the category is stopped.
                         unsafe { CATEGORIES[category_index].set_callback(boxed_cb) };
                     }
                 }
             }
 
             #[allow(unused)]
+            #[inline]
             $vis fn emit(
                 category_index: usize,
                 variant: TrackEventType,
                 ctx: &mut EventContext,
             ) {
-                assert!(category_index < CATEGORY_COUNT);
-                let registered = CATEGORIES_REGISTERED.lock().unwrap();
-                if *registered {
-                    // SAFETY:
-                    //
-                    // - Requires exclusive access to `CATEGORIES`, which is provided by
-                    //   `CATEGORIES_REGISTERED`.
-                    unsafe { CATEGORIES[category_index].emit(variant, ctx) };
+                let c = &CATEGORIES[category_index];
+                if c.is_enabled() {
+                    c.emit(variant, ctx);
                 }
             }
 
@@ -573,14 +563,9 @@ macro_rules! track_event_categories {
             where
                 F: FnMut(&mut TraceContext)
             {
-                assert!(category_index < CATEGORY_COUNT);
-                let registered = CATEGORIES_REGISTERED.lock().unwrap();
-                if *registered {
-                    // SAFETY:
-                    //
-                    // - Requires exclusive access to `CATEGORIES`, which is provided by
-                    //   `CATEGORIES_REGISTERED`.
-                    unsafe { CATEGORIES[category_index].trace(cb) };
+                let c = &CATEGORIES[category_index];
+                if c.is_enabled() {
+                    c.trace(cb);
                 }
             }
         }
@@ -934,16 +919,13 @@ pub(crate) trait ToTeHlProtoField {
 impl ToTeHlProtoField for TrackEventProtoField<'_> {
     fn to_proto_field(&self) -> TeHlProtoField {
         use TrackEventProtoField::*;
-        use std::{os::raw::c_void, ptr};
+        use std::os::raw::c_void;
         match self {
             Nested(id, nested_fields) => {
                 let mut te_fields: Vec<TeHlProtoField> =
                     nested_fields.iter().map(|f| f.to_proto_field()).collect();
-                let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-                    .iter_mut()
-                    .map(|f| f.as_proto_field_ptr())
-                    .collect();
-                te_field_ptrs.push(ptr::null_mut());
+                let te_field_ptrs =
+                    null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
                 TeHlProtoField::Nested(
                     PerfettoTeHlProtoFieldNested {
                         header: PerfettoTeHlProtoField {
@@ -992,6 +974,13 @@ impl ToTeHlProtoField for TrackEventProtoField<'_> {
             }
         }
     }
+}
+
+fn null_terminated_ptrs<T, P>(items: &mut [T], f: impl FnMut(&mut T) -> *mut P) -> Vec<*mut P> {
+    let mut ptrs = Vec::with_capacity(items.len() + 1);
+    ptrs.extend(items.iter_mut().map(f));
+    ptrs.push(ptr::null_mut());
+    ptrs
 }
 
 /// Struct containing references to a number of proto fields.
@@ -1063,7 +1052,6 @@ pub(crate) trait ToTeHlNestedTrack {
 impl ToTeHlNestedTrack for TrackEventNestedTrack<'_> {
     fn to_nested_track(&self) -> TeHlNestedTrack {
         use TrackEventNestedTrack::*;
-        use std::ptr;
         match self {
             Named(name, id) => {
                 let cname = CString::new(*name).unwrap();
@@ -1088,11 +1076,8 @@ impl ToTeHlNestedTrack for TrackEventNestedTrack<'_> {
             Proto(id, fields) => {
                 let mut te_fields: Vec<TeHlProtoField> =
                     fields.iter().map(|f| f.to_proto_field()).collect();
-                let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-                    .iter_mut()
-                    .map(|f| f.as_proto_field_ptr())
-                    .collect();
-                te_field_ptrs.push(ptr::null_mut());
+                let te_field_ptrs =
+                    null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
                 TeHlNestedTrack::Proto(
                     PerfettoTeHlNestedTrackProto {
                         header: PerfettoTeHlNestedTrack {
@@ -1164,6 +1149,30 @@ pub(crate) enum TeHlExtra {
     ),
 }
 
+impl TeHlExtra {
+    fn as_extra_ptr(&mut self) -> *mut PerfettoTeHlExtra {
+        use TeHlExtra::*;
+        match self {
+            Flush(e) | NoIntern(e) => e,
+            Timestamp(e) => &mut e.header,
+            DebugArgBool(e, _) => &mut e.header,
+            DebugArgUint64(e, _) => &mut e.header,
+            DebugArgInt64(e, _) => &mut e.header,
+            DebugArgDouble(e, _) => &mut e.header,
+            DebugArgString(e, _, _) => &mut e.header,
+            DebugArgPointer(e, _) => &mut e.header,
+            Track(e) => &mut e.header,
+            NamedTrack(e, _) => &mut e.header,
+            Flow(e) => &mut e.header,
+            CounterInt64(e) => &mut e.header,
+            CounterDouble(e) => &mut e.header,
+            ProtoFields(e, _, _) => &mut e.header,
+            ProtoTrack(e, _, _) => &mut e.header,
+            NestedTracks(e, _, _) => &mut e.header,
+        }
+    }
+}
+
 /// Struct with extra data for a track event instance.
 #[derive(Default)]
 pub struct EventContext {
@@ -1171,6 +1180,24 @@ pub struct EventContext {
 }
 
 impl EventContext {
+    /// Calls `f` with the null-terminated extras array expected by
+    /// PerfettoTeHlEmitImpl, kept on the stack unless there are many extras.
+    #[inline]
+    fn with_extra_ptrs(&mut self, f: impl FnOnce(*const *mut PerfettoTeHlExtra)) {
+        const INLINE_EXTRAS: usize = 8;
+        let n = self.extras.len();
+        if n <= INLINE_EXTRAS {
+            let mut ptrs = [ptr::null_mut(); INLINE_EXTRAS + 1];
+            for (slot, e) in ptrs.iter_mut().zip(self.extras.iter_mut()) {
+                *slot = e.as_extra_ptr();
+            }
+            f(ptrs.as_ptr());
+        } else {
+            let ptrs = null_terminated_ptrs(&mut self.extras, |e| e.as_extra_ptr());
+            f(ptrs.as_ptr());
+        }
+    }
+
     /// Add flush flag.
     pub fn set_flush(&mut self) -> &mut Self {
         let flush = PerfettoTeHlExtra {
@@ -1400,15 +1427,9 @@ impl EventContext {
 
     /// Add proto fields.
     pub fn set_proto_fields(&mut self, fields: &TrackEventProtoFields) -> &mut Self {
-        use std::ptr;
-
         let mut te_fields: Vec<TeHlProtoField> =
             fields.fields.iter().map(|f| f.to_proto_field()).collect();
-        let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-            .iter_mut()
-            .map(|f| f.as_proto_field_ptr())
-            .collect();
-        te_field_ptrs.push(ptr::null_mut());
+        let te_field_ptrs = null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
 
         let proto_fields = PerfettoTeHlExtraProtoFields {
             header: PerfettoTeHlExtra {
@@ -1426,15 +1447,9 @@ impl EventContext {
 
     /// Add proto track.
     pub fn set_proto_track(&mut self, track: &TrackEventProtoTrack) -> &mut Self {
-        use std::ptr;
-
         let mut te_fields: Vec<TeHlProtoField> =
             track.fields.iter().map(|f| f.to_proto_field()).collect();
-        let mut te_field_ptrs: Vec<*mut PerfettoTeHlProtoField> = te_fields
-            .iter_mut()
-            .map(|f| f.as_proto_field_ptr())
-            .collect();
-        te_field_ptrs.push(ptr::null_mut());
+        let te_field_ptrs = null_terminated_ptrs(&mut te_fields, |f| f.as_proto_field_ptr());
 
         let proto_track = PerfettoTeHlExtraProtoTrack {
             header: PerfettoTeHlExtra {
@@ -1450,15 +1465,9 @@ impl EventContext {
 
     /// Add nested track.
     pub fn set_nested_tracks(&mut self, tracks: &TrackEventNestedTracks) -> &mut Self {
-        use std::ptr;
-
         let mut te_tracks: Vec<TeHlNestedTrack> =
             tracks.tracks.iter().map(|f| f.to_nested_track()).collect();
-        let mut te_track_ptrs: Vec<*mut PerfettoTeHlNestedTrack> = te_tracks
-            .iter_mut()
-            .map(|f| f.as_nested_track_ptr())
-            .collect();
-        te_track_ptrs.push(ptr::null_mut());
+        let te_track_ptrs = null_terminated_ptrs(&mut te_tracks, |f| f.as_nested_track_ptr());
 
         let nested_tracks = PerfettoTeHlExtraNestedTracks {
             header: PerfettoTeHlExtra {
@@ -1634,7 +1643,7 @@ mod tests {
 
     impl Drop for TeTestFixture {
         fn drop(&mut self) {
-            test_te_ns::unregister().expect("unregister failed");
+            test_te_ns::stop().expect("stop failed");
         }
     }
 
@@ -1970,6 +1979,113 @@ mod tests {
             Some("this is a string value".to_string())
         );
         assert!(events[0].debug_annotations[5].pointer_value.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn with_many_debug_args() -> Result<(), Box<dyn Error>> {
+        use test_te_ns as perfetto_te_ns;
+        let _fx = TeTestFixture::new();
+        let mut session = TracingSessionBuilder::new()
+            .set_data_source_name("track_event")
+            .add_enabled_category("cat2")
+            .add_disabled_category("*")
+            .build()?;
+        session.start_blocking();
+        for count in [8, 9, 20] {
+            track_event_instant!("cat2", "name", |ctx: &mut EventContext| {
+                for i in 0..count {
+                    ctx.add_debug_arg("arg", TrackEventDebugArg::Uint64(i));
+                }
+            });
+        }
+        session.stop_blocking();
+        let events = read_trace_events(&mut session);
+        assert_eq!(events.len(), 3);
+        for (event, count) in events.iter().zip([8, 9, 20]) {
+            let values: Vec<_> = event
+                .debug_annotations
+                .iter()
+                .map(|a| a.uint64_value.unwrap())
+                .collect();
+            assert_eq!(values, (0..count).collect::<Vec<u64>>());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn from_multiple_threads() -> Result<(), Box<dyn Error>> {
+        use test_te_ns as perfetto_te_ns;
+        let _fx = TeTestFixture::new();
+        let mut session = TracingSessionBuilder::new()
+            .set_data_source_name("track_event")
+            .add_enabled_category("cat1")
+            .add_disabled_category("*")
+            .build()?;
+        session.start_blocking();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..100 {
+                        scoped_track_event!("cat1", "name");
+                    }
+                });
+            }
+        });
+        session.stop_blocking();
+        let events = read_trace_events(&mut session);
+        // Small enough to fit the 64 KiB test SMB without relying on draining.
+        assert_eq!(events.len(), 8 * 100 * 2);
+        Ok(())
+    }
+
+    #[test]
+    fn emit_while_stopping() -> Result<(), Box<dyn Error>> {
+        use std::sync::atomic::AtomicBool;
+        use test_te_ns as perfetto_te_ns;
+        let _fx = TeTestFixture::new();
+        let mut session = TracingSessionBuilder::new()
+            .set_data_source_name("track_event")
+            .add_enabled_category("cat1")
+            .add_disabled_category("*")
+            .build()?;
+        session.start_blocking();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        scoped_track_event!("cat1", "racing");
+                        trace_for_category!("cat1", |_: &mut TraceContext| {});
+                    }
+                });
+            }
+            for _ in 0..200 {
+                test_te_ns::stop().unwrap();
+                assert!(!track_event_category_enabled!("cat1"));
+                test_te_ns::register().unwrap();
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        session.stop_blocking();
+
+        // Racing emitters can fill the small test SMB, so check the final
+        // state in a fresh session.
+        let mut session = TracingSessionBuilder::new()
+            .set_data_source_name("track_event")
+            .add_enabled_category("cat1")
+            .add_disabled_category("*")
+            .build()?;
+        session.start_blocking();
+        test_te_ns::stop()?;
+        track_event_instant!("cat1", "after_stop");
+        test_te_ns::register()?;
+        assert!(track_event_category_enabled!("cat1"));
+        track_event_instant!("cat1", "after_register");
+        session.stop_blocking();
+        let events = read_trace_events(&mut session);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].r#type, Some(EventType::TypeInstant));
         Ok(())
     }
 

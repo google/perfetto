@@ -21,12 +21,13 @@
 #include <cstring>
 #include <limits>
 #include <type_traits>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/endian.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core {
 
@@ -140,14 +141,13 @@ class RowLayout {
     return base::HostToBE(
         static_cast<uint64_t>(x ^ static_cast<int64_t>(0x8000000000000000)));
   }
+  // -0.0 sorts as 0.0, and every NaN after every number.
   PERFETTO_ALWAYS_INLINE static uint64_t Encode(double x) {
-    int64_t bits;
-    memcpy(&bits, &x, sizeof(double));
-    bits ^= static_cast<int64_t>(static_cast<uint64_t>(bits >> 63) >> 1);
-    return Encode(bits);
+    return Encode(base::OrderedFloatBits(
+        static_cast<int64_t>(base::CanonicalFloatBits(x))));
   }
 
-  std::vector<Slot> slots_;
+  FlexVector<Slot> slots_;
   uint32_t stride_ = 0;
 };
 

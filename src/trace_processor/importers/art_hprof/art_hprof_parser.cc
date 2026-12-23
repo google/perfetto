@@ -429,8 +429,7 @@ void ArtHprofParser::PopulateObjects(const HeapGraph& graph,
     tables::HeapGraphObjectTable::Row object_row;
     object_row.upid = upid;
     object_row.graph_sample_ts = ts;
-    object_row.self_size =
-        static_cast<int64_t>(obj.GetSelfSizeOverride().value_or(0));
+    object_row.self_size = static_cast<int64_t>(obj.GetSelfSizeOverride());
     object_row.native_size = obj.GetNativeSize();
     object_row.reference_set_id = std::nullopt;
     object_row.reachable = obj.IsReachable();

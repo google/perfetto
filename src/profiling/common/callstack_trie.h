@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "perfetto/ext/base/small_vector.h"
 #include "src/profiling/common/interner.h"
 #include "src/profiling/unwind/unwind_types.h"
 
@@ -36,15 +37,8 @@ struct Mapping {
   uint64_t start = 0;
   uint64_t end = 0;
   uint64_t load_bias = 0;
-  std::vector<Interned<std::string>> path_components{};
+  base::SmallVector<Interned<std::string>, 8> path_components{};
 
-  bool operator<(const Mapping& other) const {
-    return std::tie(build_id, exact_offset, start_offset, start, end, load_bias,
-                    path_components) <
-           std::tie(other.build_id, other.exact_offset, other.start_offset,
-                    other.start, other.end, other.load_bias,
-                    other.path_components);
-  }
   bool operator==(const Mapping& other) const {
     return std::tie(build_id, exact_offset, start_offset, start, end, load_bias,
                     path_components) ==
@@ -60,11 +54,6 @@ struct Frame {
   Interned<Mapping> mapping;
   Interned<std::string> function_name;
   uint64_t rel_pc;
-
-  bool operator<(const Frame& other) const {
-    return std::tie(mapping, function_name, rel_pc) <
-           std::tie(other.mapping, other.function_name, other.rel_pc);
-  }
 
   bool operator==(const Frame& other) const {
     return std::tie(mapping, function_name, rel_pc) ==

@@ -356,6 +356,32 @@ class ParsingTracedStats(TestSuite):
         "traced_buf_compactions_skipped",1,0
         """))
 
+  # Make sure that Trace Processor imports BufferStats.patches_discarded into
+  # traced_buf_patches_discarded as info.
+  def test_buffer_patches_discarded_stats(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+          trace_stats {
+            buffer_stats { patches_discarded: 7 patches_failed: 1 }
+            buffer_stats { patches_succeeded: 4 }
+          }
+        }
+        """),
+        query="""
+          SELECT name, idx, severity, value
+          FROM stats
+          WHERE name = 'traced_buf_patches_discarded'
+          ORDER BY idx;
+        """,
+        out=Csv("""
+        "name","idx","severity","value"
+        "traced_buf_patches_discarded",0,"info",7
+        "traced_buf_patches_discarded",1,"info",0
+        """))
+
   # Check that each buffer counts its writers by the protocol that carried
   # their chunks.
   def test_buffer_protocol_writers(self):
@@ -493,6 +519,8 @@ class ParsingTracedStats(TestSuite):
                 compressed_bytes_written: 1000
                 bundles_overwritten: 3
                 uncompressed_bytes_overwritten: 500
+                bundles_expired: 4
+                uncompressed_bytes_expired: 700
                 bundles_too_large: 2
                 bundling_max_us: 250
                 bundling_time_us_histogram_def: [10, 100, 1000, 10000, 100000]
@@ -518,6 +546,8 @@ class ParsingTracedStats(TestSuite):
         "name","idx","severity","value"
         "traced_buf_buffer_type",0,"info",3
         "traced_buf_buffer_type",1,"info",0
+        "traced_buf_bundles_expired",0,"info",4
+        "traced_buf_bundles_expired",1,"info",0
         "traced_buf_bundles_overwritten",0,"info",3
         "traced_buf_bundles_overwritten",1,"info",0
         "traced_buf_bundles_too_large",0,"data_loss",2
@@ -534,6 +564,8 @@ class ParsingTracedStats(TestSuite):
         "traced_buf_compressed_bytes_written",1,"info",0
         "traced_buf_staging_space_passes",0,"info",2
         "traced_buf_staging_space_passes",1,"info",0
+        "traced_buf_uncompressed_bytes_expired",0,"info",700
+        "traced_buf_uncompressed_bytes_expired",1,"info",0
         "traced_buf_uncompressed_bytes_overwritten",0,"info",500
         "traced_buf_uncompressed_bytes_overwritten",1,"info",0
         "traced_buf_uncompressed_bytes_written",0,"info",4000

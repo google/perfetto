@@ -95,6 +95,8 @@ export interface TrackViewAttrs {
   readonly removable?: boolean;
   readonly depth: number;
   readonly stickyTop: number;
+  readonly topPx: number;
+  readonly subtreeHeightPx: number;
   readonly collapsible: boolean;
   onTrackMouseOver(): void;
   onTrackMouseOut(): void;
@@ -194,6 +196,8 @@ export class TrackView {
         subtitle: node.subtitle,
         ref: node.fullPath.join('/'),
         heightPx: height,
+        topPx: attrs.topPx,
+        subtreeHeightPx: attrs.subtreeHeightPx,
         error: renderer?.getError(),
         chips: node.chips,
         buttons,
@@ -207,6 +211,7 @@ export class TrackView {
         depth: attrs.depth,
         stickyTop: attrs.stickyTop,
         pluginId: renderer?.desc.pluginId,
+        feature: renderer?.desc.feature,
         lite: attrs.lite,
         onCollapsedChanged: (_, shiftKey) => {
           if (!node.hasChildren) return;

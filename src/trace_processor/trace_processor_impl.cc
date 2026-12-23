@@ -78,7 +78,6 @@
 #include "src/trace_processor/importers/proto/additional_modules.h"
 #include "src/trace_processor/importers/proto/deobfuscation_tracker.h"
 #include "src/trace_processor/importers/proto/heap_graph_tracker.h"
-#include "src/trace_processor/importers/proto/track_event_module.h"
 #include "src/trace_processor/importers/simpleperf_proto/simpleperf_proto_tokenizer.h"
 #include "src/trace_processor/importers/systrace/systrace_trace_parser.h"
 #include "src/trace_processor/metrics/all_chrome_metrics.descriptor.h"
@@ -116,6 +115,7 @@
 #include "src/trace_processor/plugins/experimental_slice_layout/experimental_slice_layout.h"
 #include "src/trace_processor/plugins/flamechart/flamechart_function.h"
 #include "src/trace_processor/plugins/flamegraph/flamegraph_function.h"
+#include "src/trace_processor/plugins/gpu_track_descriptor/gpu_track_descriptor.h"
 #include "src/trace_processor/plugins/graph_scan/graph_scan.h"
 #include "src/trace_processor/plugins/graph_traversal/graph_traversal.h"
 #include "src/trace_processor/plugins/import/import.h"
@@ -368,6 +368,7 @@ TraceProcessorImpl::TraceProcessorImpl(
   experimental_slice_layout::RegisterPlugin();
   flamechart::RegisterPlugin();
   flamegraph::RegisterPlugin();
+  gpu_track_descriptor::RegisterPlugin();
   graph_scan::RegisterPlugin();
   graph_traversal::RegisterPlugin();
   import::RegisterPlugin();
@@ -439,14 +440,6 @@ TraceProcessorImpl::TraceProcessorImpl(
         RegisterAdditionalModules(mctx, tctx);
         for (auto& p : plugins_) {
           p->RegisterProtoImporterModules(mctx, tctx);
-        }
-        // track_module is published by RegisterAdditionalModules above.
-        if (mctx->track_module) {
-          auto* ext_ctx =
-              mctx->track_module->mutable_extension_parser_context();
-          for (auto& p : plugins_) {
-            p->RegisterTrackEventExtensions(ext_ctx, tctx);
-          }
         }
       };
 
@@ -663,10 +656,22 @@ void TraceProcessorImpl::CacheBoundsAndBuildTable() {
 // |        PerfettoSQL related functionality starts here          |
 // =================================================================
 
+// A call made from inside another one, like a query Summarize() runs as one of
+// its steps, is part of the outer call, and keeps an interrupt meant for it. So
+// only the outermost call clears an interrupt left over from before it, e.g. a
+// cancel which landed just as the previous request ended.
+auto TraceProcessorImpl::EnterApiCall() {
+  bool nested = std::exchange(in_api_call_, true);
+  if (!nested) {
+    engine_->ClearInterrupt();
+  }
+  return base::OnScopeExit([this, nested] { in_api_call_ = nested; });
+}
+
 Iterator TraceProcessorImpl::ExecuteQuery(const std::string& sql) {
   PERFETTO_TP_TRACE(metatrace::Category::API_TIMELINE, "EXECUTE_QUERY",
                     [&](metatrace::Record* r) { r->AddArg("query", sql); });
-  engine_->ClearInterrupt();
+  auto call = EnterApiCall();
 
   uint32_t sql_stats_row =
       context()->storage->mutable_sql_stats()->RecordQueryBegin(
@@ -686,9 +691,9 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
   PERFETTO_CHECK(offset);
   PERFETTO_TP_TRACE(metatrace::Category::API_TIMELINE, "EXECUTE_NEXT_STATEMENT",
                     [&](metatrace::Record* r) { r->AddArg("query", sql); });
-  // Only the first statement starts a new query: an interrupt which arrived
-  // between two statements of this query must still stop the next one.
-  if (*offset == 0) {
+  // Only the first statement of a new call starts afresh: an interrupt which
+  // arrived between two statements of this query must still stop the next one.
+  if (*offset == 0 && !in_api_call_) {
     engine_->ClearInterrupt();
   }
 
@@ -783,8 +788,17 @@ base::Status TraceProcessorImpl::Summarize(
     const std::vector<TraceSummarySpecBytes>& specs,
     std::vector<uint8_t>* output,
     const TraceSummaryOutputSpec& output_spec) {
-  return summary::Summarize(this, *context()->descriptor_pool_, computation,
-                            specs, output, output_spec);
+  std::vector<std::string> tables;
+  base::Status status;
+  {
+    auto call = EnterApiCall();
+    status = summary::Summarize(this, *context()->descriptor_pool_, computation,
+                                specs, output, output_spec, &tables);
+  }
+  // Only after the call: each drop is then a call of its own, so an interrupt
+  // which stopped the summary doesn't stop its cleanup.
+  summary::DropTables(this, tables);
+  return status;
 }
 
 // =================================================================
@@ -1012,6 +1026,8 @@ base::Status TraceProcessorImpl::ExtendMetricsProto(
 base::Status TraceProcessorImpl::ComputeMetric(
     const std::vector<std::string>& metric_names,
     std::vector<uint8_t>* metrics_proto) {
+  auto call = EnterApiCall();
+
   auto opt_idx = metrics_descriptor_pool_.FindDescriptorIdx(
       ".perfetto.protos.TraceMetrics");
   if (!opt_idx.has_value())

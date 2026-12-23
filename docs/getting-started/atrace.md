@@ -22,6 +22,13 @@ Atrace is an API introduced in Android 4.3 that predates Perfetto and allows you
 instrumentation to your code. It is still supported and in use, and
 interoperates well with Perfetto.
 
+TIP: For Android platform components (framework, SystemUI, libcore, and native
+HALs), prefer the [Perfetto Java SDK](/docs/getting-started/java-sdk.md)
+or [C SDK](/docs/getting-started/c-sdk.md) over `atrace`. See
+[Should I use Atrace or the Perfetto Tracing SDK?](#should-i-use-atrace-or-the-perfetto-tracing-sdk)
+below for tradeoffs and [Migrating incrementally from ATrace](/docs/instrumentation/production-and-migration.md#migrate-atrace)
+for dual-write rollout.
+
 Under the hood, Atrace forwards events up to the kernel ftrace ring-buffer and
 gets fetched together with the rest of scheduling data and other system-level
 trace data. Atrace is both:
@@ -435,18 +442,24 @@ void onButtonClicked() {
 ```
 </tabs?>
 
-## Should I use Atrace or the Perfetto Tracing SDK?
+## {#should-i-use-atrace-or-the-perfetto-tracing-sdk} Should I use Atrace or the Perfetto Tracing SDK?
 
-At the time of writing, there isn't a clear-cut answer to this question. Our
-team is working on providing a replacement SDK that can subsume all the atrace
-use cases, but we are not there yet. So the answer is: _depends_.
+For Android platform services (framework, SystemUI, libcore, and native HALs),
+use the Perfetto Tracing SDK. Every `atrace` event formats text and makes a
+kernel `write()` syscall into ftrace (`trace_marker`). All events contend on
+one global ftrace ring buffer.
 
-| When to prefer Atrace                                                                                                           | When to prefer the Tracing SDK                                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| You need something simple that just works.                                                                                      | You need more advanced features (e.g. flows).                                                                  |
-| You are okay with one on/off toggle for the whole app. (If you are in the Android system you can only use a limited set of tags) | You need fine-grained control over tracing categories.                                                         |
-| You are okay with events being multiplexed in the main ftace buffer.                                                            | You want control over muxing events in different buffers.                                                       |
-| Instrumentation overhead is not a big concern, your trace points are hit sporadically.                                          | You want minimal overhead for your instrumentation points. Your trace points are frequent (every 10ms or less) |
+In Android `TracePerfTest` lab runs, the Perfetto Java SDK
+(`experimental_raw_proto_events`, soon the default Java wire format) cuts
+calling-thread latency by 67% to 75% compared to `atrace`. See
+[Android Java tracing APIs compared](/docs/instrumentation/choosing-an-sdk.md#android-java-options)
+for the device breakdown. The Perfetto SDK will soon become the default on
+Android as `atrace` migrates to it.
+
+| When Atrace still appears | Why the Perfetto Tracing SDK is preferred |
+| --- | --- |
+| Public Play Store apps that cannot depend on platform-internal libraries (use `androidx.tracing` below). | 67% to 75% lower calling-thread latency than `atrace` (no per-event kernel `write()` syscall). |
+| Existing instrumentation that has not been migrated yet. | Fine-grained categories, separate buffer routing, structured args, state tracks, flows, and typed protos. |
 
 #### If you are an unbundled app
 

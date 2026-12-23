@@ -156,10 +156,11 @@ export class Button implements m.ClassComponent<ButtonAttrs> {
       return m(
         Tooltip,
         {
+          className: 'pf-button__tooltip',
           trigger: button,
           position: PopupPosition.Top,
         },
-        m('span.pf-button__tooltip', tooltip),
+        tooltip,
       );
     }
   }

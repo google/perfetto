@@ -28,17 +28,13 @@
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-
-using test::ArraySource;
-using test::Sequence;
-using ::testing::ElementsAre;
 
 // Keeps every second row, standing in for a real operator. The rows it picks
 // are scratch for one execution, so they live in the state, not the plan.
@@ -48,8 +44,8 @@ class DropOddRows final : public Operator {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
 
   OpResult Execute(const RowBatch& in,
@@ -68,12 +64,10 @@ class DropOddRows final : public Operator {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t selected[kMaxBatchRows];
   };
 };
-
-DropOddRows::State::~State() = default;
 
 // Reads a pipeline a row at a time, the way a consumer would.
 std::vector<uint32_t> Drain(const Pipeline& pipeline) {
@@ -93,8 +87,8 @@ class Twice final : public Operator {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
 
   OpResult Execute(const RowBatch& in,
@@ -108,29 +102,28 @@ class Twice final : public Operator {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    RunValue<bool> again{this, false};
+    explicit State(Context& context) : OperatorState(context) {}
+    bool& again = NewValue<bool>(false);
   };
 };
 
-Twice::State::~State() = default;
-
 TEST(OperatorTest, NarrowingAComposedViewKeepsIt) {
-  ArraySource source(Sequence(17));
-  std::vector<Pipeline::Step> ops;
+  ObjectArena arena;
+  test::ArraySource source(test::Sequence(17));
+  FlexVector<Pipeline::Step> ops;
   for (int i = 0; i < 3; ++i) {
-    ops.push_back(std::make_unique<DropOddRows>());
+    ops.push_back(arena.New<DropOddRows>());
   }
   Pipeline pipeline(source, std::move(ops));
 
   // Keeping every second row three times leaves every eighth. The third
   // operator narrows a selection the batch already composed, in place.
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 8, 16));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 8, 16));
 }
 
 // Reads every row of every batch, and reads them all again when reopened.
 TEST(SinkTest, ReadsEveryRowOfEveryBatch) {
-  ArraySource source(Sequence(kMaxBatchRows * 2 + 7));
+  test::ArraySource source(test::Sequence(kMaxBatchRows * 2 + 7));
   Pipeline pipeline(source, {});
 
   for (int run = 0; run < 2; ++run) {
@@ -158,8 +151,8 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
                   const std::vector<int64_t>* computed)
         : payload_(payload), computed_(computed) {}
 
-    std::unique_ptr<OperatorState> MakeState(Context&) const override {
-      return std::make_unique<State>();
+    OperatorState* MakeState(Context& context) const override {
+      return context.NewState<State>();
     }
     void Rewind(OperatorState& state) const override {
       state.Cast<State>().done = false;
@@ -183,6 +176,7 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
 
    private:
     struct State : OperatorState {
+      explicit State(Context& context) : OperatorState(context) {}
       bool done = false;
     };
     const std::vector<int64_t>* payload_;
@@ -197,14 +191,14 @@ TEST(SinkTest, ReadsColumnsWhichDoNotShareARowView) {
     read_payload.push_back(cursor.Value<int64_t>(0));
     read_computed.push_back(cursor.Value<int64_t>(1));
   }
-  EXPECT_THAT(read_payload, ElementsAre(12, 13));
-  EXPECT_THAT(read_computed, ElementsAre(90, 91));
+  EXPECT_THAT(read_payload, ::testing::ElementsAre(12, 13));
+  EXPECT_THAT(read_computed, ::testing::ElementsAre(90, 91));
 }
 
 // A cursor is at eof until it is opened. Once it reports eof, advancing again
 // must still report eof.
 TEST(SinkTest, EofStaysEof) {
-  ArraySource source({1, 2});
+  test::ArraySource source({1, 2});
   Pipeline pipeline(source, {});
   RowCursor cursor(pipeline);
   EXPECT_TRUE(cursor.eof());
@@ -227,8 +221,8 @@ class Trailer final : public Operator {
 
   Trailer(int64_t first, uint32_t count) : first_(first), count_(count) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -239,7 +233,7 @@ class Trailer final : public Operator {
   OpResult Finish(RowBatch& out, OperatorState& state) const override {
     State& s = state.Cast<State>();
     if (first_ < 0) {
-      s.status = base::ErrStatus("trailer broke");
+      s.Fail(base::ErrStatus("trailer broke"));
       return OpResult::kError;
     }
     out.Reset();
@@ -251,22 +245,16 @@ class Trailer final : public Operator {
     return ++s.let_go == count_ ? OpResult::kNeedMoreInput
                                 : OpResult::kHaveMoreOutput;
   }
-  base::Status status(const OperatorState& state) const override {
-    return state.Cast<const State>().status;
-  }
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    RunValue<uint32_t> let_go{this};
-    Held<base::Status> status{this};
+    explicit State(Context& context) : OperatorState(context) {}
+    uint32_t& let_go = NewValue<uint32_t>();
   };
 
   int64_t first_;
   uint32_t count_;
 };
-
-Trailer::State::~State() = default;
 
 // Passes every batch through, holding the rows it has seen for the run in
 // a vector `seen` points at.
@@ -276,10 +264,10 @@ class Recording final : public Operator {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  explicit Recording(const std::vector<uint32_t>** seen) : seen_(seen) {}
+  explicit Recording(const FlexVector<uint32_t>** seen) : seen_(seen) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    auto state = std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     *seen_ = &state->seen;
     return state;
   }
@@ -296,23 +284,25 @@ class Recording final : public Operator {
 
  private:
   struct State : OperatorState {
-    Held<std::vector<uint32_t>> seen{this};
+    explicit State(Context& context) : OperatorState(context) {}
+    FlexVector<uint32_t>& seen = NewForRun<FlexVector<uint32_t>>();
   };
 
-  const std::vector<uint32_t>** seen_;
+  const FlexVector<uint32_t>** seen_;
 };
 
 // What a step holds for a run is let go as soon as nothing more comes out of
 // the step, before the steps above it are done, and every run starts empty.
-TEST(StateTest, AStepsRunEndsWithItsStream) {
-  ArraySource source({10, 20});
-  const std::vector<uint32_t>* seen = nullptr;
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Recording>(&seen));
-  ops.push_back(std::make_unique<Trailer>(99, 2));
+TEST(StateTest, AStepsRunEndsWhenItsPipelineRestarts) {
+  ObjectArena arena;
+  test::ArraySource source({10, 20});
+  const FlexVector<uint32_t>* seen = nullptr;
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Recording>(&seen));
+  ops.push_back(arena.New<Trailer>(99u, 2u));
   Pipeline pipeline(source, std::move(ops));
   Context context;
-  std::unique_ptr<OperatorState> state = pipeline.MakeState(context);
+  OperatorState* state = pipeline.MakeState(context);
   for (uint32_t run = 0; run < 2; ++run) {
     if (run) {
       Restart(pipeline, *state);
@@ -322,50 +312,53 @@ TEST(StateTest, AStepsRunEndsWithItsStream) {
     RowBatch scratch;
     while (RowBatch* batch = pipeline.Next(scratch, *state)) {
       // The first row of each batch.
-      uint32_t row = batch->Value<uint32_t>(0, 0);
-      rows.push_back(row);
-      // Let go by the trailer once everything below it is done.
-      EXPECT_EQ(seen->size(), row >= 99 ? 0u : 2u);
+      rows.push_back(batch->Value<uint32_t>(0, 0));
+      // Held for the whole run, even once everything below the trailer is
+      // done.
+      EXPECT_EQ(seen->size(), 2u);
     }
-    EXPECT_THAT(rows, ElementsAre(0, 99, 100));
-    EXPECT_TRUE(seen->empty());
+    EXPECT_THAT(rows, ::testing::ElementsAre(0, 99, 100));
+    EXPECT_EQ(seen->size(), 2u);
   }
 }
 
 // The deepest operator with more output is drained before the one above it is
 // called again.
 TEST(OperatorTest, FanOutNestsInnermostFirst) {
-  ArraySource source({10, 20});
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Twice>());
-  ops.push_back(std::make_unique<Twice>());
+  ObjectArena arena;
+  test::ArraySource source({10, 20});
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Twice>());
+  ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
 
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 1, 0, 1, 0, 1, 0, 1));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 1, 0, 1, 0, 1, 0, 1));
 }
 
 // What an operator lets go at the end is pushed through the operators above
 // it, fan-out included.
 TEST(FinishTest, RowsLetGoPassThroughTheOperatorsAbove) {
-  ArraySource source({10, 20});
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Trailer>(99, 1));
-  ops.push_back(std::make_unique<Twice>());
+  ObjectArena arena;
+  test::ArraySource source({10, 20});
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Trailer>(99u, 1u));
+  ops.push_back(arena.New<Twice>());
   Pipeline pipeline(source, std::move(ops));
 
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 1, 0, 1, 99, 99));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 1, 0, 1, 99, 99));
 }
 
 // An operator is only finished once everything below it has been, so the
 // rows the lower one lets go reach it as ordinary input first.
 TEST(FinishTest, OperatorsAreFinishedBottomUp) {
-  ArraySource source({10});
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<Trailer>(7, 1));
-  ops.push_back(std::make_unique<Trailer>(8, 1));
+  ObjectArena arena;
+  test::ArraySource source({10});
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<Trailer>(7u, 1u));
+  ops.push_back(arena.New<Trailer>(8u, 1u));
   Pipeline pipeline(source, std::move(ops));
 
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 7, 8));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 7, 8));
 }
 
 // Keeps every second row in place, remembering the batch it was given.
@@ -375,8 +368,8 @@ class DropOddRowsInPlace final : public Transform {
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns*) const override {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
 
   bool Process(RowBatch& batch, OperatorState& state) const override {
@@ -395,18 +388,17 @@ class DropOddRowsInPlace final : public Transform {
 
  private:
   struct State : OperatorState {
-    ~State() override;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t selected[kMaxBatchRows];
   };
 };
 
-DropOddRowsInPlace::State::~State() = default;
-
 TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
-  ArraySource source({10, 20, 30, 40, 50});
-  auto drop = std::make_unique<DropOddRowsInPlace>();
-  const DropOddRowsInPlace* transform = drop.get();
-  std::vector<Pipeline::Step> steps;
+  ObjectArena arena;
+  test::ArraySource source({10, 20, 30, 40, 50});
+  auto drop = arena.New<DropOddRowsInPlace>();
+  const DropOddRowsInPlace* transform = drop;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(std::move(drop));
   Pipeline pipeline(source, std::move(steps));
 
@@ -419,7 +411,7 @@ TEST(OperatorTest, TransformChangesTheBatchHandedOut) {
   EXPECT_EQ(batch->size(), 3u);
   // Nothing was copied between the transform and the caller.
   EXPECT_EQ(transform->seen, batch);
-  EXPECT_THAT(Drain(pipeline), ElementsAre(0, 2, 4));
+  EXPECT_THAT(Drain(pipeline), ::testing::ElementsAre(0, 2, 4));
 }
 
 }  // namespace

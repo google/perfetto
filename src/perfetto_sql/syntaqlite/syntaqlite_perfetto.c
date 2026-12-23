@@ -1419,11 +1419,6 @@ static const char* const display_perfetto_tree_charge_end[] = {
     "ROOT",
 };
 
-static const char* const display_perfetto_interval_merge_kind[] = {
-    "OVERLAPPING",
-    "CONSECUTIVE",
-};
-
 static const char* const display_perfetto_events_last[] = {
     "KEEP_OPEN",
     "CLOSE_AT",
@@ -2088,14 +2083,15 @@ static const SyntaqliteFieldMeta field_meta_perfetto_tree_reparent[] = {
 
 static const SyntaqliteFieldMeta field_meta_perfetto_tree_key_paths[] = {
     {offsetof(SyntaqlitePerfettoTreeKeyPaths, columns), SYNTAQLITE_FIELD_NODE_ID, "columns", NULL, 0},
+    {offsetof(SyntaqlitePerfettoTreeKeyPaths, order), SYNTAQLITE_FIELD_NODE_ID, "order", NULL, 0},
     {offsetof(SyntaqlitePerfettoTreeKeyPaths, key_name), SYNTAQLITE_FIELD_SPAN, "key_name", NULL, 0},
     {offsetof(SyntaqlitePerfettoTreeKeyPaths, parent_key_name), SYNTAQLITE_FIELD_SPAN, "parent_key_name", NULL, 0},
 };
 
-static const SyntaqliteFieldMeta field_meta_perfetto_tree_merge_siblings[] = {
-    {offsetof(SyntaqlitePerfettoTreeMergeSiblings, consecutive), SYNTAQLITE_FIELD_BOOL, "consecutive", display_bool, sizeof(display_bool) / sizeof(display_bool[0])},
-    {offsetof(SyntaqlitePerfettoTreeMergeSiblings, columns), SYNTAQLITE_FIELD_NODE_ID, "columns", NULL, 0},
-    {offsetof(SyntaqlitePerfettoTreeMergeSiblings, aggregates), SYNTAQLITE_FIELD_NODE_ID, "aggregates", NULL, 0},
+static const SyntaqliteFieldMeta field_meta_perfetto_tree_merge_paths[] = {
+    {offsetof(SyntaqlitePerfettoTreeMergePaths, columns), SYNTAQLITE_FIELD_NODE_ID, "columns", NULL, 0},
+    {offsetof(SyntaqlitePerfettoTreeMergePaths, order), SYNTAQLITE_FIELD_NODE_ID, "order", NULL, 0},
+    {offsetof(SyntaqlitePerfettoTreeMergePaths, aggregates), SYNTAQLITE_FIELD_NODE_ID, "aggregates", NULL, 0},
 };
 
 static const SyntaqliteFieldMeta field_meta_perfetto_tree_merge_into_parent[] = {
@@ -2178,6 +2174,7 @@ static const SyntaqliteFieldMeta field_meta_perfetto_pipe_where[] = {
 static const SyntaqliteFieldMeta field_meta_perfetto_pipe_limit[] = {
     {offsetof(SyntaqlitePerfettoPipeLimit, count), SYNTAQLITE_FIELD_NODE_ID, "count", NULL, 0},
     {offsetof(SyntaqlitePerfettoPipeLimit, offset), SYNTAQLITE_FIELD_NODE_ID, "offset", NULL, 0},
+    {offsetof(SyntaqlitePerfettoPipeLimit, per), SYNTAQLITE_FIELD_NODE_ID, "per", NULL, 0},
 };
 
 static const SyntaqliteFieldMeta field_meta_perfetto_pipe_join[] = {
@@ -2185,10 +2182,6 @@ static const SyntaqliteFieldMeta field_meta_perfetto_pipe_join[] = {
     {offsetof(SyntaqlitePerfettoPipeJoin, operand), SYNTAQLITE_FIELD_NODE_ID, "operand", NULL, 0},
     {offsetof(SyntaqlitePerfettoPipeJoin, on_expr), SYNTAQLITE_FIELD_NODE_ID, "on_expr", NULL, 0},
     {offsetof(SyntaqlitePerfettoPipeJoin, using_columns), SYNTAQLITE_FIELD_NODE_ID, "using_columns", NULL, 0},
-};
-
-static const SyntaqliteFieldMeta field_meta_perfetto_per_column[] = {
-    {offsetof(SyntaqlitePerfettoPerColumn, name), SYNTAQLITE_FIELD_SPAN, "name", NULL, 0},
 };
 
 static const SyntaqliteFieldMeta field_meta_perfetto_interval_flatten[] = {
@@ -2201,11 +2194,14 @@ static const SyntaqliteFieldMeta field_meta_perfetto_interval_fill_gaps[] = {
     {offsetof(SyntaqlitePerfettoIntervalFillGaps, per), SYNTAQLITE_FIELD_NODE_ID, "per", NULL, 0},
 };
 
-static const SyntaqliteFieldMeta field_meta_perfetto_interval_merge[] = {
-    {offsetof(SyntaqlitePerfettoIntervalMerge, kind), SYNTAQLITE_FIELD_ENUM, "kind", display_perfetto_interval_merge_kind, sizeof(display_perfetto_interval_merge_kind) / sizeof(display_perfetto_interval_merge_kind[0])},
-    {offsetof(SyntaqlitePerfettoIntervalMerge, keys), SYNTAQLITE_FIELD_NODE_ID, "keys", NULL, 0},
-    {offsetof(SyntaqlitePerfettoIntervalMerge, per), SYNTAQLITE_FIELD_NODE_ID, "per", NULL, 0},
-    {offsetof(SyntaqlitePerfettoIntervalMerge, aggregates), SYNTAQLITE_FIELD_NODE_ID, "aggregates", NULL, 0},
+static const SyntaqliteFieldMeta field_meta_perfetto_interval_key_overlapping[] = {
+    {offsetof(SyntaqlitePerfettoIntervalKeyOverlapping, per), SYNTAQLITE_FIELD_NODE_ID, "per", NULL, 0},
+    {offsetof(SyntaqlitePerfettoIntervalKeyOverlapping, key_name), SYNTAQLITE_FIELD_SPAN, "key_name", NULL, 0},
+};
+
+static const SyntaqliteFieldMeta field_meta_perfetto_interval_merge_overlapping[] = {
+    {offsetof(SyntaqlitePerfettoIntervalMergeOverlapping, per), SYNTAQLITE_FIELD_NODE_ID, "per", NULL, 0},
+    {offsetof(SyntaqlitePerfettoIntervalMergeOverlapping, aggregates), SYNTAQLITE_FIELD_NODE_ID, "aggregates", NULL, 0},
 };
 
 static const SyntaqliteFieldMeta field_meta_perfetto_intervals_from_events[] = {
@@ -2487,8 +2483,8 @@ static const SyntaqliteFieldRangeMeta range_meta_perfetto_pipe_as[] = {
     {offsetof(SyntaqlitePerfettoPipeAs, alias), 1},
 };
 
-static const SyntaqliteFieldRangeMeta range_meta_perfetto_per_column[] = {
-    {offsetof(SyntaqlitePerfettoPerColumn, name), 1},
+static const SyntaqliteFieldRangeMeta range_meta_perfetto_interval_key_overlapping[] = {
+    {offsetof(SyntaqlitePerfettoIntervalKeyOverlapping, key_name), 1},
 };
 
 // ============ Node Names ============
@@ -2610,7 +2606,7 @@ static const char* const ast_meta_node_names[] = {
     "PerfettoTreePrune",
     "PerfettoTreeReparent",
     "PerfettoTreeKeyPaths",
-    "PerfettoTreeMergeSiblings",
+    "PerfettoTreeMergePaths",
     "PerfettoTreeMergeIntoParent",
     "PerfettoTreeInvert",
     "PerfettoTreeExpand",
@@ -2637,11 +2633,10 @@ static const char* const ast_meta_node_names[] = {
     "PerfettoPipeDistinct",
     "PerfettoPipeStageList",
     "PerfettoPipeSourceList",
-    "PerfettoPerColumn",
-    "PerfettoPerColumnList",
     "PerfettoIntervalFlatten",
     "PerfettoIntervalFillGaps",
-    "PerfettoIntervalMerge",
+    "PerfettoIntervalKeyOverlapping",
+    "PerfettoIntervalMergeOverlapping",
     "PerfettoIntervalsFromEvents",
     "PerfettoIntervalIntersection",
     "PerfettoGraphTree",
@@ -2767,7 +2762,7 @@ static const SyntaqliteFieldMeta* const ast_meta_field_meta[] = {
     field_meta_perfetto_tree_prune, /* PerfettoTreePrune */
     field_meta_perfetto_tree_reparent, /* PerfettoTreeReparent */
     field_meta_perfetto_tree_key_paths, /* PerfettoTreeKeyPaths */
-    field_meta_perfetto_tree_merge_siblings, /* PerfettoTreeMergeSiblings */
+    field_meta_perfetto_tree_merge_paths, /* PerfettoTreeMergePaths */
     field_meta_perfetto_tree_merge_into_parent, /* PerfettoTreeMergeIntoParent */
     NULL, /* PerfettoTreeInvert */
     field_meta_perfetto_tree_expand, /* PerfettoTreeExpand */
@@ -2794,11 +2789,10 @@ static const SyntaqliteFieldMeta* const ast_meta_field_meta[] = {
     NULL, /* PerfettoPipeDistinct */
     NULL, /* PerfettoPipeStageList */
     NULL, /* PerfettoPipeSourceList */
-    field_meta_perfetto_per_column, /* PerfettoPerColumn */
-    NULL, /* PerfettoPerColumnList */
     field_meta_perfetto_interval_flatten, /* PerfettoIntervalFlatten */
     field_meta_perfetto_interval_fill_gaps, /* PerfettoIntervalFillGaps */
-    field_meta_perfetto_interval_merge, /* PerfettoIntervalMerge */
+    field_meta_perfetto_interval_key_overlapping, /* PerfettoIntervalKeyOverlapping */
+    field_meta_perfetto_interval_merge_overlapping, /* PerfettoIntervalMergeOverlapping */
     field_meta_perfetto_intervals_from_events, /* PerfettoIntervalsFromEvents */
     field_meta_perfetto_interval_intersection, /* PerfettoIntervalIntersection */
     field_meta_perfetto_graph_tree, /* PerfettoGraphTree */
@@ -2921,8 +2915,8 @@ static const uint8_t ast_meta_field_meta_counts[] = {
     3, /* PerfettoTreeFold */
     1, /* PerfettoTreePrune */
     1, /* PerfettoTreeReparent */
-    3, /* PerfettoTreeKeyPaths */
-    3, /* PerfettoTreeMergeSiblings */
+    4, /* PerfettoTreeKeyPaths */
+    3, /* PerfettoTreeMergePaths */
     3, /* PerfettoTreeMergeIntoParent */
     0, /* PerfettoTreeInvert */
     6, /* PerfettoTreeExpand */
@@ -2944,16 +2938,15 @@ static const uint8_t ast_meta_field_meta_counts[] = {
     1, /* PerfettoPipeOrderBy */
     2, /* PerfettoPipeAggregate */
     1, /* PerfettoPipeWhere */
-    2, /* PerfettoPipeLimit */
+    3, /* PerfettoPipeLimit */
     4, /* PerfettoPipeJoin */
     0, /* PerfettoPipeDistinct */
     0, /* PerfettoPipeStageList */
     0, /* PerfettoPipeSourceList */
-    1, /* PerfettoPerColumn */
-    0, /* PerfettoPerColumnList */
     2, /* PerfettoIntervalFlatten */
     2, /* PerfettoIntervalFillGaps */
-    4, /* PerfettoIntervalMerge */
+    2, /* PerfettoIntervalKeyOverlapping */
+    2, /* PerfettoIntervalMergeOverlapping */
     4, /* PerfettoIntervalsFromEvents */
     2, /* PerfettoIntervalIntersection */
     4, /* PerfettoGraphTree */
@@ -3079,7 +3072,7 @@ static const uint8_t ast_meta_list_tags[] = {
     0, /* PerfettoTreePrune */
     0, /* PerfettoTreeReparent */
     0, /* PerfettoTreeKeyPaths */
-    0, /* PerfettoTreeMergeSiblings */
+    0, /* PerfettoTreeMergePaths */
     0, /* PerfettoTreeMergeIntoParent */
     0, /* PerfettoTreeInvert */
     0, /* PerfettoTreeExpand */
@@ -3106,11 +3099,10 @@ static const uint8_t ast_meta_list_tags[] = {
     0, /* PerfettoPipeDistinct */
     1, /* PerfettoPipeStageList */
     1, /* PerfettoPipeSourceList */
-    0, /* PerfettoPerColumn */
-    1, /* PerfettoPerColumnList */
     0, /* PerfettoIntervalFlatten */
     0, /* PerfettoIntervalFillGaps */
-    0, /* PerfettoIntervalMerge */
+    0, /* PerfettoIntervalKeyOverlapping */
+    0, /* PerfettoIntervalMergeOverlapping */
     0, /* PerfettoIntervalsFromEvents */
     0, /* PerfettoIntervalIntersection */
     0, /* PerfettoGraphTree */
@@ -3236,7 +3228,7 @@ static const SyntaqliteRangeMetaEntry ast_meta_range_meta[] = {
     {NULL, 0}, /* PerfettoTreePrune */
     {NULL, 0}, /* PerfettoTreeReparent */
     {range_meta_perfetto_tree_key_paths, 2}, /* PerfettoTreeKeyPaths */
-    {NULL, 0}, /* PerfettoTreeMergeSiblings */
+    {NULL, 0}, /* PerfettoTreeMergePaths */
     {NULL, 0}, /* PerfettoTreeMergeIntoParent */
     {NULL, 0}, /* PerfettoTreeInvert */
     {NULL, 0}, /* PerfettoTreeExpand */
@@ -3263,11 +3255,10 @@ static const SyntaqliteRangeMetaEntry ast_meta_range_meta[] = {
     {NULL, 0}, /* PerfettoPipeDistinct */
     {NULL, 0}, /* PerfettoPipeStageList */
     {NULL, 0}, /* PerfettoPipeSourceList */
-    {range_meta_perfetto_per_column, 1}, /* PerfettoPerColumn */
-    {NULL, 0}, /* PerfettoPerColumnList */
     {NULL, 0}, /* PerfettoIntervalFlatten */
     {NULL, 0}, /* PerfettoIntervalFillGaps */
-    {NULL, 0}, /* PerfettoIntervalMerge */
+    {range_meta_perfetto_interval_key_overlapping, 1}, /* PerfettoIntervalKeyOverlapping */
+    {NULL, 0}, /* PerfettoIntervalMergeOverlapping */
     {NULL, 0}, /* PerfettoIntervalsFromEvents */
     {NULL, 0}, /* PerfettoIntervalIntersection */
     {NULL, 0}, /* PerfettoGraphTree */
@@ -3284,9 +3275,9 @@ static const SyntaqliteRangeMetaEntry ast_meta_range_meta[] = {
 //
 // @generated by syntaqlite-buildtools — DO NOT EDIT
 
-#define TOKEN_TYPE_COUNT 242
+#define TOKEN_TYPE_COUNT 240
 
-static const uint8_t token_categories[242] = {
+static const uint8_t token_categories[240] = {
     0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
     1,1,1,1,1,1,1,1,1,1,0,1,1,1,1,0,
     0,5,5,5,5,5,5,1,2,0,1,1,1,1,1,1,
@@ -3301,8 +3292,7 @@ static const uint8_t token_categories[242] = {
     0,0,0,0,0,0,6,0,0,0,7,0,0,1,1,1,
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
-    1,0,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,
 };
 /* ======== end: csrc/dialect_tokens.h ======== */
 
@@ -3383,18 +3373,17 @@ static const uint8_t perfetto_fmt_string_data[] = {
     0x41,0x4e,0x54,0x53,0x45,0x4c,0x46,0x43,0x4f,0x4e,0x54,0x52,0x41,0x43,0x54,0x41,
     0x42,0x53,0x4f,0x52,0x42,0x41,0x54,0x41,0x47,0x47,0x52,0x45,0x47,0x41,0x54,0x45,
     0x50,0x52,0x55,0x4e,0x45,0x52,0x45,0x50,0x41,0x52,0x45,0x4e,0x54,0x50,0x41,0x54,
-    0x48,0x53,0x4d,0x45,0x52,0x47,0x45,0x43,0x4f,0x4e,0x53,0x45,0x43,0x55,0x54,0x49,
-    0x56,0x45,0x53,0x49,0x42,0x4c,0x49,0x4e,0x47,0x53,0x50,0x41,0x52,0x45,0x4e,0x54,
-    0x49,0x4e,0x44,0x49,0x52,0x45,0x43,0x54,0x49,0x4e,0x56,0x45,0x52,0x54,0x45,0x58,
-    0x50,0x41,0x4e,0x44,0x43,0x48,0x41,0x52,0x47,0x45,0x4c,0x45,0x41,0x46,0x52,0x4f,
-    0x4f,0x54,0x45,0x58,0x54,0x45,0x4e,0x44,0x7c,0x3e,0x49,0x4e,0x54,0x45,0x52,0x56,
-    0x41,0x4c,0x46,0x4c,0x41,0x54,0x54,0x45,0x4e,0x50,0x45,0x52,0x46,0x49,0x4c,0x4c,
-    0x47,0x41,0x50,0x53,0x4f,0x56,0x45,0x52,0x4c,0x41,0x50,0x50,0x49,0x4e,0x47,0x49,
-    0x4e,0x54,0x45,0x52,0x56,0x41,0x4c,0x53,0x45,0x56,0x45,0x4e,0x54,0x53,0x53,0x54,
-    0x4f,0x50,0x4b,0x45,0x45,0x50,0x49,0x4e,0x47,0x4f,0x50,0x45,0x4e,0x43,0x4c,0x4f,
-    0x53,0x49,0x4e,0x47,0x49,0x4e,0x54,0x45,0x52,0x53,0x45,0x43,0x54,0x49,0x4f,0x4e,
-    0x47,0x52,0x41,0x50,0x48,0x42,0x46,0x53,0x44,0x46,0x53,0x44,0x4f,0x4d,0x49,0x4e,
-    0x41,0x54,0x4f,0x52,0x4e,0x4f,0x44,0x45,0x53,0x45,0x44,0x47,0x45,0x53,
+    0x48,0x53,0x4d,0x45,0x52,0x47,0x45,0x50,0x41,0x52,0x45,0x4e,0x54,0x49,0x4e,0x44,
+    0x49,0x52,0x45,0x43,0x54,0x49,0x4e,0x56,0x45,0x52,0x54,0x45,0x58,0x50,0x41,0x4e,
+    0x44,0x43,0x48,0x41,0x52,0x47,0x45,0x4c,0x45,0x41,0x46,0x52,0x4f,0x4f,0x54,0x45,
+    0x58,0x54,0x45,0x4e,0x44,0x50,0x45,0x52,0x7c,0x3e,0x49,0x4e,0x54,0x45,0x52,0x56,
+    0x41,0x4c,0x46,0x4c,0x41,0x54,0x54,0x45,0x4e,0x46,0x49,0x4c,0x4c,0x47,0x41,0x50,
+    0x53,0x4f,0x56,0x45,0x52,0x4c,0x41,0x50,0x50,0x49,0x4e,0x47,0x49,0x4e,0x54,0x45,
+    0x52,0x56,0x41,0x4c,0x53,0x45,0x56,0x45,0x4e,0x54,0x53,0x53,0x54,0x4f,0x50,0x4b,
+    0x45,0x45,0x50,0x49,0x4e,0x47,0x4f,0x50,0x45,0x4e,0x43,0x4c,0x4f,0x53,0x49,0x4e,
+    0x47,0x49,0x4e,0x54,0x45,0x52,0x53,0x45,0x43,0x54,0x49,0x4f,0x4e,0x47,0x52,0x41,
+    0x50,0x48,0x42,0x46,0x53,0x44,0x46,0x53,0x44,0x4f,0x4d,0x49,0x4e,0x41,0x54,0x4f,
+    0x52,0x4e,0x4f,0x44,0x45,0x53,0x45,0x44,0x47,0x45,0x53,
 };
 
 static const uint32_t perfetto_fmt_string_offsets[] = {
@@ -3410,21 +3399,21 @@ static const uint32_t perfetto_fmt_string_offsets[] = {
     700,705,710,715,719,721,722,728,733,740,743,747,750,756,763,770,
     776,784,790,796,803,808,812,821,830,837,846,851,855,861,868,874,
     878,887,890,896,904,912,919,928,933,940,946,950,960,962,966,970,
-    977,985,995,999,1007,1013,1015,1024,1029,1037,1042,1047,1058,1066,1072,1080,
-    1086,1092,1098,1102,1106,1112,1114,1122,1129,1132,1136,1140,1151,1160,1166,1170,
-    1177,1181,1188,1200,1205,1208,1211,1220,1225,1230,
+    977,985,995,999,1007,1013,1015,1024,1029,1037,1042,1047,1053,1061,1067,1073,
+    1079,1083,1087,1093,1096,1098,1106,1113,1117,1121,1132,1141,1147,1151,1158,1162,
+    1169,1181,1186,1189,1192,1201,1206,1211,
 };
 
-static const uint32_t perfetto_fmt_string_count = 233;
+static const uint32_t perfetto_fmt_string_count = 231;
 
 static const uint16_t perfetto_fmt_enum_display[] = {
     40,41,42,43,95,96,97,98,99,100,101,102,103,91,104,28,
     92,105,106,107,108,109,110,111,112,113,79,118,119,120,139,140,
-    141,142,143,144,145,188,189,192,193,195,196,188,189,210,211,219,
-    203,228,229,230,
+    141,142,143,144,145,188,189,192,193,195,196,188,189,208,209,226,
+    227,228,
 };
 
-static const uint32_t perfetto_fmt_enum_display_count = 52;
+static const uint32_t perfetto_fmt_enum_display_count = 50;
 
 static const uint8_t perfetto_fmt_ops[] = {
     1,0,0,0,0,0,
@@ -6215,31 +6204,40 @@ static const uint8_t perfetto_fmt_ops[] = {
     3,0,0,0,0,0,
     2,0,0,0,0,0,
     9,0,0,0,0,0,
+    10,1,0,0,6,0,
+    3,0,0,0,0,0,
+    0,0,4,0,0,0,
+    0,0,5,0,0,0,
+    0,0,2,0,0,0,
+    2,1,0,0,0,0,
+    12,0,0,0,0,0,
     3,0,0,0,0,0,
     0,0,13,0,0,0,
     0,0,2,0,0,0,
     0,0,0,0,0,0,
-    1,1,0,0,0,0,
+    1,2,0,0,0,0,
     0,0,74,0,0,0,
     0,0,2,0,0,0,
-    1,2,0,0,0,0,
+    1,3,0,0,0,0,
     0,0,6,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
     0,0,186,0,0,0,
     0,0,202,0,0,0,
-    17,0,0,0,3,0,
-    0,0,2,0,0,0,
-    0,0,203,0,0,0,
-    12,0,0,0,0,0,
-    0,0,2,0,0,0,
-    0,0,204,0,0,0,
+    0,0,201,0,0,0,
     0,0,2,0,0,0,
     0,0,5,0,0,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
-    2,1,0,0,0,0,
+    2,0,0,0,0,0,
     9,0,0,0,0,0,
+    10,1,0,0,6,0,
+    3,0,0,0,0,0,
+    0,0,4,0,0,0,
+    0,0,5,0,0,0,
+    0,0,2,0,0,0,
+    2,1,0,0,0,0,
+    12,0,0,0,0,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
     0,0,198,0,0,0,
@@ -6251,7 +6249,7 @@ static const uint8_t perfetto_fmt_ops[] = {
     0,0,186,0,0,0,
     0,0,202,0,0,0,
     0,0,93,0,0,0,
-    0,0,205,0,0,0,
+    0,0,203,0,0,0,
     0,0,2,0,0,0,
     0,0,5,0,0,0,
     8,0,0,0,0,0,
@@ -6260,7 +6258,7 @@ static const uint8_t perfetto_fmt_ops[] = {
     9,0,0,0,0,0,
     17,1,0,0,3,0,
     0,0,2,0,0,0,
-    0,0,206,0,0,0,
+    0,0,204,0,0,0,
     12,0,0,0,0,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
@@ -6270,10 +6268,10 @@ static const uint8_t perfetto_fmt_ops[] = {
     9,0,0,0,0,0,
     7,0,0,0,0,0,
     0,0,186,0,0,0,
-    0,0,207,0,0,0,
+    0,0,205,0,0,0,
     6,0,0,0,0,0,
     0,0,186,0,0,0,
-    0,0,208,0,0,0,
+    0,0,206,0,0,0,
     0,0,2,0,0,0,
     21,0,43,0,0,0,
     0,0,2,0,0,0,
@@ -6292,7 +6290,7 @@ static const uint8_t perfetto_fmt_ops[] = {
     12,0,0,0,0,0,
     10,4,0,0,9,0,
     3,0,0,0,0,0,
-    0,0,209,0,0,0,
+    0,0,207,0,0,0,
     0,0,2,0,0,0,
     2,4,0,0,0,0,
     0,0,2,0,0,0,
@@ -6349,7 +6347,7 @@ static const uint8_t perfetto_fmt_ops[] = {
     9,0,0,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
-    0,0,212,0,0,0,
+    0,0,210,0,0,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
     2,0,0,0,0,0,
@@ -6445,6 +6443,12 @@ static const uint8_t perfetto_fmt_ops[] = {
     0,0,2,0,0,0,
     2,1,0,0,0,0,
     12,0,0,0,0,0,
+    10,2,0,0,5,0,
+    0,0,2,0,0,0,
+    0,0,211,0,0,0,
+    0,0,2,0,0,0,
+    2,2,0,0,0,0,
+    12,0,0,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
     19,0,0,0,2,0,
@@ -6527,26 +6531,20 @@ static const uint8_t perfetto_fmt_ops[] = {
     14,0,0,0,0,0,
     15,0,40,0,0,0,
     5,0,0,0,0,0,
-    0,0,213,0,0,0,
+    0,0,212,0,0,0,
     0,0,2,0,0,0,
     16,0,0,0,0,0,
-    22,0,0,0,0,0,
-    14,0,0,0,0,0,
-    15,0,74,0,0,0,
-    3,0,0,0,0,0,
-    16,0,0,0,0,0,
-    1,0,0,0,0,0,
     22,0,0,0,0,0,
     14,0,0,0,0,0,
     15,0,74,0,0,0,
     3,0,0,0,0,0,
     16,0,0,0,0,0,
     6,0,0,0,0,0,
+    0,0,213,0,0,0,
     0,0,214,0,0,0,
-    0,0,215,0,0,0,
     10,0,0,0,5,0,
     0,0,2,0,0,0,
-    0,0,216,0,0,0,
+    0,0,211,0,0,0,
     0,0,2,0,0,0,
     2,0,0,0,0,0,
     12,0,0,0,0,0,
@@ -6558,57 +6556,65 @@ static const uint8_t perfetto_fmt_ops[] = {
     9,0,0,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
-    0,0,214,0,0,0,
-    0,0,217,0,0,0,
-    0,0,218,0,0,0,
+    0,0,213,0,0,0,
+    0,0,215,0,0,0,
+    0,0,216,0,0,0,
     0,0,85,0,0,0,
     0,0,2,0,0,0,
     2,0,0,0,0,0,
     10,1,0,0,5,0,
     0,0,2,0,0,0,
-    0,0,216,0,0,0,
+    0,0,211,0,0,0,
     0,0,2,0,0,0,
     2,1,0,0,0,0,
     12,0,0,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
-    0,0,214,0,0,0,
-    0,0,202,0,0,0,
+    0,0,213,0,0,0,
+    0,0,56,0,0,0,
+    0,0,217,0,0,0,
+    10,0,0,0,5,0,
     0,0,2,0,0,0,
-    21,0,47,0,0,0,
-    10,1,0,0,5,0,
+    0,0,211,0,0,0,
     0,0,2,0,0,0,
-    0,0,5,0,0,0,
-    0,0,2,0,0,0,
-    2,1,0,0,0,0,
+    2,0,0,0,0,0,
     12,0,0,0,0,0,
-    10,2,0,0,5,0,
     0,0,2,0,0,0,
-    0,0,216,0,0,0,
+    0,0,13,0,0,0,
     0,0,2,0,0,0,
-    2,2,0,0,0,0,
+    1,1,0,0,0,0,
+    7,0,0,0,0,0,
+    6,0,0,0,0,0,
+    0,0,213,0,0,0,
+    0,0,202,0,0,0,
+    0,0,217,0,0,0,
+    10,0,0,0,5,0,
+    0,0,2,0,0,0,
+    0,0,211,0,0,0,
+    0,0,2,0,0,0,
+    2,0,0,0,0,0,
     12,0,0,0,0,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
     0,0,198,0,0,0,
     0,0,2,0,0,0,
-    2,3,0,0,0,0,
+    2,1,0,0,0,0,
     9,0,0,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
-    0,0,220,0,0,0,
+    0,0,218,0,0,0,
     0,0,26,0,0,0,
-    0,0,221,0,0,0,
+    0,0,219,0,0,0,
     10,0,0,0,5,0,
     0,0,2,0,0,0,
-    0,0,216,0,0,0,
+    0,0,211,0,0,0,
     0,0,2,0,0,0,
     2,0,0,0,0,0,
     12,0,0,0,0,0,
     10,1,0,0,7,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
-    0,0,222,0,0,0,
+    0,0,220,0,0,0,
     0,0,2,0,0,0,
     2,1,0,0,0,0,
     9,0,0,0,0,0,
@@ -6616,15 +6622,15 @@ static const uint8_t perfetto_fmt_ops[] = {
     19,2,0,0,7,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
-    0,0,223,0,0,0,
+    0,0,221,0,0,0,
     0,0,137,0,0,0,
-    0,0,224,0,0,0,
+    0,0,222,0,0,0,
     9,0,0,0,0,0,
     11,0,0,0,13,0,
     19,2,1,0,11,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
-    0,0,225,0,0,0,
+    0,0,223,0,0,0,
     0,0,137,0,0,0,
     0,0,197,0,0,0,
     0,0,2,0,0,0,
@@ -6636,8 +6642,8 @@ static const uint8_t perfetto_fmt_ops[] = {
     12,0,0,0,0,0,
     7,0,0,0,0,0,
     6,0,0,0,0,0,
-    0,0,214,0,0,0,
-    0,0,226,0,0,0,
+    0,0,213,0,0,0,
+    0,0,224,0,0,0,
     0,0,148,0,0,0,
     0,0,2,0,0,0,
     0,0,0,0,0,0,
@@ -6650,23 +6656,23 @@ static const uint8_t perfetto_fmt_ops[] = {
     7,0,0,0,0,0,
     10,1,0,0,5,0,
     0,0,2,0,0,0,
-    0,0,216,0,0,0,
+    0,0,211,0,0,0,
     0,0,2,0,0,0,
     2,1,0,0,0,0,
     12,0,0,0,0,0,
     6,0,0,0,0,0,
-    0,0,227,0,0,0,
+    0,0,225,0,0,0,
     0,0,2,0,0,0,
-    21,0,49,0,0,0,
+    21,0,47,0,0,0,
     0,0,2,0,0,0,
     0,0,186,0,0,0,
     8,0,0,0,0,0,
     3,0,0,0,0,0,
-    0,0,231,0,0,0,
+    0,0,229,0,0,0,
     0,0,2,0,0,0,
     2,1,0,0,0,0,
     3,0,0,0,0,0,
-    0,0,232,0,0,0,
+    0,0,230,0,0,0,
     0,0,2,0,0,0,
     2,2,0,0,0,0,
     3,0,0,0,0,0,
@@ -6688,13 +6694,13 @@ static const uint8_t perfetto_fmt_ops[] = {
     12,0,0,0,0,0,
     10,3,0,0,5,0,
     5,0,0,0,0,0,
-    0,0,213,0,0,0,
+    0,0,212,0,0,0,
     0,0,2,0,0,0,
     2,3,0,0,0,0,
     12,0,0,0,0,0,
 };
 
-static const uint32_t perfetto_fmt_ops_count = 19590;
+static const uint32_t perfetto_fmt_ops_count = 19692;
 
 static const uint32_t perfetto_fmt_dispatch[] = {
     0xffff0000,0x00000031,0x0031003a,0x006b0008,0x00730009,0x007c0025,0x00a10009,0x00aa000b,
@@ -6711,14 +6717,14 @@ static const uint32_t perfetto_fmt_dispatch[] = {
     0x093d0006,0x09430005,0x09480003,0x094b0005,0x09500001,0x09510005,0x0956000f,0x09650001,
     0x09660024,0x098a001a,0x09a4001e,0x09c2001f,0x09e10018,0x09f9001e,0x0a170005,0x0a1c0009,
     0x0a250008,0x0a2d0017,0x0a440005,0x0a490005,0x0a4e000a,0x0a58000b,0x0a630005,0x0a680052,
-    0x0aba000f,0x0ac90007,0x0ad0000a,0x0ada0014,0x0aee0016,0x0b040016,0x0b1a0002,0x0b1c001f,
-    0x0b3b0001,0x0b3c0005,0x0b410015,0x0b560007,0x0b5d0005,0x0b620007,0x0b690007,0x0b700007,
-    0x0b770007,0x0b7e0005,0x0b830005,0x0b880007,0x0b8f0003,0x0b92000a,0x0b9c0005,0x0ba10008,
-    0x0ba90010,0x0bb90007,0x0bc0000b,0x0bcb004c,0x0c170001,0x0c180007,0x0c1f0005,0x0c240001,
-    0x0c250005,0x0c2a0010,0x0c3a000e,0x0c480018,0x0c600028,0x0c880013,0x0c9b0015,0x0cb00011,
+    0x0aba000f,0x0ac90007,0x0ad0000a,0x0ada001b,0x0af50018,0x0b0d0016,0x0b230002,0x0b25001f,
+    0x0b440001,0x0b450005,0x0b4a0015,0x0b5f0007,0x0b660005,0x0b6b0007,0x0b720007,0x0b790007,
+    0x0b800007,0x0b870005,0x0b8c0005,0x0b910007,0x0b980003,0x0b9b000a,0x0ba50005,0x0baa0008,
+    0x0bb20010,0x0bc20007,0x0bc90011,0x0bda004c,0x0c260001,0x0c270007,0x0c2e0005,0x0c330010,
+    0x0c43000e,0x0c51000f,0x0c600011,0x0c710028,0x0c990013,0x0cac0015,0x0cc10011,
 };
 
-static const uint32_t perfetto_fmt_dispatch_count = 152;
+static const uint32_t perfetto_fmt_dispatch_count = 151;
 
 static const uint8_t perfetto_fmt_prec_table[] = {
     6,0,6,0,7,0,7,0,7,0,4,0,4,0,4,0,
@@ -6748,10 +6754,10 @@ static const uint32_t perfetto_fmt_expr_meta[] = {
     0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,
     0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,
     0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,
-    0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,
+    0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,0xffffffff,
 };
 
-static const uint32_t perfetto_fmt_expr_meta_count = 152;
+static const uint32_t perfetto_fmt_expr_meta_count = 151;
 
 
 #endif  /* SYNTAQLITE_PERFETTO_DIALECT_FMT_H */
@@ -6923,10 +6929,9 @@ static const uint8_t perfetto_roles_data[] = {
     0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
     0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
     0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-    0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 };
 
-static const uint32_t perfetto_roles_count = 152;
+static const uint32_t perfetto_roles_count = 151;
 
 /* Macro definition metadata for the perfetto dialect. */
 /* Each entry is 8 bytes: node_tag(u16) + 4 field indices + 2 pad. */
@@ -11250,25 +11255,25 @@ const unsigned char ebcdicToAscii[] = {
 ** is substantially reduced.  This is important for embedded applications
 ** on platforms with limited memory.
 */
-/* Hash score: 402 */
-/* synq_perfetto_zKWText[] encodes 1399 bytes of keyword text in 911 bytes */
+/* Hash score: 398 */
+/* synq_perfetto_zKWText[] encodes 1378 bytes of keyword text in 893 bytes */
 /*   REINDEXEDGESCAPERFETTOFFSETABLEAFTEREGEXPLAINCLUDEFERRABLEFT       */
 /*   IESAVEPOINTERSECTIONEARESTRICTHENOTNULLSTOPENODESCENDANT           */
 /*   RANSACTIONATURALTERAISELECTREEACHARGENERATEDATABASELFINDIRECT      */
-/*   RIGGERANGELSEXCLUDEFERREDELEGATESIBLINGSBEFOREIGNOREFERENCES       */
-/*   ISNULLASTEMPORARYCONSTRAINTERVALSMACROSSUNIQUERYWINDOWNOTHING      */
-/*   APSWITHOUTERELEASEVENTSACCUMULATEXCEPTAGGREGATEXCLUSIVEXISTS       */
-/*   ANCESTORDERENAMERGEXPANDELETEXTENDETACHECKEEPINGLOBEGINSTEADD      */
-/*   OMINATOROOTHERSATTACHAVINGRAPHCASCADEFAULTCASECASTCOLLATE          */
-/*   CREATECURRENT_DATEDROPLANALYZEFIRSTIMMEDIATEJOINNERECURSIVE        */
-/*   LIKEYMATCHMATERIALIZEDFSMODULEPRAGMABORTPRUNEUNBOUNDEDISTINCT      */
-/*   UPDATEVALUESVIRTUALWAYSWHEREPARENTWITHINSERTABSORBETWEEN           */
-/*   AUTOINCREMENTBFSCLOSINGROUPSCOLUMNCOMMITCONFLICTCONSECUTIVE        */
-/*   CONTRACTCURRENT_TIMESTAMPARTITIONFAILIMITFILLFILTEREPLACE          */
-/*   FLATTENFOLLOWINGFROMFULLFUNCTIONIFINTOVERLAPPINGINVERTPATHS        */
-/*   PRECEDINGRETURNINGRETURNSRIGHTROLLBACKROWSUNIONUSINGVACUUMVIEW     */
-/*   HENBYINITIALLYPRIMARY                                              */
-const char synq_perfetto_zKWText[910] = {
+/*   RIGGERANGELSEXCLUDEFERREDELEGATESBEFOREIGNOREFERENCESISNULLAST     */
+/*   EMPORARYCONSTRAINTERVALSMACROSSUNIQUERYWINDOWNOTHINGAPSWITHOUT     */
+/*   ERELEASEVENTSACCUMULATEXCEPTAGGREGATEXCLUSIVEXISTSANCESTORDER      */
+/*   ENAMERGEXPANDELETEXTENDETACHECKEEPINGLOBEGINSTEADDOMINATOROOT      */
+/*   HERSATTACHAVINGRAPHCASCADEFAULTCASECASTCOLLATECREATE               */
+/*   CURRENT_DATEDROPLANALYZEFIRSTIMMEDIATEJOINNERECURSIVELIKEY         */
+/*   MATCHMATERIALIZEDFSMODULEPRAGMABORTPRUNEUNBOUNDEDISTINCTUPDATE     */
+/*   VALUESVIRTUALWAYSWHEREPARENTWITHINSERTABSORBETWEEN                 */
+/*   AUTOINCREMENTBFSCLOSINGROUPSCOLUMNCOMMITCONFLICTCONTRACT           */
+/*   CURRENT_TIMESTAMPARTITIONFAILIMITFILLFILTEREPLACEFLATTEN           */
+/*   FOLLOWINGFROMFULLFUNCTIONIFINTOVERLAPPINGINVERTPATHSPRECEDING      */
+/*   RETURNINGRETURNSRIGHTROLLBACKROWSUNIONUSINGVACUUMVIEWHENBY         */
+/*   INITIALLYPRIMARY                                                   */
+const char synq_perfetto_zKWText[892] = {
   'R','E','I','N','D','E','X','E','D','G','E','S','C','A','P','E','R','F',
   'E','T','T','O','F','F','S','E','T','A','B','L','E','A','F','T','E','R',
   'E','G','E','X','P','L','A','I','N','C','L','U','D','E','F','E','R','R',
@@ -11280,35 +11285,34 @@ const char synq_perfetto_zKWText[910] = {
   'E','E','A','C','H','A','R','G','E','N','E','R','A','T','E','D','A','T',
   'A','B','A','S','E','L','F','I','N','D','I','R','E','C','T','R','I','G',
   'G','E','R','A','N','G','E','L','S','E','X','C','L','U','D','E','F','E',
-  'R','R','E','D','E','L','E','G','A','T','E','S','I','B','L','I','N','G',
-  'S','B','E','F','O','R','E','I','G','N','O','R','E','F','E','R','E','N',
-  'C','E','S','I','S','N','U','L','L','A','S','T','E','M','P','O','R','A',
-  'R','Y','C','O','N','S','T','R','A','I','N','T','E','R','V','A','L','S',
-  'M','A','C','R','O','S','S','U','N','I','Q','U','E','R','Y','W','I','N',
-  'D','O','W','N','O','T','H','I','N','G','A','P','S','W','I','T','H','O',
-  'U','T','E','R','E','L','E','A','S','E','V','E','N','T','S','A','C','C',
-  'U','M','U','L','A','T','E','X','C','E','P','T','A','G','G','R','E','G',
-  'A','T','E','X','C','L','U','S','I','V','E','X','I','S','T','S','A','N',
-  'C','E','S','T','O','R','D','E','R','E','N','A','M','E','R','G','E','X',
-  'P','A','N','D','E','L','E','T','E','X','T','E','N','D','E','T','A','C',
-  'H','E','C','K','E','E','P','I','N','G','L','O','B','E','G','I','N','S',
-  'T','E','A','D','D','O','M','I','N','A','T','O','R','O','O','T','H','E',
-  'R','S','A','T','T','A','C','H','A','V','I','N','G','R','A','P','H','C',
-  'A','S','C','A','D','E','F','A','U','L','T','C','A','S','E','C','A','S',
-  'T','C','O','L','L','A','T','E','C','R','E','A','T','E','C','U','R','R',
-  'E','N','T','_','D','A','T','E','D','R','O','P','L','A','N','A','L','Y',
-  'Z','E','F','I','R','S','T','I','M','M','E','D','I','A','T','E','J','O',
-  'I','N','N','E','R','E','C','U','R','S','I','V','E','L','I','K','E','Y',
-  'M','A','T','C','H','M','A','T','E','R','I','A','L','I','Z','E','D','F',
-  'S','M','O','D','U','L','E','P','R','A','G','M','A','B','O','R','T','P',
-  'R','U','N','E','U','N','B','O','U','N','D','E','D','I','S','T','I','N',
-  'C','T','U','P','D','A','T','E','V','A','L','U','E','S','V','I','R','T',
-  'U','A','L','W','A','Y','S','W','H','E','R','E','P','A','R','E','N','T',
-  'W','I','T','H','I','N','S','E','R','T','A','B','S','O','R','B','E','T',
-  'W','E','E','N','A','U','T','O','I','N','C','R','E','M','E','N','T','B',
-  'F','S','C','L','O','S','I','N','G','R','O','U','P','S','C','O','L','U',
-  'M','N','C','O','M','M','I','T','C','O','N','F','L','I','C','T','C','O',
-  'N','S','E','C','U','T','I','V','E','C','O','N','T','R','A','C','T','C',
+  'R','R','E','D','E','L','E','G','A','T','E','S','B','E','F','O','R','E',
+  'I','G','N','O','R','E','F','E','R','E','N','C','E','S','I','S','N','U',
+  'L','L','A','S','T','E','M','P','O','R','A','R','Y','C','O','N','S','T',
+  'R','A','I','N','T','E','R','V','A','L','S','M','A','C','R','O','S','S',
+  'U','N','I','Q','U','E','R','Y','W','I','N','D','O','W','N','O','T','H',
+  'I','N','G','A','P','S','W','I','T','H','O','U','T','E','R','E','L','E',
+  'A','S','E','V','E','N','T','S','A','C','C','U','M','U','L','A','T','E',
+  'X','C','E','P','T','A','G','G','R','E','G','A','T','E','X','C','L','U',
+  'S','I','V','E','X','I','S','T','S','A','N','C','E','S','T','O','R','D',
+  'E','R','E','N','A','M','E','R','G','E','X','P','A','N','D','E','L','E',
+  'T','E','X','T','E','N','D','E','T','A','C','H','E','C','K','E','E','P',
+  'I','N','G','L','O','B','E','G','I','N','S','T','E','A','D','D','O','M',
+  'I','N','A','T','O','R','O','O','T','H','E','R','S','A','T','T','A','C',
+  'H','A','V','I','N','G','R','A','P','H','C','A','S','C','A','D','E','F',
+  'A','U','L','T','C','A','S','E','C','A','S','T','C','O','L','L','A','T',
+  'E','C','R','E','A','T','E','C','U','R','R','E','N','T','_','D','A','T',
+  'E','D','R','O','P','L','A','N','A','L','Y','Z','E','F','I','R','S','T',
+  'I','M','M','E','D','I','A','T','E','J','O','I','N','N','E','R','E','C',
+  'U','R','S','I','V','E','L','I','K','E','Y','M','A','T','C','H','M','A',
+  'T','E','R','I','A','L','I','Z','E','D','F','S','M','O','D','U','L','E',
+  'P','R','A','G','M','A','B','O','R','T','P','R','U','N','E','U','N','B',
+  'O','U','N','D','E','D','I','S','T','I','N','C','T','U','P','D','A','T',
+  'E','V','A','L','U','E','S','V','I','R','T','U','A','L','W','A','Y','S',
+  'W','H','E','R','E','P','A','R','E','N','T','W','I','T','H','I','N','S',
+  'E','R','T','A','B','S','O','R','B','E','T','W','E','E','N','A','U','T',
+  'O','I','N','C','R','E','M','E','N','T','B','F','S','C','L','O','S','I',
+  'N','G','R','O','U','P','S','C','O','L','U','M','N','C','O','M','M','I',
+  'T','C','O','N','F','L','I','C','T','C','O','N','T','R','A','C','T','C',
   'U','R','R','E','N','T','_','T','I','M','E','S','T','A','M','P','A','R',
   'T','I','T','I','O','N','F','A','I','L','I','M','I','T','F','I','L','L',
   'F','I','L','T','E','R','E','P','L','A','C','E','F','L','A','T','T','E',
@@ -11323,79 +11327,79 @@ const char synq_perfetto_zKWText[910] = {
 };
 /* aKWHash[i] is the hash value for the i-th keyword */
 static const unsigned char aKWHash[127] = {
-   151, 141, 190, 125, 169,  68,   6, 142, 144,   0, 131,  79,   0,
-     9,  19, 122, 104, 150,  38, 197,  10, 132, 191,  43,   0,  32,
-   195, 149, 129,  25, 135,  26, 155,   0, 112,  88,   0, 176, 119,
-     0, 116,  45,   0,  76,  96, 201,   0, 192, 167,  51,   0,  89,
-     0,  57,  17,   0,  48,   0,  97, 110,  37,  56,   5, 102,  77,
-   161, 124,   0, 159, 140, 153, 199, 103, 173, 160, 134,  90,   0,
-    62,  87, 106,  74,   0, 157,   0, 117,  61, 162, 168, 178,  15,
-    70, 177,   0, 137,  78,  49, 174, 198,  54, 109, 194, 136, 126,
-    28,  69, 171, 138,   0, 156, 181, 183,  92,  52,  22,  33,   0,
-   187,   0, 147,  29,  31,   0,  11,  40, 186, 143,
+   150, 140, 188, 124, 167,  67,   6, 141, 143,   0, 130,  78,   0,
+     9,  19, 121, 103, 149,  38, 195,  10, 131, 189,  43,   0,  32,
+   193, 148, 128,  25, 134,  26, 154,   0, 111,  87,   0, 174, 118,
+     0, 115,  45,   0,  75,  95, 199,   0, 190, 165,  51,   0,  88,
+     0,  57,  17,   0,  48,   0,  96, 109,  37,  56,   5, 101,  76,
+   160, 123,   0, 158, 139, 152, 197, 102, 171, 159, 133,  89,   0,
+    61,  86, 105,  73,   0, 156,   0, 116,  60, 161, 166, 176,  15,
+    69, 175,   0, 136,  77,  49, 172, 196,  54, 108, 192, 135, 125,
+    28,  68, 169, 137,   0, 155, 179, 181,  91,  52,  22,  33,   0,
+   185,   0, 146,  29,  31,   0,  11,  40, 184, 142,
 };
 /* aKWNext[] forms the hash collision chain.  If aKWHash[i]==0
 ** then the i-th keyword has no more hash collisions.  Otherwise,
 ** the next keyword with the same hash is aKWHash[i]-1. */
-static const unsigned char aKWNext[202] = {0,
-     0,   0,   0,   0,  36,   0,   0,   0,  16, 111,  50,   0,   0,
-    94,   0,   0,   0,  66,  63,   0,   0, 139,  71,   0, 185, 101,
-     0,   0, 127,  34,   0,   0,   0,   0,   0,   0,   0, 189,   4,
-    44,  13,  21, 188,  27, 164,   0,   0,   0, 107,   0,   0,   0,
-     0,  42,   0,   0,   0,   0,   0,   0, 175, 166,   0,   0,   8,
-     0,   0,   0,  72, 179,   0,  18,   0,   0,   0,   0,  55,   0,
-     0,   0,   0,  84,   0,   0,   0,  60,   0,   0,  67, 115,   0,
-    83,   0,   0,   0, 105, 196,  95,   0,  39,  14, 158,   0,   2,
-     0,   0,   0,   0,  24,   0,   0,  86,   0,  99,  85,   1,   0,
-   152,  46,   0,   0,   0,   0,  80, 182,  65,   0,   0, 193, 121,
-     0, 180,  91,   0,  59,   0,   0,   0,   0, 130,   0,  12,  75,
-    81,  64,   0,   0,   0,   0, 108, 184, 113,   0,   0,   0,   0,
-     0,  98, 200,   3,  58,   0,   0,   0, 163,   0, 120,  41,   0,
-   172,   0, 165, 100,  82, 154, 118, 146, 170, 133,   0,   0,   0,
-   128,   0, 148,  73,  23,   0,   0,  53,   7, 114, 145,  30,  20,
-    47,   0,  93,  35,   0, 123,
+static const unsigned char aKWNext[200] = {0,
+     0,   0,   0,   0,  36,   0,   0,   0,  16, 110,  50,   0,   0,
+    93,   0,   0,   0,  65,  62,   0,   0, 138,  70,   0, 183, 100,
+     0,   0, 126,  34,   0,   0,   0,   0,   0,   0,   0, 187,   4,
+    44,  13,  21, 186,  27,   0,   0,   0,   0, 106,   0,   0,   0,
+     0,  42,   0,   0,   0,   0,   0, 173, 164,   0,   0,   8,   0,
+     0,   0,  71, 177,   0,  18,   0,   0,   0,   0,  55,   0,   0,
+     0,   0,  83,   0,   0,   0,  59,   0,   0,  66, 114,   0,  82,
+     0,   0,   0, 104, 194,  94,   0,  39,  14, 157,   0,   2,   0,
+     0,   0,   0,  24,   0,   0,  85,   0,  98,  84,   1,   0, 151,
+    46,   0,   0,   0,   0,  79, 180,  64,   0,   0, 191, 120,   0,
+   178,  90,   0,   0,   0,   0,   0,   0, 129,   0,  12,  74,  80,
+    63,   0,   0,   0,   0, 107, 182, 112,   0,   0,   0,   0,   0,
+    97, 198,   3,  58,   0,   0, 162,   0, 119,  41,   0, 170,   0,
+   163,  99,  81, 153, 117, 145, 168, 132,   0,   0,   0, 127,   0,
+   147,  72,  23,   0,   0,  53,   7, 113, 144,  30,  20,  47,   0,
+    92,  35,   0, 122,
 };
 /* synq_perfetto_aKWLen[i] is the length (in bytes) of the i-th keyword */
-const unsigned char synq_perfetto_aKWLen[202] = {0,
+const unsigned char synq_perfetto_aKWLen[200] = {0,
      7,   7,   5,   5,   6,   8,   3,   6,   2,   3,   5,   4,   5,
      6,   7,   7,  10,   4,   4,   9,  12,   9,   2,   7,   8,   4,
      7,   3,   2,   5,   4,   4,   4,   5,  10,   4,   3,  11,   6,
      7,   5,   5,   6,   4,   4,   6,   9,   8,   2,   4,   4,   8,
-     7,   5,   4,   7,   8,   9,   8,   6,   7,   3,   6,  10,   6,
-     4,   9,   4,   2,  10,   9,   8,   5,   5,   6,   5,   6,   4,
-     7,   4,   7,   4,   5,   7,   6,  10,   6,   9,   9,   6,   8,
-     5,   6,   5,   6,   3,   6,   6,   6,   5,   7,   4,   5,   7,
-     3,   9,   2,   4,   6,   6,   6,   5,   7,   3,   7,   4,   4,
-     7,   6,  12,   4,   4,   7,   5,   9,   4,   5,   9,   4,   3,
-     5,  12,   2,   3,   6,   6,   5,   5,   9,   8,   2,   2,   6,
-     6,   7,   6,   5,   8,   6,   6,   6,   6,   7,  13,   2,   2,
-     3,   7,   6,   5,   6,   6,   8,  11,   8,  17,  12,   7,   9,
-     4,   5,   4,   6,   7,   7,   9,   4,   4,   8,   2,   4,  11,
-     4,   6,   5,   9,   9,   7,   5,   8,   4,   3,   5,   5,   6,
-     4,   4,   2,   9,   3,   7,
+     7,   5,   4,   7,   8,   9,   6,   7,   3,   6,  10,   6,   4,
+     9,   4,   2,  10,   9,   8,   5,   5,   6,   5,   6,   4,   7,
+     4,   7,   4,   5,   7,   6,  10,   6,   9,   9,   6,   8,   5,
+     6,   5,   6,   3,   6,   6,   6,   5,   7,   4,   5,   7,   3,
+     9,   2,   4,   6,   6,   6,   5,   7,   3,   7,   4,   4,   7,
+     6,  12,   4,   4,   7,   5,   9,   4,   5,   9,   4,   3,   5,
+    12,   2,   3,   6,   6,   5,   5,   9,   8,   2,   2,   6,   6,
+     7,   6,   5,   8,   6,   6,   6,   6,   7,  13,   2,   2,   3,
+     7,   6,   5,   6,   6,   8,   8,  17,  12,   7,   9,   4,   5,
+     4,   6,   7,   7,   9,   4,   4,   8,   2,   4,  11,   4,   6,
+     5,   9,   9,   7,   5,   8,   4,   3,   5,   5,   6,   4,   4,
+     2,   9,   3,   7,
 };
 /* synq_perfetto_aKWOffset[i] is the index into synq_perfetto_zKWText[] of the start of
 ** the text for the i-th keyword. */
-const unsigned short int synq_perfetto_aKWOffset[202] = {0,
+const unsigned short int synq_perfetto_aKWOffset[200] = {0,
      0,   2,   2,   7,  10,  14,  14,  21,  21,  24,  26,  29,  31,
     35,  38,  43,  48,  56,  59,  62,  68,  68,  78,  79,  82,  89,
     92,  92,  92,  95,  95,  99, 101, 104, 106, 106, 110, 115, 120,
    125, 130, 134, 137, 142, 145, 147, 151, 159, 164, 165, 168, 169,
-   176, 182, 186, 189, 194, 201, 209, 217, 219, 219, 223, 227, 237,
-   242, 245, 245, 249, 254, 261, 261, 270, 272, 277, 280, 285, 288,
-   291, 297, 301, 301, 305, 309, 315, 321, 330, 336, 344, 352, 358,
-   364, 368, 372, 376, 379, 381, 386, 391, 395, 399, 405, 408, 411,
-   416, 418, 418, 426, 428, 434, 439, 444, 449, 450, 454, 461, 465,
-   469, 476, 482, 494, 497, 499, 506, 511, 520, 522, 526, 535, 537,
-   540, 545, 546, 556, 559, 565, 570, 575, 580, 588, 589, 596, 596,
-   602, 608, 613, 619, 622, 624, 630, 634, 640, 645, 652, 654, 656,
-   665, 668, 674, 674, 680, 686, 692, 700, 711, 719, 719, 719, 735,
-   744, 747, 752, 756, 761, 768, 775, 784, 788, 792, 800, 802, 805,
-   805, 816, 822, 827, 836, 845, 852, 857, 865, 865, 869, 874, 879,
-   885, 888, 892, 894, 899, 903,
+   176, 182, 186, 189, 194, 201, 210, 212, 212, 216, 220, 230, 235,
+   238, 238, 242, 247, 254, 254, 263, 265, 270, 273, 278, 281, 284,
+   290, 294, 294, 298, 302, 308, 314, 323, 329, 337, 345, 351, 357,
+   361, 365, 369, 372, 374, 379, 384, 388, 392, 398, 401, 404, 409,
+   411, 411, 419, 421, 427, 432, 437, 442, 443, 447, 454, 458, 462,
+   469, 475, 487, 490, 492, 499, 504, 513, 515, 519, 528, 530, 533,
+   538, 539, 549, 552, 558, 563, 568, 573, 581, 582, 589, 589, 595,
+   601, 606, 612, 615, 617, 623, 627, 633, 638, 645, 647, 649, 658,
+   661, 667, 667, 673, 679, 685, 693, 701, 701, 701, 717, 726, 729,
+   734, 738, 743, 750, 757, 766, 770, 774, 782, 784, 787, 787, 798,
+   804, 809, 818, 827, 834, 839, 847, 847, 851, 856, 861, 867, 870,
+   874, 876, 881, 885,
 };
 /* synq_perfetto_aKWCode[i] is the parser symbol code for the i-th keyword */
-const unsigned char synq_perfetto_aKWCode[202] = {0,
+const unsigned char synq_perfetto_aKWCode[200] = {0,
   SYNTAQLITE_TK_REINDEX,    SYNTAQLITE_TK_INDEXED,    SYNTAQLITE_TK_INDEX,      SYNTAQLITE_TK_EDGES,      SYNTAQLITE_TK_ESCAPE,     
   SYNTAQLITE_TK_PERFETTO,   SYNTAQLITE_TK_PER,        SYNTAQLITE_TK_OFFSET,     SYNTAQLITE_TK_OF,         SYNTAQLITE_TK_SET,        
   SYNTAQLITE_TK_TABLE,      SYNTAQLITE_TK_LEAF,       SYNTAQLITE_TK_AFTER,      SYNTAQLITE_TK_LIKE_KW,    SYNTAQLITE_TK_EXPLAIN,    
@@ -11407,36 +11411,35 @@ const unsigned char synq_perfetto_aKWCode[202] = {0,
   SYNTAQLITE_TK_ALTER,      SYNTAQLITE_TK_RAISE,      SYNTAQLITE_TK_SELECT,     SYNTAQLITE_TK_TREE,       SYNTAQLITE_TK_EACH,       
   SYNTAQLITE_TK_CHARGE,     SYNTAQLITE_TK_GENERATED,  SYNTAQLITE_TK_DATABASE,   SYNTAQLITE_TK_AS,         SYNTAQLITE_TK_SELF,       
   SYNTAQLITE_TK_FIND,       SYNTAQLITE_TK_INDIRECT,   SYNTAQLITE_TK_TRIGGER,    SYNTAQLITE_TK_RANGE,      SYNTAQLITE_TK_ELSE,       
-  SYNTAQLITE_TK_EXCLUDE,    SYNTAQLITE_TK_DEFERRED,   SYNTAQLITE_TK_DELEGATES,  SYNTAQLITE_TK_SIBLINGS,   SYNTAQLITE_TK_BEFORE,     
-  SYNTAQLITE_TK_FOREIGN,    SYNTAQLITE_TK_FOR,        SYNTAQLITE_TK_IGNORE,     SYNTAQLITE_TK_REFERENCES, SYNTAQLITE_TK_ISNULL,     
-  SYNTAQLITE_TK_LAST,       SYNTAQLITE_TK_TEMP,       SYNTAQLITE_TK_TEMP,       SYNTAQLITE_TK_OR,         SYNTAQLITE_TK_CONSTRAINT, 
-  SYNTAQLITE_TK_INTERVALS,  SYNTAQLITE_TK_INTERVAL,   SYNTAQLITE_TK_MACRO,      SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_UNIQUE,     
-  SYNTAQLITE_TK_QUERY,      SYNTAQLITE_TK_WINDOW,     SYNTAQLITE_TK_DOWN,       SYNTAQLITE_TK_NOTHING,    SYNTAQLITE_TK_GAPS,       
-  SYNTAQLITE_TK_WITHOUT,    SYNTAQLITE_TK_WITH,       SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_RELEASE,    SYNTAQLITE_TK_EVENTS,     
-  SYNTAQLITE_TK_ACCUMULATE, SYNTAQLITE_TK_EXCEPT,     SYNTAQLITE_TK_AGGREGATE,  SYNTAQLITE_TK_EXCLUSIVE,  SYNTAQLITE_TK_EXISTS,     
-  SYNTAQLITE_TK_ANCESTOR,   SYNTAQLITE_TK_ORDER,      SYNTAQLITE_TK_RENAME,     SYNTAQLITE_TK_MERGE,      SYNTAQLITE_TK_EXPAND,     
-  SYNTAQLITE_TK_AND,        SYNTAQLITE_TK_DELETE,     SYNTAQLITE_TK_EXTEND,     SYNTAQLITE_TK_DETACH,     SYNTAQLITE_TK_CHECK,      
-  SYNTAQLITE_TK_KEEPING,    SYNTAQLITE_TK_LIKE_KW,    SYNTAQLITE_TK_BEGIN,      SYNTAQLITE_TK_INSTEAD,    SYNTAQLITE_TK_ADD,        
-  SYNTAQLITE_TK_DOMINATOR,  SYNTAQLITE_TK_DO,         SYNTAQLITE_TK_ROOT,       SYNTAQLITE_TK_OTHERS,     SYNTAQLITE_TK_ATTACH,     
-  SYNTAQLITE_TK_HAVING,     SYNTAQLITE_TK_GRAPH,      SYNTAQLITE_TK_CASCADE,    SYNTAQLITE_TK_ASC,        SYNTAQLITE_TK_DEFAULT,    
-  SYNTAQLITE_TK_CASE,       SYNTAQLITE_TK_CAST,       SYNTAQLITE_TK_COLLATE,    SYNTAQLITE_TK_CREATE,     SYNTAQLITE_TK_CTIME_KW,   
-  SYNTAQLITE_TK_DROP,       SYNTAQLITE_TK_PLAN,       SYNTAQLITE_TK_ANALYZE,    SYNTAQLITE_TK_FIRST,      SYNTAQLITE_TK_IMMEDIATE,  
-  SYNTAQLITE_TK_JOIN,       SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_RECURSIVE,  SYNTAQLITE_TK_LIKE_KW,    SYNTAQLITE_TK_KEY,        
-  SYNTAQLITE_TK_MATCH,      SYNTAQLITE_TK_MATERIALIZED, SYNTAQLITE_TK_AT,         SYNTAQLITE_TK_DFS,        SYNTAQLITE_TK_MODULE,     
-  SYNTAQLITE_TK_PRAGMA,     SYNTAQLITE_TK_ABORT,      SYNTAQLITE_TK_PRUNE,      SYNTAQLITE_TK_UNBOUNDED,  SYNTAQLITE_TK_DISTINCT,   
-  SYNTAQLITE_TK_IS,         SYNTAQLITE_TK_UP,         SYNTAQLITE_TK_UPDATE,     SYNTAQLITE_TK_VALUES,     SYNTAQLITE_TK_VIRTUAL,    
-  SYNTAQLITE_TK_ALWAYS,     SYNTAQLITE_TK_WHERE,      SYNTAQLITE_TK_REPARENT,   SYNTAQLITE_TK_PARENT,     SYNTAQLITE_TK_WITHIN,     
-  SYNTAQLITE_TK_INSERT,     SYNTAQLITE_TK_ABSORB,     SYNTAQLITE_TK_BETWEEN,    SYNTAQLITE_TK_AUTOINCR,   SYNTAQLITE_TK_TO,         
-  SYNTAQLITE_TK_IN,         SYNTAQLITE_TK_BFS,        SYNTAQLITE_TK_CLOSING,    SYNTAQLITE_TK_GROUPS,     SYNTAQLITE_TK_GROUP,      
-  SYNTAQLITE_TK_COLUMNKW,   SYNTAQLITE_TK_COMMIT,     SYNTAQLITE_TK_CONFLICT,   SYNTAQLITE_TK_CONSECUTIVE,SYNTAQLITE_TK_CONTRACT,   
-  SYNTAQLITE_TK_CTIME_KW,   SYNTAQLITE_TK_CTIME_KW,   SYNTAQLITE_TK_CURRENT,    SYNTAQLITE_TK_PARTITION,  SYNTAQLITE_TK_FAIL,       
-  SYNTAQLITE_TK_LIMIT,      SYNTAQLITE_TK_FILL,       SYNTAQLITE_TK_FILTER,     SYNTAQLITE_TK_REPLACE,    SYNTAQLITE_TK_FLATTEN,    
-  SYNTAQLITE_TK_FOLLOWING,  SYNTAQLITE_TK_FROM,       SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_FUNCTION,   SYNTAQLITE_TK_IF,         
-  SYNTAQLITE_TK_INTO,       SYNTAQLITE_TK_OVERLAPPING,SYNTAQLITE_TK_OVER,       SYNTAQLITE_TK_INVERT,     SYNTAQLITE_TK_PATHS,      
-  SYNTAQLITE_TK_PRECEDING,  SYNTAQLITE_TK_RETURNING,  SYNTAQLITE_TK_RETURNS,    SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_ROLLBACK,   
-  SYNTAQLITE_TK_ROWS,       SYNTAQLITE_TK_ROW,        SYNTAQLITE_TK_UNION,      SYNTAQLITE_TK_USING,      SYNTAQLITE_TK_VACUUM,     
-  SYNTAQLITE_TK_VIEW,       SYNTAQLITE_TK_WHEN,       SYNTAQLITE_TK_BY,         SYNTAQLITE_TK_INITIALLY,  SYNTAQLITE_TK_ALL,        
-  SYNTAQLITE_TK_PRIMARY,    
+  SYNTAQLITE_TK_EXCLUDE,    SYNTAQLITE_TK_DEFERRED,   SYNTAQLITE_TK_DELEGATES,  SYNTAQLITE_TK_BEFORE,     SYNTAQLITE_TK_FOREIGN,    
+  SYNTAQLITE_TK_FOR,        SYNTAQLITE_TK_IGNORE,     SYNTAQLITE_TK_REFERENCES, SYNTAQLITE_TK_ISNULL,     SYNTAQLITE_TK_LAST,       
+  SYNTAQLITE_TK_TEMP,       SYNTAQLITE_TK_TEMP,       SYNTAQLITE_TK_OR,         SYNTAQLITE_TK_CONSTRAINT, SYNTAQLITE_TK_INTERVALS,  
+  SYNTAQLITE_TK_INTERVAL,   SYNTAQLITE_TK_MACRO,      SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_UNIQUE,     SYNTAQLITE_TK_QUERY,      
+  SYNTAQLITE_TK_WINDOW,     SYNTAQLITE_TK_DOWN,       SYNTAQLITE_TK_NOTHING,    SYNTAQLITE_TK_GAPS,       SYNTAQLITE_TK_WITHOUT,    
+  SYNTAQLITE_TK_WITH,       SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_RELEASE,    SYNTAQLITE_TK_EVENTS,     SYNTAQLITE_TK_ACCUMULATE, 
+  SYNTAQLITE_TK_EXCEPT,     SYNTAQLITE_TK_AGGREGATE,  SYNTAQLITE_TK_EXCLUSIVE,  SYNTAQLITE_TK_EXISTS,     SYNTAQLITE_TK_ANCESTOR,   
+  SYNTAQLITE_TK_ORDER,      SYNTAQLITE_TK_RENAME,     SYNTAQLITE_TK_MERGE,      SYNTAQLITE_TK_EXPAND,     SYNTAQLITE_TK_AND,        
+  SYNTAQLITE_TK_DELETE,     SYNTAQLITE_TK_EXTEND,     SYNTAQLITE_TK_DETACH,     SYNTAQLITE_TK_CHECK,      SYNTAQLITE_TK_KEEPING,    
+  SYNTAQLITE_TK_LIKE_KW,    SYNTAQLITE_TK_BEGIN,      SYNTAQLITE_TK_INSTEAD,    SYNTAQLITE_TK_ADD,        SYNTAQLITE_TK_DOMINATOR,  
+  SYNTAQLITE_TK_DO,         SYNTAQLITE_TK_ROOT,       SYNTAQLITE_TK_OTHERS,     SYNTAQLITE_TK_ATTACH,     SYNTAQLITE_TK_HAVING,     
+  SYNTAQLITE_TK_GRAPH,      SYNTAQLITE_TK_CASCADE,    SYNTAQLITE_TK_ASC,        SYNTAQLITE_TK_DEFAULT,    SYNTAQLITE_TK_CASE,       
+  SYNTAQLITE_TK_CAST,       SYNTAQLITE_TK_COLLATE,    SYNTAQLITE_TK_CREATE,     SYNTAQLITE_TK_CTIME_KW,   SYNTAQLITE_TK_DROP,       
+  SYNTAQLITE_TK_PLAN,       SYNTAQLITE_TK_ANALYZE,    SYNTAQLITE_TK_FIRST,      SYNTAQLITE_TK_IMMEDIATE,  SYNTAQLITE_TK_JOIN,       
+  SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_RECURSIVE,  SYNTAQLITE_TK_LIKE_KW,    SYNTAQLITE_TK_KEY,        SYNTAQLITE_TK_MATCH,      
+  SYNTAQLITE_TK_MATERIALIZED, SYNTAQLITE_TK_AT,         SYNTAQLITE_TK_DFS,        SYNTAQLITE_TK_MODULE,     SYNTAQLITE_TK_PRAGMA,     
+  SYNTAQLITE_TK_ABORT,      SYNTAQLITE_TK_PRUNE,      SYNTAQLITE_TK_UNBOUNDED,  SYNTAQLITE_TK_DISTINCT,   SYNTAQLITE_TK_IS,         
+  SYNTAQLITE_TK_UP,         SYNTAQLITE_TK_UPDATE,     SYNTAQLITE_TK_VALUES,     SYNTAQLITE_TK_VIRTUAL,    SYNTAQLITE_TK_ALWAYS,     
+  SYNTAQLITE_TK_WHERE,      SYNTAQLITE_TK_REPARENT,   SYNTAQLITE_TK_PARENT,     SYNTAQLITE_TK_WITHIN,     SYNTAQLITE_TK_INSERT,     
+  SYNTAQLITE_TK_ABSORB,     SYNTAQLITE_TK_BETWEEN,    SYNTAQLITE_TK_AUTOINCR,   SYNTAQLITE_TK_TO,         SYNTAQLITE_TK_IN,         
+  SYNTAQLITE_TK_BFS,        SYNTAQLITE_TK_CLOSING,    SYNTAQLITE_TK_GROUPS,     SYNTAQLITE_TK_GROUP,      SYNTAQLITE_TK_COLUMNKW,   
+  SYNTAQLITE_TK_COMMIT,     SYNTAQLITE_TK_CONFLICT,   SYNTAQLITE_TK_CONTRACT,   SYNTAQLITE_TK_CTIME_KW,   SYNTAQLITE_TK_CTIME_KW,   
+  SYNTAQLITE_TK_CURRENT,    SYNTAQLITE_TK_PARTITION,  SYNTAQLITE_TK_FAIL,       SYNTAQLITE_TK_LIMIT,      SYNTAQLITE_TK_FILL,       
+  SYNTAQLITE_TK_FILTER,     SYNTAQLITE_TK_REPLACE,    SYNTAQLITE_TK_FLATTEN,    SYNTAQLITE_TK_FOLLOWING,  SYNTAQLITE_TK_FROM,       
+  SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_FUNCTION,   SYNTAQLITE_TK_IF,         SYNTAQLITE_TK_INTO,       SYNTAQLITE_TK_OVERLAPPING,
+  SYNTAQLITE_TK_OVER,       SYNTAQLITE_TK_INVERT,     SYNTAQLITE_TK_PATHS,      SYNTAQLITE_TK_PRECEDING,  SYNTAQLITE_TK_RETURNING,  
+  SYNTAQLITE_TK_RETURNS,    SYNTAQLITE_TK_JOIN_KW,    SYNTAQLITE_TK_ROLLBACK,   SYNTAQLITE_TK_ROWS,       SYNTAQLITE_TK_ROW,        
+  SYNTAQLITE_TK_UNION,      SYNTAQLITE_TK_USING,      SYNTAQLITE_TK_VACUUM,     SYNTAQLITE_TK_VIEW,       SYNTAQLITE_TK_WHEN,       
+  SYNTAQLITE_TK_BY,         SYNTAQLITE_TK_INITIALLY,  SYNTAQLITE_TK_ALL,        SYNTAQLITE_TK_PRIMARY,    
 };
 /* Hash table decoded:
 **   0: INSERT INVERT
@@ -11469,7 +11472,7 @@ const unsigned char synq_perfetto_aKWCode[202] = {0,
 **  27: PARENT
 **  28: LIKE UNION VIRTUAL REFERENCES
 **  29: RESTRICT PATHS REPARENT
-**  30: MODULE SIBLINGS
+**  30: MODULE
 **  31: THEN KEEPING REGEXP MERGE
 **  32: TO
 **  33:
@@ -11480,7 +11483,7 @@ const unsigned char synq_perfetto_aKWCode[202] = {0,
 **  38: CREATE CHARGE
 **  39:
 **  40: CASE REINDEX
-**  41: EACH CONSECUTIVE
+**  41: EACH
 **  42:
 **  43: QUERY
 **  44: AND ADD
@@ -11570,43 +11573,43 @@ const unsigned char synq_perfetto_aKWCode[202] = {0,
 /* Check to see if z[0..n-1] is a keyword. If it is, write the
 ** parser symbol code for that keyword into *pType.  Always
 ** return the integer n (the length of the token). */
-static const int32_t synq_perfetto_aKWSince[202] = {
+static const int32_t synq_perfetto_aKWSince[200] = {
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,3028000,0,0,0,0,0,0,
   0,0,0,0,3030000,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,3031000,0,0,0,0,
   0,0,3025000,0,3028000,0,0,0,0,0,0,0,0,
-  0,3030000,0,0,0,0,0,0,0,0,0,0,3025000,
-  0,3024000,0,0,0,0,0,0,0,0,0,0,0,
+  3030000,0,0,0,0,0,0,0,0,0,0,3025000,0,
+  3024000,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,3024000,0,3028000,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,3030000,0,0,0,0,0,
-  0,0,3035000,0,0,0,0,0,0,3025000,0,0,0,
-  0,0,0,3031000,0,0,0,3047000,0,0,0,0,0,
-  0,0,0,3028000,0,0,0,0,0,0,0,0,3025000,
-  3025000,0,0,0,3025000,0,0,3025000,0,0,0,0,0,
-  0,3025000,0,0,3025000,3035000,0,0,0,3025000,0,0,0,
-  0,0,0,0,0,0,0
+  0,0,3024000,0,3028000,0,0,0,0,0,0,0,0,
+  0,0,0,0,0,0,3030000,0,0,0,0,0,0,
+  0,3035000,0,0,0,0,0,0,3025000,0,0,0,0,
+  0,0,3031000,0,0,0,3047000,0,0,0,0,0,0,
+  0,0,3028000,0,0,0,0,0,0,0,3025000,3025000,0,
+  0,0,3025000,0,0,3025000,0,0,0,0,0,0,3025000,
+  0,0,3025000,3035000,0,0,0,3025000,0,0,0,0,0,
+  0,0,0,0,0
 };
-static const int8_t synq_perfetto_aKWCFlag[202] = {
+static const int8_t synq_perfetto_aKWCFlag[200] = {
   -1,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
   15,-1,7,-1,8,-1,19,-1,-1,5,-1,-1,8,
   -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
   8,-1,-1,15,-1,-1,15,-1,-1,2,-1,-1,-1,
-  -1,15,19,-1,19,-1,-1,-1,15,8,15,-1,8,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,7,19,
-  -1,-1,-1,-1,6,-1,-1,-1,-1,5,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,2,-1,-1,-1,-1,
-  15,-1,-1,-1,-1,19,2,-1,-1,8,-1,-1,-1,
-  4,-1,-1,-1,-1,7,1,-1,-1,-1,-1,6,-1,
-  -1,-1,6,-1,-1,-1,10,-1,-1,19,-1,-1,-1,
-  -1,-1,18,9,-1,-1,-1,20,-1,-1,-1,3,-1,
-  -1,-1,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,19,
-  19,-1,-1,-1,19,-1,-1,19,-1,-1,-1,-1,-1,
-  -1,19,-1,-1,19,12,-1,-1,-1,-1,15,5,-1,
-  -1,17,-1,-1,8,-1,-1
+  -1,15,19,-1,19,-1,-1,15,8,15,-1,8,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,7,19,-1,
+  -1,-1,-1,6,-1,-1,-1,-1,5,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,2,-1,-1,-1,-1,15,
+  -1,-1,-1,-1,19,2,-1,-1,8,-1,-1,-1,4,
+  -1,-1,-1,-1,7,1,-1,-1,-1,-1,6,-1,-1,
+  -1,6,-1,-1,-1,10,-1,-1,19,-1,-1,-1,-1,
+  -1,18,9,-1,-1,-1,20,-1,-1,-1,3,-1,-1,
+  -1,-1,19,-1,-1,-1,-1,-1,-1,-1,19,19,-1,
+  -1,-1,19,-1,-1,19,-1,-1,-1,-1,-1,-1,19,
+  -1,-1,19,12,-1,-1,-1,-1,15,5,-1,-1,17,
+  -1,-1,8,-1,-1
 };
-static const uint8_t synq_perfetto_aKWCFlagPolarity[202] = {
+static const uint8_t synq_perfetto_aKWCFlagPolarity[200] = {
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -11618,11 +11621,11 @@ static const uint8_t synq_perfetto_aKWCFlagPolarity[202] = {
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0,1,0,0,0,0,0,
+  0,0,0,0,0,0,1,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
   0,0,0,0,0,0,0,0,0,0,0,0,0,
-  0,0,0,0,0,0,0
+  0,0,0,0,0
 };
 
 int synq_sqlite3_keywordCode(const SyntaqliteDialect *env, const char *z, int n, int *pType){
@@ -11704,149 +11707,147 @@ int synq_sqlite3_keywordCode(const SyntaqliteDialect *env, const char *z, int n,
     testcase( i==56 ); /* EXCLUDE */
     testcase( i==57 ); /* DEFERRED */
     testcase( i==58 ); /* DELEGATES */
-    testcase( i==59 ); /* SIBLINGS */
-    testcase( i==60 ); /* BEFORE */
-    testcase( i==61 ); /* FOREIGN */
-    testcase( i==62 ); /* FOR */
-    testcase( i==63 ); /* IGNORE */
-    testcase( i==64 ); /* REFERENCES */
-    testcase( i==65 ); /* ISNULL */
-    testcase( i==66 ); /* LAST */
-    testcase( i==67 ); /* TEMPORARY */
-    testcase( i==68 ); /* TEMP */
-    testcase( i==69 ); /* OR */
-    testcase( i==70 ); /* CONSTRAINT */
-    testcase( i==71 ); /* INTERVALS */
-    testcase( i==72 ); /* INTERVAL */
-    testcase( i==73 ); /* MACRO */
-    testcase( i==74 ); /* CROSS */
-    testcase( i==75 ); /* UNIQUE */
-    testcase( i==76 ); /* QUERY */
-    testcase( i==77 ); /* WINDOW */
-    testcase( i==78 ); /* DOWN */
-    testcase( i==79 ); /* NOTHING */
-    testcase( i==80 ); /* GAPS */
-    testcase( i==81 ); /* WITHOUT */
-    testcase( i==82 ); /* WITH */
-    testcase( i==83 ); /* OUTER */
-    testcase( i==84 ); /* RELEASE */
-    testcase( i==85 ); /* EVENTS */
-    testcase( i==86 ); /* ACCUMULATE */
-    testcase( i==87 ); /* EXCEPT */
-    testcase( i==88 ); /* AGGREGATE */
-    testcase( i==89 ); /* EXCLUSIVE */
-    testcase( i==90 ); /* EXISTS */
-    testcase( i==91 ); /* ANCESTOR */
-    testcase( i==92 ); /* ORDER */
-    testcase( i==93 ); /* RENAME */
-    testcase( i==94 ); /* MERGE */
-    testcase( i==95 ); /* EXPAND */
-    testcase( i==96 ); /* AND */
-    testcase( i==97 ); /* DELETE */
-    testcase( i==98 ); /* EXTEND */
-    testcase( i==99 ); /* DETACH */
-    testcase( i==100 ); /* CHECK */
-    testcase( i==101 ); /* KEEPING */
-    testcase( i==102 ); /* GLOB */
-    testcase( i==103 ); /* BEGIN */
-    testcase( i==104 ); /* INSTEAD */
-    testcase( i==105 ); /* ADD */
-    testcase( i==106 ); /* DOMINATOR */
-    testcase( i==107 ); /* DO */
-    testcase( i==108 ); /* ROOT */
-    testcase( i==109 ); /* OTHERS */
-    testcase( i==110 ); /* ATTACH */
-    testcase( i==111 ); /* HAVING */
-    testcase( i==112 ); /* GRAPH */
-    testcase( i==113 ); /* CASCADE */
-    testcase( i==114 ); /* ASC */
-    testcase( i==115 ); /* DEFAULT */
-    testcase( i==116 ); /* CASE */
-    testcase( i==117 ); /* CAST */
-    testcase( i==118 ); /* COLLATE */
-    testcase( i==119 ); /* CREATE */
-    testcase( i==120 ); /* CURRENT_DATE */
-    testcase( i==121 ); /* DROP */
-    testcase( i==122 ); /* PLAN */
-    testcase( i==123 ); /* ANALYZE */
-    testcase( i==124 ); /* FIRST */
-    testcase( i==125 ); /* IMMEDIATE */
-    testcase( i==126 ); /* JOIN */
-    testcase( i==127 ); /* INNER */
-    testcase( i==128 ); /* RECURSIVE */
-    testcase( i==129 ); /* LIKE */
-    testcase( i==130 ); /* KEY */
-    testcase( i==131 ); /* MATCH */
-    testcase( i==132 ); /* MATERIALIZED */
-    testcase( i==133 ); /* AT */
-    testcase( i==134 ); /* DFS */
-    testcase( i==135 ); /* MODULE */
-    testcase( i==136 ); /* PRAGMA */
-    testcase( i==137 ); /* ABORT */
-    testcase( i==138 ); /* PRUNE */
-    testcase( i==139 ); /* UNBOUNDED */
-    testcase( i==140 ); /* DISTINCT */
-    testcase( i==141 ); /* IS */
-    testcase( i==142 ); /* UP */
-    testcase( i==143 ); /* UPDATE */
-    testcase( i==144 ); /* VALUES */
-    testcase( i==145 ); /* VIRTUAL */
-    testcase( i==146 ); /* ALWAYS */
-    testcase( i==147 ); /* WHERE */
-    testcase( i==148 ); /* REPARENT */
-    testcase( i==149 ); /* PARENT */
-    testcase( i==150 ); /* WITHIN */
-    testcase( i==151 ); /* INSERT */
-    testcase( i==152 ); /* ABSORB */
-    testcase( i==153 ); /* BETWEEN */
-    testcase( i==154 ); /* AUTOINCREMENT */
-    testcase( i==155 ); /* TO */
-    testcase( i==156 ); /* IN */
-    testcase( i==157 ); /* BFS */
-    testcase( i==158 ); /* CLOSING */
-    testcase( i==159 ); /* GROUPS */
-    testcase( i==160 ); /* GROUP */
-    testcase( i==161 ); /* COLUMN */
-    testcase( i==162 ); /* COMMIT */
-    testcase( i==163 ); /* CONFLICT */
-    testcase( i==164 ); /* CONSECUTIVE */
-    testcase( i==165 ); /* CONTRACT */
-    testcase( i==166 ); /* CURRENT_TIMESTAMP */
-    testcase( i==167 ); /* CURRENT_TIME */
-    testcase( i==168 ); /* CURRENT */
-    testcase( i==169 ); /* PARTITION */
-    testcase( i==170 ); /* FAIL */
-    testcase( i==171 ); /* LIMIT */
-    testcase( i==172 ); /* FILL */
-    testcase( i==173 ); /* FILTER */
-    testcase( i==174 ); /* REPLACE */
-    testcase( i==175 ); /* FLATTEN */
-    testcase( i==176 ); /* FOLLOWING */
-    testcase( i==177 ); /* FROM */
-    testcase( i==178 ); /* FULL */
-    testcase( i==179 ); /* FUNCTION */
-    testcase( i==180 ); /* IF */
-    testcase( i==181 ); /* INTO */
-    testcase( i==182 ); /* OVERLAPPING */
-    testcase( i==183 ); /* OVER */
-    testcase( i==184 ); /* INVERT */
-    testcase( i==185 ); /* PATHS */
-    testcase( i==186 ); /* PRECEDING */
-    testcase( i==187 ); /* RETURNING */
-    testcase( i==188 ); /* RETURNS */
-    testcase( i==189 ); /* RIGHT */
-    testcase( i==190 ); /* ROLLBACK */
-    testcase( i==191 ); /* ROWS */
-    testcase( i==192 ); /* ROW */
-    testcase( i==193 ); /* UNION */
-    testcase( i==194 ); /* USING */
-    testcase( i==195 ); /* VACUUM */
-    testcase( i==196 ); /* VIEW */
-    testcase( i==197 ); /* WHEN */
-    testcase( i==198 ); /* BY */
-    testcase( i==199 ); /* INITIALLY */
-    testcase( i==200 ); /* ALL */
-    testcase( i==201 ); /* PRIMARY */
+    testcase( i==59 ); /* BEFORE */
+    testcase( i==60 ); /* FOREIGN */
+    testcase( i==61 ); /* FOR */
+    testcase( i==62 ); /* IGNORE */
+    testcase( i==63 ); /* REFERENCES */
+    testcase( i==64 ); /* ISNULL */
+    testcase( i==65 ); /* LAST */
+    testcase( i==66 ); /* TEMPORARY */
+    testcase( i==67 ); /* TEMP */
+    testcase( i==68 ); /* OR */
+    testcase( i==69 ); /* CONSTRAINT */
+    testcase( i==70 ); /* INTERVALS */
+    testcase( i==71 ); /* INTERVAL */
+    testcase( i==72 ); /* MACRO */
+    testcase( i==73 ); /* CROSS */
+    testcase( i==74 ); /* UNIQUE */
+    testcase( i==75 ); /* QUERY */
+    testcase( i==76 ); /* WINDOW */
+    testcase( i==77 ); /* DOWN */
+    testcase( i==78 ); /* NOTHING */
+    testcase( i==79 ); /* GAPS */
+    testcase( i==80 ); /* WITHOUT */
+    testcase( i==81 ); /* WITH */
+    testcase( i==82 ); /* OUTER */
+    testcase( i==83 ); /* RELEASE */
+    testcase( i==84 ); /* EVENTS */
+    testcase( i==85 ); /* ACCUMULATE */
+    testcase( i==86 ); /* EXCEPT */
+    testcase( i==87 ); /* AGGREGATE */
+    testcase( i==88 ); /* EXCLUSIVE */
+    testcase( i==89 ); /* EXISTS */
+    testcase( i==90 ); /* ANCESTOR */
+    testcase( i==91 ); /* ORDER */
+    testcase( i==92 ); /* RENAME */
+    testcase( i==93 ); /* MERGE */
+    testcase( i==94 ); /* EXPAND */
+    testcase( i==95 ); /* AND */
+    testcase( i==96 ); /* DELETE */
+    testcase( i==97 ); /* EXTEND */
+    testcase( i==98 ); /* DETACH */
+    testcase( i==99 ); /* CHECK */
+    testcase( i==100 ); /* KEEPING */
+    testcase( i==101 ); /* GLOB */
+    testcase( i==102 ); /* BEGIN */
+    testcase( i==103 ); /* INSTEAD */
+    testcase( i==104 ); /* ADD */
+    testcase( i==105 ); /* DOMINATOR */
+    testcase( i==106 ); /* DO */
+    testcase( i==107 ); /* ROOT */
+    testcase( i==108 ); /* OTHERS */
+    testcase( i==109 ); /* ATTACH */
+    testcase( i==110 ); /* HAVING */
+    testcase( i==111 ); /* GRAPH */
+    testcase( i==112 ); /* CASCADE */
+    testcase( i==113 ); /* ASC */
+    testcase( i==114 ); /* DEFAULT */
+    testcase( i==115 ); /* CASE */
+    testcase( i==116 ); /* CAST */
+    testcase( i==117 ); /* COLLATE */
+    testcase( i==118 ); /* CREATE */
+    testcase( i==119 ); /* CURRENT_DATE */
+    testcase( i==120 ); /* DROP */
+    testcase( i==121 ); /* PLAN */
+    testcase( i==122 ); /* ANALYZE */
+    testcase( i==123 ); /* FIRST */
+    testcase( i==124 ); /* IMMEDIATE */
+    testcase( i==125 ); /* JOIN */
+    testcase( i==126 ); /* INNER */
+    testcase( i==127 ); /* RECURSIVE */
+    testcase( i==128 ); /* LIKE */
+    testcase( i==129 ); /* KEY */
+    testcase( i==130 ); /* MATCH */
+    testcase( i==131 ); /* MATERIALIZED */
+    testcase( i==132 ); /* AT */
+    testcase( i==133 ); /* DFS */
+    testcase( i==134 ); /* MODULE */
+    testcase( i==135 ); /* PRAGMA */
+    testcase( i==136 ); /* ABORT */
+    testcase( i==137 ); /* PRUNE */
+    testcase( i==138 ); /* UNBOUNDED */
+    testcase( i==139 ); /* DISTINCT */
+    testcase( i==140 ); /* IS */
+    testcase( i==141 ); /* UP */
+    testcase( i==142 ); /* UPDATE */
+    testcase( i==143 ); /* VALUES */
+    testcase( i==144 ); /* VIRTUAL */
+    testcase( i==145 ); /* ALWAYS */
+    testcase( i==146 ); /* WHERE */
+    testcase( i==147 ); /* REPARENT */
+    testcase( i==148 ); /* PARENT */
+    testcase( i==149 ); /* WITHIN */
+    testcase( i==150 ); /* INSERT */
+    testcase( i==151 ); /* ABSORB */
+    testcase( i==152 ); /* BETWEEN */
+    testcase( i==153 ); /* AUTOINCREMENT */
+    testcase( i==154 ); /* TO */
+    testcase( i==155 ); /* IN */
+    testcase( i==156 ); /* BFS */
+    testcase( i==157 ); /* CLOSING */
+    testcase( i==158 ); /* GROUPS */
+    testcase( i==159 ); /* GROUP */
+    testcase( i==160 ); /* COLUMN */
+    testcase( i==161 ); /* COMMIT */
+    testcase( i==162 ); /* CONFLICT */
+    testcase( i==163 ); /* CONTRACT */
+    testcase( i==164 ); /* CURRENT_TIMESTAMP */
+    testcase( i==165 ); /* CURRENT_TIME */
+    testcase( i==166 ); /* CURRENT */
+    testcase( i==167 ); /* PARTITION */
+    testcase( i==168 ); /* FAIL */
+    testcase( i==169 ); /* LIMIT */
+    testcase( i==170 ); /* FILL */
+    testcase( i==171 ); /* FILTER */
+    testcase( i==172 ); /* REPLACE */
+    testcase( i==173 ); /* FLATTEN */
+    testcase( i==174 ); /* FOLLOWING */
+    testcase( i==175 ); /* FROM */
+    testcase( i==176 ); /* FULL */
+    testcase( i==177 ); /* FUNCTION */
+    testcase( i==178 ); /* IF */
+    testcase( i==179 ); /* INTO */
+    testcase( i==180 ); /* OVERLAPPING */
+    testcase( i==181 ); /* OVER */
+    testcase( i==182 ); /* INVERT */
+    testcase( i==183 ); /* PATHS */
+    testcase( i==184 ); /* PRECEDING */
+    testcase( i==185 ); /* RETURNING */
+    testcase( i==186 ); /* RETURNS */
+    testcase( i==187 ); /* RIGHT */
+    testcase( i==188 ); /* ROLLBACK */
+    testcase( i==189 ); /* ROWS */
+    testcase( i==190 ); /* ROW */
+    testcase( i==191 ); /* UNION */
+    testcase( i==192 ); /* USING */
+    testcase( i==193 ); /* VACUUM */
+    testcase( i==194 ); /* VIEW */
+    testcase( i==195 ); /* WHEN */
+    testcase( i==196 ); /* BY */
+    testcase( i==197 ); /* INITIALLY */
+    testcase( i==198 ); /* ALL */
+    testcase( i==199 ); /* PRIMARY */
     /* Version check: skip keywords newer than target version. */
     if( synq_perfetto_aKWSince[i] != 0 && SYNQ_VER_LT(env, synq_perfetto_aKWSince[i]) ){
       break;
@@ -13411,6 +13412,7 @@ static inline uint32_t synq_parse_perfetto_tree_reparent(
 static inline uint32_t synq_parse_perfetto_tree_key_paths(
     SynqParseCtx *ctx,
     uint32_t columns,
+    uint32_t order,
     SyntaqliteTextSpan key_name,
     SyntaqliteTextSpan parent_key_name
 ) {
@@ -13418,24 +13420,25 @@ static inline uint32_t synq_parse_perfetto_tree_key_paths(
         &(SyntaqlitePerfettoTreeKeyPaths){
             .tag = SYNTAQLITE_NODE_PERFETTO_TREE_KEY_PATHS,
             .columns = columns,
+            .order = order,
             .key_name = key_name,
             .parent_key_name = parent_key_name
         }, (uint32_t)sizeof(SyntaqlitePerfettoTreeKeyPaths));
 }
 
-static inline uint32_t synq_parse_perfetto_tree_merge_siblings(
+static inline uint32_t synq_parse_perfetto_tree_merge_paths(
     SynqParseCtx *ctx,
-    SyntaqliteBool consecutive,
     uint32_t columns,
+    uint32_t order,
     uint32_t aggregates
 ) {
     return synq_parse_build(ctx,
-        &(SyntaqlitePerfettoTreeMergeSiblings){
-            .tag = SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_SIBLINGS,
-            .consecutive = consecutive,
+        &(SyntaqlitePerfettoTreeMergePaths){
+            .tag = SYNTAQLITE_NODE_PERFETTO_TREE_MERGE_PATHS,
             .columns = columns,
+            .order = order,
             .aggregates = aggregates
-        }, (uint32_t)sizeof(SyntaqlitePerfettoTreeMergeSiblings));
+        }, (uint32_t)sizeof(SyntaqlitePerfettoTreeMergePaths));
 }
 
 static inline uint32_t synq_parse_perfetto_tree_merge_into_parent(
@@ -13650,13 +13653,15 @@ static inline uint32_t synq_parse_perfetto_pipe_where(
 static inline uint32_t synq_parse_perfetto_pipe_limit(
     SynqParseCtx *ctx,
     uint32_t count,
-    uint32_t offset
+    uint32_t offset,
+    uint32_t per
 ) {
     return synq_parse_build(ctx,
         &(SyntaqlitePerfettoPipeLimit){
             .tag = SYNTAQLITE_NODE_PERFETTO_PIPE_LIMIT,
             .count = count,
-            .offset = offset
+            .offset = offset,
+            .per = per
         }, (uint32_t)sizeof(SyntaqlitePerfettoPipeLimit));
 }
 
@@ -13682,17 +13687,6 @@ static inline uint32_t synq_parse_perfetto_pipe_distinct(SynqParseCtx *ctx) {
         &(SyntaqlitePerfettoPipeDistinct){
             .tag = SYNTAQLITE_NODE_PERFETTO_PIPE_DISTINCT
         }, (uint32_t)sizeof(SyntaqlitePerfettoPipeDistinct));
-}
-
-static inline uint32_t synq_parse_perfetto_per_column(
-    SynqParseCtx *ctx,
-    SyntaqliteTextSpan name
-) {
-    return synq_parse_build(ctx,
-        &(SyntaqlitePerfettoPerColumn){
-            .tag = SYNTAQLITE_NODE_PERFETTO_PER_COLUMN,
-            .name = name
-        }, (uint32_t)sizeof(SyntaqlitePerfettoPerColumn));
 }
 
 static inline uint32_t synq_parse_perfetto_interval_flatten(
@@ -13721,21 +13715,30 @@ static inline uint32_t synq_parse_perfetto_interval_fill_gaps(
         }, (uint32_t)sizeof(SyntaqlitePerfettoIntervalFillGaps));
 }
 
-static inline uint32_t synq_parse_perfetto_interval_merge(
+static inline uint32_t synq_parse_perfetto_interval_key_overlapping(
     SynqParseCtx *ctx,
-    SyntaqlitePerfettoIntervalMergeKind kind,
-    uint32_t keys,
+    uint32_t per,
+    SyntaqliteTextSpan key_name
+) {
+    return synq_parse_build(ctx,
+        &(SyntaqlitePerfettoIntervalKeyOverlapping){
+            .tag = SYNTAQLITE_NODE_PERFETTO_INTERVAL_KEY_OVERLAPPING,
+            .per = per,
+            .key_name = key_name
+        }, (uint32_t)sizeof(SyntaqlitePerfettoIntervalKeyOverlapping));
+}
+
+static inline uint32_t synq_parse_perfetto_interval_merge_overlapping(
+    SynqParseCtx *ctx,
     uint32_t per,
     uint32_t aggregates
 ) {
     return synq_parse_build(ctx,
-        &(SyntaqlitePerfettoIntervalMerge){
-            .tag = SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE,
-            .kind = kind,
-            .keys = keys,
+        &(SyntaqlitePerfettoIntervalMergeOverlapping){
+            .tag = SYNTAQLITE_NODE_PERFETTO_INTERVAL_MERGE_OVERLAPPING,
             .per = per,
             .aggregates = aggregates
-        }, (uint32_t)sizeof(SyntaqlitePerfettoIntervalMerge));
+        }, (uint32_t)sizeof(SyntaqlitePerfettoIntervalMergeOverlapping));
 }
 
 static inline uint32_t synq_parse_perfetto_intervals_from_events(
@@ -14024,14 +14027,6 @@ static inline uint32_t synq_parse_perfetto_pipe_source_list(
     uint32_t child
 ) {
     return synq_parse_list_append(ctx, SYNTAQLITE_NODE_PERFETTO_PIPE_SOURCE_LIST, list_id, child);
-}
-
-static inline uint32_t synq_parse_perfetto_per_column_list(
-    SynqParseCtx *ctx,
-    uint32_t list_id,
-    uint32_t child
-) {
-    return synq_parse_list_append(ctx, SYNTAQLITE_NODE_PERFETTO_PER_COLUMN_LIST, list_id, child);
 }
 
 #ifdef __cplusplus
@@ -14533,33 +14528,31 @@ static inline SyntaqliteTextSpan synq_error_span(SynqParseCtx* pCtx) {
 #define SYNTAQLITE_TK_EDGES                          212
 #define SYNTAQLITE_TK_MERGE                          213
 #define SYNTAQLITE_TK_OVERLAPPING                    214
-#define SYNTAQLITE_TK_CONSECUTIVE                    215
-#define SYNTAQLITE_TK_INTERVALS                      216
-#define SYNTAQLITE_TK_EVENTS                         217
-#define SYNTAQLITE_TK_STOP                           218
-#define SYNTAQLITE_TK_KEEPING                        219
-#define SYNTAQLITE_TK_OPEN                           220
-#define SYNTAQLITE_TK_CLOSING                        221
-#define SYNTAQLITE_TK_AT                             222
-#define SYNTAQLITE_TK_PATHS                          223
-#define SYNTAQLITE_TK_SIBLINGS                       224
-#define SYNTAQLITE_TK_PARENT                         225
-#define SYNTAQLITE_TK_INDIRECT                       226
-#define SYNTAQLITE_TK_INVERT                         227
-#define SYNTAQLITE_TK_EXPAND                         228
-#define SYNTAQLITE_TK_CHARGE                         229
-#define SYNTAQLITE_TK_LEAF                           230
-#define SYNTAQLITE_TK_ROOT                           231
-#define SYNTAQLITE_TK_FIND                           232
-#define SYNTAQLITE_TK_NEAREST                        233
-#define SYNTAQLITE_TK_ANCESTOR                       234
-#define SYNTAQLITE_TK_DESCENDANT                     235
-#define SYNTAQLITE_TK_SELF                           236
-#define SYNTAQLITE_TK_CONTRACT                       237
-#define SYNTAQLITE_TK_ABSORB                         238
-#define SYNTAQLITE_TK_PRUNE                          239
-#define SYNTAQLITE_TK_REPARENT                       240
-#define SYNTAQLITE_TK_PIPE                           241
+#define SYNTAQLITE_TK_INTERVALS                      215
+#define SYNTAQLITE_TK_EVENTS                         216
+#define SYNTAQLITE_TK_STOP                           217
+#define SYNTAQLITE_TK_KEEPING                        218
+#define SYNTAQLITE_TK_OPEN                           219
+#define SYNTAQLITE_TK_CLOSING                        220
+#define SYNTAQLITE_TK_AT                             221
+#define SYNTAQLITE_TK_PATHS                          222
+#define SYNTAQLITE_TK_PARENT                         223
+#define SYNTAQLITE_TK_INDIRECT                       224
+#define SYNTAQLITE_TK_INVERT                         225
+#define SYNTAQLITE_TK_EXPAND                         226
+#define SYNTAQLITE_TK_CHARGE                         227
+#define SYNTAQLITE_TK_LEAF                           228
+#define SYNTAQLITE_TK_ROOT                           229
+#define SYNTAQLITE_TK_FIND                           230
+#define SYNTAQLITE_TK_NEAREST                        231
+#define SYNTAQLITE_TK_ANCESTOR                       232
+#define SYNTAQLITE_TK_DESCENDANT                     233
+#define SYNTAQLITE_TK_SELF                           234
+#define SYNTAQLITE_TK_CONTRACT                       235
+#define SYNTAQLITE_TK_ABSORB                         236
+#define SYNTAQLITE_TK_PRUNE                          237
+#define SYNTAQLITE_TK_REPARENT                       238
+#define SYNTAQLITE_TK_PIPE                           239
 #endif
 /**************** End token definitions ***************************************/
 
@@ -14624,29 +14617,29 @@ static inline SyntaqliteTextSpan synq_error_span(SynqParseCtx* pCtx) {
 #endif
 /************* Begin control #defines *****************************************/
 #define YYCODETYPE unsigned short int
-#define YYNOCODE 434
+#define YYNOCODE 431
 #define YYACTIONTYPE unsigned short int
 #define YYWILDCARD 92
 #define SynqPerfettoParseTOKENTYPE SynqParseToken
 typedef union {
   int yyinit;
   SynqPerfettoParseTOKENTYPE yy0;
-  SynqAliasValue yy83;
-  SynqConstraintGroups yy165;
-  SynqParenExprlistValue yy238;
-  SynqDeferValue yy343;
-  SynqWhereRetValue yy351;
-  SynqColumnNameValue yy524;
-  int yy564;
-  uint32_t yy577;
-  SynqWithValue yy581;
-  SyntaqliteTemporaryQualifier yy600;
-  SynqJoinOpValue yy616;
-  SynqTransOptValue yy656;
-  SynqOnUsingValue yy752;
-  SynqInsertCmdValue yy790;
-  SynqUpsertValue yy816;
-  int yy869;
+  SynqAliasValue yy53;
+  int yy54;
+  SynqInsertCmdValue yy124;
+  SynqOnUsingValue yy176;
+  uint32_t yy177;
+  SynqColumnNameValue yy212;
+  SynqWithValue yy259;
+  SynqTransOptValue yy306;
+  SynqDeferValue yy473;
+  SynqParenExprlistValue yy520;
+  SyntaqliteTemporaryQualifier yy574;
+  SynqUpsertValue yy660;
+  SynqJoinOpValue yy664;
+  SynqConstraintGroups yy721;
+  SynqWhereRetValue yy849;
+  int yy863;
 } YYMINORTYPE;
 #ifndef YYSTACKDEPTH
 #define YYSTACKDEPTH 100
@@ -14664,21 +14657,21 @@ typedef union {
 #define SynqPerfettoParseCTX_PARAM ,pCtx
 #define SynqPerfettoParseCTX_FETCH SynqParseCtx* pCtx=yypParser->pCtx;
 #define SynqPerfettoParseCTX_STORE yypParser->pCtx=pCtx;
-#define YYERRORSYMBOL 246
-#define YYERRSYMDT yy869
+#define YYERRORSYMBOL 244
+#define YYERRSYMDT yy863
 #define YYFALLBACK 1
-#define YYNSTATE             906
-#define YYNRULE              570
-#define YYNRULE_WITH_ACTION  570
-#define YYNTOKEN             242
-#define YY_MAX_SHIFT         905
-#define YY_MIN_SHIFTREDUCE   1267
-#define YY_MAX_SHIFTREDUCE   1836
-#define YY_ERROR_ACTION      1837
-#define YY_ACCEPT_ACTION     1838
-#define YY_NO_ACTION         1839
-#define YY_MIN_REDUCE        1840
-#define YY_MAX_REDUCE        2409
+#define YYNSTATE             899
+#define YYNRULE              567
+#define YYNRULE_WITH_ACTION  567
+#define YYNTOKEN             240
+#define YY_MAX_SHIFT         898
+#define YY_MIN_SHIFTREDUCE   1261
+#define YY_MAX_SHIFTREDUCE   1827
+#define YY_ERROR_ACTION      1828
+#define YY_ACCEPT_ACTION     1829
+#define YY_NO_ACTION         1830
+#define YY_MIN_REDUCE        1831
+#define YY_MAX_REDUCE        2397
 #define YY_MIN_DSTRCTR       0
 #define YY_MAX_DSTRCTR       0
 /************* End control #defines *******************************************/
@@ -14763,923 +14756,925 @@ typedef union {
 **  yy_default[]       Default action for each state.
 **
 *********** Begin parsing tables **********************************************/
-#define YY_ACTTAB_COUNT (3171)
+#define YY_ACTTAB_COUNT (3193)
 static const YYACTIONTYPE yy_action[] = {
- /*     0 */     6,  827,  334, 1469,  334, 1479, 1469,  334,  125,  127,
- /*    10 */   125,  127,  589,  125,  127, 1480, 2041,  857, 1911, 2041,
- /*    20 */  1967, 1905,  118,  119,  585,   65,  723, 1313, 1313, 1310,
- /*    30 */  1295, 1304, 1304,  120,  120,  121,  121,  121,  121,  528,
- /*    40 */  1967,  529,  758, 1902, 1466,  118,  119,  585,   65,  659,
- /*    50 */  1313, 1313, 1310, 1295, 1304, 1304,  120,  120,  121,  121,
- /*    60 */   121,  121,  334,  557, 1442,  731,  149, 1966,  125,  127,
- /*    70 */   121,  121,  121,  121,  124,  712,   87,  898,  410, 2096,
- /*    80 */   878,  458,  738,  557,  416,  738,  145, 1965,  304,  601,
- /*    90 */   695,  713, 2070,  117,  117,  117,  117,  123,  123,  122,
- /*   100 */   122,  122,  116,  115,  640,  122,  122,  122,  116,  115,
- /*   110 */   640, 1466, 1467, 1466,  640, 2016,  117,  117,  117,  117,
- /*   120 */   123,  123,  122,  122,  122,  116,  115,  640,  117,  117,
- /*   130 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*   140 */  1922,   86,  118,  119,  585,   65, 1908, 1313, 1313, 1310,
- /*   150 */  1295, 1304, 1304,  120,  120,  121,  121,  121,  121, 1746,
- /*   160 */   270, 1314, 1314, 1311, 1296, 2367, 2313,  856, 1559, 1747,
- /*   170 */   121,  121,  121,  121,  882,  880,  118,  119,  585,   65,
- /*   180 */  2190, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,  121,
- /*   190 */   121,  121,  121,  526, 2239, 1668, 1466, 1668,  117,  117,
- /*   200 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*   210 */   877,  723, 1469,  117,  117,  117,  117,  123,  123,  122,
- /*   220 */   122,  122,  116,  115,  640, 2041,  370,  855,  117,  117,
- /*   230 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*   240 */    91,  410, 2096,  414, 2380, 2395, 1466,  117,  117,  117,
- /*   250 */   117,  123,  123,  122,  122,  122,  116,  115,  640, 1305,
- /*   260 */   518, 1356,  573, 1466, 1467, 1466,  116,  115,  640,  419,
- /*   270 */   118,  119,  585,   65,  454, 1313, 1313, 1310, 1295, 1304,
- /*   280 */  1304,  120,  120,  121,  121,  121,  121,  410, 2096,  760,
- /*   290 */  1931,  310, 1958, 1967, 1956,  118,  119,  585,   65,   70,
- /*   300 */  1313, 1313, 1310, 1295, 1304, 1304,  120,  120,  121,  121,
- /*   310 */   121,  121, 1466, 1466, 1467, 1466,  714,  494,  118,  119,
- /*   320 */   585,   65, 1469, 1313, 1313, 1310, 1295, 1304, 1304,  120,
- /*   330 */   120,  121,  121,  121,  121, 2041,  557,  882,  880,  147,
- /*   340 */  1965,  117,  117,  117,  117,  123,  123,  122,  122,  122,
- /*   350 */   116,  115,  640,  123,  123,  122,  122,  122,  116,  115,
- /*   360 */   640,  532,  371,  769, 1466,  329,  117,  117,  117,  117,
- /*   370 */   123,  123,  122,  122,  122,  116,  115,  640, 2317, 1466,
- /*   380 */  1467, 1466,  723,  882,  880,    7,  554,  866,  434,  117,
- /*   390 */   117,  117,  117,  123,  123,  122,  122,  122,  116,  115,
- /*   400 */   640, 2104,  611,  334, 1914, 1442, 2126,  149, 2395,  125,
- /*   410 */   127,  633, 1342,   71,  118,  119,  585,   65,  898, 1313,
- /*   420 */  1313, 1310, 1295, 1304, 1304,  120,  120,  121,  121,  121,
- /*   430 */   121, 1466, 1467, 1466, 1466,  413,  118,  119,  585,   65,
- /*   440 */   422, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,  121,
- /*   450 */   121,  121,  121, 1442, 2395,  163, 2016,  363, 1466,  750,
- /*   460 */   747,  746, 1474, 1466,  642,  641,  898,  769, 1442,  745,
- /*   470 */   164, 1442,  554,   59,  140, 2225,  603, 1603, 1603, 1342,
- /*   480 */  1471,  864, 1470, 1472,  898,  117,  117,  117,  117,  123,
- /*   490 */   123,  122,  122,  122,  116,  115,  640, 1472, 1704, 2184,
- /*   500 */   470, 1466, 1467, 1466, 2016,  335,  778,  117,  117,  117,
- /*   510 */   117,  123,  123,  122,  122,  122,  116,  115,  640, 2016,
- /*   520 */   890, 2381, 2016, 1472, 1473, 1466, 1467, 1466,  633,  505,
- /*   530 */  1466, 1467, 1466,  527,  448, 2237,  284,  118,  119,  585,
- /*   540 */    65,  317, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,
- /*   550 */   121,  121,  121,  121, 2300,  632,  636, 1704, 1560,  532,
- /*   560 */   118,  119,  585,   65,  817, 1313, 1313, 1310, 1295, 1304,
- /*   570 */  1304,  120,  120,  121,  121,  121,  121, 1466,  770, 2224,
- /*   580 */  2171, 1704,  729,  118,  119,  585,   65, 1987, 1313, 1313,
- /*   590 */  1310, 1295, 1304, 1304,  120,  120,  121,  121,  121,  121,
- /*   600 */   620,  410, 2096,  563, 2290,  805, 1988,  580,  117,  117,
- /*   610 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*   620 */  1371,  410, 2096,  570,  410, 2096,  565, 1466, 2310,  859,
- /*   630 */   751,  117,  117,  117,  117,  123,  123,  122,  122,  122,
- /*   640 */   116,  115,  640,  142, 1466, 1467, 1466,  410, 2096,  567,
- /*   650 */   285, 1372,  261, 1347,  117,  117,  117,  117,  123,  123,
- /*   660 */   122,  122,  122,  116,  115,  640,  721,  418, 1442,  134,
- /*   670 */   195, 2301,  761, 2170,  692,  693, 1339,  118,  119,  585,
- /*   680 */    65,  898, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,
- /*   690 */   121,  121,  121,  121, 1466, 1467, 1466,  882,  880, 1504,
- /*   700 */   118,  119,  585,   65, 2329, 1313, 1313, 1310, 1295, 1304,
- /*   710 */  1304,  120,  120,  121,  121,  121,  121,  882,  880, 2016,
- /*   720 */   882,  880,  622,  118,  119,  585,   65,  275, 1313, 1313,
- /*   730 */  1310, 1295, 1304, 1304,  120,  120,  121,  121,  121,  121,
- /*   740 */   899, 1645,  404,  882,  880,  329,  792,  890,  117,  117,
- /*   750 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*   760 */     8,  448, 1647,  723, 2214,  767, 2231, 2214, 2395, 1913,
- /*   770 */   242,  117,  117,  117,  117,  123,  123,  122,  122,  122,
- /*   780 */   116,  115,  640,  410, 2096,  423, 1631,  643, 2395, 1947,
- /*   790 */   709, 2395, 1377, 1681,  117,  117,  117,  117,  123,  123,
- /*   800 */   122,  122,  122,  116,  115,  640,  410, 2096, 2202,  410,
- /*   810 */  2096, 1900,  406, 2096, 2395,  218, 1461,  118,  119,  585,
- /*   820 */    65,  424, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,
- /*   830 */   121,  121,  121,  121,  410, 2096,  891, 2178, 2179, 1474,
- /*   840 */   118,  119,  585,   65,  776, 1313, 1313, 1310, 1295, 1304,
- /*   850 */  1304,  120,  120,  121,  121,  121,  121, 1471, 1625, 1470,
- /*   860 */  1472,  471,  627,  473,  363,   56,  750,  747,  746,   34,
- /*   870 */   501,   95,  497, 1442, 1472,   59,  745, 2199,  606,  882,
- /*   880 */   880,  410, 2096,  894, 2178, 2179,  898, 1663,  117,  117,
- /*   890 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*   900 */  1472, 1473,  882,  880, 1663,  882,  880, 1663,  882,  880,
- /*   910 */  1444,  117,  117,  117,  117,  123,  123,  122,  122,  122,
- /*   920 */   116,  115,  640,  333, 2016,    6,  335,  778,  474, 2171,
- /*   930 */   882,  880,  261,  118,  119,  585,   65,  503, 1313, 1313,
- /*   940 */  1310, 1295, 1304, 1304,  120,  120,  121,  121,  121,  121,
- /*   950 */  2395,  472, 1466, 1574, 1574,  735,  118,  119,  585,   65,
- /*   960 */  1960, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,  121,
- /*   970 */   121,  121,  121, 2395,    8, 1466, 2395,  882,  880, 1988,
- /*   980 */  2232,  118,  119,  585,   65,  699, 1313, 1313, 1310, 1295,
- /*   990 */  1304, 1304,  120,  120,  121,  121,  121,  121,  725,  408,
- /*  1000 */  2096, 2395, 2323, 2324,  117,  117,  117,  117,  123,  123,
- /*  1010 */   122,  122,  122,  116,  115,  640,  730, 2325,  832, 1466,
- /*  1020 */  1467, 1466, 2170, 2168, 2166,    5, 1782,  117,  117,  117,
- /*  1030 */   117,  123,  123,  122,  122,  122,  116,  115,  640, 2037,
- /*  1040 */     8,  876, 1466, 1467, 1466,  779, 2231, 1905, 2395,  407,
- /*  1050 */  1663,  384,  117,  117,  117,  117,  123,  123,  122,  122,
- /*  1060 */   122,  116,  115,  640,  330,  782, 1510, 1663,  334, 1903,
- /*  1070 */  1663, 1512, 1466, 1558,  125,  127,  386,  118,  119,  585,
- /*  1080 */    65,   68, 1313, 1313, 1310, 1295, 1304, 1304,  120,  120,
- /*  1090 */   121,  121,  121,  121, 1466,  882,  880, 1511, 1833,  118,
- /*  1100 */   119,  585,   65,  781, 1313, 1313, 1310, 1295, 1304, 1304,
- /*  1110 */   120,  120,  121,  121,  121,  121, 1571,  554, 2407, 1558,
- /*  1120 */  1571, 1645,  118,  119,  585,   65, 1488, 1313, 1313, 1310,
- /*  1130 */  1295, 1304, 1304,  120,  120,  121,  121,  121,  121, 1466,
- /*  1140 */  1467, 1466, 1647, 1967, 2215,    3, 1489, 2215,  117,  117,
- /*  1150 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  640,
- /*  1160 */   733, 1466, 1467, 1466,  558, 2250, 2141,  132, 2141, 1416,
- /*  1170 */   117,  117,  117,  117,  123,  123,  122,  122,  122,  116,
- /*  1180 */   115,  640,    8, 1417,  554,  106,  557, 1487, 2229,  144,
- /*  1190 */  1965, 1948, 1486,  117,  117,  117,  117,  123,  123,  122,
- /*  1200 */   122,  122,  116,  115,  640, 1817, 1818, 1819,  118,  119,
- /*  1210 */   585,   65, 1469, 1313, 1313, 1310, 1295, 1304, 1304,  120,
- /*  1220 */   120,  121,  121,  121,  121, 2041, 2368, 1967,  235,  608,
- /*  1230 */   113,  609, 1569,  118,  119,  585,   65, 1469, 1313, 1313,
- /*  1240 */  1310, 1295, 1304, 1304,  120,  120,  121,  121,  121,  121,
- /*  1250 */  2041,  855,  797,  118,  126,  585,   65,  890, 1313, 1313,
- /*  1260 */  1310, 1295, 1304, 1304,  120,  120,  121,  121,  121,  121,
- /*  1270 */   557,  448,   31,  146, 1965,  819, 1650, 2399,  762,  117,
- /*  1280 */   117,  117,  117,  123,  123,  122,  122,  122,  116,  115,
- /*  1290 */   640,  738,  405,  702,  134,  334, 1466,  559, 2069, 1649,
- /*  1300 */  1663,  125,  127,  312,  117,  117,  117,  117,  123,  123,
- /*  1310 */   122,  122,  122,  116,  115,  640,  738, 1663, 2296,  798,
- /*  1320 */  1663, 1532, 2141, 2068,  117,  117,  117,  117,  123,  123,
- /*  1330 */   122,  122,  122,  116,  115,  640,  119,  585,   65,  519,
- /*  1340 */  1313, 1313, 1310, 1295, 1304, 1304,  120,  120,  121,  121,
- /*  1350 */   121,  121,  275,  642,  641,  714,  494,   91, 1862,  701,
- /*  1360 */    83,  763, 1599, 1466, 1467, 1466, 1603, 1603, 2217,  560,
- /*  1370 */   585,   65,  890, 1313, 1313, 1310, 1295, 1304, 1304,  120,
- /*  1380 */   120,  121,  121,  121,  121,  610,  448, 1469, 1412, 1532,
- /*  1390 */  1601, 2038,  627,  554,   13,  327,  808, 1600,  223,  134,
- /*  1400 */  2041,  134, 2316,  854,  729,  554,  117,  117,  117,  117,
- /*  1410 */   123,  123,  122,  122,  122,  116,  115,  640, 1840,  764,
- /*  1420 */   444,  542,  344,  851,  460,   84,  397, 1466,  366,  365,
- /*  1430 */   364,  631,  742,  554,  459,  367,  467,  591,  648,  117,
- /*  1440 */   117,  117,  117,  123,  123,  122,  122,  122,  116,  115,
- /*  1450 */   640, 1803,  442,  882,  880,  762,  269,  275, 1469,  275,
- /*  1460 */   628, 1762, 1763,  824,  823,  811,  738, 1466,  729, 1650,
- /*  1470 */   492, 2041,  345, 2067,  813,  464,    8,  890,  341,  890,
- /*  1480 */   466,  213, 2230,  834,  253,   47, 1285,  133, 1663,  491,
- /*  1490 */   559,  448, 1646,  448, 1466, 1467, 1466, 1838,    1, 1842,
- /*  1500 */   905,  904, 1846,  902,  857, 1663,  343, 2296, 1663, 1469,
- /*  1510 */   554,  344,  327,  460,  590,  397,  558, 2250,  410, 2096,
- /*  1520 */  2094,  320, 2041,  459, 1535,  467, 2383,  648,  804, 1534,
- /*  1530 */  1270,  876, 2323, 2324, 1466, 1467, 1466, 2092,  763,  407,
- /*  1540 */  2371,  780,  901,  342,  430,  275,  220, 2326, 1949,  427,
- /*  1550 */  1532,  330,  508,  425, 1442,  110,  150,  402,  817,  578,
- /*  1560 */  1558,  345,  352,  897,  464,  890,  339,  898, 2370,  466,
- /*  1570 */   213,  646,  584,  253,  697, 1365,  133,  467,  872,  448,
- /*  1580 */  1442, 1442,  163,  149,  412,  340,  887,  893,  310, 1292,
- /*  1590 */  1292, 1469,  554,  898,  898,  343, 1442, 1442,  164,  195,
- /*  1600 */   134,  791,  602,  337, 2041, 2016, 1558,  653,  772,  864,
- /*  1610 */   898,    2,  651,  754,  882,  880,  654,  876, 1532, 1270,
- /*  1620 */  1442, 1474,  163,  554, 1366,  407, 1488,  223,  112,  112,
- /*  1630 */  1535, 2016, 2016,  898,  275, 1534,  111, 2141,  646,  888,
- /*  1640 */   646, 1470, 1472, 1850,    4,  826, 1489, 2016, 2016,  858,
- /*  1650 */  2396,  531, 1412, 2314,  890,  895, 1472,  476,  275,   51,
- /*  1660 */   344,  584,  460,  697,  397,  703,  467,  295,  448,  886,
- /*  1670 */   738, 2016,  459,  412,  467,  792, 1996,  499,  890,  577,
- /*  1680 */   576, 2253, 1472, 1473, 1475, 2395, 1442, 1487,  195, 1442,
- /*  1690 */   794,  163,  448,  446,  901,   82,  653,  554, 2329,  898,
- /*  1700 */   734,  651,  898,  410, 2096,  793,  876,  110,  614,  786,
- /*  1710 */   345, 2237,   10,  464,  407,  652,  802,  817,  466,  213,
- /*  1720 */  2321,  835,  253,  646, 2296,  133, 1469,  830, 1442,  663,
- /*  1730 */   160, 2290,  809, 1848,  492,  707,  479, 2016,  887, 2041,
- /*  1740 */  2016,  898, 1469,    8,  343,  410, 2096,  896, 1469, 2228,
- /*  1750 */  1442,  788,  164,   16,  602, 2041, 2311,  784,  629,  554,
- /*  1760 */     8, 2041,  783,  864,  792, 1442, 2227,  163,  558, 2250,
- /*  1770 */   719, 2290,  812, 1474, 1442, 2141,  150,  787,  898, 2016,
- /*  1780 */   112,  112, 1442,  275,  163,  901, 1674,  898,  111, 1469,
- /*  1790 */   646,  888,  646, 1470, 1472,  898,    4, 2383,  110,  882,
- /*  1800 */   880, 2016, 2041,  890,  690, 2091,  795,  895, 1472,  308,
- /*  1810 */   584,   51,  697,  319,  646,  467, 2016,  448, 1442, 1674,
- /*  1820 */    59, 2093,  412,  612, 1442, 2016,  163, 2073, 1466,  887,
- /*  1830 */  1469,  898, 2388, 2016, 1472, 1473, 1475,  898,  617,  568,
- /*  1840 */  2291,  882,  880, 2041,  114,  653,  108, 1283,  784,   83,
- /*  1850 */   651,  417, 1442,  785,  163,  876,  295, 2330,  558, 2250,
- /*  1860 */   901,  554, 1996,  407, 1474,  898,  634,  665,  310, 2016,
- /*  1870 */  2395,  112,  112,  110, 1696, 2016, 1466,  554, 1442,  111,
- /*  1880 */   163,  646,  888,  646, 1470, 1472,  817,    4,  817,  646,
- /*  1890 */   666,  898,  564,  901,  541, 1466, 1467, 1466,  895, 1472,
- /*  1900 */   817,  817,   51, 2016,  887, 1469,  110, 1469,  764, 2072,
- /*  1910 */  2310,  860, 2395,  673,  817, 1283, 2290,  825, 2041, 1442,
- /*  1920 */  2041,   59,  646,  784,  426, 1472, 1473, 1475,  783, 2016,
- /*  1930 */   602,  522,  898, 2290,  831,  546, 1469,  887, 1469, 1474,
- /*  1940 */  2321,  865,   17, 1466, 1467, 1466,  112,  112, 1442, 2041,
- /*  1950 */   163, 2041, 1559,  521,  111,  790,  646,  888,  646, 1470,
- /*  1960 */  1472,  898,    4,  554,  873, 1442,  669,  195,  668,  901,
- /*  1970 */  2016, 2255, 1474,  895, 1472, 2290,  445,   51,  898,  112,
- /*  1980 */   112,  544,  110,  871,  696,  309, 2071,  111, 1528,  646,
- /*  1990 */   888,  646, 1470, 1472,  367,    4,  870,  320,  646, 2016,
- /*  2000 */  1472, 1473, 1475, 2290,  845,  295,  895, 1472,  222, 1442,
- /*  2010 */    51,   59, 2382,  887,  292, 2064, 2016, 2283,  901, 1442,
- /*  2020 */  1705,   59,  898, 1442,  293,  195, 2329,  645, 2329, 2290,
- /*  2030 */   848,   64,  898, 1472, 1473, 1475,  898, 1442,  516,   59,
- /*  2040 */  2329, 2329,  789,  765,  441,  790,  443,  646, 1474,  103,
- /*  2050 */   898, 1284, 2078,  593, 2329,  112,  112,  515,  623,  624,
- /*  2060 */  2016, 1639,  887,  111,  561,  646,  888,  646, 1470, 1472,
- /*  2070 */  2016,    4,  625,  590, 2016,  452, 1442,  901,  195, 1705,
- /*  2080 */   900,  593,  895, 1472,  884,  727,   51,  616, 2016,  898,
- /*  2090 */   110,  457,  658,  662,  671,  672,  461, 1474,  579, 2290,
- /*  2100 */   852,  792,  391, 1705,  112,  112,  646,  594,  276, 1472,
- /*  2110 */  1473, 1475,  111, 1765,  646,  888,  646, 1470, 1472, 1284,
- /*  2120 */     4,  887,  705,  582,  237,  130,  901, 2016,  706,  582,
- /*  2130 */   803,  895, 1472,  883,  295,   51, 1442,  462,  150,  110,
- /*  2140 */   716,  582,  720,  582, 1442, 1830,  202,  753,  664,  898,
- /*  2150 */   435,  582, 1768, 1769,  436,  646, 1474,  898, 1472, 1473,
- /*  2160 */  1475,   73,  316,  112,  112, 1527, 1697,  613,  728,  679,
- /*  2170 */   887,  111, 1363,  646,  888,  646, 1470, 1472,  715,    4,
- /*  2180 */   509, 1364, 1479, 1714, 1715,  303,  489, 2016,  517,  463,
- /*  2190 */   895, 1472, 1480,  604,   51, 2016,  369,  400,  756,  512,
- /*  2200 */   755,  368,  717, 1693,  129, 1474,  679,  508,  484, 2088,
- /*  2210 */   420,   91,  112,  112, 2409, 1350,  232, 1472, 1473, 1475,
- /*  2220 */   111,  698,  646,  888,  646, 1470, 1472,  490,    4, 1442,
- /*  2230 */    91,  195, 1994,  349, 1433,  351,  326,  373, 1993,  895,
- /*  2240 */  1472,  836,  898,   51,  380, 1558,  704, 1403,  295, 1442,
- /*  2250 */  1442,  195,  193, 1771,  722, 1482, 1483,  373, 1841,  905,
- /*  2260 */   904, 1846,  898,  898,   39,  796, 1472, 1473, 1475, 1442,
- /*  2270 */   231,  195, 1442,  555,  195,  100, 2213,  410, 2096, 2094,
- /*  2280 */  2016,  300,  898, 1350, 1442,  898,   59,  440,   12,  644,
- /*  2290 */    96, 1558,  842,  724,  840,  743,  373,  898,  376,  482,
- /*  2300 */  2016, 2016, 2322,  430,  710,  220,  506,  637, 1563,   91,
- /*  2310 */  1476,  373,  537,  536,  691, 1403, 1846, 1442,   97,  206,
- /*  2320 */  2016,  352,  322, 2016,  540,  847,  592,  638, 1396,   11,
- /*  2330 */   898,   20,  410, 2096, 2094, 2016, 1442, 2124,   63,  485,
- /*  2340 */   816,  295, 2159,  844, 1442, 1399,  169,  639,  376,  771,
- /*  2350 */   437, 1442, 1442,  170,  171, 2157,  409,  898,  430, 1442,
- /*  2360 */   220,  172, 2039, 1785,  898,  898,  390, 1442, 2016,   60,
- /*  2370 */     2, 1935,  898,  882,  880,  654,  352,  837, 1476,  381,
- /*  2380 */   898,  383,  389, 1442,  388,  151, 1442, 2016,  152,  548,
- /*  2390 */   547, 1442,  496,  173,  500, 2016,  898,  502, 1732,  898,
- /*  2400 */   504,  301, 2016, 2016,  898, 1952, 1442, 1934,  174, 2396,
- /*  2410 */  2016, 1442, 1442,  175,  176, 1932, 1604, 1604, 2016,  898,
- /*  2420 */  1442,  511,  177, 1730,  898,  898,  390, 1910,  882,  880,
- /*  2430 */   654, 1904,  550,  898, 2016,  274,  290, 2016, 1442, 1933,
- /*  2440 */   153, 1442, 2016,  154, 2395, 1442, 1442,  155,  156, 1635,
- /*  2450 */  1634,  898,  103,  103,  898,  903,  238, 2016,  898,  898,
- /*  2460 */  1602, 1602, 2016, 2016, 2396, 1442, 1442,  178,  179, 2138,
- /*  2470 */  1442, 2016,  180, 1442, 1633,  181, 2140,  103,  898,  898,
- /*  2480 */  2244,  533, 1281,  898,  814,  236,  898,  815, 1442, 2016,
- /*  2490 */   182, 1442, 2016,  148, 2293, 2363, 2016, 2016, 1442, 2395,
- /*  2500 */   157,  898,  885, 2294,  898, 1442, 1442,  158,   58, 2295,
- /*  2510 */  1442,  898,  159, 1442,  833,   61, 2016, 2016,  898,  898,
- /*  2520 */  1442, 2016,  183,  898, 2016, 1442,  898,  184, 1442,  468,
- /*  2530 */   161, 2289, 1442,  898,  185, 1442, 2312,  162,  898, 2016,
- /*  2540 */   243,  898, 2016,   91, 2307,  898, 2299,  861,  898, 2016,
- /*  2550 */  1442, 2298,  186, 2297, 2384, 1874, 2016, 2016, 1861,  649,
- /*  2560 */   739, 2016,  323,  898, 2016,  244,  431, 1442, 1442,  187,
- /*  2570 */    62, 2016,  432,  398,  433,  800, 2016,   26,  217, 2016,
- /*  2580 */   898,  898, 1442, 2016,  188, 1442, 2016,  189, 2099,  597,
- /*  2590 */  1442, 1442,  200,  201, 1442,  898,  190, 1442,  898,  165,
- /*  2600 */  1442, 2016,  191,  898,  898,  689,  487,  898,  726, 1982,
- /*  2610 */   898,  478, 1442,  898,  166, 1442,  415,  197, 2016, 2016,
- /*  2620 */   481, 1442, 1442,  247,  248,  898,  488, 1442,  898,  192,
- /*  2630 */  1442, 2010,  167, 2016,  898,  898, 2016, 2009,  421,  571,
- /*  2640 */   898, 2016, 2016,  898,  493, 2016,  748,  328, 2016, 1931,
- /*  2650 */   514, 2016, 1897, 2129, 1973, 1442, 1442,  245,  246, 2130,
- /*  2660 */   525,  305, 2128, 2016,  306,  265, 2016,  806,  898,  898,
- /*  2670 */  2127,  801, 2016, 2016, 2378, 1442, 1974,  208, 2016, 2362,
- /*  2680 */  1442, 2016,  196,  889, 1442, 1442,  198,  203,  898, 1442,
- /*  2690 */  1442,  207,  239,  898,  321, 1832,  846,  898,  898,  595,
- /*  2700 */  1698,  455,  898,  898,  596,  687, 2016, 2016,   19, 1442,
- /*  2710 */  1442,  209,  204,  674, 1442, 1442,  199,  205,  688, 1442,
- /*  2720 */   598,  194,  898,  898,  456,  599, 2016,  898,  898,   68,
- /*  2730 */   675, 2016,  898,  678, 1613, 2016, 2016, 1442,  682,  168,
- /*  2740 */  2016, 2016,   69, 2191,   72,  392, 2183, 2181,  600, 1516,
- /*  2750 */   898,  212,  214,  346, 1504,  694, 2080, 2079,  700,  318,
- /*  2760 */  2016, 2016,  135,  215,  136, 2016, 2016,  137,  138,  139,
- /*  2770 */  2016, 1983,  282,   28,   88, 1981,  790,  477,  258,  279,
- /*  2780 */   708, 1980,  480,  741,   84,  354,  711,  356, 2016, 2197,
- /*  2790 */  2012, 2011, 1984,   32,  569,  718,  286,  294,  572,  732,
- /*  2800 */   495,  359,   78, 2143,  737,  399,  360, 1898,  361,  574,
- /*  2810 */   757, 1955, 1954, 1953,  615, 1942,   80, 1919,  575,  498,
- /*  2820 */  1925, 1924, 1356, 1918,  513, 1941, 1917,   27, 1916,  759,
- /*  2830 */   374,   85, 2098, 2097,  311,  520,  766,  523,  375,   14,
- /*  2840 */   618, 1872,  530,  619,  524,  438, 1708, 2235, 2234, 2050,
- /*  2850 */   869, 2051,  439,  249,  828,  271,  303,  630,  538,  862,
- /*  2860 */   849, 2308,  863,  234,  829, 2309,  553,  867,  868,  447,
- /*  2870 */   107,  621, 2351,  853,  892,  556,  581, 2249,  335,  250,
- /*  2880 */   587, 2286, 2285, 2284,  655,  543,  545, 2401,  588,  277,
- /*  2890 */  2163,   29, 2164, 2162, 2400,   30, 2161, 2398,  251,  221,
- /*  2900 */   324,  428,  325,  252,   66, 1623,  586,  647,  396,   67,
- /*  2910 */   315,  650,  336,  449,  562,  656, 1702,  657, 1703,  660,
- /*  2920 */   313,  534,  661,  535, 1699,  549,  450,  338, 1829,  667,
- /*  2930 */   451,  670,  679,  411, 1691,  314,  566,  307,  453,  683,
- /*  2940 */   685, 1695,  676,  677, 1690,  680,  681, 1685,  684,  686,
- /*  2950 */  1683,  583, 1621, 1596, 1594,  465,  347,  469, 1492,  475,
- /*  2960 */   216,  348,   55,  350,  278, 1528,   38,  483,  280,  355,
- /*  2970 */   353, 1582,  281,  605,  254,  607,   74,   75,   76,   77,
- /*  2980 */   255,  357, 1581,  358, 1587,  256,  240,  257,  486,  283,
- /*  2990 */    33, 1572,  287, 1578,  736,  141, 1628,  740,  373,  515,
- /*  3000 */   219,  744,  507,  362,  288,  749,   79,   40,   41, 1354,
- /*  3010 */   752, 1367,  429,  510,  259,   81, 1566,  372, 1665,  210,
- /*  3020 */   401,  260,  403,  289,  103,   42, 1653,  131, 1669,  768,
- /*  3030 */    89,  291,  241,  773,  331,  774,  775,  777,   90,   43,
- /*  3040 */    44, 1679,   45,    9, 1673, 1667, 1672,   91,   46, 1303,
- /*  3050 */  1298, 1297, 1397,  225,  262,   92,  799,  226,   15,  227,
- /*  3060 */   263,  228,  264,  229,  295,   47, 1799,  377,  378,  230,
- /*  3070 */   266,  379,   57,  822,  143,   18,   93,  807,  224,  382,
- /*  3080 */    94,   21,  297,  839,  810,  818,  841,  843,  296,  267,
- /*  3090 */    99,  268,   48,   98,  272,  233,  302,  298,   25,  299,
- /*  3100 */   820,  821,  539,  850,  385,  838, 1781,  390,   37,  387,
- /*  3110 */   332,  391,   22,  211,  101,  626,  874, 1561,  551,  102,
- /*  3120 */   552,  104,   23,  105,   49,   24, 2040,   50, 1317,   53,
- /*  3130 */   879,  393,   54,  881, 1485,  109,   52, 1391, 1839,   35,
- /*  3140 */  1839,   36, 1294, 1839, 1293, 1291, 1839, 1839,  875,  128,
- /*  3150 */  1282,  394, 1278,  395, 1272, 1271, 1839, 1839, 1839, 1759,
- /*  3160 */  1839, 1839, 1839,  635, 1839, 1839, 1839, 1839, 1839, 1839,
- /*  3170 */   273,
+ /*     0 */  1913, 1978,  330, 1463, 1896, 1473, 1899,  330,  125,  127,
+ /*    10 */   406, 2087,  754,  125,  127, 1474, 2032, 1922, 1365, 1949,
+ /*    20 */  1979, 1947,  118,  119,  583,   65, 1894, 1307, 1307, 1304,
+ /*    30 */  1289, 1298, 1298,  120,  120,  121,  121,  121,  121,  525,
+ /*    40 */  1308, 1308, 1305, 1290,  526,  118,  119,  583,   65, 1366,
+ /*    50 */  1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,  121,
+ /*    60 */   121,  121,  406, 2087,  410,  406, 2087,  561,  402, 2087,
+ /*    70 */   406, 2087,  871, 1853, 2208,  558,   95,  330, 1436, 1436,
+ /*    80 */   163,  149,  732,  125,  127,  367, 1951, 2287,  325,  598,
+ /*    90 */   689,  856,  891,  117,  117,  117,  117,  123,  123,  122,
+ /*   100 */   122,  122,  116,  115,  634, 1979,  875,  873,  123,  123,
+ /*   110 */   122,  122,  122,  116,  115,  634,  117,  117,  117,  117,
+ /*   120 */   123,  123,  122,  122,  122,  116,  115,  634,  233, 2007,
+ /*   130 */  2007,  121,  121,  121,  121,  124,  866, 1460, 1299,  118,
+ /*   140 */   119,  583,   65, 1657, 1307, 1307, 1304, 1289, 1298, 1298,
+ /*   150 */   120,  120,  121,  121,  121,  121,  653,  883,  875,  873,
+ /*   160 */  1657,  875,  873, 1657,  875,  873,  875,  873,  875,  873,
+ /*   170 */    87,  445,  118,  119,  583,   65, 2383, 1307, 1307, 1304,
+ /*   180 */  1289, 1298, 1298,  120,  120,  121,  121,  121,  121,  117,
+ /*   190 */   117,  117,  117,  123,  123,  122,  122,  122,  116,  115,
+ /*   200 */   634, 2132,  870,  588, 1460, 1461, 1460,  524,  634, 2228,
+ /*   210 */   117,  117,  117,  117,  123,  123,  122,  122,  122,  116,
+ /*   220 */   115,  634, 1460, 2162,  231, 1662,  883, 1662, 2383,  623,
+ /*   230 */   359, 2383,  744,  741,  740,   86, 2383, 1824, 2301,  851,
+ /*   240 */   445, 2351,  739,  117,  117,  117,  117,  123,  123,  122,
+ /*   250 */   122,  122,  116,  115,  634, 1740,  725, 2395,  122,  122,
+ /*   260 */   122,  116,  115,  634,  605, 1741,  706,  406, 2087,  568,
+ /*   270 */   708,  491,  118,  119,  583,   65, 2321, 1307, 1307, 1304,
+ /*   280 */  1289, 1298, 1298,  120,  120,  121,  121,  121,  121, 1460,
+ /*   290 */  1461, 1460, 1460,    8, 1958,  118,  119,  583,   65, 2223,
+ /*   300 */  1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,  121,
+ /*   310 */   121,  121,  715,  406, 2087,  563, 2161,  686,  687,  866,
+ /*   320 */   118,  119,  583,   65,   70, 1307, 1307, 1304, 1289, 1298,
+ /*   330 */  1298,  120,  120,  121,  121,  121,  121,  555,  684, 1460,
+ /*   340 */   145, 1956, 2132,  117,  117,  117,  117,  123,  123,  122,
+ /*   350 */   122,  122,  116,  115,  634,  140,  406, 2087,  565, 1460,
+ /*   360 */  1461, 1460, 2162,  875,  873,    7,  117,  117,  117,  117,
+ /*   370 */   123,  123,  122,  122,  122,  116,  115,  634,  117,  117,
+ /*   380 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  634,
+ /*   390 */   451,  117,  117,  117,  117,  123,  123,  122,  122,  122,
+ /*   400 */   116,  115,  634,  404, 2087,  606, 1460, 1461, 1460,  875,
+ /*   410 */   873, 1958,  858,  723,  118,  119,  583,   65, 1463, 1307,
+ /*   420 */  1307, 1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,
+ /*   430 */   121, 2032, 2287, 2383, 1460,  118,  119,  583,   65,  819,
+ /*   440 */  1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,  121,
+ /*   450 */   121,  121,  875,  873,  555, 2161, 2159, 2157, 1957, 2320,
+ /*   460 */   118,  119,  583,   65,  366, 1307, 1307, 1304, 1289, 1298,
+ /*   470 */  1298,  120,  120,  121,  121,  121,  121,  619,  363, 2383,
+ /*   480 */   455,  406, 2087,  419, 2132,  117,  117,  117,  117,  123,
+ /*   490 */   123,  122,  122,  122,  116,  115,  634,  732,  414,  875,
+ /*   500 */   873, 1460, 1461, 1460, 2061, 2246,  117,  117,  117,  117,
+ /*   510 */   123,  123,  122,  122,  122,  116,  115,  634, 1568, 1568,
+ /*   520 */   729,  892, 2383, 1829,    1, 1833,  898,  897, 1837, 1902,
+ /*   530 */    71,  117,  117,  117,  117,  123,  123,  122,  122,  122,
+ /*   540 */   116,  115,  634, 1905,  406, 2087, 2085,  607,  121,  121,
+ /*   550 */   121,  121,  847,  118,  119,  583,   65,  589, 1307, 1307,
+ /*   560 */  1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,  121,
+ /*   570 */   426, 1436,  218,  149,  850,  268,  330,  875,  873, 2181,
+ /*   580 */   134, 1460,  125,  127,  891, 1904, 1460,  313,  348,  118,
+ /*   590 */   119,  583,   65,  231, 1307, 1307, 1304, 1289, 1298, 1298,
+ /*   600 */   120,  120,  121,  121,  121,  121,  117,  117,  117,  117,
+ /*   610 */   123,  123,  122,  122,  122,  116,  115,  634, 2169, 2170,
+ /*   620 */   331,  772, 2007, 1463,  117,  117,  117,  117,  123,  123,
+ /*   630 */   122,  122,  122,  116,  115,  634, 2032,    2,  273,  763,
+ /*   640 */   875,  873,  648,  636,  635,  695,  502, 2383, 1460, 1461,
+ /*   650 */  1460,  323, 1593, 1460, 1461, 1460, 1597, 1597,  883, 2370,
+ /*   660 */   117,  117,  117,  117,  123,  123,  122,  122,  122,  116,
+ /*   670 */   115,  634,  445,  566,  329,  134, 2384,  406, 2087, 2193,
+ /*   680 */  1595,   84,  745,  118,  119,  583,   65, 1594, 1307, 1307,
+ /*   690 */  1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,  121,
+ /*   700 */   523, 2230,  306, 2307,  846, 1553,  118,  119,  583,   65,
+ /*   710 */  2383, 1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,
+ /*   720 */   121,  121,  121,  406, 2087, 1891, 1460,  723,  866,  118,
+ /*   730 */   119,  583,   65,  273, 1307, 1307, 1304, 1289, 1298, 1298,
+ /*   740 */   120,  120,  121,  121,  121,  121, 2287, 1896,  406, 2087,
+ /*   750 */   884, 2216,  763,  883,  117,  117,  117,  117,  123,  123,
+ /*   760 */   122,  122,  122,  116,  115,  634,  326,  445,  752, 1893,
+ /*   770 */   406, 2087,  887,  875,  873, 1552, 1341,  117,  117,  117,
+ /*   780 */   117,  123,  123,  122,  122,  122,  116,  115,  634,  116,
+ /*   790 */   115,  634, 1644, 1460, 1461, 1460,  826,  622,   45, 1333,
+ /*   800 */   117,  117,  117,  117,  123,  123,  122,  122,  122,  116,
+ /*   810 */   115,  634,  488,  557, 1436, 1643,  193,  627,  755,  875,
+ /*   820 */   873, 1552,  240,  118,  119,  583,   65,  891, 1307, 1307,
+ /*   830 */  1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,  121,
+ /*   840 */  2069,  590, 1460, 2383,  875,  873,  118,  119,  583,   65,
+ /*   850 */  1554, 1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,
+ /*   860 */   121,  121,  121,  764, 2215, 2007,  875,  873, 2320,  118,
+ /*   870 */   119,  583,   65,  717, 1307, 1307, 1304, 1289, 1298, 1298,
+ /*   880 */   120,  120,  121,  121,  121,  121,  437, 1958,  628, 2383,
+ /*   890 */   519,  866,  786,  866,  117,  117,  117,  117,  123,  123,
+ /*   900 */   122,  122,  122,  116,  115,  634,  362,  361,  360, 1460,
+ /*   910 */  1461, 1460,  518, 1460, 2383,  282, 1675,  117,  117,  117,
+ /*   920 */   117,  123,  123,  122,  122,  122,  116,  115,  634,  142,
+ /*   930 */   555,  412,  637,  147, 1956,  627, 2383, 2314, 2315, 1455,
+ /*   940 */   117,  117,  117,  117,  123,  123,  122,  122,  122,  116,
+ /*   950 */   115,  634, 2316,  824, 1436,  849,  193, 1939,  785,  552,
+ /*   960 */  2291,  626, 1438,  118,  119,  583,   65,  891, 1307, 1307,
+ /*   970 */  1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,  121,
+ /*   980 */  1460, 1461, 1460, 1808, 1809, 1810,  118,  119,  583,   65,
+ /*   990 */  1657, 1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,
+ /*  1000 */   121,  121,  121, 1460,  562, 2007, 1460, 1657,    6, 1277,
+ /*  1010 */  1657,  118,  119,  583,   65,  552, 1307, 1307, 1304, 1289,
+ /*  1020 */  1298, 1298,  120,  120,  121,  121,  121,  121, 1460, 2169,
+ /*  1030 */  2170, 2320,  786, 2320,  117,  117,  117,  117,  123,  123,
+ /*  1040 */   122,  122,  122,  116,  115,  634,  696,   91,  330,  439,
+ /*  1050 */   886,  440, 1286, 1286,  125,  127, 1776,  117,  117,  117,
+ /*  1060 */   117,  123,  123,  122,  122,  122,  116,  115,  634,  717,
+ /*  1070 */  1460, 1461, 1460, 1460, 1461, 1460,  283, 1277, 2292,    5,
+ /*  1080 */   662,  380,  117,  117,  117,  117,  123,  123,  122,  122,
+ /*  1090 */   122,  116,  115,  634, 2371, 1460, 1461, 1460, 1436,  724,
+ /*  1100 */   163,    3, 1460, 1644, 2304,  848,  382,  118,  119,  583,
+ /*  1110 */    65,  856, 1307, 1307, 1304, 1289, 1298, 1298,  120,  120,
+ /*  1120 */   121,  121,  121,  121,  557, 1639, 1640,  415,  630,  118,
+ /*  1130 */   119,  583,   65, 1563, 1307, 1307, 1304, 1289, 1298, 1298,
+ /*  1140 */   120,  120,  121,  121,  121,  121, 1641, 1958, 2205, 2007,
+ /*  1150 */   578, 2205,  118,  119,  583,   65, 1468, 1307, 1307, 1304,
+ /*  1160 */  1289, 1298, 1298,  120,  120,  121,  121,  121,  121, 1460,
+ /*  1170 */  1461, 1460,  847, 1958, 1465,  132, 1464, 1466,  117,  117,
+ /*  1180 */   117,  117,  123,  123,  122,  122,  122,  116,  115,  634,
+ /*  1190 */   555, 1466,  866,  144, 1956, 1690,  552,  719,  575,  574,
+ /*  1200 */   117,  117,  117,  117,  123,  123,  122,  122,  122,  116,
+ /*  1210 */   115,  634, 2352,    6,   82,  106,  555, 1466, 1467,  146,
+ /*  1220 */  1956,  299, 1480,  117,  117,  117,  117,  123,  123,  122,
+ /*  1230 */   122,  122,  116,  115,  634,  498,  723,  494,  118,  119,
+ /*  1240 */   583,   65, 1406, 1307, 1307, 1304, 1289, 1298, 1298,  120,
+ /*  1250 */   120,  121,  121,  121,  121,  330,  708,  491, 2301,  852,
+ /*  1260 */   113,  125,  127,  118,  119,  583,   65, 2028, 1307, 1307,
+ /*  1270 */  1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,  121,
+ /*  1280 */  1460,  849, 1639,  118,  126,  583,   65,  663, 1307, 1307,
+ /*  1290 */  1304, 1289, 1298, 1298,  120,  120,  121,  121,  121,  121,
+ /*  1300 */   330,  300,  500, 1641,  707, 2206,  125,  127, 2206,  117,
+ /*  1310 */   117,  117,  117,  123,  123,  122,  122,  122,  116,  115,
+ /*  1320 */   634,  421,  811, 2308,  489,  701,  476, 1759, 2132,   83,
+ /*  1330 */  1460,  791, 2320,  308,  117,  117,  117,  117,  123,  123,
+ /*  1340 */   122,  122,  122,  116,  115,  634,  330, 1460, 1461, 1460,
+ /*  1350 */   808, 2175,  125,  127,  117,  117,  117,  117,  123,  123,
+ /*  1360 */   122,  122,  122,  116,  115,  634,  119,  583,   65,  717,
+ /*  1370 */  1307, 1307, 1304, 1289, 1298, 1298,  120,  120,  121,  121,
+ /*  1380 */   121,  121, 1436, 1436,  162,  193,   68,  639,  758, 1279,
+ /*  1390 */  2029,  728,  556, 2241,  766,  891,  891, 1460, 1461, 1460,
+ /*  1400 */   583,   65, 1657, 1307, 1307, 1304, 1289, 1298, 1298,  120,
+ /*  1410 */   120,  121,  121,  121,  121,  401, 1529,  776,  330, 1657,
+ /*  1420 */     8, 1528, 1657, 1460,  125,  127, 2220,  418,  866,  717,
+ /*  1430 */  2305,  866,  430, 2007, 2007,  134,  117,  117,  117,  117,
+ /*  1440 */   123,  123,  122,  122,  122,  116,  115,  634, 1831, 1436,
+ /*  1450 */  2117,  149,  340, 1526,  457,  775,  393, 1841, 2358,    8,
+ /*  1460 */   409,  786,  891, 1698,  456, 2221,  464,  442,  642,  117,
+ /*  1470 */   117,  117,  117,  123,  123,  122,  122,  122,  116,  115,
+ /*  1480 */   634,  622, 1460,  552,  620,  552, 1436,  420,  150,  326,
+ /*  1490 */  1460, 1461, 1460,  273,  516,  398, 1796,  438, 1552,  891,
+ /*  1500 */  2007,  267,  341, 1657, 2359,  461, 1756, 1757,  816,  815,
+ /*  1510 */   463,  211,  890,  883,  251,  556, 2241,  133,  895, 1463,
+ /*  1520 */  1657, 1526, 1698, 1657, 2132,  467,   13,  445, 1406, 1436,
+ /*  1530 */   221,  162, 2032, 2281,  797, 1504,  339, 2007,  864,  134,
+ /*  1540 */  1506,  340,  891,  457, 1552,  393, 1698, 1553, 1565, 1460,
+ /*  1550 */  1461, 1460, 1565,  456, 1463,  464,  774,  642, 1940,  423,
+ /*  1560 */  1264, 1436,  552,  150,  528,  869, 1505, 2032, 2320,  576,
+ /*  1570 */   782, 2320,  894,  403,  891,  273,  552,  780,  863, 2228,
+ /*  1580 */  2007,  736,  556, 2241,  363,  110,  441,  614,  552,  865,
+ /*  1590 */   784,  341,  727,  770,  461,  883,  781,  273,  306,  463,
+ /*  1600 */   211,  640,  582,  251,  691, 1668,  133,  464,  601,  445,
+ /*  1610 */   489, 1436, 2007,  162,  408, 1625,  880,  883,  792,  703,
+ /*  1620 */   796, 2314, 2315,    8,  891,  339, 1436,  869,  162, 2219,
+ /*  1630 */   134,  445, 1436,  732,  193,  403, 2317,  647, 1668,  891,
+ /*  1640 */  2060,  552,  645,  220, 1436,  891,  200,  869, 1436, 1264,
+ /*  1650 */   162, 1468, 2312,  827, 1436,  403,  162,  891,  112,  112,
+ /*  1660 */  1463,  891, 2007,  589,  273, 2244,  111,  891,  640,  881,
+ /*  1670 */   640, 1464, 1466, 2032,    4,  331,  772, 2007,  756,   37,
+ /*  1680 */  2281,  801,  552, 2007,  883,  888, 1466, 1619,  273,   49,
+ /*  1690 */   340,  582,  457,  691,  393, 2007,  464, 2362,  445, 2007,
+ /*  1700 */   529,  505,  456,  408,  464, 2007, 2190,  337,  883,  529,
+ /*  1710 */   759, 2361, 1466, 1467, 1469,  552, 1436, 1463,  193, 1436,
+ /*  1720 */   788,  162,  445,  818,  894, 1463,  647, 2312,  857,  891,
+ /*  1730 */  2032,  645,  891,  406, 2087,  787,  869,  110, 2032,  732,
+ /*  1740 */   341,  608,   10,  461,  403,  646, 2059,  599,  463,  211,
+ /*  1750 */   617, 1839,  251,  640,  259,  133, 1436,  709,  163, 1526,
+ /*  1760 */    83,  757, 2281,  817,  468,  486,  470, 2007,  880,  856,
+ /*  1770 */  2007,  657,  338,  515,  339,  571,  822, 2281,  823,  359,
+ /*  1780 */  1278,  744,  741,  740, 1436,  659,   57,  778, 1436,  600,
+ /*  1790 */    57,  739,  777,  603,  786,  335, 2083,  891,  800, 2281,
+ /*  1800 */   443,  891,  473, 1468,  306, 2281,  837, 2007,  841, 1498,
+ /*  1810 */   112,  112, 1463,  273,  336,  894,  660,  624,  111,  758,
+ /*  1820 */   640,  881,  640, 1464, 1466, 2032,    4, 1526,  110,  875,
+ /*  1830 */   873,  471,  333,  883,   91, 2007,  221,  888, 1466, 2007,
+ /*  1840 */   582,   49,  691,    8,  640,  464,  697,  445, 1278, 2218,
+ /*  1850 */  2376,  667,  408,  235,  469, 1350, 1436, 1987,   57,  880,
+ /*  1860 */  1463,  609,    8,  552, 1466, 1467, 1469,  761, 2222,  891,
+ /*  1870 */  2281,  844, 1359, 2032,  803,  647,  556, 2241,  778, 1436,
+ /*  1880 */   645,   57, 1460,  779,  290,  869, 1473, 1436,  693,  160,
+ /*  1890 */   894,  732,  891,  403, 1468, 1436, 1474,  191, 2058, 2383,
+ /*  1900 */   891,  112,  112,  110,  406, 2087,  889, 2007,  891,  111,
+ /*  1910 */   748,  640,  881,  640, 1464, 1466, 2302,    4,  553,  640,
+ /*  1920 */  1482, 1360, 1436,  894,   57,  216,  413,  422,  888, 1466,
+ /*  1930 */  2007, 1436,   49,  162,  880,  891,  110, 1987, 2007, 2082,
+ /*  1940 */  1483,  544,  599,  784,  891,  130, 2007,  103, 1463, 1460,
+ /*  1950 */  1461, 1460,  640,  778,  552, 1466, 1467, 1469,  777,  552,
+ /*  1960 */   540, 2032,  843,  879,  756,  789, 1463,  880,  552, 1468,
+ /*  1970 */   839,  599, 1463, 2007,  893,  590,  112,  112, 1436, 2032,
+ /*  1980 */    57, 1481, 2007,  291,  111, 2032,  640,  881,  640, 1464,
+ /*  1990 */  1466,  891,    4, 1436,  449,  193,  259,  304,  539,  894,
+ /*  2000 */   875,  873, 1468,  888, 1466,  611,  891,   49,   29,  112,
+ /*  2010 */   112,  542,  110, 2387,  652,  656,  114,  111,  108,  640,
+ /*  2020 */   881,  640, 1464, 1466,  129,    4,  305,  732,  640, 2007,
+ /*  2030 */  1466, 1467, 1469, 1436,  496,   57,  888, 1466,  783, 1436,
+ /*  2040 */    49,  204,  454,  880, 2007, 2084,  891,  757,  894,  665,
+ /*  2050 */   666, 2064,  891, 1463,  345, 1436,  347,  193,  591,  274,
+ /*  2060 */  1436,   64,  193, 1466, 1467, 1469, 2032, 1436,  891,  150,
+ /*  2070 */  2383,  432, 1699,  891, 1436,   54,  193,  640, 1468,   32,
+ /*  2080 */   891,  376, 2282,  378, 2007,  112,  112,  891,  400,  862,
+ /*  2090 */  2007,  325,  880,  111, 2372,  640,  881,  640, 1464, 1466,
+ /*  2100 */   713,    4, 1938,  577,    8, 1371, 2007,  894,  458,  773,
+ /*  2110 */  2222, 2007,  888, 1466,  877,  809,   49,  613, 2007,  299,
+ /*  2120 */   110,  699,  580,   97, 1436, 2007,  193, 1468,  700,  580,
+ /*  2130 */   459, 1699, 2063,  631,  112,  112,  640,  891,  632, 1466,
+ /*  2140 */  1467, 1469,  111,  315,  640,  881,  640, 1464, 1466,  721,
+ /*  2150 */     4,  880,  633,  636,  635, 1699,  894,  710,  580, 1463,
+ /*  2160 */   790,  888, 1466,  876,  460,   49, 1597, 1597, 1436,  110,
+ /*  2170 */    57,  323, 2032,  638, 1436, 2007,   63,  747, 1463, 1482,
+ /*  2180 */   316,  891,  829, 1463,  711,  640, 1468,  765, 1466, 1467,
+ /*  2190 */  1469, 2032,  416,  112,  112, 1521, 2032,  610, 1463, 1483,
+ /*  2200 */   880,  111,  433,  640,  881,  640, 1464, 1466, 1344,    4,
+ /*  2210 */   506, 2032,  714,  580,  431,  580,   73,  312,  514, 2007,
+ /*  2220 */   888, 1466, 1410, 1390,   49, 2007,  365,  396,  750,  509,
+ /*  2230 */   749,  364,  722, 2313, 1529, 1468, 1411,  505,  690, 1528,
+ /*  2240 */  1481, 2079,  112,  112, 1762, 1763,  229, 1466, 1467, 1469,
+ /*  2250 */   111, 1522,  640,  881,  640, 1464, 1466, 2062,    4,  385,
+ /*  2260 */   316,  384, 2055, 1708, 1709, 1336,  322, 2397, 1463,  888,
+ /*  2270 */  1466,  828,  692,   49,  375, 1552, 1344, 2095, 1436, 1633,
+ /*  2280 */   168, 2032,  559, 1765,  685, 1357, 1837, 1985, 1436, 1821,
+ /*  2290 */   169,  891,  658,  834, 1358,  832, 1466, 1467, 1469, 1926,
+ /*  2300 */   228,  891,  406, 2087, 2085,  100, 1832,  898,  897, 1837,
+ /*  2310 */   299,  296, 1476, 1477, 1691, 1468, 1984,  673,   12, 1687,
+ /*  2320 */    96, 1552,  673, 1397,  698,  406, 2087, 2085,  426, 2007,
+ /*  2330 */   218,  481, 1336, 1465,   91, 1464, 1466,  487,  513, 2007,
+ /*  2340 */    91, 1436, 1436,  170,  171, 1427,  348, 2274,  369,  436,
+ /*  2350 */  1466,  426,  318,  218,  891,  891,  584,  512, 1436,   11,
+ /*  2360 */    59,   19, 1436,  716,  151, 1436,  369,  152, 1470,  348,
+ /*  2370 */   288,  891,  836,  534,  533,  891, 1466, 1467,  891,  546,
+ /*  2380 */   545, 1436, 1436,  172,  173,  718, 1598, 1598,  369, 1596,
+ /*  2390 */  1596, 1397, 2007, 2007,  891,  891,  896,  236,  875,  873,
+ /*  2400 */   648, 2204, 1925,  479,  737,  503,  405,  372,   91, 2007,
+ /*  2410 */   704, 1726, 2030, 2007,  297, 1436, 2007,  174,    2,  482,
+ /*  2420 */  2150,  875,  873,  648, 1436, 1924,  175, 1557,  891, 2148,
+ /*  2430 */   369,  465, 2007, 2007, 2384,  878, 1470,  891, 1436, 1436,
+ /*  2440 */   176,  153, 1436,  493,  154, 1436, 1436,  155,  156, 2115,
+ /*  2450 */  1393,  891,  891,  372, 1436,  891,  177, 2384,  891,  891,
+ /*  2460 */   497, 1779,  499, 1436,  386,  178, 2007,  891, 2383,  501,
+ /*  2470 */  1436, 1436,  179,  180, 1943, 2007,  891, 1724, 1923,  548,
+ /*  2480 */   386,  508,  272,  891,  891, 1436, 1901,  181, 1895, 2007,
+ /*  2490 */  2007, 2383, 1629, 2007, 2129,  103, 2007, 2007,  891, 1436,
+ /*  2500 */  1436,  148,  157, 1275, 1628, 2007,  234,  103, 1627, 2131,
+ /*  2510 */  2235,  103,  891,  891, 2007, 1436, 1436,  158,   56,  530,
+ /*  2520 */   241, 2007, 2007,   91,  804, 1436,  805,  159,  891,  891,
+ /*  2530 */  2354, 1436, 2285,   60, 2286, 1436, 2007,  182,  891,  643,
+ /*  2540 */   394, 1436,  825,   61,  891, 1436,  427,   58,  891, 2343,
+ /*  2550 */  2007, 2007, 2280,  733,  891, 2303, 2298, 2290,  891,  853,
+ /*  2560 */  1436, 2289,  183, 2288, 2284, 1865, 2007, 2007, 1852,   24,
+ /*  2570 */  1436,  428,  161,  891,  429, 1436, 2007,  184, 1436,  319,
+ /*  2580 */   185, 2090, 2007,  891,  794,  242, 2007, 1436,  891,   62,
+ /*  2590 */   594,  891, 2007,  215, 1973, 1436, 2007,  186,  484, 1436,
+ /*  2600 */   891,  187,  411, 1436, 1436,  198,  199, 1436,  891,  188,
+ /*  2610 */   683, 2007,  891, 2001,  475,  485,  891,  891,  742,  478,
+ /*  2620 */   891, 2007, 1436, 1436,  164,  189, 2007, 2000, 1436, 2007,
+ /*  2630 */   165,  569,  511,  324,  417,  891,  891, 1888, 2007,  490,
+ /*  2640 */  1436,  891,  195, 1436, 1922,  245, 2007,  263,  522, 1964,
+ /*  2650 */  2007, 2120, 2121,  891, 2007, 2007,  891, 2119, 2007, 2368,
+ /*  2660 */    18, 2118, 1436, 1436,  246,  190,  720, 1436, 1436,  166,
+ /*  2670 */   243,  301, 1965, 2007, 2007,  891,  891,  795,  302, 2007,
+ /*  2680 */   891,  891, 1436, 1436,  244,  206, 1436, 1436,  194,  196,
+ /*  2690 */  1436, 2007,  201,  798, 2007,  891,  891,  882,  802,  891,
+ /*  2700 */   891,  317, 1436,  891,  205, 1823, 1692,  452, 1436,  595,
+ /*  2710 */   237,  668,  681, 2007, 2007,  891,  672,  593, 2007, 2007,
+ /*  2720 */   676,  891,  669,  682,  596,   68, 2182,  453, 1607, 1436,
+ /*  2730 */  1436,  207,  202, 2007, 2007,   69,   72, 2007, 2007,  807,
+ /*  2740 */   388, 2007,  891,  891, 1436, 1436,  197,  203, 2174, 2172,
+ /*  2750 */  1436, 2353,  192, 2007,  597,  592, 1510,  891,  891, 2007,
+ /*  2760 */  1436,  210,  167,  891,  212,  342, 1498,  688, 2071,  694,
+ /*  2770 */  1974, 2070,  314,  891,  135,  136,  213,  137,  138,   26,
+ /*  2780 */  2007, 2007,  139,  280, 1972,   88,  474,  784,  256,  277,
+ /*  2790 */  1971,  477,  702,  735,  350, 2007, 2007,   84, 2188,  705,
+ /*  2800 */   352, 2007,  567, 2003, 2002,  712, 1975,   30,  570,  284,
+ /*  2810 */   292, 2007,  726,  492,  355,   78,  731, 2134,  356,  395,
+ /*  2820 */   495, 1889,  357,  572,  751, 1946, 1945, 1944,  612,   80,
+ /*  2830 */  1933,  573, 1910, 1350, 1916, 1915, 1909,  510, 1932,   25,
+ /*  2840 */  1908,  370, 2089, 1907,  753,   85,  517,  307,  760, 2088,
+ /*  2850 */   520,  521,  371, 2041,  615,   14, 1863, 2226,  527,  616,
+ /*  2860 */  2042, 2225,  247, 1702,  861,  820,  434,  821,  435,  269,
+ /*  2870 */   231,  854,  625,  855,  232,  551,  107, 2299,  535,  838,
+ /*  2880 */   444,  859,  541,  840, 2342,  543,  845,  618, 2277,  579,
+ /*  2890 */   885,  860,  554,  248,  331, 2276, 2275, 2240,  649, 2300,
+ /*  2900 */  2389,  586,  587,  275, 2154,  219,   27, 2155, 2388, 2386,
+ /*  2910 */    28, 2153, 2152,  249,  424,  320,  321,  250,   66, 1617,
+ /*  2920 */   585,  641,  644,  531,  392,   67,  332,  311,  446,  560,
+ /*  2930 */   650,  651,  532,  547, 1696, 1697,  654,  655,  309, 1693,
+ /*  2940 */   447,  334, 1820,  661,  448,  407,  673,  664, 1685,  310,
+ /*  2950 */   564,  303,  450,  677,  679, 1689,  670,  671, 1684,  674,
+ /*  2960 */   675, 1679,  678,  680,  581, 1677, 1615, 1590, 1588,  462,
+ /*  2970 */   343, 1486,  276,  466,  214,  344,   53,  472,  346,   36,
+ /*  2980 */  1522,  480,  278,  349,  351, 1576,  279,  602,  252,  604,
+ /*  2990 */    74,   75,   76,   77,  253, 1581,  353, 1575,  354,  254,
+ /*  3000 */   255,  238, 1566,  483,  281,  369,  285,   31, 1572,  730,
+ /*  3010 */   141,  217,  734,  512,  358,  738,  286, 1622,   79,   38,
+ /*  3020 */   743, 1348,   39,  504,  746, 1361,  425,  507,  257,   81,
+ /*  3030 */  1560,  368,   90,  208,  397,  258,  399,  287,  103,   40,
+ /*  3040 */  1647,  131,   41,  762,   89,  289,  239,  767,  327,  768,
+ /*  3050 */   769,  771, 1673,   42,   43, 1659, 1663, 1661, 1667,    9,
+ /*  3060 */    91, 1666,   44, 1391, 1297,   92, 1292, 1291,  260,  793,
+ /*  3070 */   223,   45,  261,  224,  262,  225, 1793,  226,  373,   15,
+ /*  3080 */   374,   16,  806,  227,  299,  264,  143,  814,   93,  377,
+ /*  3090 */   799,   94,  222,   55,   20,   23,  293,   98,   46,  831,
+ /*  3100 */   812,   17,  810,  265,  266,  833,  379,  270,  294,   99,
+ /*  3110 */   328,  381,  813,  835,  383,   21,  536,  621,  295,  830,
+ /*  3120 */  1775,  386,   35,  230,  298,  387,  209, 1555,  867,  549,
+ /*  3130 */   550,   47,   48,  101,  104,  872,  537, 1311,  874,  105,
+ /*  3140 */  1479,  842,  109,  102,  389,   51,  538, 2031,   22, 1385,
+ /*  3150 */    50,   52,   33, 1830, 1830,   34, 1288, 1830, 1287, 1830,
+ /*  3160 */  1830, 1285, 1266, 1276, 1272,  390,  391,  128, 1265, 1830,
+ /*  3170 */   868, 1830, 1830, 1830, 1830, 1830, 1830, 1830, 1830, 1830,
+ /*  3180 */  1753, 1830, 1830, 1830, 1830, 1830,  629, 1830, 1830, 1830,
+ /*  3190 */  1830, 1830,  271,
 };
 static const YYCODETYPE yy_lookahead[] = {
- /*     0 */   258,  420,  261,  246,  261,    5,  246,  261,  267,  268,
- /*    10 */   267,  268,  292,  267,  268,   15,  259,  259,  297,  259,
- /*    20 */   259,  259,   22,   23,   24,   25,  259,   27,   28,   29,
- /*    30 */    30,   31,   32,   33,   34,   35,   36,   37,   38,  298,
- /*    40 */   259,  298,  280,  281,   40,   22,   23,   24,   25,   40,
+ /*     0 */   275,  299,  259,  244,  257,    5,  281,  259,  265,  266,
+ /*    10 */   261,  262,  263,  265,  266,   15,  257,  273,   14,  275,
+ /*    20 */   318,  277,   22,   23,   24,   25,  279,   27,   28,   29,
+ /*    30 */    30,   31,   32,   33,   34,   35,   36,   37,   38,  296,
+ /*    40 */    27,   28,   29,   30,  296,   22,   23,   24,   25,   45,
  /*    50 */    27,   28,   29,   30,   31,   32,   33,   34,   35,   36,
- /*    60 */    37,   38,  261,  302,  246,  345,  248,  306,  267,  268,
- /*    70 */    35,   36,   37,   38,   39,  355,   53,  259,  263,  264,
- /*    80 */   265,  259,  325,  302,  317,  325,  305,  306,  346,  332,
- /*    90 */   333,  349,  332,   93,   94,   95,   96,   97,   98,   99,
- /*   100 */   100,  101,  102,  103,  104,   99,  100,  101,  102,  103,
- /*   110 */   104,  107,  108,  109,  104,  297,   93,   94,   95,   96,
- /*   120 */    97,   98,   99,  100,  101,  102,  103,  104,   93,   94,
- /*   130 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*   140 */   277,  118,   22,   23,   24,   25,  283,   27,   28,   29,
- /*   150 */    30,   31,   32,   33,   34,   35,   36,   37,   38,    5,
- /*   160 */   340,   27,   28,   29,   30,  419,  408,  409,  164,   15,
- /*   170 */    35,   36,   37,   38,  359,  360,   22,   23,   24,   25,
- /*   180 */   358,   27,   28,   29,   30,   31,   32,   33,   34,   35,
- /*   190 */    36,   37,   38,  375,  376,   75,   40,   77,   93,   94,
- /*   200 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*   210 */   395,  259,  246,   93,   94,   95,   96,   97,   98,   99,
- /*   220 */   100,  101,  102,  103,  104,  259,   70,  259,   93,   94,
- /*   230 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*   240 */   118,  263,  264,  265,  424,  430,   40,   93,   94,   95,
- /*   250 */    96,   97,   98,   99,  100,  101,  102,  103,  104,  125,
- /*   260 */   294,  139,  296,  107,  108,  109,  102,  103,  104,  317,
- /*   270 */    22,   23,   24,   25,   40,   27,   28,   29,   30,   31,
- /*   280 */    32,   33,   34,   35,   36,   37,   38,  263,  264,  265,
- /*   290 */   275,  325,  277,  259,  279,   22,   23,   24,   25,   51,
+ /*    60 */    37,   38,  261,  262,  263,  261,  262,  263,  261,  262,
+ /*    70 */   261,  262,  263,  262,  362,  363,   53,  259,  244,  244,
+ /*    80 */   246,  246,  323,  265,  266,  336,  299,  257,  339,  330,
+ /*    90 */   331,  257,  257,   93,   94,   95,   96,   97,   98,   99,
+ /*   100 */   100,  101,  102,  103,  104,  318,  357,  358,   97,   98,
+ /*   110 */    99,  100,  101,  102,  103,  104,   93,   94,   95,   96,
+ /*   120 */    97,   98,   99,  100,  101,  102,  103,  104,  118,  295,
+ /*   130 */   295,   35,   36,   37,   38,   39,  257,   40,  125,   22,
+ /*   140 */    23,   24,   25,   61,   27,   28,   29,   30,   31,   32,
+ /*   150 */    33,   34,   35,   36,   37,   38,   40,  147,  357,  358,
+ /*   160 */    78,  357,  358,   81,  357,  358,  357,  358,  357,  358,
+ /*   170 */    53,  161,   22,   23,   24,   25,  427,   27,   28,   29,
+ /*   180 */    30,   31,   32,   33,   34,   35,   36,   37,   38,   93,
+ /*   190 */    94,   95,   96,   97,   98,   99,  100,  101,  102,  103,
+ /*   200 */   104,  257,  393,  290,  107,  108,  109,  372,  104,  374,
+ /*   210 */    93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
+ /*   220 */   103,  104,   40,  257,  201,   75,  147,   77,  427,  399,
+ /*   230 */   133,  427,  135,  136,  137,  118,  427,   92,  404,  405,
+ /*   240 */   161,  423,  145,   93,   94,   95,   96,   97,   98,   99,
+ /*   250 */   100,  101,  102,  103,  104,    5,  343,  112,   99,  100,
+ /*   260 */   101,  102,  103,  104,  320,   15,  353,  261,  262,  263,
+ /*   270 */   141,  142,   22,   23,   24,   25,  397,   27,   28,   29,
+ /*   280 */    30,   31,   32,   33,   34,   35,   36,   37,   38,  107,
+ /*   290 */   108,  109,   40,  365,  257,   22,   23,   24,   25,  371,
  /*   300 */    27,   28,   29,   30,   31,   32,   33,   34,   35,   36,
- /*   310 */    37,   38,   40,  107,  108,  109,  141,  142,   22,   23,
- /*   320 */    24,   25,  246,   27,   28,   29,   30,   31,   32,   33,
- /*   330 */    34,   35,   36,   37,   38,  259,  302,  359,  360,  305,
- /*   340 */   306,   93,   94,   95,   96,   97,   98,   99,  100,  101,
- /*   350 */   102,  103,  104,   97,   98,   99,  100,  101,  102,  103,
- /*   360 */   104,  259,  338,  259,   40,  341,   93,   94,   95,   96,
- /*   370 */    97,   98,   99,  100,  101,  102,  103,  104,  410,  107,
- /*   380 */   108,  109,  259,  359,  360,  113,  259,  114,  321,   93,
- /*   390 */    94,   95,   96,   97,   98,   99,  100,  101,  102,  103,
- /*   400 */   104,  325,  300,  261,  297,  246,  339,  248,  430,  267,
- /*   410 */   268,  259,   40,  117,   22,   23,   24,   25,  259,   27,
+ /*   310 */    37,   38,  306,  261,  262,  263,  350,  351,  352,  257,
+ /*   320 */    22,   23,   24,   25,   51,   27,   28,   29,   30,   31,
+ /*   330 */    32,   33,   34,   35,   36,   37,   38,  300,   22,   40,
+ /*   340 */   303,  304,  257,   93,   94,   95,   96,   97,   98,   99,
+ /*   350 */   100,  101,  102,  103,  104,   56,  261,  262,  263,  107,
+ /*   360 */   108,  109,  257,  357,  358,  113,   93,   94,   95,   96,
+ /*   370 */    97,   98,   99,  100,  101,  102,  103,  104,   93,   94,
+ /*   380 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
+ /*   390 */    40,   93,   94,   95,   96,   97,   98,   99,  100,  101,
+ /*   400 */   102,  103,  104,  261,  262,  320,  107,  108,  109,  357,
+ /*   410 */   358,  257,  114,  257,   22,   23,   24,   25,  244,   27,
  /*   420 */    28,   29,   30,   31,   32,   33,   34,   35,   36,   37,
- /*   430 */    38,  107,  108,  109,   40,   89,   22,   23,   24,   25,
- /*   440 */   317,   27,   28,   29,   30,   31,   32,   33,   34,   35,
- /*   450 */    36,   37,   38,  246,  430,  248,  297,  133,   40,  135,
- /*   460 */   136,  137,   90,   40,   97,   98,  259,  259,  246,  145,
- /*   470 */   248,  246,  259,  248,   56,  371,  251,  110,  111,  107,
- /*   480 */   108,  259,  110,  111,  259,   93,   94,   95,   96,   97,
- /*   490 */    98,   99,  100,  101,  102,  103,  104,  125,   40,  357,
- /*   500 */   154,  107,  108,  109,  297,  168,  169,   93,   94,   95,
- /*   510 */    96,   97,   98,   99,  100,  101,  102,  103,  104,  297,
- /*   520 */   147,  394,  297,  151,  152,  107,  108,  109,  259,  115,
- /*   530 */   107,  108,  109,  374,  161,  376,  113,   22,   23,   24,
- /*   540 */    25,  149,   27,   28,   29,   30,   31,   32,   33,   34,
- /*   550 */    35,   36,   37,   38,  402,  403,  429,   99,  164,  259,
- /*   560 */    22,   23,   24,   25,  259,   27,   28,   29,   30,   31,
- /*   570 */    32,   33,   34,   35,   36,   37,   38,   40,  370,  371,
- /*   580 */   259,  123,  259,   22,   23,   24,   25,  301,   27,   28,
- /*   590 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
- /*   600 */   300,  263,  264,  265,  397,  398,  320,  394,   93,   94,
- /*   610 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*   620 */    14,  263,  264,  265,  263,  264,  265,   40,  406,  407,
- /*   630 */   115,   93,   94,   95,   96,   97,   98,   99,  100,  101,
- /*   640 */   102,  103,  104,   56,  107,  108,  109,  263,  264,  265,
- /*   650 */   113,   45,  259,  115,   93,   94,   95,   96,   97,   98,
- /*   660 */    99,  100,  101,  102,  103,  104,  308,  344,  246,   69,
- /*   670 */   248,  402,  250,  352,  353,  354,  115,   22,   23,   24,
- /*   680 */    25,  259,   27,   28,   29,   30,   31,   32,   33,   34,
- /*   690 */    35,   36,   37,   38,  107,  108,  109,  359,  360,   41,
- /*   700 */    22,   23,   24,   25,  399,   27,   28,   29,   30,   31,
- /*   710 */    32,   33,   34,   35,   36,   37,   38,  359,  360,  297,
- /*   720 */   359,  360,  417,   22,   23,   24,   25,  127,   27,   28,
- /*   730 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
- /*   740 */   255,   92,  338,  359,  360,  341,  324,  147,   93,   94,
- /*   750 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*   760 */   367,  161,  113,  259,  115,  372,  373,  118,  430,  297,
- /*   770 */   115,   93,   94,   95,   96,   97,   98,   99,  100,  101,
- /*   780 */   102,  103,  104,  263,  264,  265,   64,  255,  430,  115,
- /*   790 */    68,  430,  118,  115,   93,   94,   95,   96,   97,   98,
- /*   800 */    99,  100,  101,  102,  103,  104,  263,  264,  265,  263,
- /*   810 */   264,  265,  263,  264,  430,  157,  115,   22,   23,   24,
- /*   820 */    25,  317,   27,   28,   29,   30,   31,   32,   33,   34,
- /*   830 */    35,   36,   37,   38,  263,  264,  265,  352,  353,   90,
- /*   840 */    22,   23,   24,   25,   86,   27,   28,   29,   30,   31,
- /*   850 */    32,   33,   34,   35,   36,   37,   38,  108,  136,  110,
- /*   860 */   111,   65,  259,   67,  133,  113,  135,  136,  137,  117,
- /*   870 */    65,   53,   67,  246,  125,  248,  145,  155,  251,  359,
- /*   880 */   360,  263,  264,  265,  352,  353,  259,   61,   93,   94,
- /*   890 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*   900 */   151,  152,  359,  360,   78,  359,  360,   81,  359,  360,
- /*   910 */   115,   93,   94,   95,   96,   97,   98,   99,  100,  101,
- /*   920 */   102,  103,  104,  259,  297,  258,  168,  169,  132,  259,
- /*   930 */   359,  360,  259,   22,   23,   24,   25,  132,   27,   28,
- /*   940 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
- /*   950 */   430,  155,   40,  140,  141,  142,   22,   23,   24,   25,
- /*   960 */   301,   27,   28,   29,   30,   31,   32,   33,   34,   35,
- /*   970 */    36,   37,   38,  430,  367,   40,  430,  359,  360,  320,
- /*   980 */   373,   22,   23,   24,   25,  189,   27,   28,   29,   30,
- /*   990 */    31,   32,   33,   34,   35,   36,   37,   38,  259,  263,
- /*  1000 */   264,  430,  399,  400,   93,   94,   95,   96,   97,   98,
- /*  1010 */    99,  100,  101,  102,  103,  104,  349,  414,  415,  107,
- /*  1020 */   108,  109,  352,  353,  354,  113,  115,   93,   94,   95,
- /*  1030 */    96,   97,   98,   99,  100,  101,  102,  103,  104,  252,
- /*  1040 */   367,  199,  107,  108,  109,  372,  373,  259,  430,  207,
- /*  1050 */    61,  117,   93,   94,   95,   96,   97,   98,   99,  100,
- /*  1060 */   101,  102,  103,  104,  109,   76,   14,   78,  261,  281,
- /*  1070 */    81,   19,   40,  118,  267,  268,  117,   22,   23,   24,
- /*  1080 */    25,  146,   27,   28,   29,   30,   31,   32,   33,   34,
- /*  1090 */    35,   36,   37,   38,   40,  359,  360,   45,   92,   22,
- /*  1100 */    23,   24,   25,  114,   27,   28,   29,   30,   31,   32,
- /*  1110 */    33,   34,   35,   36,   37,   38,    3,  259,  112,  164,
- /*  1120 */     7,   92,   22,   23,   24,   25,    1,   27,   28,   29,
- /*  1130 */    30,   31,   32,   33,   34,   35,   36,   37,   38,  107,
- /*  1140 */   108,  109,  113,  259,  115,  113,   21,  118,   93,   94,
- /*  1150 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
- /*  1160 */    47,  107,  108,  109,  377,  378,  259,  113,  259,   44,
- /*  1170 */    93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
- /*  1180 */   103,  104,  367,   58,  259,  130,  302,   62,  373,  305,
- /*  1190 */   306,  285,  115,   93,   94,   95,   96,   97,   98,   99,
- /*  1200 */   100,  101,  102,  103,  104,  208,  209,  210,   22,   23,
- /*  1210 */    24,   25,  246,   27,   28,   29,   30,   31,   32,   33,
- /*  1220 */    34,   35,   36,   37,   38,  259,  419,  259,  118,  322,
- /*  1230 */   130,  322,   18,   22,   23,   24,   25,  246,   27,   28,
- /*  1240 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
- /*  1250 */   259,  259,  394,   22,   23,   24,   25,  147,   27,   28,
- /*  1260 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
- /*  1270 */   302,  161,  390,  305,  306,   51,   92,  395,   24,   93,
- /*  1280 */    94,   95,   96,   97,   98,   99,  100,  101,  102,  103,
- /*  1290 */   104,  325,  258,  308,   69,  261,   40,  113,  332,  115,
- /*  1300 */    61,  267,  268,  117,   93,   94,   95,   96,   97,   98,
- /*  1310 */    99,  100,  101,  102,  103,  104,  325,   78,  259,  394,
- /*  1320 */    81,   40,  259,  332,   93,   94,   95,   96,   97,   98,
- /*  1330 */    99,  100,  101,  102,  103,  104,   23,   24,   25,  259,
- /*  1340 */    27,   28,   29,   30,   31,   32,   33,   34,   35,   36,
- /*  1350 */    37,   38,  127,   97,   98,  141,  142,  118,  264,  134,
- /*  1360 */   106,  107,  106,  107,  108,  109,  110,  111,  364,  365,
- /*  1370 */    24,   25,  147,   27,   28,   29,   30,   31,   32,   33,
- /*  1380 */    34,   35,   36,   37,   38,  322,  161,  246,   58,  108,
- /*  1390 */   134,  252,  259,  259,  113,  118,  146,  141,  117,   69,
- /*  1400 */   259,   69,  410,  411,  259,  259,   93,   94,   95,   96,
- /*  1410 */    97,   98,   99,  100,  101,  102,  103,  104,    0,  165,
- /*  1420 */   196,  203,    4,  205,    6,  148,    8,   40,  140,  141,
- /*  1430 */   142,  213,   24,  259,   16,   27,   18,  213,   20,   93,
- /*  1440 */    94,   95,   96,   97,   98,   99,  100,  101,  102,  103,
- /*  1450 */   104,  227,  228,  359,  360,   24,  232,  127,  246,  127,
- /*  1460 */   401,  237,  238,  239,  240,  215,  325,   40,  259,   92,
- /*  1470 */   140,  259,   54,  332,  224,   57,  367,  147,   67,  147,
- /*  1480 */    62,   63,  373,  116,   66,  118,   99,   69,   61,  344,
- /*  1490 */   113,  161,  115,  161,  107,  108,  109,  242,  243,  244,
- /*  1500 */   245,  246,  247,   76,  259,   78,   88,  259,   81,  246,
- /*  1510 */   259,    4,  118,    6,  106,    8,  377,  378,  263,  264,
- /*  1520 */   265,  127,  259,   16,  121,   18,  259,   20,  394,  126,
- /*  1530 */   112,  199,  399,  400,  107,  108,  109,  325,  107,  207,
- /*  1540 */   394,  114,   11,  132,  289,  127,  291,  414,  285,  286,
- /*  1550 */    40,  109,  144,  344,  246,   24,  248,  115,  259,  296,
- /*  1560 */   118,   54,  307,  259,   57,  147,  155,  259,  394,   62,
- /*  1570 */    63,   40,  154,   66,  156,   10,   69,  159,  259,  161,
- /*  1580 */   246,  246,  248,  248,  166,  174,   55,  120,  325,  122,
- /*  1590 */   123,  246,  259,  259,  259,   88,  246,  246,  248,  248,
- /*  1600 */    69,  250,  259,  192,  259,  297,  164,  189,   99,  259,
- /*  1610 */   259,  356,  194,   48,  359,  360,  361,  199,  108,  112,
- /*  1620 */   246,   90,  248,  259,   59,  207,    1,  117,   97,   98,
- /*  1630 */   121,  297,  297,  259,  127,  126,  105,  259,  107,  108,
- /*  1640 */   109,  110,  111,  252,  113,  394,   21,  297,  297,  401,
- /*  1650 */   395,  259,   58,  408,  147,  124,  125,  314,  127,  128,
- /*  1660 */     4,  154,    6,  156,    8,  310,  159,  118,  161,   44,
- /*  1670 */   325,  297,   16,  166,   18,  324,  321,  332,  147,   97,
- /*  1680 */    98,  259,  151,  152,  153,  430,  246,   62,  248,  246,
- /*  1690 */   250,  248,  161,  426,   11,  113,  189,  259,  399,  259,
- /*  1700 */   322,  194,  259,  263,  264,  265,  199,   24,  143,  374,
- /*  1710 */    54,  376,   29,   57,  207,  259,  417,  259,   62,   63,
- /*  1720 */   412,  413,   66,   40,  259,   69,  246,  394,  246,  259,
- /*  1730 */   248,  397,  398,  252,  140,  141,  142,  297,   55,  259,
- /*  1740 */   297,  259,  246,  367,   88,  263,  264,  265,  246,  373,
- /*  1750 */   246,   48,  248,  204,  259,  259,  406,   74,  394,  259,
- /*  1760 */   367,  259,   79,  259,  324,  246,  373,  248,  377,  378,
- /*  1770 */   106,  397,  398,   90,  246,  259,  248,   74,  259,  297,
- /*  1780 */    97,   98,  246,  127,  248,   11,   83,  259,  105,  246,
- /*  1790 */   107,  108,  109,  110,  111,  259,  113,  259,   24,  359,
- /*  1800 */   360,  297,  259,  147,   22,  325,  324,  124,  125,  314,
- /*  1810 */   154,  128,  156,  149,   40,  159,  297,  161,  246,  116,
- /*  1820 */   248,  325,  166,  251,  246,  297,  248,  325,   40,   55,
- /*  1830 */   246,  259,  394,  297,  151,  152,  153,  259,  322,  296,
- /*  1840 */   397,  359,  360,  259,  129,  189,  131,   40,   74,  106,
- /*  1850 */   194,  310,  246,   79,  248,  199,  118,  399,  377,  378,
- /*  1860 */    11,  259,  321,  207,   90,  259,  401,  259,  325,  297,
- /*  1870 */   430,   97,   98,   24,   40,  297,   40,  259,  246,  105,
- /*  1880 */   248,  107,  108,  109,  110,  111,  259,  113,  259,   40,
- /*  1890 */   259,  259,  117,   11,  394,  107,  108,  109,  124,  125,
- /*  1900 */   259,  259,  128,  297,   55,  246,   24,  246,  165,  325,
- /*  1910 */   406,  407,  430,  259,  259,  108,  397,  398,  259,  246,
- /*  1920 */   259,  248,   40,   74,  251,  151,  152,  153,   79,  297,
- /*  1930 */   259,  315,  259,  397,  398,   99,  246,   55,  246,   90,
- /*  1940 */   412,  413,  204,  107,  108,  109,   97,   98,  246,  259,
- /*  1950 */   248,  259,  164,  337,  105,  114,  107,  108,  109,  110,
- /*  1960 */   111,  259,  113,  259,  426,  246,  132,  248,  193,   11,
- /*  1970 */   297,  189,   90,  124,  125,  397,  398,  128,  259,   97,
- /*  1980 */    98,   99,   24,  195,  325,  314,  325,  105,  118,  107,
- /*  1990 */   108,  109,  110,  111,   27,  113,  394,  127,   40,  297,
- /*  2000 */   151,  152,  153,  397,  398,  118,  124,  125,  167,  246,
- /*  2010 */   128,  248,  394,   55,  251,  325,  297,  325,   11,  246,
- /*  2020 */    40,  248,  259,  246,  251,  248,  399,  250,  399,  397,
- /*  2030 */   398,   24,  259,  151,  152,  153,  259,  246,  125,  248,
- /*  2040 */   399,  399,  251,  324,  417,  114,  417,   40,   90,  118,
- /*  2050 */   259,   40,  253,  254,  399,   97,   98,  144,  417,  417,
- /*  2060 */   297,  115,   55,  105,  118,  107,  108,  109,  110,  111,
- /*  2070 */   297,  113,  417,  106,  297,  259,  246,   11,  248,   99,
- /*  2080 */   253,  254,  124,  125,  126,   24,  128,   24,  297,  259,
- /*  2090 */    24,  259,  387,  388,  381,  382,  259,   90,  394,  397,
- /*  2100 */   398,  324,  118,  123,   97,   98,   40,  362,  363,  151,
- /*  2110 */   152,  153,  105,  226,  107,  108,  109,  110,  111,  108,
- /*  2120 */   113,   55,  256,  257,  113,   34,   11,  297,  256,  257,
- /*  2130 */   114,  124,  125,  126,  118,  128,  246,  259,  248,   24,
- /*  2140 */   256,  257,  256,  257,  246,  115,  248,   84,  118,  259,
- /*  2150 */   256,  257,  230,  231,  324,   40,   90,  259,  151,  152,
- /*  2160 */   153,  148,  149,   97,   98,   99,  115,  104,  107,  118,
- /*  2170 */    55,  105,  125,  107,  108,  109,  110,  111,  142,  113,
- /*  2180 */   117,  134,    5,  197,  198,  201,  150,  297,  125,  259,
- /*  2190 */   124,  125,   15,   42,  128,  297,  133,  134,  135,  136,
- /*  2200 */   137,  138,  142,  115,  113,   90,  118,  144,  115,  259,
- /*  2210 */   150,  118,   97,   98,  259,   40,   89,  151,  152,  153,
- /*  2220 */   105,  259,  107,  108,  109,  110,  111,  115,  113,  246,
- /*  2230 */   118,  248,  259,  117,  115,  119,  109,  118,  259,  124,
- /*  2240 */   125,  114,  259,  128,  117,  118,  259,   40,  118,  246,
- /*  2250 */   246,  248,  248,  126,  115,   72,   73,  118,  244,  245,
- /*  2260 */   246,  247,  259,  259,  113,   24,  151,  152,  153,  246,
- /*  2270 */   143,  248,  246,  269,  248,  148,  259,  263,  264,  265,
- /*  2280 */   297,  154,  259,  108,  246,  259,  248,  157,  161,  251,
- /*  2290 */   163,  164,  219,  115,  221,  115,  118,  259,  118,  259,
- /*  2300 */   297,  297,  412,  289,  259,  291,  115,  324,  115,  118,
- /*  2310 */    40,  118,  234,  235,  245,  108,  247,  246,  106,  248,
- /*  2320 */   297,  307,  195,  297,  214,  215,  199,  324,   87,  202,
- /*  2330 */   259,  204,  263,  264,  265,  297,  246,  340,  248,  259,
- /*  2340 */   117,  118,  259,  216,  246,  115,  248,  324,  118,  259,
- /*  2350 */   324,  246,  246,  248,  248,  259,  113,  259,  289,  246,
- /*  2360 */   291,  248,  119,  115,  259,  259,  118,  246,  297,  248,
- /*  2370 */   356,  276,  259,  359,  360,  361,  307,  165,  108,  117,
- /*  2380 */   259,  119,  117,  246,  119,  248,  246,  297,  248,  234,
- /*  2390 */   235,  246,  259,  248,  259,  297,  259,  259,  115,  259,
- /*  2400 */   259,  118,  297,  297,  259,  259,  246,  276,  248,  395,
- /*  2410 */   297,  246,  246,  248,  248,  259,  110,  111,  297,  259,
- /*  2420 */   246,  259,  248,  115,  259,  259,  118,  259,  359,  360,
- /*  2430 */   361,  259,  115,  259,  297,  118,  334,  297,  246,  276,
- /*  2440 */   248,  246,  297,  248,  430,  246,  246,  248,  248,  115,
- /*  2450 */   115,  259,  118,  118,  259,  114,  115,  297,  259,  259,
- /*  2460 */   110,  111,  297,  297,  395,  246,  246,  248,  248,  259,
- /*  2470 */   246,  297,  248,  246,  115,  248,  259,  118,  259,  259,
- /*  2480 */   369,  259,  115,  259,  259,  118,  259,  259,  246,  297,
- /*  2490 */   248,  246,  297,  248,  259,  259,  297,  297,  246,  430,
- /*  2500 */   248,  259,  320,  259,  259,  246,  246,  248,  248,  259,
- /*  2510 */   246,  259,  248,  246,  259,  248,  297,  297,  259,  259,
- /*  2520 */   246,  297,  248,  259,  297,  246,  259,  248,  246,  328,
- /*  2530 */   248,  259,  246,  259,  248,  246,  259,  248,  259,  297,
- /*  2540 */   115,  259,  297,  118,  259,  259,  259,  259,  259,  297,
- /*  2550 */   246,  259,  248,  259,  259,  259,  297,  297,  259,  389,
- /*  2560 */   347,  297,  272,  259,  297,  260,  334,  246,  246,  248,
- /*  2570 */   248,  297,  334,  342,  334,  431,  297,  249,  331,  297,
- /*  2580 */   259,  259,  246,  297,  248,  246,  297,  248,  334,  385,
- /*  2590 */   246,  246,  248,  248,  246,  259,  248,  246,  259,  248,
- /*  2600 */   246,  297,  248,  259,  259,  379,  350,  259,  350,  312,
- /*  2610 */   259,  311,  246,  259,  248,  246,  318,  248,  297,  297,
- /*  2620 */   311,  246,  246,  248,  248,  259,  323,  246,  259,  248,
- /*  2630 */   246,  312,  248,  297,  259,  259,  297,  312,  323,  312,
- /*  2640 */   259,  297,  297,  259,  318,  297,  273,  287,  297,  275,
- /*  2650 */   298,  297,  290,  339,  298,  246,  246,  248,  248,  339,
- /*  2660 */   318,  315,  339,  297,  315,  396,  297,  421,  259,  259,
- /*  2670 */   339,  422,  297,  297,  423,  246,  298,  248,  297,  416,
- /*  2680 */   246,  297,  248,  271,  246,  246,  248,  248,  259,  246,
- /*  2690 */   246,  248,  248,  259,  249,   92,  425,  259,  259,  433,
- /*  2700 */    40,  113,  259,  259,  386,   40,  297,  297,  396,  246,
- /*  2710 */   246,  248,  248,  383,  246,  246,  248,  248,  165,  246,
- /*  2720 */   382,  248,  259,  259,  384,  382,  297,  259,  259,  146,
- /*  2730 */   383,  297,  259,  380,   13,  297,  297,  246,  380,  248,
- /*  2740 */   297,  297,  351,  358,  351,  119,  262,  262,  262,   63,
- /*  2750 */   259,  330,  330,  160,   41,  329,  329,  329,   91,  149,
- /*  2760 */   297,  297,  331,  331,  327,  297,  297,  327,  327,  327,
- /*  2770 */   297,  313,  113,  319,  163,  316,  114,  315,   22,  309,
- /*  2780 */   262,  316,  315,   91,  148,  293,  262,  293,  297,  323,
- /*  2790 */   313,  313,  309,  319,  323,  323,  309,  113,  323,  299,
- /*  2800 */   262,  293,  129,  348,   43,  262,  293,  262,  293,  299,
- /*  2810 */   106,  282,  282,  282,   46,  278,  113,  282,  299,  343,
- /*  2820 */   288,  288,  139,  273,  282,  278,  282,  118,  282,  295,
- /*  2830 */   262,  162,  316,  316,  336,  315,  116,  335,   80,  113,
- /*  2840 */    71,  266,  262,  104,  323,  304,  241,  368,  368,  326,
- /*  2850 */    22,  326,  304,  392,  418,  218,  201,  427,  425,   58,
- /*  2860 */   425,  405,  122,  117,  418,  405,  262,  418,  418,  270,
- /*  2870 */   129,  117,  425,  425,  303,  299,  425,  378,  168,  284,
- /*  2880 */   366,  393,  393,  393,  432,  404,  404,  391,  366,  363,
- /*  2890 */   258,  390,  258,  258,  391,  390,  258,  391,  284,  274,
- /*  2900 */   272,  274,  272,  284,  258,   49,  119,   50,  190,   34,
- /*  2910 */   113,  189,   54,  117,   40,  191,   40,  115,   40,   40,
- /*  2920 */   113,  428,  118,  428,   40,  428,  113,  106,   40,  157,
- /*  2930 */   113,  115,  118,  191,  119,  113,  117,  117,   40,   40,
- /*  2940 */    40,   40,  119,  119,  119,  119,  119,  115,  119,  113,
- /*  2950 */    58,  189,  112,  115,  115,  157,  106,  158,  124,  147,
- /*  2960 */   157,  155,  132,  117,  146,  118,  113,  132,  127,  106,
- /*  2970 */   165,  112,  127,   42,  143,   12,   34,   34,   34,   34,
- /*  2980 */   143,    9,  112,  119,  107,  143,    8,  143,  155,  146,
- /*  2990 */   117,   52,   52,   60,   17,  106,  124,   24,  118,  144,
- /*  3000 */   119,   51,  115,  138,  113,   51,  113,  113,  113,   40,
- /*  3010 */    85,    2,   51,  117,   12,  113,  107,    9,   77,  115,
- /*  3020 */   115,  118,  115,  113,  118,    9,  115,  113,   60,  117,
- /*  3030 */     9,  118,  115,  114,  119,  113,  116,  113,  148,    9,
- /*  3040 */     9,  115,    9,   23,   60,   75,   82,  118,    9,  115,
- /*  3050 */   115,  115,   87,    9,  127,  118,  195,    9,  204,    9,
- /*  3060 */   212,    9,  211,    9,  118,  118,  115,  118,  113,    9,
- /*  3070 */    30,  119,    9,  157,  118,  204,  148,  225,  229,  117,
- /*  3080 */   148,    9,    9,   73,  224,  223,   73,  127,  113,  222,
- /*  3090 */    34,  222,  118,  113,   69,  113,  113,  118,    9,  118,
- /*  3100 */   234,  233,  217,  206,  117,  222,  220,  118,  118,  117,
- /*  3110 */   119,  118,  204,  113,  148,  233,   52,  164,  115,  148,
- /*  3120 */   115,  127,  204,  127,  113,  204,  119,  113,   18,    9,
- /*  3130 */   118,  113,    9,  118,  115,  118,  113,  115,  434,  113,
- /*  3140 */   434,  113,  115,  434,  115,  121,  434,  434,  200,  113,
- /*  3150 */   115,  119,  115,  119,  112,  112,  434,  434,  434,  236,
- /*  3160 */   434,  434,  434,  233,  434,  434,  434,  434,  434,  434,
- /*  3170 */   232,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3180 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3190 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3200 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3210 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3220 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3230 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3240 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3250 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3260 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3270 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3280 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3290 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3300 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3310 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3320 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3330 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3340 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3350 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3360 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3370 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3380 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3390 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3400 */   434,  434,  434,  434,  434,  434,  434,  434,  434,  434,
- /*  3410 */   434,  434,  434,
+ /*   430 */    38,  257,  257,  427,   40,   22,   23,   24,   25,  418,
+ /*   440 */    27,   28,   29,   30,   31,   32,   33,   34,   35,   36,
+ /*   450 */    37,   38,  357,  358,  300,  350,  351,  352,  304,  397,
+ /*   460 */    22,   23,   24,   25,   70,   27,   28,   29,   30,   31,
+ /*   470 */    32,   33,   34,   35,   36,   37,   38,  415,   27,  427,
+ /*   480 */   257,  261,  262,  263,  257,   93,   94,   95,   96,   97,
+ /*   490 */    98,   99,  100,  101,  102,  103,  104,  323,  342,  357,
+ /*   500 */   358,  107,  108,  109,  330,  189,   93,   94,   95,   96,
+ /*   510 */    97,   98,   99,  100,  101,  102,  103,  104,  140,  141,
+ /*   520 */   142,  253,  427,  240,  241,  242,  243,  244,  245,  295,
+ /*   530 */   117,   93,   94,   95,   96,   97,   98,   99,  100,  101,
+ /*   540 */   102,  103,  104,  295,  261,  262,  263,  320,   35,   36,
+ /*   550 */    37,   38,  257,   22,   23,   24,   25,  106,   27,   28,
+ /*   560 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+ /*   570 */   287,  244,  289,  246,  399,  338,  259,  357,  358,  356,
+ /*   580 */    69,   40,  265,  266,  257,  295,   40,  149,  305,   22,
+ /*   590 */    23,   24,   25,  201,   27,   28,   29,   30,   31,   32,
+ /*   600 */    33,   34,   35,   36,   37,   38,   93,   94,   95,   96,
+ /*   610 */    97,   98,   99,  100,  101,  102,  103,  104,  350,  351,
+ /*   620 */   168,  169,  295,  244,   93,   94,   95,   96,   97,   98,
+ /*   630 */    99,  100,  101,  102,  103,  104,  257,  354,  127,  257,
+ /*   640 */   357,  358,  359,   97,   98,  134,  115,  427,  107,  108,
+ /*   650 */   109,  118,  106,  107,  108,  109,  110,  111,  147,  422,
+ /*   660 */    93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
+ /*   670 */   103,  104,  161,  294,  257,   69,  393,  261,  262,  263,
+ /*   680 */   134,  148,  115,   22,   23,   24,   25,  141,   27,   28,
+ /*   690 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+ /*   700 */   373,  374,  323,  408,  409,  164,   22,   23,   24,   25,
+ /*   710 */   427,   27,   28,   29,   30,   31,   32,   33,   34,   35,
+ /*   720 */    36,   37,   38,  261,  262,  263,   40,  257,  257,   22,
+ /*   730 */    23,   24,   25,  127,   27,   28,   29,   30,   31,   32,
+ /*   740 */    33,   34,   35,   36,   37,   38,  257,  257,  261,  262,
+ /*   750 */   263,  369,  257,  147,   93,   94,   95,   96,   97,   98,
+ /*   760 */    99,  100,  101,  102,  103,  104,  109,  161,  278,  279,
+ /*   770 */   261,  262,  263,  357,  358,  118,  115,   93,   94,   95,
+ /*   780 */    96,   97,   98,   99,  100,  101,  102,  103,  104,  102,
+ /*   790 */   103,  104,   92,  107,  108,  109,  116,  257,  118,  115,
+ /*   800 */    93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
+ /*   810 */   103,  104,  342,  113,  244,  115,  246,  257,  248,  357,
+ /*   820 */   358,  164,  115,   22,   23,   24,   25,  257,   27,   28,
+ /*   830 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+ /*   840 */   251,  252,   40,  427,  357,  358,   22,   23,   24,   25,
+ /*   850 */   164,   27,   28,   29,   30,   31,   32,   33,   34,   35,
+ /*   860 */    36,   37,   38,  368,  369,  295,  357,  358,  397,   22,
+ /*   870 */    23,   24,   25,  257,   27,   28,   29,   30,   31,   32,
+ /*   880 */    33,   34,   35,   36,   37,   38,  415,  257,  399,  427,
+ /*   890 */   313,  257,  322,  257,   93,   94,   95,   96,   97,   98,
+ /*   900 */    99,  100,  101,  102,  103,  104,  140,  141,  142,  107,
+ /*   910 */   108,  109,  335,   40,  427,  113,  115,   93,   94,   95,
+ /*   920 */    96,   97,   98,   99,  100,  101,  102,  103,  104,   56,
+ /*   930 */   300,  315,  253,  303,  304,  257,  427,  397,  398,  115,
+ /*   940 */    93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
+ /*   950 */   103,  104,  412,  413,  244,  257,  246,  283,  248,  257,
+ /*   960 */   400,  401,  115,   22,   23,   24,   25,  257,   27,   28,
+ /*   970 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+ /*   980 */   107,  108,  109,  208,  209,  210,   22,   23,   24,   25,
+ /*   990 */    61,   27,   28,   29,   30,   31,   32,   33,   34,   35,
+ /*  1000 */    36,   37,   38,   40,  117,  295,   40,   78,  256,   40,
+ /*  1010 */    81,   22,   23,   24,   25,  257,   27,   28,   29,   30,
+ /*  1020 */    31,   32,   33,   34,   35,   36,   37,   38,   40,  350,
+ /*  1030 */   351,  397,  322,  397,   93,   94,   95,   96,   97,   98,
+ /*  1040 */    99,  100,  101,  102,  103,  104,  306,  118,  259,  415,
+ /*  1050 */   120,  415,  122,  123,  265,  266,  115,   93,   94,   95,
+ /*  1060 */    96,   97,   98,   99,  100,  101,  102,  103,  104,  257,
+ /*  1070 */   107,  108,  109,  107,  108,  109,  113,  108,  400,  113,
+ /*  1080 */   193,  117,   93,   94,   95,   96,   97,   98,   99,  100,
+ /*  1090 */   101,  102,  103,  104,  392,  107,  108,  109,  244,  347,
+ /*  1100 */   246,  113,   40,   92,  406,  407,  117,   22,   23,   24,
+ /*  1110 */    25,  257,   27,   28,   29,   30,   31,   32,   33,   34,
+ /*  1120 */    35,   36,   37,   38,  113,   92,  115,  315,  426,   22,
+ /*  1130 */    23,   24,   25,   18,   27,   28,   29,   30,   31,   32,
+ /*  1140 */    33,   34,   35,   36,   37,   38,  113,  257,  115,  295,
+ /*  1150 */   392,  118,   22,   23,   24,   25,   90,   27,   28,   29,
+ /*  1160 */    30,   31,   32,   33,   34,   35,   36,   37,   38,  107,
+ /*  1170 */   108,  109,  257,  257,  108,  113,  110,  111,   93,   94,
+ /*  1180 */    95,   96,   97,   98,   99,  100,  101,  102,  103,  104,
+ /*  1190 */   300,  125,  257,  303,  304,   40,  257,  257,   97,   98,
+ /*  1200 */    93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
+ /*  1210 */   103,  104,  423,  256,  113,  130,  300,  151,  152,  303,
+ /*  1220 */   304,  118,  115,   93,   94,   95,   96,   97,   98,   99,
+ /*  1230 */   100,  101,  102,  103,  104,   65,  257,   67,   22,   23,
+ /*  1240 */    24,   25,   58,   27,   28,   29,   30,   31,   32,   33,
+ /*  1250 */    34,   35,   36,   37,   38,  259,  141,  142,  404,  405,
+ /*  1260 */   130,  265,  266,   22,   23,   24,   25,  250,   27,   28,
+ /*  1270 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+ /*  1280 */    40,  257,   92,   22,   23,   24,   25,  132,   27,   28,
+ /*  1290 */    29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+ /*  1300 */   259,  344,  132,  113,  347,  115,  265,  266,  118,   93,
+ /*  1310 */    94,   95,   96,   97,   98,   99,  100,  101,  102,  103,
+ /*  1320 */   104,  342,   51,  408,  140,  141,  142,  224,  257,  106,
+ /*  1330 */    40,  392,  397,  117,   93,   94,   95,   96,   97,   98,
+ /*  1340 */    99,  100,  101,  102,  103,  104,  259,  107,  108,  109,
+ /*  1350 */   415,  355,  265,  266,   93,   94,   95,   96,   97,   98,
+ /*  1360 */    99,  100,  101,  102,  103,  104,   23,   24,   25,  257,
+ /*  1370 */    27,   28,   29,   30,   31,   32,   33,   34,   35,   36,
+ /*  1380 */    37,   38,  244,  244,  246,  246,  146,  248,  165,   99,
+ /*  1390 */   250,  320,  375,  376,   99,  257,  257,  107,  108,  109,
+ /*  1400 */    24,   25,   61,   27,   28,   29,   30,   31,   32,   33,
+ /*  1410 */    34,   35,   36,   37,   38,  256,  121,   76,  259,   78,
+ /*  1420 */   365,  126,   81,   40,  265,  266,  371,  315,  257,  257,
+ /*  1430 */   406,  257,  319,  295,  295,   69,   93,   94,   95,   96,
+ /*  1440 */    97,   98,   99,  100,  101,  102,  103,  104,    0,  244,
+ /*  1450 */   337,  246,    4,   40,    6,  114,    8,  250,  417,  365,
+ /*  1460 */    89,  322,  257,   40,   16,  371,   18,  196,   20,   93,
+ /*  1470 */    94,   95,   96,   97,   98,   99,  100,  101,  102,  103,
+ /*  1480 */   104,  257,   40,  257,  213,  257,  244,  315,  246,  109,
+ /*  1490 */   107,  108,  109,  127,  257,  115,  225,  226,  118,  257,
+ /*  1500 */   295,  230,   54,   61,  417,   57,  235,  236,  237,  238,
+ /*  1510 */    62,   63,  257,  147,   66,  375,  376,   69,   76,  244,
+ /*  1520 */    78,  108,   99,   81,  257,  154,  113,  161,   58,  244,
+ /*  1530 */   117,  246,  257,  395,  396,   14,   88,  295,  257,   69,
+ /*  1540 */    19,    4,  257,    6,  164,    8,  123,  164,    3,  107,
+ /*  1550 */   108,  109,    7,   16,  244,   18,  114,   20,  283,  284,
+ /*  1560 */   112,  244,  257,  246,  257,  199,   45,  257,  397,  294,
+ /*  1570 */    48,  397,   11,  207,  257,  127,  257,  372,  195,  374,
+ /*  1580 */   295,   24,  375,  376,   27,   24,  415,  320,  257,  415,
+ /*  1590 */   114,   54,   47,   86,   57,  147,   74,  127,  323,   62,
+ /*  1600 */    63,   40,  154,   66,  156,   83,   69,  159,   42,  161,
+ /*  1610 */   140,  244,  295,  246,  166,   64,   55,  147,  392,   68,
+ /*  1620 */   392,  397,  398,  365,  257,   88,  244,  199,  246,  371,
+ /*  1630 */    69,  161,  244,  323,  246,  207,  412,  189,  116,  257,
+ /*  1640 */   330,  257,  194,  167,  244,  257,  246,  199,  244,  112,
+ /*  1650 */   246,   90,  410,  411,  244,  207,  246,  257,   97,   98,
+ /*  1660 */   244,  257,  295,  106,  127,  257,  105,  257,  107,  108,
+ /*  1670 */   109,  110,  111,  257,  113,  168,  169,  295,   24,  113,
+ /*  1680 */   395,  396,  257,  295,  147,  124,  125,  136,  127,  128,
+ /*  1690 */     4,  154,    6,  156,    8,  295,  159,  392,  161,  295,
+ /*  1700 */   257,  144,   16,  166,   18,  295,  155,   67,  147,  257,
+ /*  1710 */   322,  392,  151,  152,  153,  257,  244,  244,  246,  244,
+ /*  1720 */   248,  246,  161,  392,   11,  244,  189,  410,  411,  257,
+ /*  1730 */   257,  194,  257,  261,  262,  263,  199,   24,  257,  323,
+ /*  1740 */    54,  298,   29,   57,  207,  257,  330,  257,   62,   63,
+ /*  1750 */   298,  250,   66,   40,  257,   69,  244,  142,  246,   40,
+ /*  1760 */   106,  107,  395,  396,   65,  150,   67,  295,   55,  257,
+ /*  1770 */   295,  257,  132,  292,   88,  294,  392,  395,  396,  133,
+ /*  1780 */    40,  135,  136,  137,  244,  257,  246,   74,  244,  249,
+ /*  1790 */   246,  145,   79,  249,  322,  155,  323,  257,  146,  395,
+ /*  1800 */   396,  257,  312,   90,  323,  395,  396,  295,   51,   41,
+ /*  1810 */    97,   98,  244,  127,  174,   11,  257,  392,  105,  165,
+ /*  1820 */   107,  108,  109,  110,  111,  257,  113,  108,   24,  357,
+ /*  1830 */   358,  132,  192,  147,  118,  295,  117,  124,  125,  295,
+ /*  1840 */   154,  128,  156,  365,   40,  159,  308,  161,  108,  371,
+ /*  1850 */   392,  257,  166,  113,  155,  139,  244,  319,  246,   55,
+ /*  1860 */   244,  249,  365,  257,  151,  152,  153,  370,  371,  257,
+ /*  1870 */   395,  396,   10,  257,  222,  189,  375,  376,   74,  244,
+ /*  1880 */   194,  246,   40,   79,  249,  199,    5,  244,  189,  246,
+ /*  1890 */    11,  323,  257,  207,   90,  244,   15,  246,  330,  427,
+ /*  1900 */   257,   97,   98,   24,  261,  262,  263,  295,  257,  105,
+ /*  1910 */    48,  107,  108,  109,  110,  111,  404,  113,  267,   40,
+ /*  1920 */     1,   59,  244,   11,  246,  157,  308,  249,  124,  125,
+ /*  1930 */   295,  244,  128,  246,   55,  257,   24,  319,  295,  323,
+ /*  1940 */    21,   99,  257,  114,  257,   34,  295,  118,  244,  107,
+ /*  1950 */   108,  109,   40,   74,  257,  151,  152,  153,   79,  257,
+ /*  1960 */   203,  257,  205,   44,   24,  322,  244,   55,  257,   90,
+ /*  1970 */   213,  257,  244,  295,  251,  252,   97,   98,  244,  257,
+ /*  1980 */   246,   62,  295,  249,  105,  257,  107,  108,  109,  110,
+ /*  1990 */   111,  257,  113,  244,  257,  246,  257,  312,  392,   11,
+ /*  2000 */   357,  358,   90,  124,  125,  143,  257,  128,  388,   97,
+ /*  2010 */    98,   99,   24,  393,  385,  386,  129,  105,  131,  107,
+ /*  2020 */   108,  109,  110,  111,  113,  113,  312,  323,   40,  295,
+ /*  2030 */   151,  152,  153,  244,  330,  246,  124,  125,  249,  244,
+ /*  2040 */   128,  246,  257,   55,  295,  323,  257,  107,   11,  379,
+ /*  2050 */   380,  323,  257,  244,  117,  244,  119,  246,  360,  361,
+ /*  2060 */   244,   24,  246,  151,  152,  153,  257,  244,  257,  246,
+ /*  2070 */   427,  322,   40,  257,  244,  113,  246,   40,   90,  117,
+ /*  2080 */   257,  117,  395,  119,  295,   97,   98,  257,  336,  392,
+ /*  2090 */   295,  339,   55,  105,  392,  107,  108,  109,  110,  111,
+ /*  2100 */   106,  113,  115,  392,  365,  118,  295,   11,  257,  370,
+ /*  2110 */   371,  295,  124,  125,  126,  114,  128,   24,  295,  118,
+ /*  2120 */    24,  254,  255,  106,  244,  295,  246,   90,  254,  255,
+ /*  2130 */   257,   99,  323,  322,   97,   98,   40,  257,  322,  151,
+ /*  2140 */   152,  153,  105,  149,  107,  108,  109,  110,  111,   24,
+ /*  2150 */   113,   55,  322,   97,   98,  123,   11,  254,  255,  244,
+ /*  2160 */    24,  124,  125,  126,  257,  128,  110,  111,  244,   24,
+ /*  2170 */   246,  118,  257,  249,  244,  295,  246,   84,  244,    1,
+ /*  2180 */   127,  257,  165,  244,  142,   40,   90,  257,  151,  152,
+ /*  2190 */   153,  257,  150,   97,   98,   99,  257,  104,  244,   21,
+ /*  2200 */    55,  105,  322,  107,  108,  109,  110,  111,   40,  113,
+ /*  2210 */   117,  257,  254,  255,  254,  255,  148,  149,  125,  295,
+ /*  2220 */   124,  125,   44,   87,  128,  295,  133,  134,  135,  136,
+ /*  2230 */   137,  138,  107,  410,  121,   90,   58,  144,  323,  126,
+ /*  2240 */    62,  257,   97,   98,  228,  229,   89,  151,  152,  153,
+ /*  2250 */   105,  118,  107,  108,  109,  110,  111,  323,  113,  117,
+ /*  2260 */   127,  119,  323,  197,  198,   40,  109,  257,  244,  124,
+ /*  2270 */   125,  114,  257,  128,  117,  118,  108,  323,  244,  115,
+ /*  2280 */   246,  257,  118,  126,  243,  125,  245,  257,  244,  115,
+ /*  2290 */   246,  257,  118,  218,  134,  220,  151,  152,  153,  274,
+ /*  2300 */   143,  257,  261,  262,  263,  148,  242,  243,  244,  245,
+ /*  2310 */   118,  154,   72,   73,  115,   90,  257,  118,  161,  115,
+ /*  2320 */   163,  164,  118,   40,  257,  261,  262,  263,  287,  295,
+ /*  2330 */   289,  115,  107,  108,  118,  110,  111,  115,  125,  295,
+ /*  2340 */   118,  244,  244,  246,  246,  115,  305,  323,  118,  157,
+ /*  2350 */   125,  287,  195,  289,  257,  257,  199,  144,  244,  202,
+ /*  2360 */   246,  204,  244,  115,  246,  244,  118,  246,   40,  305,
+ /*  2370 */   332,  257,  215,  232,  233,  257,  151,  152,  257,  232,
+ /*  2380 */   233,  244,  244,  246,  246,  115,  110,  111,  118,  110,
+ /*  2390 */   111,  108,  295,  295,  257,  257,  114,  115,  357,  358,
+ /*  2400 */   359,  257,  274,  257,  115,  115,  113,  118,  118,  295,
+ /*  2410 */   257,  115,  119,  295,  118,  244,  295,  246,  354,  257,
+ /*  2420 */   257,  357,  358,  359,  244,  274,  246,  115,  257,  257,
+ /*  2430 */   118,  326,  295,  295,  393,  318,  108,  257,  244,  244,
+ /*  2440 */   246,  246,  244,  257,  246,  244,  244,  246,  246,  338,
+ /*  2450 */   115,  257,  257,  118,  244,  257,  246,  393,  257,  257,
+ /*  2460 */   257,  115,  257,  244,  118,  246,  295,  257,  427,  257,
+ /*  2470 */   244,  244,  246,  246,  257,  295,  257,  115,  257,  115,
+ /*  2480 */   118,  257,  118,  257,  257,  244,  257,  246,  257,  295,
+ /*  2490 */   295,  427,  115,  295,  257,  118,  295,  295,  257,  244,
+ /*  2500 */   244,  246,  246,  115,  115,  295,  118,  118,  115,  257,
+ /*  2510 */   367,  118,  257,  257,  295,  244,  244,  246,  246,  257,
+ /*  2520 */   115,  295,  295,  118,  257,  244,  257,  246,  257,  257,
+ /*  2530 */   257,  244,  257,  246,  257,  244,  295,  246,  257,  387,
+ /*  2540 */   340,  244,  257,  246,  257,  244,  332,  246,  257,  257,
+ /*  2550 */   295,  295,  257,  345,  257,  257,  257,  257,  257,  257,
+ /*  2560 */   244,  257,  246,  257,  257,  257,  295,  295,  257,  247,
+ /*  2570 */   244,  332,  246,  257,  332,  244,  295,  246,  244,  270,
+ /*  2580 */   246,  332,  295,  257,  428,  258,  295,  244,  257,  246,
+ /*  2590 */   383,  257,  295,  329,  310,  244,  295,  246,  348,  244,
+ /*  2600 */   257,  246,  316,  244,  244,  246,  246,  244,  257,  246,
+ /*  2610 */   377,  295,  257,  310,  309,  321,  257,  257,  271,  309,
+ /*  2620 */   257,  295,  244,  244,  246,  246,  295,  310,  244,  295,
+ /*  2630 */   246,  310,  296,  285,  321,  257,  257,  288,  295,  316,
+ /*  2640 */   244,  257,  246,  244,  273,  246,  295,  394,  316,  296,
+ /*  2650 */   295,  337,  337,  257,  295,  295,  257,  337,  295,  421,
+ /*  2660 */   394,  337,  244,  244,  246,  246,  348,  244,  244,  246,
+ /*  2670 */   246,  313,  296,  295,  295,  257,  257,  420,  313,  295,
+ /*  2680 */   257,  257,  244,  244,  246,  246,  244,  244,  246,  246,
+ /*  2690 */   244,  295,  246,  419,  295,  257,  257,  269,  420,  257,
+ /*  2700 */   257,  247,  244,  257,  246,   92,   40,  113,  244,  380,
+ /*  2710 */   246,  381,   40,  295,  295,  257,  378,  384,  295,  295,
+ /*  2720 */   378,  257,  381,  165,  380,  146,  356,  382,   13,  244,
+ /*  2730 */   244,  246,  246,  295,  295,  349,  349,  295,  295,  420,
+ /*  2740 */   119,  295,  257,  257,  244,  244,  246,  246,  260,  260,
+ /*  2750 */   244,  414,  246,  295,  260,  430,   63,  257,  257,  295,
+ /*  2760 */   244,  328,  246,  257,  328,  160,   41,  327,  327,   91,
+ /*  2770 */   311,  327,  149,  257,  329,  325,  329,  325,  325,  317,
+ /*  2780 */   295,  295,  325,  113,  314,  163,  313,  114,   22,  307,
+ /*  2790 */   314,  313,  260,   91,  291,  295,  295,  148,  321,  260,
+ /*  2800 */   291,  295,  321,  311,  311,  321,  307,  317,  321,  307,
+ /*  2810 */   113,  295,  297,  260,  291,  129,   43,  346,  291,  260,
+ /*  2820 */   341,  260,  291,  297,  106,  280,  280,  280,   46,  113,
+ /*  2830 */   276,  297,  280,  139,  286,  286,  271,  280,  276,  118,
+ /*  2840 */   280,  260,  314,  280,  293,  162,  313,  334,  116,  314,
+ /*  2850 */   333,  321,   80,  324,   71,  113,  264,  366,  260,  104,
+ /*  2860 */   324,  366,  390,  239,   22,  416,  302,  416,  302,  217,
+ /*  2870 */   201,   58,  424,  122,  117,  260,  129,  403,  423,  423,
+ /*  2880 */   268,  416,  402,  423,  423,  402,  423,  117,  391,  423,
+ /*  2890 */   301,  416,  297,  282,  168,  391,  391,  376,  429,  403,
+ /*  2900 */   389,  364,  364,  361,  256,  272,  388,  256,  389,  389,
+ /*  2910 */   388,  256,  256,  282,  272,  270,  270,  282,  256,   49,
+ /*  2920 */   119,   50,  189,  425,  190,   34,   54,  113,  117,   40,
+ /*  2930 */   191,  115,  425,  425,   40,   40,   40,  118,  113,   40,
+ /*  2940 */   113,  106,   40,  157,  113,  191,  118,  115,  119,  113,
+ /*  2950 */   117,  117,   40,   40,   40,   40,  119,  119,  119,  119,
+ /*  2960 */   119,  115,  119,  113,  189,   58,  112,  115,  115,  157,
+ /*  2970 */   106,  124,  146,  158,  157,  155,  132,  147,  117,  113,
+ /*  2980 */   118,  132,  127,  165,  106,  112,  127,   42,  143,   12,
+ /*  2990 */    34,   34,   34,   34,  143,  107,    9,  112,  119,  143,
+ /*  3000 */   143,    8,   52,  155,  146,  118,   52,  117,   60,   17,
+ /*  3010 */   106,  119,   24,  144,  138,   51,  113,  124,  113,  113,
+ /*  3020 */    51,   40,  113,  115,   85,    2,   51,  117,   12,  113,
+ /*  3030 */   107,    9,  148,  115,  115,  118,  115,  113,  118,    9,
+ /*  3040 */   115,  113,    9,  117,    9,  118,  115,  114,  119,  113,
+ /*  3050 */   116,  113,  115,    9,    9,   77,   60,   75,   60,   23,
+ /*  3060 */   118,   82,    9,   87,  115,  118,  115,  115,  127,  195,
+ /*  3070 */     9,  118,  212,    9,  211,    9,  115,    9,  118,  204,
+ /*  3080 */   113,  204,  117,    9,  118,   30,  118,  157,  148,  117,
+ /*  3090 */   223,  148,  227,    9,    9,    9,  113,  113,  118,   73,
+ /*  3100 */   232,  204,  222,  221,  221,   73,  117,   69,  118,   34,
+ /*  3110 */   119,  117,  231,  127,  117,  204,  216,  231,  118,  221,
+ /*  3120 */   219,  118,  118,  113,  113,  119,  113,  164,   52,  115,
+ /*  3130 */   115,  113,  113,  148,  127,  118,  214,   18,  118,  127,
+ /*  3140 */   115,  206,  118,  148,  113,    9,  214,  119,  204,  115,
+ /*  3150 */   113,    9,  113,  431,  431,  113,  115,  431,  115,  431,
+ /*  3160 */   431,  121,  112,  115,  115,  119,  119,  113,  112,  431,
+ /*  3170 */   200,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3180 */   234,  431,  431,  431,  431,  431,  231,  431,  431,  431,
+ /*  3190 */   431,  431,  230,  431,  431,  431,  431,  431,  431,  431,
+ /*  3200 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3210 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3220 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3230 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3240 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3250 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3260 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3270 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3280 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3290 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3300 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3310 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3320 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3330 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3340 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3350 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3360 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3370 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3380 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3390 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3400 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3410 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3420 */   431,  431,  431,  431,  431,  431,  431,  431,  431,  431,
+ /*  3430 */   431,  431,  431,
 };
-#define YY_SHIFT_COUNT    (905)
+#define YY_SHIFT_COUNT    (898)
 #define YY_SHIFT_MIN      (0)
-#define YY_SHIFT_MAX      (3123)
+#define YY_SHIFT_MAX      (3142)
 static const unsigned short int yy_shift_ofst[] = {
- /*     0 */  1507, 1418, 1656, 1531, 1531,  600, 1330, 1332, 1683, 1774,
- /*    10 */  1849, 1882, 1882, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*    20 */  2115, 2115, 2115, 2115, 2115, 2115, 2115,  324, 1225,  600,
- /*    30 */   600,  600,  600,  600,  600,  600,  600, 1882, 2115, 2115,
- /*    40 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*    50 */  2115, 2115, 2115, 2115, 2115,  206,  206,  206,    0,    0,
- /*    60 */   248,  273,  273, 1211, 1958, 2007, 2066, 2115, 2115, 2115,
- /*    70 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*    80 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*    90 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*   100 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*   110 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115,
- /*   120 */  2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 2115, 1256,
- /*   130 */  1256, 1427, 1427,  418,  587,  206,  206,  206,  206,  206,
- /*   140 */   206,  206,  206,  206, 1110, 1110, 1110, 1110,   23,  120,
- /*   150 */   154,  296,  392,  414,  515,  538,  561,  655,  678,  701,
- /*   160 */   795,  818,  911,  934,  959, 1055, 1077, 1100, 1186, 1211,
- /*   170 */  1211, 1211, 1211, 1211, 1211, 1211, 1211, 1211, 1211, 1211,
- /*   180 */  1211, 1211, 1211, 1211, 1211, 1211, 1211, 1211, 1211, 1211,
- /*   190 */  1211, 1211, 1211, 1211, 1231, 1211, 1313, 1346, 1346,   35,
- /*   200 */   135,  135,  135,  135,  135,  135,  135,  105,  256,    6,
- /*   210 */   156,  272,  206,  206,  206,  206,  206,  206,  206,  206,
- /*   220 */   722, 1408,  206,  206,  206,  206,  206,  206,  206,  206,
- /*   230 */   206,  206,  206,  206,  206,  206,  367,  367,  758,  164,
- /*   240 */   175,  337,  337,  337,  373,   10,   10, 3171, 3171, 2127,
- /*   250 */  2063, 2063, 2063,  935,  423,  423,  423,  423, 1125, 1125,
- /*   260 */   156,  989,  272,  272,  272,  272,  272,  272,  272,  272,
- /*   270 */   272,  272,  272,  272,  272,  272,  649, 1029,  206,  206,
- /*   280 */   206,  206,  206,  206,  206,  206,  206,  206,  206,  206,
- /*   290 */  1254,  206, 1239, 1239,  206,  206,  206,  206,  206,  206,
- /*   300 */   206,  206,  206,  206, 1214,  826,  826,  842, 1431, 1431,
- /*   310 */  1807, 1841, 1807,    9,  234, 3171, 3171, 3171, 3171, 3171,
- /*   320 */  3171, 3171, 1224,  372,  749,  749, 1788,  537,  731,  912,
- /*   330 */     4, 1387, 1836,  394, 1032, 1054,  206,  206,  206,  206,
- /*   340 */   206,  206,  206,  206,  206,  206,  206,  206,  206,  206,
- /*   350 */   206,  206, 1594,  206,  206,  206,  206,  206,  206,  206,
- /*   360 */   206,  206,  206,  206, 1565, 1565, 1565,  206,  206,  206,
- /*   370 */   206, 1442,  206,  206, 1281, 1703,  206,  206,  206,  206,
- /*   380 */   206,  206,  206,  206,  206,  206,  206,  206,  206,  206,
- /*   390 */   206,  206,  206, 1625,  206,  206,  458, 1052,  813, 1113,
- /*   400 */  1582, 1510, 1510, 1510,  955, 1510, 1467,  997, 1467, 1509,
- /*   410 */  1467, 1834, 1782,  658, 1664, 2013, 1394, 2013, 2061, 1277,
- /*   420 */  1664, 1664, 1277, 1664, 1394, 2061,  122,  674, 1967, 2177,
- /*   430 */   752, 1743, 1743, 1743, 1743, 1870, 1931, 1931, 2177, 2177,
- /*   440 */  1922, 2016, 1986, 1887, 1986, 1367, 1984, 1715, 1403, 2603,
- /*   450 */  2660,  234, 2588, 2665, 2665,  234, 2588, 2553, 2583, 2721,
- /*   460 */  2721, 2626, 2626, 2626, 2686, 2686, 2593, 2593, 2593, 2713,
- /*   470 */  2713, 2667, 2667, 2667, 2667, 2610, 2659, 2611, 2662, 2756,
- /*   480 */  2611, 2662, 2626, 2692, 2636, 2626, 2692, 2636, 2610, 2610,
- /*   490 */  2636, 2659, 2756, 2636, 2756, 2684, 2626, 2692, 2673, 2761,
- /*   500 */  2626, 2692, 2626, 2692, 2684, 2704, 2704, 2704, 2768, 2703,
- /*   510 */  2703, 2684, 2704, 2683, 2704, 2768, 2704, 2704, 2709, 2626,
- /*   520 */  2611, 2662, 2611, 2669, 2720, 2636, 2758, 2758, 2769, 2769,
- /*   530 */  2726, 2626, 2739, 2739, 2605, 2605, 2828, 2828, 2637, 2655,
- /*   540 */  2655, 2655, 2655, 2801, 2740, 2801, 2740, 2828, 2828, 2605,
- /*   550 */  2655, 2746, 2746, 2746, 2626, 2741, 2754, 2684, 2710, 3171,
- /*   560 */  3171, 3171, 3171, 3171, 3171, 3171, 3171, 3171, 3171, 3171,
- /*   570 */  3171, 3171, 3171, 3171, 3171, 3171, 3171, 3171, 3171, 3171,
- /*   580 */  3171, 3171, 3171, 1411,  796,  134, 1980, 1184, 1377,  805,
- /*   590 */  1288, 1250, 1218, 2011, 1946, 1006, 2030, 1775, 2051, 2088,
- /*   600 */  2091,  346, 2116, 2093, 2036, 2060, 2112, 2151, 2119, 2139,
- /*   610 */  2178, 2180, 2191, 2175, 2047,  606, 1913, 2193, 2183, 2207,
- /*   620 */  2230, 2241, 2130, 1549, 1738, 2223, 2078, 2262, 2248, 2212,
- /*   630 */  2073, 2110, 2283, 2265, 2308, 2155, 2317, 2334, 2335, 2359,
- /*   640 */  2270, 2306, 2350, 2367, 2425, 2341, 2243, 2856, 2857, 2787,
- /*   650 */  2718, 2722, 2875, 2858, 2797, 2796, 2874, 2724, 2802, 2876,
- /*   660 */  2878, 2879, 2804, 2807, 2884, 2813, 2821, 2888, 2772, 2817,
- /*   670 */  2742, 2816, 2814, 2822, 2819, 2820, 2815, 2823, 2824, 2898,
- /*   680 */  2825, 2826, 2827, 2832, 2899, 2829, 2900, 2836, 2901, 2762,
- /*   690 */  2892, 2840, 2838, 2839, 2798, 2799, 2803, 2830, 2850, 2806,
- /*   700 */  2834, 2812, 2818, 2831, 2846, 2847, 2847, 2841, 2805, 2835,
- /*   710 */  2853, 2863, 2833, 2859, 2845, 2837, 2847, 2842, 2931, 2963,
- /*   720 */  2847, 2843, 2942, 2943, 2944, 2945, 2844, 2877, 2972, 2864,
- /*   730 */  2870, 2978, 2873, 2939, 2880, 2940, 2933, 2977, 2881, 2889,
- /*   740 */  2872, 2973, 2855, 2865, 2891, 2950, 2893, 2894, 2887, 2895,
- /*   750 */  2954, 2969, 2896, 2925, 3009, 2902, 2961, 3002, 2903, 2904,
- /*   760 */  2905, 2907, 2909, 3008, 2910, 2906, 3016, 2911, 2914, 2912,
- /*   770 */  2913, 2915, 2917, 3021, 2919, 2922, 2920, 2890, 2924, 2926,
- /*   780 */  3030, 3031, 3033, 2941, 2968, 2970, 3020, 2984, 2964, 2929,
- /*   790 */  3039, 2934, 2906, 2935, 2936, 2937, 2965, 2927, 2848, 2851,
- /*   800 */  2861, 2849, 2946, 3044, 3048, 2947, 2854, 3050, 2852, 2947,
- /*   810 */  3052, 2860, 2947, 3054, 2951, 2949, 2955, 2952, 3060, 2862,
- /*   820 */  3040, 2866, 2868, 2916, 2867, 2947, 2871, 2869, 2928, 2932,
- /*   830 */  2882, 2947, 2956, 2962, 3063, 2974, 3072, 2975, 2980, 2883,
- /*   840 */  3010, 2886, 3013, 2885, 2960, 2947, 2908, 3073, 2947, 2918,
- /*   850 */  3025, 2897, 2947, 2921, 2979, 3056, 2981, 2987, 2989, 2990,
- /*   860 */  2990, 2992, 2982, 2983, 2991, 2974, 3089, 2966, 2971, 2923,
- /*   870 */  2930, 2938, 2953, 2993, 3000, 3064, 2948, 3003, 3005, 3011,
- /*   880 */  3012, 3014, 3015, 2994, 2996, 3017, 3019, 3018, 3007, 3110,
- /*   890 */  3023, 3022, 3026, 3024, 3027, 3028, 3029, 3032, 3034, 3035,
- /*   900 */  3037, 3036, 3120, 3123, 3042, 3043,
+ /*     0 */  1537, 1448, 1686, 1561, 1561,  606, 1470, 1366, 1713, 1804,
+ /*    10 */  1879, 1912, 1912, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*    20 */  2145, 2145, 2145, 2145, 2145,   97,  511,  606,  606,  606,
+ /*    30 */   606,  606,  606,  606,  606, 1912, 2145, 2145, 2145, 2145,
+ /*    40 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*    50 */  2145, 2145, 2145,  182,  182,  182,    0,    0,   23,  273,
+ /*    60 */   298,  392,  298, 1241, 1988, 2037, 2096, 2145, 2145, 2145,
+ /*    70 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*    80 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*    90 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*   100 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*   110 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,
+ /*   120 */  2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145, 2145,  546,
+ /*   130 */   546, 1442, 1442,  299,  873,  182,  182,  182,  182,  182,
+ /*   140 */   182,  182,  182,  182,   10,   10,   10,   10,  117,  150,
+ /*   150 */   250,  413,  438,  531,  567,  661,  684,  707,  801,  824,
+ /*   160 */   847,  941,  964,  989, 1085, 1107, 1130, 1216, 1241, 1241,
+ /*   170 */  1241, 1241, 1241, 1241, 1241, 1241, 1241, 1241, 1241, 1241,
+ /*   180 */  1241, 1241, 1241, 1241, 1241, 1241, 1241, 1241, 1241, 1241,
+ /*   190 */  1241, 1241, 1261, 1241, 1343, 1376, 1376,   96,  513,  513,
+ /*   200 */   513,  513,  513,  513,  513,  285,   11,  159,  394,  252,
+ /*   210 */   182,  182,  182,  182,  182,  182,  182,  182, 1551, 1557,
+ /*   220 */   182,  182,  182,  182,  182,  182,  182,  182,  182,  182,
+ /*   230 */   182,  182,  182,  182, 2056, 2056, 1507,  687,  129,  452,
+ /*   240 */   452,  452,   79,  104,  104, 3193, 3193, 2157, 2093, 2093,
+ /*   250 */  2093, 1240,  802,  802,  802,  802, 2178, 2178,  394, 1341,
+ /*   260 */   252,  252,  252,  252,  252,  252,  252,  252,  252,  252,
+ /*   270 */   252,  252,  252,  252, 1033, 1190,  182,  182,  182,  182,
+ /*   280 */   182,  182,  182,  182,  182,  182,  182,  182, 1654,  182,
+ /*   290 */   929,  929,  182,  182,  182,  182,  182,  182,  182,  182,
+ /*   300 */  1115,   82,   82, 1428, 1940, 1940,  969, 1476,  969,  116,
+ /*   310 */   350, 3193, 3193, 3193, 3193, 3193, 3193, 3193, 1271, 2225,
+ /*   320 */  1066, 1066, 1383,  963, 1646,  966,  541, 1290, 1842,  686,
+ /*   330 */   988, 1062,  182,  182,  182,  182,  182,  182,  182,  182,
+ /*   340 */   182,  182,  182,  182,  182,  182,  182,  182, 1184,  182,
+ /*   350 */   182,  182,  182,  182,  182,  182,  182,  182,  182,  182,
+ /*   360 */  1862, 1862, 1862,  182,  182,  182,  182, 1380,  182,  182,
+ /*   370 */  1413, 1522,  182,  182,  182,  182,  182,  182,  182,  182,
+ /*   380 */   182,  182,  182,  182,  182,  182,  182,  182,  182, 1919,
+ /*   390 */   182,  182, 1423, 1521,  378, 1545, 1101, 1719, 1719, 1719,
+ /*   400 */   657, 1719,  930,  775,  930, 1295,  930, 1155,  316, 1768,
+ /*   410 */  1994, 2068, 2053, 2068, 2125,  533, 1994, 1994,  533, 1994,
+ /*   420 */  2053, 2125, 1716, 1987,  451, 1881, 1962, 1223, 1223, 1223,
+ /*   430 */  1223, 2133, 1829, 1829, 1881, 1881, 2016, 2001, 2066, 1103,
+ /*   440 */  2001, 2001, 2066,  680, 1887, 2113, 2613, 2666,  350, 2594,
+ /*   450 */  2672, 2672,  350, 2594, 2558, 2579, 2715, 2715, 2621, 2621,
+ /*   460 */  2621, 2693, 2693, 2605, 2605, 2605, 2725, 2725, 2678, 2678,
+ /*   470 */  2678, 2678, 2623, 2670, 2622, 2673, 2766, 2622, 2673, 2621,
+ /*   480 */  2702, 2649, 2621, 2702, 2649, 2623, 2623, 2649, 2670, 2766,
+ /*   490 */  2649, 2766, 2697, 2621, 2702, 2686, 2773, 2621, 2702, 2621,
+ /*   500 */  2702, 2697, 2718, 2718, 2718, 2782, 2716, 2716, 2697, 2718,
+ /*   510 */  2694, 2718, 2782, 2718, 2718, 2721, 2621, 2622, 2673, 2622,
+ /*   520 */  2683, 2732, 2649, 2772, 2772, 2783, 2783, 2742, 2621, 2755,
+ /*   530 */  2755, 2624, 2624, 2842, 2842, 2652, 2669, 2669, 2669, 2669,
+ /*   540 */  2669, 2813, 2751, 2813, 2751, 2842, 2842, 2624, 2669, 2757,
+ /*   550 */  2757, 2757, 2621, 2747, 2770, 2697, 2726, 3193, 3193, 3193,
+ /*   560 */  3193, 3193, 3193, 3193, 3193, 3193, 3193, 3193, 3193, 3193,
+ /*   570 */  3193, 3193, 3193, 3193, 3193, 3193, 3193, 3193, 3193, 3193,
+ /*   580 */  3193, 1640, 1699,   13, 1757, 2032,  700, 1011, 1170,  766,
+ /*   590 */  1740, 2164,  145, 2174,  887, 2199, 2204, 1911, 1371, 1937,
+ /*   600 */  2216, 1615, 2042, 2222, 1566, 2230, 2248, 2270, 2289, 2290,
+ /*   610 */  2168, 2160,    4, 2213, 2312, 2240, 2283, 2335, 2136, 2192,
+ /*   620 */  1652, 2141, 1964, 2346, 2017, 2075, 2296, 2142, 2362, 2147,
+ /*   630 */  2364, 2377, 2389, 2393, 2328, 2276, 2279, 2388, 2405, 2282,
+ /*   640 */  2293, 2870, 2871, 2801, 2734, 2733, 2891, 2872, 2814, 2811,
+ /*   650 */  2889, 2739, 2816, 2894, 2895, 2896, 2819, 2825, 2899, 2827,
+ /*   660 */  2835, 2902, 2786, 2831, 2754, 2832, 2828, 2836, 2833, 2834,
+ /*   670 */  2829, 2837, 2838, 2912, 2839, 2840, 2841, 2846, 2913, 2843,
+ /*   680 */  2914, 2850, 2915, 2775, 2907, 2854, 2852, 2853, 2812, 2815,
+ /*   690 */  2817, 2844, 2864, 2820, 2847, 2830, 2826, 2845, 2861, 2862,
+ /*   700 */  2862, 2855, 2818, 2849, 2866, 2878, 2848, 2873, 2859, 2851,
+ /*   710 */  2862, 2856, 2945, 2977, 2862, 2858, 2956, 2957, 2958, 2959,
+ /*   720 */  2857, 2888, 2987, 2879, 2885, 2993, 2890, 2950, 2887, 2954,
+ /*   730 */  2948, 2992, 2892, 2904, 2893, 2988, 2869, 2876, 2903, 2964,
+ /*   740 */  2905, 2906, 2908, 2909, 2969, 2981, 2910, 2939, 3023, 2916,
+ /*   750 */  2975, 3016, 2917, 2918, 2919, 2921, 2923, 3022, 2924, 2920,
+ /*   760 */  3030, 2925, 2928, 2926, 2927, 2929, 2931, 3035, 2933, 2936,
+ /*   770 */  2934, 2884, 2938, 2937, 3033, 3044, 3045, 2978, 2996, 2982,
+ /*   780 */  3036, 2998, 2979, 2942, 3053, 2949, 2920, 2951, 2952, 2947,
+ /*   790 */  2976, 2941, 2860, 2863, 2874, 2865, 3061, 2953, 2875, 3064,
+ /*   800 */  2867, 2953, 2877, 3066, 2961, 2960, 2967, 2965, 2966, 3068,
+ /*   810 */  3074, 2880, 3055, 2868, 2881, 2930, 2882, 2953, 2897, 2883,
+ /*   820 */  2940, 2943, 2886, 2953, 2968, 2972, 3084, 2980, 3085, 2983,
+ /*   830 */  2984, 2898, 3026, 2901, 3032, 2900, 2986, 2953, 2911, 2922,
+ /*   840 */  2989, 2932, 3038, 2935, 2953, 2944, 2990, 3075, 3000, 2994,
+ /*   850 */  3003, 3004, 3004, 2997, 3010, 3011, 2991, 2980, 3086, 2985,
+ /*   860 */  2995, 2946, 2955, 2962, 2963, 2966, 3006, 3013, 3076, 2970,
+ /*   870 */  3014, 3015, 3018, 3017, 3019, 3020, 3007, 3012, 3024, 3025,
+ /*   880 */  3031, 3028, 3119, 3037, 3034, 3039, 3040, 3041, 3042, 3043,
+ /*   890 */  3046, 3047, 3048, 3049, 3054, 3136, 3142, 3050, 3056,
 };
-#define YY_REDUCE_COUNT (582)
-#define YY_REDUCE_MIN   (-419)
-#define YY_REDUCE_MAX   (2646)
+#define YY_REDUCE_COUNT (580)
+#define YY_REDUCE_MIN   (-298)
+#define YY_REDUCE_MAX   (2662)
 static const short yy_reduce_ofst[] = {
- /*     0 */  1255, 2014, 2069, 1440, 1482,   24,  358, -185,  159, -182,
- /*    10 */  1335,  222, 1504,  422, 1351,  207, 1334, 1374, 1519, 1536,
- /*    20 */  1578, 1308, 1606, 1632, 1702, 1528, 1777, 1263,  -22,  338,
- /*    30 */   361,  384,  520,  543,  546,  571,  618, 1350,  225,  627,
- /*    40 */  1572, 1673, 1719, 1763, 1773, 1830, 1791, 1443, 1890, 1983,
- /*    50 */  2003, 2004, 2023, 2026, 2038, -243,  -34,  603, -259, -257,
- /*    60 */   142, -254,  807, 1034, 1898, 2071, 2090, 2098, 2105, 2106,
- /*    70 */  2113, 2121, 2137, 2140, 2145, 2160, 2165, 2166, 2174, 2192,
- /*    80 */  2195, 2199, 2200, 2219, 2220, 2224, 2227, 2242, 2245, 2252,
- /*    90 */  2259, 2260, 2264, 2267, 2274, 2279, 2282, 2286, 2289, 2304,
- /*   100 */  2321, 2322, 2336, 2339, 2344, 2345, 2348, 2351, 2354, 2366,
- /*   110 */  2369, 2375, 2376, 2381, 2384, 2409, 2410, 2429, 2434, 2438,
- /*   120 */  2439, 2443, 2444, 2463, 2464, 2468, 2469, 2473, 2491,  321,
- /*   130 */   670,  393,  673, -219,   34, 1543, -240,  966,  991, 1141,
- /*   140 */   884, 1345,  968, 1133,  549,  736,  549,  736, -199, -199,
- /*   150 */  -199, -199, -199, -199, -199, -199, -199, -199, -199, -199,
- /*   160 */  -199, -199, -199, -199, -199, -199, -199, -199, -199, -199,
- /*   170 */  -199, -199, -199, -199, -199, -199, -199, -199, -199, -199,
- /*   180 */  -199, -199, -199, -199, -199, -199, -199, -199, -199, -199,
- /*   190 */  -199, -199, -199, -199, -199, -199, -199, -199, -199, -199,
- /*   200 */  -199, -199, -199, -199, -199, -199, -199, -199, -199, -199,
- /*   210 */  -238,  127, 1212, 1480, 1496, 1502, 1584, 1659, 1661, 1690,
- /*   220 */  -280,   15,  208,   76,  305, 1299, 1627, 1629, 1641, 1642,
- /*   230 */  1655,  992, -242,  152, 1692, -239,  485,  532,  787, -199,
- /*   240 */  -258, 1139, 1391, 1481, 1094, -199, -199, -199, -199, -180,
- /*   250 */  -137, -137, -137, -178, -233,  -48,  123,  504,  286,  659,
- /*   260 */   788,  607,  213,  858,  925, 1134, 1146, 1174, 1251, 1333,
- /*   270 */  1364, 1438, 1500, 1602, 1618, 1704, 1004, 1004, 1343, 1495,
- /*   280 */  1671,  323,  907, 1145,  909, 1063, 1209, 1378,  102, 1516,
- /*   290 */    67,  104,  815, 1109,  300, 1458, 1059, 1267,  -32, 1245,
- /*   300 */  1248,  269, 1465, 1538,  667, 1376, 1393,  882, 1355, 1541,
- /*   310 */  1799, 1616, 1827, 1705, 1713, 1745, 1866, 1872, 1884, 1886,
- /*   320 */   404, 1894, -419, -279,  107,  472,  664,  739,  906, 1080,
- /*   330 */   664, 1304, 1304, 1319, 1392, 1422, 1456, 1470, 1608, 1631,
- /*   340 */  1654, 1816, 1832, 1837, 1878, 1930, 1950, 1955, 1962, 1973,
- /*   350 */  1979, 1987,  985, 2017, 2040, 2045, 2080, 2083, 2096, 2133,
- /*   360 */  2135, 2138, 2141, 2146, 2095, 2131, 2163, 2156, 2162, 2168,
- /*   370 */  2172, 1997, 2210, 2217, 2102, 2111, 2222, 2225, 2228, 2235,
- /*   380 */  2236, 2244, 2250, 2255, 2272, 2277, 2285, 2287, 2288, 2292,
- /*   390 */  2294, 2295, 2296, 2182, 2299, 1304, 2170, 2201, 2213, 2231,
- /*   400 */  2290, 2232, 2238, 2240, 1997, 2254, 2305, 2144, 2305, 2328,
- /*   410 */  2305, 2204, 2226, 2247, 2297, 2300, 2298, 2309, 2256, 2303,
- /*   420 */  2319, 2325, 2315, 2327, 2326, 2258, 2373, 2360, 2374, 2352,
- /*   430 */  2362, 2314, 2320, 2323, 2331, 2342, 2346, 2349, 2356, 2378,
- /*   440 */  2251, 2249, 2269, 2246, 2312, 2263, 2271, 2412, 2445, 2266,
- /*   450 */  2318, 2338, 2330, 2353, 2358, 2343, 2347, 2340, 2385, 2391,
- /*   460 */  2393, 2484, 2485, 2486, 2421, 2422, 2426, 2427, 2428, 2431,
- /*   470 */  2432, 2437, 2440, 2441, 2442, 2458, 2454, 2459, 2462, 2470,
- /*   480 */  2465, 2467, 2518, 2492, 2466, 2524, 2494, 2471, 2477, 2478,
- /*   490 */  2472, 2474, 2483, 2475, 2487, 2500, 2538, 2508, 2455, 2476,
- /*   500 */  2543, 2513, 2545, 2515, 2510, 2529, 2530, 2531, 2537, 2532,
- /*   510 */  2533, 2519, 2535, 2550, 2542, 2547, 2544, 2546, 2534, 2568,
- /*   520 */  2516, 2520, 2517, 2498, 2502, 2521, 2479, 2480, 2523, 2525,
- /*   530 */  2575, 2580, 2541, 2548, 2461, 2461, 2436, 2446, 2430, 2433,
- /*   540 */  2435, 2447, 2448, 2456, 2481, 2460, 2482, 2449, 2450, 2461,
- /*   550 */  2451, 2488, 2489, 2490, 2604, 2599, 2571, 2576, 2499, 2514,
- /*   560 */  2522, 2526, 2452, 2496, 2501, 2503, 2505, 2506, 2595, 2632,
- /*   570 */  2634, 2635, 2638, 2614, 2625, 2627, 2628, 2630, 2619, 2493,
- /*   580 */  2495, 2497, 2646,
+ /*     0 */   283, 2064, 2041, 1472, 1643, -251,    6, -191, -165,  327,
+ /*    10 */  1205, -166,  854,  570,  710, 1138, 1285, 1367, 1382, 1404,
+ /*    20 */  1242, 1410, 1475, 1317, 1139, 1275, -199, -196,   52,   95,
+ /*    30 */   220,  416,  462,  487,  509, 1512, 1540, 1544, 1612, 1678,
+ /*    40 */  1388, 1635, 1734, 1749, 1789, 1687, 1823, 1811, 1816, 1651,
+ /*    50 */  1830, 1880, 1924, -241, 1481,  540, -257, -252, -182,  996,
+ /*    60 */  1041,  789, 1087, 1159, 1400, 1795, 1930, 2034, 2044, 2097,
+ /*    70 */  2098, 2114, 2118, 2121, 2137, 2138, 2171, 2180, 2194, 2195,
+ /*    80 */  2198, 2201, 2202, 2210, 2219, 2226, 2227, 2241, 2255, 2256,
+ /*    90 */  2271, 2272, 2281, 2287, 2291, 2297, 2301, 2316, 2326, 2331,
+ /*   100 */  2334, 2343, 2351, 2355, 2359, 2360, 2363, 2378, 2379, 2384,
+ /*   110 */  2396, 2399, 2418, 2419, 2423, 2424, 2438, 2439, 2442, 2443,
+ /*   120 */  2446, 2458, 2464, 2485, 2486, 2500, 2501, 2506, 2516,  -34,
+ /*   130 */   105, 1497, 1739,   37,  630,  379,  174, 1310, 1416, 1568,
+ /*   140 */   890, 1704,  916, 1224, -193,  142, -193,  142,  317,  317,
+ /*   150 */   317,  317,  317,  317,  317,  317,  317,  317,  317,  317,
+ /*   160 */   317,  317,  317,  317,  317,  317,  317,  317,  317,  317,
+ /*   170 */   317,  317,  317,  317,  317,  317,  317,  317,  317,  317,
+ /*   180 */   317,  317,  317,  317,  317,  317,  317,  317,  317,  317,
+ /*   190 */   317,  317,  317,  317,  317,  317,  317,  317,  317,  317,
+ /*   200 */   317,  317,  317,  317,  317,  317,  317,  317,  490,  702,
+ /*   210 */  1473, 1616, 1722, 1728, 1809, 1915, 1934, 1939,  -87, -256,
+ /*   220 */   495, 1954,   62,  471,  634,  636,  935, 1171,  295,  698,
+ /*   230 */   560, 1174, 2024,  154,  268,  679, 1017,  317,  957, 1140,
+ /*   240 */  1207, 1501, -189,  317,  317,  317,  317,  237, -275, -275,
+ /*   250 */  -275,  223,  616,  812, 1112, 1172, -298, -213, -253,  -72,
+ /*   260 */   758,  939, 1226, 1228, 1305, 1319, 1331, 1384, 1425, 1458,
+ /*   270 */  1606, 1697, 1702, 1711, -288, -288, 1490, 1685, 1714,  156,
+ /*   280 */   -56,  470,   85,  227,  979, 1071, 1443, 1267, 1113,  382,
+ /*   290 */  1055, 1094, 1452, -170,  915, 1024,  175,  678,  489, -121,
+ /*   300 */   752, 1258, 1478, 1620, 1538, 1618,  589,  577, 1723, 1629,
+ /*   310 */  1670, 1698, 1867, 1874, 1903, 1958, 1752, 1960,   21,  234,
+ /*   320 */   248,  290,  417,  940,  674, 1237,  417, 1255, 1255, 1281,
+ /*   330 */  1307, 1408, 1488, 1514, 1528, 1559, 1594, 1737, 1785, 1851,
+ /*   340 */  1873, 1907, 1984, 2010, 2015, 2030, 2059, 2067,  740, 2144,
+ /*   350 */  2146, 2153, 2162, 2163, 2172, 2186, 2203, 2205, 2212, 2217,
+ /*   360 */  2025, 2128, 2151, 2221, 2224, 2229, 2231, 2111, 2237, 2252,
+ /*   370 */  2038, 2143, 2262, 2267, 2269, 2273, 2275, 2277, 2285, 2292,
+ /*   380 */  2295, 2298, 2299, 2300, 2302, 2304, 2306, 2307, 2308, 2117,
+ /*   390 */  2311, 1255, 2152, 2105, 2208, 2200, 2309, 2214, 2239, 2242,
+ /*   400 */  2111, 2249, 2327, 2156, 2327, 2322, 2327, 2207, 2233, 2264,
+ /*   410 */  2284, 2305, 2286, 2310, 2250, 2294, 2303, 2317, 2313, 2321,
+ /*   420 */  2323, 2318, 2347, 2348, 2371, 2336, 2349, 2314, 2315, 2320,
+ /*   430 */  2324, 2332, 2358, 2365, 2353, 2376, 2238, 2257, 2253, 2274,
+ /*   440 */  2278, 2319, 2266, 2337, 2428, 2454, 2325, 2333, 2329, 2330,
+ /*   450 */  2338, 2342, 2344, 2341, 2345, 2370, 2386, 2387, 2488, 2489,
+ /*   460 */  2494, 2433, 2436, 2440, 2441, 2444, 2445, 2447, 2450, 2452,
+ /*   470 */  2453, 2457, 2459, 2462, 2470, 2473, 2482, 2476, 2478, 2532,
+ /*   480 */  2503, 2477, 2539, 2509, 2481, 2492, 2493, 2484, 2490, 2499,
+ /*   490 */  2487, 2502, 2515, 2553, 2523, 2471, 2479, 2559, 2527, 2561,
+ /*   500 */  2531, 2526, 2545, 2546, 2547, 2554, 2548, 2549, 2534, 2552,
+ /*   510 */  2565, 2557, 2562, 2560, 2563, 2551, 2581, 2528, 2533, 2535,
+ /*   520 */  2513, 2517, 2530, 2491, 2495, 2529, 2536, 2592, 2598, 2564,
+ /*   530 */  2566, 2472, 2472, 2449, 2451, 2448, 2455, 2456, 2460, 2461,
+ /*   540 */  2463, 2474, 2480, 2496, 2483, 2465, 2475, 2472, 2466, 2497,
+ /*   550 */  2504, 2505, 2615, 2612, 2589, 2595, 2521, 2537, 2538, 2542,
+ /*   560 */  2469, 2511, 2518, 2519, 2522, 2520, 2611, 2648, 2651, 2655,
+ /*   570 */  2656, 2631, 2633, 2642, 2645, 2646, 2635, 2498, 2507, 2508,
+ /*   580 */  2662,
 };
 static const YYACTIONTYPE yy_default[] = {
- /*     0 */  1977, 1977, 1977, 2031, 1837, 2125, 1837, 1837, 1837, 1837,
- /*    10 */  1837, 1837, 1837, 2031, 2031, 1837, 1837, 1837, 1837, 1837,
- /*    20 */  1837, 1837, 1837, 1837, 1837, 1837, 2031, 1837, 1837, 1837,
- /*    30 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*    40 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*    50 */  1837, 1896, 1837, 1837, 1837, 1837, 1837, 1837, 2054, 2054,
- /*    60 */  2188, 2333, 2333, 2103, 1837, 1837, 1837, 1837, 1837, 1837,
- /*    70 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*    80 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*    90 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   100 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   110 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   120 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   130 */  1837, 2233, 2233, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   140 */  1837, 1837, 1837, 1837, 1979, 1978, 1837, 1837, 2121, 1837,
- /*   150 */  2318, 1837, 1998, 1837, 1837, 1837, 1837, 1837, 1837, 2032,
- /*   160 */  2033, 2360, 1837, 1837, 2306, 1837, 1837, 1837, 1837, 2397,
- /*   170 */  2192, 2185, 2189, 2004, 2003, 2002, 2001, 2153, 2135, 2113,
- /*   180 */  2117, 2123, 2122, 2365, 2361, 2357, 2315, 2343, 2366, 2032,
- /*   190 */  1892, 1893, 1891, 1895, 1837, 2033, 2023, 2029, 2022, 1888,
- /*   200 */  1882, 1881, 1880, 2021, 1889, 1885, 1879, 2020, 2024, 2018,
- /*   210 */  1901, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   220 */  2205, 1957, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   230 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 2035, 2019,
- /*   240 */  2103, 2036, 1849, 1847, 1837, 2026, 2025, 2028, 2027, 1837,
- /*   250 */  2074, 1907, 1906, 2193, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   260 */  1837, 2233, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   270 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   280 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   290 */  2137, 1837, 2233, 2233, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   300 */  1837, 1837, 1837, 1837, 2103, 2233, 2233, 2279, 1995, 1995,
- /*   310 */  1852, 2118, 1852, 2273, 2259, 2216, 2102, 2102, 2102, 2102,
- /*   320 */  2125, 2102, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   330 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   340 */  1837, 1837, 1837, 2182, 2180, 1837, 2087, 1837, 1837, 1837,
- /*   350 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   360 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   370 */  1837, 1837, 1837, 1837, 2106, 1837, 1837, 1837, 1837, 1837,
- /*   380 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   390 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 2082, 1837, 2146,
- /*   400 */  1961, 2106, 2106, 2106, 2111, 2106, 1963, 1837, 1962, 2109,
- /*   410 */  2095, 1837, 2203, 2076, 2007, 1997, 2110, 1997, 2158, 2112,
- /*   420 */  2007, 2007, 2112, 2007, 2110, 2158, 1928, 1951, 1921, 2054,
- /*   430 */  1837, 2137, 2137, 2137, 2137, 2110, 2118, 2118, 2054, 2054,
- /*   440 */  1837, 2339, 1837, 2337, 1837, 2327, 2385, 1894, 2109, 1837,
- /*   450 */  1837, 1837, 2265, 1837, 1837, 1837, 2265, 2267, 2193, 2187,
- /*   460 */  2187, 1873, 1873, 1873, 2090, 2090, 2086, 2086, 2086, 2076,
- /*   470 */  2076, 2066, 2066, 2066, 2066, 2014, 2005, 2120, 2118, 1986,
- /*   480 */  2120, 2118, 1873, 2200, 2112, 1873, 2200, 2112, 2014, 2014,
- /*   490 */  2112, 2005, 1986, 2112, 1986, 1971, 1873, 2200, 2152, 2150,
- /*   500 */  1873, 2200, 1873, 2200, 1971, 1959, 1959, 1959, 1943, 1837,
- /*   510 */  1837, 1971, 1959, 1928, 1959, 1943, 1959, 1959, 1946, 1873,
- /*   520 */  2120, 2118, 2120, 2116, 2114, 2112, 2243, 2243, 2057, 2057,
- /*   530 */  1875, 1873, 1975, 1975, 2389, 2394, 2331, 2331, 2387, 2385,
- /*   540 */  2385, 2385, 2385, 2304, 2302, 2304, 2302, 2331, 2331, 2393,
- /*   550 */  2385, 2282, 2282, 2282, 1873, 1837, 1837, 1971, 2251, 2221,
- /*   560 */  2221, 2216, 2404, 2280, 2279, 2280, 2279, 2280, 1909, 2103,
- /*   570 */  2103, 2103, 2103, 1909, 1930, 1930, 1961, 1961, 1909, 2379,
- /*   580 */  2379, 2379, 2103, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   590 */  1837, 1837, 1837, 1853, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   600 */  2165, 2075, 1991, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   610 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   620 */  1837, 1968, 1837, 1837, 1837, 1837, 1837, 2292, 1837, 2356,
- /*   630 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   640 */  1837, 1837, 1837, 1837, 1837, 1837, 1859, 1837, 2195, 2408,
- /*   650 */  1837, 1837, 1837, 1837, 2211, 1837, 1837, 1837, 1837, 1837,
- /*   660 */  1837, 1837, 2274, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   670 */  1837, 1837, 2260, 1837, 1837, 1837, 1837, 1837, 2262, 1837,
- /*   680 */  1837, 1837, 2261, 1837, 1837, 1837, 1837, 2257, 1837, 1837,
- /*   690 */  1837, 1837, 1837, 1837, 2081, 1837, 1837, 1837, 1837, 1837,
- /*   700 */  1837, 1837, 1837, 1837, 1992, 1999, 2000, 1837, 1837, 1837,
- /*   710 */  1837, 1837, 1837, 1837, 1837, 1837, 2013, 1837, 1837, 1837,
- /*   720 */  2008, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 2156,
- /*   730 */  1837, 1837, 1837, 1837, 2149, 2148, 1837, 1837, 2063, 1837,
- /*   740 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   750 */  1837, 1926, 1837, 1837, 1837, 1837, 1837, 1837, 1899, 1837,
- /*   760 */  1837, 1837, 1837, 1837, 1837, 2115, 1837, 1837, 1837, 1837,
- /*   770 */  2248, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   780 */  1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 1837, 2119,
- /*   790 */  1837, 1837, 2030, 1837, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   800 */  1837, 2377, 2340, 1837, 1837, 2375, 1837, 1837, 1837, 2374,
- /*   810 */  1837, 1837, 2373, 1837, 1837, 1837, 1837, 2292, 1837, 1837,
- /*   820 */  1837, 1837, 1837, 1837, 1837, 2369, 1837, 1837, 1837, 1837,
- /*   830 */  1837, 2364, 2328, 2293, 1837, 2359, 1837, 1837, 1837, 1837,
- /*   840 */  1837, 1837, 1837, 1837, 1837, 2353, 1837, 1837, 2352, 1837,
- /*   850 */  1837, 1837, 2350, 1837, 2349, 1837, 2348, 1837, 2347, 2346,
- /*   860 */  2345, 1837, 1837, 1837, 1837, 2334, 1837, 1837, 1837, 1837,
- /*   870 */  1837, 1837, 1837, 2386, 1837, 1837, 1837, 1837, 1837, 1837,
- /*   880 */  2210, 1837, 2209, 1837, 1837, 1837, 1837, 1837, 2044, 1837,
- /*   890 */  1837, 1837, 1837, 1863, 1837, 1837, 1837, 1860, 1837, 1837,
- /*   900 */  1837, 1837, 1837, 1837, 1837, 1837,
+ /*     0 */  1968, 1968, 1968, 2022, 1828, 2116, 1828, 1828, 1828, 1828,
+ /*    10 */  1828, 1828, 1828, 2022, 2022, 1828, 1828, 1828, 1828, 1828,
+ /*    20 */  1828, 1828, 1828, 1828, 2022, 1828, 1828, 1828, 1828, 1828,
+ /*    30 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*    40 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1887,
+ /*    50 */  1828, 1828, 1828, 1828, 1828, 1828, 2045, 2045, 2373, 2179,
+ /*    60 */  2324, 2373, 2324, 2094, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*    70 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*    80 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*    90 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   100 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   110 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   120 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   130 */  1828, 2224, 2224, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   140 */  1828, 1828, 1828, 1828, 1970, 1969, 1828, 1828, 2112, 1828,
+ /*   150 */  2309, 1828, 1989, 1828, 1828, 1828, 1828, 1828, 1828, 2023,
+ /*   160 */  2024, 1828, 1828, 2297, 1828, 1828, 1828, 1828, 2385, 2183,
+ /*   170 */  2176, 2180, 1995, 1994, 1993, 1992, 2144, 2126, 2104, 2108,
+ /*   180 */  2114, 2113, 2356, 2348, 2306, 2334, 2357, 2023, 1883, 1884,
+ /*   190 */  1882, 1886, 1828, 2024, 2014, 2020, 2013, 1879, 1873, 1872,
+ /*   200 */  1871, 2012, 1880, 1876, 1870, 2011, 2015, 2009, 1892, 1828,
+ /*   210 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 2196, 1948,
+ /*   220 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   230 */  1828, 1828, 1828, 1828, 1828, 1828, 2026, 2010, 2094, 2027,
+ /*   240 */  1840, 1838, 1828, 2017, 2016, 2019, 2018, 1828, 2065, 1898,
+ /*   250 */  1897, 2184, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 2224,
+ /*   260 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   270 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   280 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 2128, 1828,
+ /*   290 */  2224, 2224, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   300 */  2094, 2224, 2224, 2270, 1986, 1986, 1843, 2109, 1843, 2264,
+ /*   310 */  2250, 2207, 2093, 2093, 2093, 2093, 2116, 2093, 1828, 1828,
+ /*   320 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   330 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 2173,
+ /*   340 */  2171, 1828, 2078, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   350 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   360 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   370 */  2097, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   380 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   390 */  1828, 1828, 1828, 2073, 1828, 2137, 1952, 2097, 2097, 2097,
+ /*   400 */  2102, 2097, 1954, 1828, 1953, 2100, 2086, 1828, 2194, 2067,
+ /*   410 */  1998, 1988, 2101, 1988, 2149, 2103, 1998, 1998, 2103, 1998,
+ /*   420 */  2101, 2149, 1919, 1942, 1912, 2045, 1828, 2128, 2128, 2128,
+ /*   430 */  2128, 2101, 2109, 2109, 2045, 2045, 1828, 2330, 1828, 2328,
+ /*   440 */  2330, 2330, 1828, 2318, 1885, 2100, 1828, 1828, 1828, 2256,
+ /*   450 */  1828, 1828, 1828, 2256, 2258, 2184, 2178, 2178, 1864, 1864,
+ /*   460 */  1864, 2081, 2081, 2077, 2077, 2077, 2067, 2067, 2057, 2057,
+ /*   470 */  2057, 2057, 2005, 1996, 2111, 2109, 1977, 2111, 2109, 1864,
+ /*   480 */  2191, 2103, 1864, 2191, 2103, 2005, 2005, 2103, 1996, 1977,
+ /*   490 */  2103, 1977, 1962, 1864, 2191, 2143, 2141, 1864, 2191, 1864,
+ /*   500 */  2191, 1962, 1950, 1950, 1950, 1934, 1828, 1828, 1962, 1950,
+ /*   510 */  1919, 1950, 1934, 1950, 1950, 1937, 1864, 2111, 2109, 2111,
+ /*   520 */  2107, 2105, 2103, 2234, 2234, 2048, 2048, 1866, 1864, 1966,
+ /*   530 */  1966, 2377, 2382, 2322, 2322, 2375, 2373, 2373, 2373, 2373,
+ /*   540 */  2373, 2295, 2293, 2295, 2293, 2322, 2322, 2381, 2373, 2273,
+ /*   550 */  2273, 2273, 1864, 1828, 1828, 1962, 2242, 2212, 2212, 2207,
+ /*   560 */  2392, 2271, 2270, 2271, 2270, 2271, 1900, 2094, 2094, 2094,
+ /*   570 */  2094, 1900, 1921, 1921, 1952, 1952, 1900, 2369, 2369, 2369,
+ /*   580 */  2094, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   590 */  1844, 1828, 1828, 1828, 1828, 1828, 1828, 2156, 2066, 1982,
+ /*   600 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   610 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1959, 1828,
+ /*   620 */  1828, 1828, 2283, 1828, 2347, 1828, 1828, 1828, 1828, 1828,
+ /*   630 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   640 */  1850, 1828, 2186, 2396, 1828, 1828, 1828, 1828, 2202, 1828,
+ /*   650 */  1828, 1828, 1828, 1828, 1828, 1828, 2265, 1828, 1828, 1828,
+ /*   660 */  1828, 1828, 1828, 1828, 1828, 1828, 2251, 1828, 1828, 1828,
+ /*   670 */  1828, 1828, 2253, 1828, 1828, 1828, 2252, 1828, 1828, 1828,
+ /*   680 */  1828, 2248, 1828, 1828, 1828, 1828, 1828, 1828, 2072, 1828,
+ /*   690 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1983, 1990,
+ /*   700 */  1991, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   710 */  2004, 1828, 1828, 1828, 1999, 1828, 1828, 1828, 1828, 1828,
+ /*   720 */  1828, 1828, 1828, 2147, 1828, 1828, 1828, 1828, 2140, 2139,
+ /*   730 */  1828, 1828, 2054, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   740 */  1828, 1828, 1828, 1828, 1828, 1917, 1828, 1828, 1828, 1828,
+ /*   750 */  1828, 1828, 1890, 1828, 1828, 1828, 1828, 1828, 1828, 2106,
+ /*   760 */  1828, 1828, 1828, 1828, 2239, 1828, 1828, 1828, 1828, 1828,
+ /*   770 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
+ /*   780 */  1828, 1828, 1828, 2110, 1828, 1828, 2021, 1828, 1828, 1828,
+ /*   790 */  1828, 1828, 1828, 1828, 1828, 2367, 1828, 2365, 1828, 1828,
+ /*   800 */  1828, 2364, 1828, 1828, 1828, 1828, 1828, 1828, 2331, 1828,
+ /*   810 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 2360, 1828, 1828,
+ /*   820 */  1828, 1828, 1828, 2355, 2319, 2284, 1828, 2350, 1828, 1828,
+ /*   830 */  1828, 1828, 1828, 1828, 1828, 1828, 1828, 2344, 1828, 1828,
+ /*   840 */  1828, 1828, 1828, 1828, 2341, 1828, 2340, 1828, 2339, 1828,
+ /*   850 */  2338, 2337, 2336, 1828, 1828, 1828, 1828, 2325, 1828, 1828,
+ /*   860 */  1828, 1828, 1828, 1828, 1828, 2374, 2283, 1828, 1828, 1828,
+ /*   870 */  1828, 1828, 1828, 2201, 1828, 2200, 1828, 1828, 1828, 1828,
+ /*   880 */  1828, 2035, 1828, 1828, 1828, 1828, 1854, 1828, 1828, 1828,
+ /*   890 */  1851, 1828, 1828, 1828, 1828, 1828, 1828, 1828, 1828,
 };
 /********** End of lemon-generated parsing tables *****************************/
 
@@ -15914,7 +15909,6 @@ static const YYCODETYPE yyFallback[] = {
    40,  /*      EDGES => ID */
    40,  /*      MERGE => ID */
    40,  /* OVERLAPPING => ID */
-   40,  /* CONSECUTIVE => ID */
    40,  /*  INTERVALS => ID */
    40,  /*     EVENTS => ID */
    40,  /*       STOP => ID */
@@ -15923,7 +15917,6 @@ static const YYCODETYPE yyFallback[] = {
    40,  /*    CLOSING => ID */
    40,  /*         AT => ID */
    40,  /*      PATHS => ID */
-   40,  /*   SIBLINGS => ID */
    40,  /*     PARENT => ID */
    40,  /*   INDIRECT => ID */
    40,  /*     INVERT => ID */
@@ -16242,225 +16235,222 @@ static const char *const yyTokenName[] = {
   /*  212 */ "EDGES",
   /*  213 */ "MERGE",
   /*  214 */ "OVERLAPPING",
-  /*  215 */ "CONSECUTIVE",
-  /*  216 */ "INTERVALS",
-  /*  217 */ "EVENTS",
-  /*  218 */ "STOP",
-  /*  219 */ "KEEPING",
-  /*  220 */ "OPEN",
-  /*  221 */ "CLOSING",
-  /*  222 */ "AT",
-  /*  223 */ "PATHS",
-  /*  224 */ "SIBLINGS",
-  /*  225 */ "PARENT",
-  /*  226 */ "INDIRECT",
-  /*  227 */ "INVERT",
-  /*  228 */ "EXPAND",
-  /*  229 */ "CHARGE",
-  /*  230 */ "LEAF",
-  /*  231 */ "ROOT",
-  /*  232 */ "FIND",
-  /*  233 */ "NEAREST",
-  /*  234 */ "ANCESTOR",
-  /*  235 */ "DESCENDANT",
-  /*  236 */ "SELF",
-  /*  237 */ "CONTRACT",
-  /*  238 */ "ABSORB",
-  /*  239 */ "PRUNE",
-  /*  240 */ "REPARENT",
-  /*  241 */ "PIPE",
-  /*  242 */ "input",
-  /*  243 */ "cmdlist",
-  /*  244 */ "ecmd",
-  /*  245 */ "cmdx",
-  /*  246 */ "error",
-  /*  247 */ "cmd",
-  /*  248 */ "expr",
-  /*  249 */ "distinct",
-  /*  250 */ "exprlist",
-  /*  251 */ "sortlist",
-  /*  252 */ "filter_over",
-  /*  253 */ "typetoken",
-  /*  254 */ "typename",
-  /*  255 */ "signed",
-  /*  256 */ "selcollist",
-  /*  257 */ "sclp",
-  /*  258 */ "scanpt",
-  /*  259 */ "nm",
-  /*  260 */ "multiselect_op",
-  /*  261 */ "in_op",
-  /*  262 */ "dbnm",
-  /*  263 */ "selectnowith",
-  /*  264 */ "oneselect",
-  /*  265 */ "select",
-  /*  266 */ "paren_exprlist",
-  /*  267 */ "likeop",
-  /*  268 */ "between_op",
-  /*  269 */ "case_operand",
-  /*  270 */ "case_exprlist",
-  /*  271 */ "case_else",
-  /*  272 */ "scantok",
-  /*  273 */ "autoinc",
-  /*  274 */ "refargs",
-  /*  275 */ "refarg",
-  /*  276 */ "refact",
-  /*  277 */ "defer_subclause",
-  /*  278 */ "init_deferred_pred_opt",
-  /*  279 */ "defer_subclause_opt",
-  /*  280 */ "table_option_set",
-  /*  281 */ "table_option",
-  /*  282 */ "onconf",
-  /*  283 */ "ccons",
-  /*  284 */ "carglist",
-  /*  285 */ "tcons",
-  /*  286 */ "conslist",
-  /*  287 */ "tconscomma",
-  /*  288 */ "generated",
-  /*  289 */ "create_table",
-  /*  290 */ "create_table_args",
-  /*  291 */ "createkw",
-  /*  292 */ "temp",
-  /*  293 */ "ifnotexists",
-  /*  294 */ "columnlist",
-  /*  295 */ "conslist_opt",
-  /*  296 */ "columnname",
-  /*  297 */ "term",
-  /*  298 */ "sortorder",
-  /*  299 */ "eidlist_opt",
-  /*  300 */ "eidlist",
-  /*  301 */ "resolvetype",
-  /*  302 */ "withnm",
-  /*  303 */ "wqas",
-  /*  304 */ "collate",
-  /*  305 */ "wqlist",
-  /*  306 */ "wqitem",
-  /*  307 */ "with",
-  /*  308 */ "insert_cmd",
-  /*  309 */ "orconf",
-  /*  310 */ "indexed_opt",
-  /*  311 */ "where_opt_ret",
-  /*  312 */ "upsert",
-  /*  313 */ "returning",
-  /*  314 */ "xfullname",
-  /*  315 */ "orderby_opt",
-  /*  316 */ "limit_opt",
-  /*  317 */ "setlist",
-  /*  318 */ "from",
-  /*  319 */ "idlist_opt",
-  /*  320 */ "raisetype",
-  /*  321 */ "indexed_by",
-  /*  322 */ "idlist",
-  /*  323 */ "where_opt",
-  /*  324 */ "nexprlist",
-  /*  325 */ "nmorerr",
-  /*  326 */ "nulls",
-  /*  327 */ "ifexists",
-  /*  328 */ "transtype",
-  /*  329 */ "trans_opt",
-  /*  330 */ "savepoint_opt",
-  /*  331 */ "kwcolumn_opt",
-  /*  332 */ "fullname",
-  /*  333 */ "add_column_fullname",
-  /*  334 */ "as",
-  /*  335 */ "groupby_opt",
-  /*  336 */ "having_opt",
-  /*  337 */ "window_clause",
-  /*  338 */ "seltablist",
-  /*  339 */ "on_using",
-  /*  340 */ "joinop",
-  /*  341 */ "stl_prefix",
-  /*  342 */ "trigger_time",
-  /*  343 */ "foreach_clause",
-  /*  344 */ "trnm",
-  /*  345 */ "trigger_decl",
-  /*  346 */ "trigger_cmd_list",
-  /*  347 */ "trigger_event",
-  /*  348 */ "when_clause",
-  /*  349 */ "trigger_cmd",
-  /*  350 */ "tridxby",
-  /*  351 */ "database_kw_opt",
-  /*  352 */ "plus_num",
-  /*  353 */ "minus_num",
-  /*  354 */ "nmnum",
-  /*  355 */ "uniqueflag",
-  /*  356 */ "explain",
-  /*  357 */ "key_opt",
-  /*  358 */ "vinto",
-  /*  359 */ "values",
-  /*  360 */ "mvalues",
-  /*  361 */ "create_vtab",
-  /*  362 */ "vtabarglist",
-  /*  363 */ "vtabarg",
-  /*  364 */ "vtabargtoken",
-  /*  365 */ "lp",
-  /*  366 */ "anylist",
-  /*  367 */ "range_or_rows",
-  /*  368 */ "frame_exclude_opt",
-  /*  369 */ "frame_exclude",
-  /*  370 */ "windowdefn_list",
-  /*  371 */ "windowdefn",
-  /*  372 */ "window",
-  /*  373 */ "frame_opt",
-  /*  374 */ "frame_bound_s",
-  /*  375 */ "frame_bound_e",
-  /*  376 */ "frame_bound",
-  /*  377 */ "filter_clause",
-  /*  378 */ "over_clause",
-  /*  379 */ "perfetto_or_replace",
-  /*  380 */ "perfetto_arg_type",
-  /*  381 */ "perfetto_arg_def_list",
-  /*  382 */ "perfetto_arg_def_list_ne",
-  /*  383 */ "perfetto_table_schema",
-  /*  384 */ "perfetto_table_impl",
-  /*  385 */ "perfetto_return_type",
-  /*  386 */ "perfetto_indexed_col_list",
-  /*  387 */ "perfetto_macro_arg_list",
-  /*  388 */ "perfetto_macro_arg_list_ne",
-  /*  389 */ "perfetto_module_name",
-  /*  390 */ "select_body_start",
-  /*  391 */ "select_body_end",
-  /*  392 */ "perfetto_pipe",
-  /*  393 */ "perfetto_pipe_alias",
-  /*  394 */ "perfetto_pipe_source",
-  /*  395 */ "perfetto_keyword_pipeline",
-  /*  396 */ "perfetto_tree_direction",
-  /*  397 */ "perfetto_aggregate",
-  /*  398 */ "perfetto_aggregate_list",
-  /*  399 */ "perfetto_pipe_column",
-  /*  400 */ "perfetto_pipe_named_column",
-  /*  401 */ "perfetto_pipe_name_list",
-  /*  402 */ "perfetto_pipe_replace_item",
-  /*  403 */ "perfetto_pipe_replace_list",
-  /*  404 */ "perfetto_pipe_except",
-  /*  405 */ "perfetto_pipe_replace",
-  /*  406 */ "perfetto_pipe_select_item",
-  /*  407 */ "perfetto_pipe_select_list",
-  /*  408 */ "perfetto_pipe_rename_item",
-  /*  409 */ "perfetto_pipe_rename_list",
-  /*  410 */ "perfetto_pipe_set_item",
-  /*  411 */ "perfetto_pipe_set_list",
-  /*  412 */ "perfetto_pipe_order_term",
-  /*  413 */ "perfetto_pipe_order_list",
-  /*  414 */ "perfetto_pipe_group_item",
-  /*  415 */ "perfetto_pipe_group_list",
-  /*  416 */ "perfetto_pipe_group_by",
-  /*  417 */ "perfetto_tree_columns",
-  /*  418 */ "perfetto_tree_or_self",
-  /*  419 */ "perfetto_tree_find_order",
-  /*  420 */ "perfetto_tree_fold_kind",
-  /*  421 */ "perfetto_tree_indirect",
-  /*  422 */ "perfetto_tree_expand_order",
-  /*  423 */ "perfetto_tree_charge_end",
-  /*  424 */ "perfetto_pipe_stage",
-  /*  425 */ "perfetto_per",
-  /*  426 */ "perfetto_per_col_list",
-  /*  427 */ "perfetto_events_stop",
-  /*  428 */ "perfetto_pipe_stage_list",
-  /*  429 */ "perfetto_pipe_source_list",
-  /*  430 */ "perfetto_from_pipeline",
-  /*  431 */ "perfetto_graph_tree_kind",
-  /*  432 */ "before_macro_body",
-  /*  433 */ "perfetto_macro_body",
+  /*  215 */ "INTERVALS",
+  /*  216 */ "EVENTS",
+  /*  217 */ "STOP",
+  /*  218 */ "KEEPING",
+  /*  219 */ "OPEN",
+  /*  220 */ "CLOSING",
+  /*  221 */ "AT",
+  /*  222 */ "PATHS",
+  /*  223 */ "PARENT",
+  /*  224 */ "INDIRECT",
+  /*  225 */ "INVERT",
+  /*  226 */ "EXPAND",
+  /*  227 */ "CHARGE",
+  /*  228 */ "LEAF",
+  /*  229 */ "ROOT",
+  /*  230 */ "FIND",
+  /*  231 */ "NEAREST",
+  /*  232 */ "ANCESTOR",
+  /*  233 */ "DESCENDANT",
+  /*  234 */ "SELF",
+  /*  235 */ "CONTRACT",
+  /*  236 */ "ABSORB",
+  /*  237 */ "PRUNE",
+  /*  238 */ "REPARENT",
+  /*  239 */ "PIPE",
+  /*  240 */ "input",
+  /*  241 */ "cmdlist",
+  /*  242 */ "ecmd",
+  /*  243 */ "cmdx",
+  /*  244 */ "error",
+  /*  245 */ "cmd",
+  /*  246 */ "expr",
+  /*  247 */ "distinct",
+  /*  248 */ "exprlist",
+  /*  249 */ "sortlist",
+  /*  250 */ "filter_over",
+  /*  251 */ "typetoken",
+  /*  252 */ "typename",
+  /*  253 */ "signed",
+  /*  254 */ "selcollist",
+  /*  255 */ "sclp",
+  /*  256 */ "scanpt",
+  /*  257 */ "nm",
+  /*  258 */ "multiselect_op",
+  /*  259 */ "in_op",
+  /*  260 */ "dbnm",
+  /*  261 */ "selectnowith",
+  /*  262 */ "oneselect",
+  /*  263 */ "select",
+  /*  264 */ "paren_exprlist",
+  /*  265 */ "likeop",
+  /*  266 */ "between_op",
+  /*  267 */ "case_operand",
+  /*  268 */ "case_exprlist",
+  /*  269 */ "case_else",
+  /*  270 */ "scantok",
+  /*  271 */ "autoinc",
+  /*  272 */ "refargs",
+  /*  273 */ "refarg",
+  /*  274 */ "refact",
+  /*  275 */ "defer_subclause",
+  /*  276 */ "init_deferred_pred_opt",
+  /*  277 */ "defer_subclause_opt",
+  /*  278 */ "table_option_set",
+  /*  279 */ "table_option",
+  /*  280 */ "onconf",
+  /*  281 */ "ccons",
+  /*  282 */ "carglist",
+  /*  283 */ "tcons",
+  /*  284 */ "conslist",
+  /*  285 */ "tconscomma",
+  /*  286 */ "generated",
+  /*  287 */ "create_table",
+  /*  288 */ "create_table_args",
+  /*  289 */ "createkw",
+  /*  290 */ "temp",
+  /*  291 */ "ifnotexists",
+  /*  292 */ "columnlist",
+  /*  293 */ "conslist_opt",
+  /*  294 */ "columnname",
+  /*  295 */ "term",
+  /*  296 */ "sortorder",
+  /*  297 */ "eidlist_opt",
+  /*  298 */ "eidlist",
+  /*  299 */ "resolvetype",
+  /*  300 */ "withnm",
+  /*  301 */ "wqas",
+  /*  302 */ "collate",
+  /*  303 */ "wqlist",
+  /*  304 */ "wqitem",
+  /*  305 */ "with",
+  /*  306 */ "insert_cmd",
+  /*  307 */ "orconf",
+  /*  308 */ "indexed_opt",
+  /*  309 */ "where_opt_ret",
+  /*  310 */ "upsert",
+  /*  311 */ "returning",
+  /*  312 */ "xfullname",
+  /*  313 */ "orderby_opt",
+  /*  314 */ "limit_opt",
+  /*  315 */ "setlist",
+  /*  316 */ "from",
+  /*  317 */ "idlist_opt",
+  /*  318 */ "raisetype",
+  /*  319 */ "indexed_by",
+  /*  320 */ "idlist",
+  /*  321 */ "where_opt",
+  /*  322 */ "nexprlist",
+  /*  323 */ "nmorerr",
+  /*  324 */ "nulls",
+  /*  325 */ "ifexists",
+  /*  326 */ "transtype",
+  /*  327 */ "trans_opt",
+  /*  328 */ "savepoint_opt",
+  /*  329 */ "kwcolumn_opt",
+  /*  330 */ "fullname",
+  /*  331 */ "add_column_fullname",
+  /*  332 */ "as",
+  /*  333 */ "groupby_opt",
+  /*  334 */ "having_opt",
+  /*  335 */ "window_clause",
+  /*  336 */ "seltablist",
+  /*  337 */ "on_using",
+  /*  338 */ "joinop",
+  /*  339 */ "stl_prefix",
+  /*  340 */ "trigger_time",
+  /*  341 */ "foreach_clause",
+  /*  342 */ "trnm",
+  /*  343 */ "trigger_decl",
+  /*  344 */ "trigger_cmd_list",
+  /*  345 */ "trigger_event",
+  /*  346 */ "when_clause",
+  /*  347 */ "trigger_cmd",
+  /*  348 */ "tridxby",
+  /*  349 */ "database_kw_opt",
+  /*  350 */ "plus_num",
+  /*  351 */ "minus_num",
+  /*  352 */ "nmnum",
+  /*  353 */ "uniqueflag",
+  /*  354 */ "explain",
+  /*  355 */ "key_opt",
+  /*  356 */ "vinto",
+  /*  357 */ "values",
+  /*  358 */ "mvalues",
+  /*  359 */ "create_vtab",
+  /*  360 */ "vtabarglist",
+  /*  361 */ "vtabarg",
+  /*  362 */ "vtabargtoken",
+  /*  363 */ "lp",
+  /*  364 */ "anylist",
+  /*  365 */ "range_or_rows",
+  /*  366 */ "frame_exclude_opt",
+  /*  367 */ "frame_exclude",
+  /*  368 */ "windowdefn_list",
+  /*  369 */ "windowdefn",
+  /*  370 */ "window",
+  /*  371 */ "frame_opt",
+  /*  372 */ "frame_bound_s",
+  /*  373 */ "frame_bound_e",
+  /*  374 */ "frame_bound",
+  /*  375 */ "filter_clause",
+  /*  376 */ "over_clause",
+  /*  377 */ "perfetto_or_replace",
+  /*  378 */ "perfetto_arg_type",
+  /*  379 */ "perfetto_arg_def_list",
+  /*  380 */ "perfetto_arg_def_list_ne",
+  /*  381 */ "perfetto_table_schema",
+  /*  382 */ "perfetto_table_impl",
+  /*  383 */ "perfetto_return_type",
+  /*  384 */ "perfetto_indexed_col_list",
+  /*  385 */ "perfetto_macro_arg_list",
+  /*  386 */ "perfetto_macro_arg_list_ne",
+  /*  387 */ "perfetto_module_name",
+  /*  388 */ "select_body_start",
+  /*  389 */ "select_body_end",
+  /*  390 */ "perfetto_pipe",
+  /*  391 */ "perfetto_pipe_alias",
+  /*  392 */ "perfetto_pipe_source",
+  /*  393 */ "perfetto_keyword_pipeline",
+  /*  394 */ "perfetto_tree_direction",
+  /*  395 */ "perfetto_aggregate",
+  /*  396 */ "perfetto_aggregate_list",
+  /*  397 */ "perfetto_pipe_column",
+  /*  398 */ "perfetto_pipe_named_column",
+  /*  399 */ "perfetto_pipe_name_list",
+  /*  400 */ "perfetto_pipe_replace_item",
+  /*  401 */ "perfetto_pipe_replace_list",
+  /*  402 */ "perfetto_pipe_except",
+  /*  403 */ "perfetto_pipe_replace",
+  /*  404 */ "perfetto_pipe_select_item",
+  /*  405 */ "perfetto_pipe_select_list",
+  /*  406 */ "perfetto_pipe_rename_item",
+  /*  407 */ "perfetto_pipe_rename_list",
+  /*  408 */ "perfetto_pipe_set_item",
+  /*  409 */ "perfetto_pipe_set_list",
+  /*  410 */ "perfetto_pipe_order_term",
+  /*  411 */ "perfetto_pipe_order_list",
+  /*  412 */ "perfetto_pipe_group_item",
+  /*  413 */ "perfetto_pipe_group_list",
+  /*  414 */ "perfetto_pipe_group_by",
+  /*  415 */ "perfetto_pipe_columns",
+  /*  416 */ "perfetto_tree_or_self",
+  /*  417 */ "perfetto_tree_find_order",
+  /*  418 */ "perfetto_tree_fold_kind",
+  /*  419 */ "perfetto_tree_indirect",
+  /*  420 */ "perfetto_tree_column_order",
+  /*  421 */ "perfetto_tree_charge_end",
+  /*  422 */ "perfetto_pipe_stage",
+  /*  423 */ "perfetto_per",
+  /*  424 */ "perfetto_events_stop",
+  /*  425 */ "perfetto_pipe_stage_list",
+  /*  426 */ "perfetto_pipe_source_list",
+  /*  427 */ "perfetto_from_pipeline",
+  /*  428 */ "perfetto_graph_tree_kind",
+  /*  429 */ "before_macro_body",
+  /*  430 */ "perfetto_macro_body",
 };
 #endif /* defined(YYCOVERAGE) || !defined(NDEBUG) */
 
@@ -16957,8 +16947,8 @@ static const char *const yyRuleName[] = {
  /* 486 */ "perfetto_pipe_group_list ::= perfetto_pipe_group_list COMMA perfetto_pipe_group_item",
  /* 487 */ "perfetto_pipe_group_by ::=",
  /* 488 */ "perfetto_pipe_group_by ::= GROUP BY perfetto_pipe_group_list",
- /* 489 */ "perfetto_tree_columns ::= perfetto_pipe_column",
- /* 490 */ "perfetto_tree_columns ::= perfetto_tree_columns COMMA perfetto_pipe_column",
+ /* 489 */ "perfetto_pipe_columns ::= perfetto_pipe_column",
+ /* 490 */ "perfetto_pipe_columns ::= perfetto_pipe_columns COMMA perfetto_pipe_column",
  /* 491 */ "perfetto_tree_or_self ::=",
  /* 492 */ "perfetto_tree_or_self ::= OR SELF",
  /* 493 */ "perfetto_tree_find_order ::=",
@@ -16967,8 +16957,8 @@ static const char *const yyRuleName[] = {
  /* 496 */ "perfetto_tree_fold_kind ::= ABSORB",
  /* 497 */ "perfetto_tree_indirect ::=",
  /* 498 */ "perfetto_tree_indirect ::= INDIRECT",
- /* 499 */ "perfetto_tree_expand_order ::=",
- /* 500 */ "perfetto_tree_expand_order ::= ORDER BY perfetto_tree_columns",
+ /* 499 */ "perfetto_tree_column_order ::=",
+ /* 500 */ "perfetto_tree_column_order ::= ORDER BY perfetto_pipe_columns",
  /* 501 */ "perfetto_tree_charge_end ::= LEAF",
  /* 502 */ "perfetto_tree_charge_end ::= ROOT",
  /* 503 */ "perfetto_pipe_stage ::= WHERE expr",
@@ -16980,16 +16970,16 @@ static const char *const yyRuleName[] = {
  /* 509 */ "perfetto_pipe_stage ::= SET perfetto_pipe_set_list",
  /* 510 */ "perfetto_pipe_stage ::= INTERVAL FLATTEN perfetto_per AGGREGATE perfetto_aggregate_list",
  /* 511 */ "perfetto_pipe_stage ::= INTERVAL FILL GAPS WITH perfetto_pipe_source perfetto_per",
- /* 512 */ "perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list",
- /* 513 */ "perfetto_pipe_stage ::= INTERVAL MERGE CONSECUTIVE BY perfetto_per_col_list perfetto_per AGGREGATE perfetto_aggregate_list",
+ /* 512 */ "perfetto_pipe_stage ::= INTERVAL KEY OVERLAPPING perfetto_per AS nm",
+ /* 513 */ "perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list",
  /* 514 */ "perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop KEEPING LAST OPEN",
  /* 515 */ "perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop CLOSING LAST AT LP expr RP",
  /* 516 */ "perfetto_pipe_stage ::= joinop perfetto_pipe_source",
  /* 517 */ "perfetto_pipe_stage ::= joinop perfetto_pipe_source ON expr",
  /* 518 */ "perfetto_pipe_stage ::= joinop perfetto_pipe_source USING LP perfetto_pipe_name_list RP",
  /* 519 */ "perfetto_pipe_stage ::= ORDER BY perfetto_pipe_order_list",
- /* 520 */ "perfetto_pipe_stage ::= LIMIT expr",
- /* 521 */ "perfetto_pipe_stage ::= LIMIT expr OFFSET expr",
+ /* 520 */ "perfetto_pipe_stage ::= LIMIT expr perfetto_per",
+ /* 521 */ "perfetto_pipe_stage ::= LIMIT expr OFFSET expr perfetto_per",
  /* 522 */ "perfetto_pipe_stage ::= AGGREGATE perfetto_aggregate_list perfetto_pipe_group_by",
  /* 523 */ "perfetto_pipe_stage ::= AS nm",
  /* 524 */ "perfetto_pipe_stage ::= TREE ACCUMULATE perfetto_tree_direction perfetto_aggregate_list",
@@ -17000,44 +16990,41 @@ static const char *const yyRuleName[] = {
  /* 529 */ "perfetto_pipe_stage ::= TREE perfetto_tree_fold_kind AT perfetto_pipe_source AGGREGATE perfetto_aggregate_list",
  /* 530 */ "perfetto_pipe_stage ::= TREE PRUNE AT perfetto_pipe_source",
  /* 531 */ "perfetto_pipe_stage ::= TREE REPARENT TO NEAREST ANCESTOR IN perfetto_pipe_source",
- /* 532 */ "perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_tree_columns AS LP nm COMMA nm RP",
- /* 533 */ "perfetto_pipe_stage ::= TREE MERGE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list",
- /* 534 */ "perfetto_pipe_stage ::= TREE MERGE CONSECUTIVE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list",
- /* 535 */ "perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_tree_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list",
- /* 536 */ "perfetto_pipe_stage ::= TREE INVERT",
- /* 537 */ "perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order",
- /* 538 */ "perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order CHARGE perfetto_tree_columns TO perfetto_tree_charge_end",
- /* 539 */ "perfetto_pipe_stage_list ::=",
- /* 540 */ "perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage",
- /* 541 */ "perfetto_pipe_source_list ::= perfetto_pipe_source",
- /* 542 */ "perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source",
- /* 543 */ "perfetto_per_col_list ::= nm",
- /* 544 */ "perfetto_per_col_list ::= perfetto_per_col_list COMMA nm",
- /* 545 */ "perfetto_per ::=",
- /* 546 */ "perfetto_per ::= PER perfetto_per_col_list",
- /* 547 */ "perfetto_events_stop ::=",
- /* 548 */ "perfetto_events_stop ::= STOP perfetto_pipe_source",
- /* 549 */ "perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list",
- /* 550 */ "perfetto_graph_tree_kind ::= BFS",
- /* 551 */ "perfetto_graph_tree_kind ::= DFS",
- /* 552 */ "perfetto_graph_tree_kind ::= DOMINATOR",
- /* 553 */ "perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list",
- /* 554 */ "perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list",
- /* 555 */ "select ::= perfetto_from_pipeline",
- /* 556 */ "cmd ::= perfetto_keyword_pipeline",
- /* 557 */ "cmd ::= PERFETTO PRAGMA nm EQ expr",
- /* 558 */ "cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end",
- /* 559 */ "cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline",
- /* 560 */ "cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end",
- /* 561 */ "cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end",
- /* 562 */ "cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID",
- /* 563 */ "cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP",
- /* 564 */ "before_macro_body ::=",
- /* 565 */ "perfetto_macro_body ::= ANY",
- /* 566 */ "perfetto_macro_body ::= perfetto_macro_body ANY",
- /* 567 */ "cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body",
- /* 568 */ "cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name",
- /* 569 */ "cmd ::= DROP PERFETTO INDEX nm ON nm",
+ /* 532 */ "perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_pipe_columns perfetto_tree_column_order AS LP nm COMMA nm RP",
+ /* 533 */ "perfetto_pipe_stage ::= TREE MERGE PATHS BY perfetto_pipe_columns perfetto_tree_column_order AGGREGATE perfetto_aggregate_list",
+ /* 534 */ "perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_pipe_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list",
+ /* 535 */ "perfetto_pipe_stage ::= TREE INVERT",
+ /* 536 */ "perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order",
+ /* 537 */ "perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order CHARGE perfetto_pipe_columns TO perfetto_tree_charge_end",
+ /* 538 */ "perfetto_pipe_stage_list ::=",
+ /* 539 */ "perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage",
+ /* 540 */ "perfetto_pipe_source_list ::= perfetto_pipe_source",
+ /* 541 */ "perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source",
+ /* 542 */ "perfetto_per ::=",
+ /* 543 */ "perfetto_per ::= PER perfetto_pipe_columns",
+ /* 544 */ "perfetto_events_stop ::=",
+ /* 545 */ "perfetto_events_stop ::= STOP perfetto_pipe_source",
+ /* 546 */ "perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list",
+ /* 547 */ "perfetto_graph_tree_kind ::= BFS",
+ /* 548 */ "perfetto_graph_tree_kind ::= DFS",
+ /* 549 */ "perfetto_graph_tree_kind ::= DOMINATOR",
+ /* 550 */ "perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list",
+ /* 551 */ "perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list",
+ /* 552 */ "select ::= perfetto_from_pipeline",
+ /* 553 */ "cmd ::= perfetto_keyword_pipeline",
+ /* 554 */ "cmd ::= PERFETTO PRAGMA nm EQ expr",
+ /* 555 */ "cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end",
+ /* 556 */ "cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline",
+ /* 557 */ "cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end",
+ /* 558 */ "cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end",
+ /* 559 */ "cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID",
+ /* 560 */ "cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP",
+ /* 561 */ "before_macro_body ::=",
+ /* 562 */ "perfetto_macro_body ::= ANY",
+ /* 563 */ "perfetto_macro_body ::= perfetto_macro_body ANY",
+ /* 564 */ "cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body",
+ /* 565 */ "cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name",
+ /* 566 */ "cmd ::= DROP PERFETTO INDEX nm ON nm",
 };
 #endif /* NDEBUG */
 
@@ -17463,576 +17450,573 @@ static void yy_shift(
 /* For rule J, yyRuleInfoLhs[J] contains the symbol on the left-hand side
 ** of that rule */
 static const YYCODETYPE yyRuleInfoLhs[] = {
-   242,  /* (0) input ::= cmdlist */
-   243,  /* (1) cmdlist ::= cmdlist ecmd */
-   243,  /* (2) cmdlist ::= ecmd */
-   244,  /* (3) ecmd ::= SEMI */
-   244,  /* (4) ecmd ::= cmdx SEMI */
-   244,  /* (5) ecmd ::= error SEMI */
-   245,  /* (6) cmdx ::= cmd */
-   248,  /* (7) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP */
-   248,  /* (8) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP filter_over */
-   248,  /* (9) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP */
-   248,  /* (10) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP filter_over */
-   248,  /* (11) expr ::= CAST LP expr AS typetoken RP */
-   253,  /* (12) typetoken ::= */
-   253,  /* (13) typetoken ::= typename */
-   253,  /* (14) typetoken ::= typename LP signed RP */
-   253,  /* (15) typetoken ::= typename LP signed COMMA signed RP */
-   254,  /* (16) typename ::= ID|STRING */
-   254,  /* (17) typename ::= typename ID|STRING */
-   256,  /* (18) selcollist ::= sclp scanpt nm DOT STAR */
-   248,  /* (19) expr ::= ID|INDEXED|JOIN_KW */
-   248,  /* (20) expr ::= nm DOT nm */
-   248,  /* (21) expr ::= nm DOT nm DOT nm */
-   263,  /* (22) selectnowith ::= selectnowith multiselect_op oneselect */
-   260,  /* (23) multiselect_op ::= UNION */
-   260,  /* (24) multiselect_op ::= UNION ALL */
-   260,  /* (25) multiselect_op ::= EXCEPT|INTERSECT */
-   248,  /* (26) expr ::= LP select RP */
-   248,  /* (27) expr ::= EXISTS LP select RP */
-   261,  /* (28) in_op ::= IN */
-   261,  /* (29) in_op ::= NOT IN */
-   248,  /* (30) expr ::= expr in_op LP exprlist RP */
-   248,  /* (31) expr ::= expr in_op LP select RP */
-   248,  /* (32) expr ::= expr in_op nm dbnm paren_exprlist */
-   262,  /* (33) dbnm ::= */
-   262,  /* (34) dbnm ::= DOT nm */
-   266,  /* (35) paren_exprlist ::= */
-   266,  /* (36) paren_exprlist ::= LP exprlist RP */
-   248,  /* (37) expr ::= expr ISNULL|NOTNULL */
-   248,  /* (38) expr ::= expr NOT NULL */
-   248,  /* (39) expr ::= expr IS expr */
-   248,  /* (40) expr ::= expr IS NOT expr */
-   248,  /* (41) expr ::= expr IS NOT DISTINCT FROM expr */
-   248,  /* (42) expr ::= expr IS DISTINCT FROM expr */
-   268,  /* (43) between_op ::= BETWEEN */
-   268,  /* (44) between_op ::= NOT BETWEEN */
-   248,  /* (45) expr ::= expr between_op expr AND expr */
-   267,  /* (46) likeop ::= LIKE_KW|MATCH */
-   267,  /* (47) likeop ::= NOT LIKE_KW|MATCH */
-   248,  /* (48) expr ::= expr likeop expr */
-   248,  /* (49) expr ::= expr likeop expr ESCAPE expr */
-   248,  /* (50) expr ::= CASE case_operand case_exprlist case_else END */
-   270,  /* (51) case_exprlist ::= case_exprlist WHEN expr THEN expr */
-   270,  /* (52) case_exprlist ::= WHEN expr THEN expr */
-   271,  /* (53) case_else ::= ELSE expr */
-   271,  /* (54) case_else ::= */
-   269,  /* (55) case_operand ::= expr */
-   269,  /* (56) case_operand ::= */
-   247,  /* (57) cmd ::= create_table create_table_args */
-   289,  /* (58) create_table ::= createkw temp TABLE ifnotexists nm dbnm */
-   290,  /* (59) create_table_args ::= LP columnlist conslist_opt RP table_option_set */
-   290,  /* (60) create_table_args ::= AS select */
-   280,  /* (61) table_option_set ::= */
-   280,  /* (62) table_option_set ::= table_option */
-   280,  /* (63) table_option_set ::= table_option_set COMMA table_option */
-   281,  /* (64) table_option ::= WITHOUT nm */
-   281,  /* (65) table_option ::= nm */
-   294,  /* (66) columnlist ::= columnlist COMMA columnname carglist */
-   294,  /* (67) columnlist ::= columnname carglist */
-   284,  /* (68) carglist ::= carglist ccons */
-   284,  /* (69) carglist ::= */
-   283,  /* (70) ccons ::= CONSTRAINT nm */
-   283,  /* (71) ccons ::= DEFAULT scantok term */
-   283,  /* (72) ccons ::= DEFAULT LP expr RP */
-   283,  /* (73) ccons ::= DEFAULT PLUS scantok term */
-   283,  /* (74) ccons ::= DEFAULT MINUS scantok term */
-   283,  /* (75) ccons ::= DEFAULT scantok ID|INDEXED */
-   283,  /* (76) ccons ::= NULL onconf */
-   283,  /* (77) ccons ::= NOT NULL onconf */
-   283,  /* (78) ccons ::= PRIMARY KEY sortorder onconf autoinc */
-   283,  /* (79) ccons ::= UNIQUE onconf */
-   283,  /* (80) ccons ::= CHECK LP expr RP */
-   283,  /* (81) ccons ::= REFERENCES nm eidlist_opt refargs */
-   283,  /* (82) ccons ::= defer_subclause */
-   283,  /* (83) ccons ::= COLLATE ID|STRING */
-   283,  /* (84) ccons ::= GENERATED ALWAYS AS generated */
-   283,  /* (85) ccons ::= AS generated */
-   288,  /* (86) generated ::= LP expr RP */
-   288,  /* (87) generated ::= LP expr RP ID */
-   273,  /* (88) autoinc ::= */
-   273,  /* (89) autoinc ::= AUTOINCR */
-   274,  /* (90) refargs ::= */
-   274,  /* (91) refargs ::= refargs refarg */
-   275,  /* (92) refarg ::= MATCH nm */
-   275,  /* (93) refarg ::= ON INSERT refact */
-   275,  /* (94) refarg ::= ON DELETE refact */
-   275,  /* (95) refarg ::= ON UPDATE refact */
-   276,  /* (96) refact ::= SET NULL */
-   276,  /* (97) refact ::= SET DEFAULT */
-   276,  /* (98) refact ::= CASCADE */
-   276,  /* (99) refact ::= RESTRICT */
-   276,  /* (100) refact ::= NO ACTION */
-   277,  /* (101) defer_subclause ::= NOT DEFERRABLE init_deferred_pred_opt */
-   277,  /* (102) defer_subclause ::= DEFERRABLE init_deferred_pred_opt */
-   278,  /* (103) init_deferred_pred_opt ::= */
-   278,  /* (104) init_deferred_pred_opt ::= INITIALLY DEFERRED */
-   278,  /* (105) init_deferred_pred_opt ::= INITIALLY IMMEDIATE */
-   295,  /* (106) conslist_opt ::= */
-   295,  /* (107) conslist_opt ::= COMMA conslist */
-   286,  /* (108) conslist ::= conslist tconscomma tcons */
-   286,  /* (109) conslist ::= tcons */
-   287,  /* (110) tconscomma ::= COMMA */
-   287,  /* (111) tconscomma ::= */
-   285,  /* (112) tcons ::= CONSTRAINT nm */
-   285,  /* (113) tcons ::= PRIMARY KEY LP sortlist autoinc RP onconf */
-   285,  /* (114) tcons ::= UNIQUE LP sortlist RP onconf */
-   285,  /* (115) tcons ::= CHECK LP expr RP onconf */
-   285,  /* (116) tcons ::= FOREIGN KEY LP eidlist RP REFERENCES nm eidlist_opt refargs defer_subclause_opt */
-   279,  /* (117) defer_subclause_opt ::= */
-   279,  /* (118) defer_subclause_opt ::= defer_subclause */
-   282,  /* (119) onconf ::= */
-   282,  /* (120) onconf ::= ON CONFLICT resolvetype */
-   272,  /* (121) scantok ::= */
-   265,  /* (122) select ::= WITH wqlist selectnowith */
-   265,  /* (123) select ::= WITH RECURSIVE wqlist selectnowith */
-   306,  /* (124) wqitem ::= withnm eidlist_opt wqas LP select RP */
-   305,  /* (125) wqlist ::= wqitem */
-   305,  /* (126) wqlist ::= wqlist COMMA wqitem */
-   302,  /* (127) withnm ::= nm */
-   303,  /* (128) wqas ::= AS */
-   303,  /* (129) wqas ::= AS MATERIALIZED */
-   303,  /* (130) wqas ::= AS NOT MATERIALIZED */
-   299,  /* (131) eidlist_opt ::= */
-   299,  /* (132) eidlist_opt ::= LP eidlist RP */
-   300,  /* (133) eidlist ::= nm collate sortorder */
-   300,  /* (134) eidlist ::= eidlist COMMA nm collate sortorder */
-   304,  /* (135) collate ::= */
-   304,  /* (136) collate ::= COLLATE ID|STRING */
-   307,  /* (137) with ::= */
-   307,  /* (138) with ::= WITH wqlist */
-   307,  /* (139) with ::= WITH RECURSIVE wqlist */
-   247,  /* (140) cmd ::= with DELETE FROM xfullname indexed_opt where_opt_ret orderby_opt limit_opt */
-   247,  /* (141) cmd ::= with UPDATE orconf xfullname indexed_opt SET setlist from where_opt_ret orderby_opt limit_opt */
-   247,  /* (142) cmd ::= with insert_cmd INTO xfullname idlist_opt select upsert */
-   247,  /* (143) cmd ::= with insert_cmd INTO xfullname idlist_opt DEFAULT VALUES returning */
-   308,  /* (144) insert_cmd ::= INSERT orconf */
-   308,  /* (145) insert_cmd ::= REPLACE */
-   309,  /* (146) orconf ::= */
-   309,  /* (147) orconf ::= OR resolvetype */
-   301,  /* (148) resolvetype ::= raisetype */
-   301,  /* (149) resolvetype ::= IGNORE */
-   301,  /* (150) resolvetype ::= REPLACE */
-   314,  /* (151) xfullname ::= nm */
-   314,  /* (152) xfullname ::= nm DOT nm */
-   314,  /* (153) xfullname ::= nm DOT nm AS nm */
-   314,  /* (154) xfullname ::= nm AS nm */
-   310,  /* (155) indexed_opt ::= */
-   310,  /* (156) indexed_opt ::= indexed_by */
-   311,  /* (157) where_opt_ret ::= */
-   311,  /* (158) where_opt_ret ::= WHERE expr */
-   311,  /* (159) where_opt_ret ::= RETURNING selcollist */
-   311,  /* (160) where_opt_ret ::= WHERE expr RETURNING selcollist */
-   317,  /* (161) setlist ::= setlist COMMA nm EQ expr */
-   317,  /* (162) setlist ::= setlist COMMA LP idlist RP EQ expr */
-   317,  /* (163) setlist ::= nm EQ expr */
-   317,  /* (164) setlist ::= LP idlist RP EQ expr */
-   319,  /* (165) idlist_opt ::= */
-   319,  /* (166) idlist_opt ::= LP idlist RP */
-   312,  /* (167) upsert ::= */
-   312,  /* (168) upsert ::= RETURNING selcollist */
-   312,  /* (169) upsert ::= ON CONFLICT LP sortlist RP where_opt DO UPDATE SET setlist where_opt upsert */
-   312,  /* (170) upsert ::= ON CONFLICT LP sortlist RP where_opt DO NOTHING upsert */
-   312,  /* (171) upsert ::= ON CONFLICT DO NOTHING returning */
-   312,  /* (172) upsert ::= ON CONFLICT DO UPDATE SET setlist where_opt returning */
-   313,  /* (173) returning ::= RETURNING selcollist */
-   313,  /* (174) returning ::= */
-   248,  /* (175) expr ::= error */
-   248,  /* (176) expr ::= term */
-   248,  /* (177) expr ::= LP expr RP */
-   248,  /* (178) expr ::= expr PLUS|MINUS expr */
-   248,  /* (179) expr ::= expr STAR|SLASH|REM expr */
-   248,  /* (180) expr ::= expr LT|GT|GE|LE expr */
-   248,  /* (181) expr ::= expr EQ|NE expr */
-   248,  /* (182) expr ::= expr AND expr */
-   248,  /* (183) expr ::= expr OR expr */
-   248,  /* (184) expr ::= expr BITAND|BITOR|LSHIFT|RSHIFT expr */
-   248,  /* (185) expr ::= expr CONCAT expr */
-   248,  /* (186) expr ::= expr PTR expr */
-   248,  /* (187) expr ::= PLUS|MINUS expr */
-   248,  /* (188) expr ::= BITNOT expr */
-   248,  /* (189) expr ::= NOT expr */
-   250,  /* (190) exprlist ::= nexprlist */
-   250,  /* (191) exprlist ::= */
-   324,  /* (192) nexprlist ::= nexprlist COMMA expr */
-   324,  /* (193) nexprlist ::= expr */
-   248,  /* (194) expr ::= LP nexprlist COMMA expr RP */
-   248,  /* (195) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP */
-   248,  /* (196) expr ::= ID|INDEXED|JOIN_KW LP STAR RP */
-   248,  /* (197) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP filter_over */
-   248,  /* (198) expr ::= ID|INDEXED|JOIN_KW LP STAR RP filter_over */
-   259,  /* (199) nm ::= ID|INDEXED|JOIN_KW */
-   259,  /* (200) nm ::= STRING */
-   325,  /* (201) nmorerr ::= nm */
-   325,  /* (202) nmorerr ::= error */
-   297,  /* (203) term ::= INTEGER */
-   297,  /* (204) term ::= STRING */
-   297,  /* (205) term ::= NULL|FLOAT|BLOB */
-   297,  /* (206) term ::= QNUMBER */
-   297,  /* (207) term ::= CTIME_KW */
-   248,  /* (208) expr ::= VARIABLE */
-   248,  /* (209) expr ::= expr COLLATE ID|STRING */
-   251,  /* (210) sortlist ::= sortlist COMMA expr sortorder nulls */
-   251,  /* (211) sortlist ::= expr sortorder nulls */
-   298,  /* (212) sortorder ::= ASC */
-   298,  /* (213) sortorder ::= DESC */
-   298,  /* (214) sortorder ::= */
-   326,  /* (215) nulls ::= NULLS FIRST */
-   326,  /* (216) nulls ::= NULLS LAST */
-   326,  /* (217) nulls ::= */
-   248,  /* (218) expr ::= RAISE LP IGNORE RP */
-   248,  /* (219) expr ::= RAISE LP raisetype COMMA expr RP */
-   320,  /* (220) raisetype ::= ROLLBACK */
-   320,  /* (221) raisetype ::= ABORT */
-   320,  /* (222) raisetype ::= FAIL */
-   332,  /* (223) fullname ::= nmorerr */
-   332,  /* (224) fullname ::= nmorerr DOT nmorerr */
-   327,  /* (225) ifexists ::= IF EXISTS */
-   327,  /* (226) ifexists ::= */
-   247,  /* (227) cmd ::= DROP TABLE ifexists fullname */
-   247,  /* (228) cmd ::= DROP VIEW ifexists fullname */
-   247,  /* (229) cmd ::= DROP INDEX ifexists fullname */
-   247,  /* (230) cmd ::= DROP TRIGGER ifexists fullname */
-   247,  /* (231) cmd ::= ALTER TABLE fullname RENAME TO nmorerr */
-   247,  /* (232) cmd ::= ALTER TABLE fullname RENAME kwcolumn_opt nmorerr TO nmorerr */
-   247,  /* (233) cmd ::= ALTER TABLE fullname DROP kwcolumn_opt nmorerr */
-   247,  /* (234) cmd ::= ALTER TABLE add_column_fullname ADD kwcolumn_opt columnname carglist */
-   333,  /* (235) add_column_fullname ::= fullname */
-   331,  /* (236) kwcolumn_opt ::= */
-   331,  /* (237) kwcolumn_opt ::= COLUMNKW */
-   296,  /* (238) columnname ::= nmorerr typetoken */
-   247,  /* (239) cmd ::= BEGIN transtype trans_opt */
-   247,  /* (240) cmd ::= COMMIT|END trans_opt */
-   247,  /* (241) cmd ::= ROLLBACK trans_opt */
-   328,  /* (242) transtype ::= */
-   328,  /* (243) transtype ::= DEFERRED */
-   328,  /* (244) transtype ::= IMMEDIATE */
-   328,  /* (245) transtype ::= EXCLUSIVE */
-   329,  /* (246) trans_opt ::= */
-   329,  /* (247) trans_opt ::= TRANSACTION */
-   329,  /* (248) trans_opt ::= TRANSACTION nm */
-   330,  /* (249) savepoint_opt ::= SAVEPOINT */
-   330,  /* (250) savepoint_opt ::= */
-   247,  /* (251) cmd ::= SAVEPOINT nmorerr */
-   247,  /* (252) cmd ::= RELEASE savepoint_opt nmorerr */
-   247,  /* (253) cmd ::= ROLLBACK trans_opt TO savepoint_opt nmorerr */
-   247,  /* (254) cmd ::= select */
-   265,  /* (255) select ::= selectnowith */
-   263,  /* (256) selectnowith ::= oneselect */
-   264,  /* (257) oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt orderby_opt limit_opt */
-   264,  /* (258) oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt window_clause orderby_opt limit_opt */
-   256,  /* (259) selcollist ::= sclp scanpt expr scanpt as */
-   256,  /* (260) selcollist ::= sclp scanpt STAR */
-   257,  /* (261) sclp ::= selcollist COMMA */
-   257,  /* (262) sclp ::= */
-   258,  /* (263) scanpt ::= */
-   334,  /* (264) as ::= AS nmorerr */
-   334,  /* (265) as ::= ID|STRING */
-   334,  /* (266) as ::= */
-   249,  /* (267) distinct ::= DISTINCT */
-   249,  /* (268) distinct ::= ALL */
-   249,  /* (269) distinct ::= */
-   318,  /* (270) from ::= */
-   318,  /* (271) from ::= FROM seltablist */
-   323,  /* (272) where_opt ::= */
-   323,  /* (273) where_opt ::= WHERE expr */
-   335,  /* (274) groupby_opt ::= */
-   335,  /* (275) groupby_opt ::= GROUP BY nexprlist */
-   336,  /* (276) having_opt ::= */
-   336,  /* (277) having_opt ::= HAVING expr */
-   315,  /* (278) orderby_opt ::= */
-   315,  /* (279) orderby_opt ::= ORDER BY sortlist */
-   316,  /* (280) limit_opt ::= */
-   316,  /* (281) limit_opt ::= LIMIT expr */
-   316,  /* (282) limit_opt ::= LIMIT expr OFFSET expr */
-   316,  /* (283) limit_opt ::= LIMIT expr COMMA expr */
-   341,  /* (284) stl_prefix ::= seltablist joinop */
-   341,  /* (285) stl_prefix ::= */
-   338,  /* (286) seltablist ::= stl_prefix nm dbnm as on_using */
-   338,  /* (287) seltablist ::= stl_prefix nm dbnm as indexed_by on_using */
-   338,  /* (288) seltablist ::= stl_prefix nm dbnm LP exprlist RP as on_using */
-   338,  /* (289) seltablist ::= stl_prefix LP select RP as on_using */
-   338,  /* (290) seltablist ::= stl_prefix LP seltablist RP as on_using */
-   340,  /* (291) joinop ::= COMMA|JOIN */
-   340,  /* (292) joinop ::= JOIN_KW JOIN */
-   340,  /* (293) joinop ::= JOIN_KW nm JOIN */
-   340,  /* (294) joinop ::= JOIN_KW nm nm JOIN */
-   339,  /* (295) on_using ::= ON expr */
-   339,  /* (296) on_using ::= USING LP idlist RP */
-   339,  /* (297) on_using ::= */
-   321,  /* (298) indexed_by ::= INDEXED BY nm */
-   321,  /* (299) indexed_by ::= NOT INDEXED */
-   322,  /* (300) idlist ::= idlist COMMA nm */
-   322,  /* (301) idlist ::= nm */
-   247,  /* (302) cmd ::= createkw trigger_decl BEGIN trigger_cmd_list END */
-   345,  /* (303) trigger_decl ::= temp TRIGGER ifnotexists nm dbnm trigger_time trigger_event ON fullname foreach_clause when_clause */
-   342,  /* (304) trigger_time ::= BEFORE|AFTER */
-   342,  /* (305) trigger_time ::= INSTEAD OF */
-   342,  /* (306) trigger_time ::= */
-   347,  /* (307) trigger_event ::= DELETE|INSERT */
-   347,  /* (308) trigger_event ::= UPDATE */
-   347,  /* (309) trigger_event ::= UPDATE OF idlist */
-   343,  /* (310) foreach_clause ::= */
-   343,  /* (311) foreach_clause ::= FOR EACH ROW */
-   348,  /* (312) when_clause ::= */
-   348,  /* (313) when_clause ::= WHEN expr */
-   346,  /* (314) trigger_cmd_list ::= trigger_cmd_list trigger_cmd SEMI */
-   346,  /* (315) trigger_cmd_list ::= trigger_cmd SEMI */
-   344,  /* (316) trnm ::= nm */
-   344,  /* (317) trnm ::= nm DOT nm */
-   350,  /* (318) tridxby ::= */
-   350,  /* (319) tridxby ::= INDEXED BY nm */
-   350,  /* (320) tridxby ::= NOT INDEXED */
-   349,  /* (321) trigger_cmd ::= UPDATE orconf trnm tridxby SET setlist from where_opt scanpt */
-   349,  /* (322) trigger_cmd ::= scanpt insert_cmd INTO trnm idlist_opt select upsert scanpt */
-   349,  /* (323) trigger_cmd ::= DELETE FROM trnm tridxby where_opt scanpt */
-   349,  /* (324) trigger_cmd ::= scanpt select scanpt */
-   247,  /* (325) cmd ::= PRAGMA nm dbnm */
-   247,  /* (326) cmd ::= PRAGMA nm dbnm EQ nmnum */
-   247,  /* (327) cmd ::= PRAGMA nm dbnm LP nmnum RP */
-   247,  /* (328) cmd ::= PRAGMA nm dbnm EQ minus_num */
-   247,  /* (329) cmd ::= PRAGMA nm dbnm LP minus_num RP */
-   354,  /* (330) nmnum ::= plus_num */
-   354,  /* (331) nmnum ::= nm */
-   354,  /* (332) nmnum ::= ON */
-   354,  /* (333) nmnum ::= DELETE */
-   354,  /* (334) nmnum ::= DEFAULT */
-   352,  /* (335) plus_num ::= PLUS INTEGER|FLOAT */
-   352,  /* (336) plus_num ::= INTEGER|FLOAT */
-   353,  /* (337) minus_num ::= MINUS INTEGER|FLOAT */
-   255,  /* (338) signed ::= plus_num */
-   255,  /* (339) signed ::= minus_num */
-   247,  /* (340) cmd ::= ANALYZE */
-   247,  /* (341) cmd ::= ANALYZE nm dbnm */
-   247,  /* (342) cmd ::= REINDEX */
-   247,  /* (343) cmd ::= REINDEX nm dbnm */
-   247,  /* (344) cmd ::= ATTACH database_kw_opt expr AS expr key_opt */
-   247,  /* (345) cmd ::= DETACH database_kw_opt expr */
-   351,  /* (346) database_kw_opt ::= DATABASE */
-   351,  /* (347) database_kw_opt ::= */
-   357,  /* (348) key_opt ::= */
-   357,  /* (349) key_opt ::= KEY expr */
-   247,  /* (350) cmd ::= VACUUM vinto */
-   247,  /* (351) cmd ::= VACUUM nm vinto */
-   358,  /* (352) vinto ::= INTO expr */
-   358,  /* (353) vinto ::= */
-   244,  /* (354) ecmd ::= explain cmdx SEMI */
-   356,  /* (355) explain ::= EXPLAIN */
-   356,  /* (356) explain ::= EXPLAIN QUERY PLAN */
-   247,  /* (357) cmd ::= createkw uniqueflag INDEX ifnotexists nm dbnm ON nm LP sortlist RP where_opt */
-   355,  /* (358) uniqueflag ::= UNIQUE */
-   355,  /* (359) uniqueflag ::= */
-   293,  /* (360) ifnotexists ::= */
-   293,  /* (361) ifnotexists ::= IF NOT EXISTS */
-   247,  /* (362) cmd ::= createkw temp VIEW ifnotexists nm dbnm eidlist_opt AS select */
-   291,  /* (363) createkw ::= CREATE */
-   292,  /* (364) temp ::= TEMP */
-   292,  /* (365) temp ::= */
-   359,  /* (366) values ::= VALUES LP nexprlist RP */
-   360,  /* (367) mvalues ::= values COMMA LP nexprlist RP */
-   360,  /* (368) mvalues ::= mvalues COMMA LP nexprlist RP */
-   264,  /* (369) oneselect ::= values */
-   264,  /* (370) oneselect ::= mvalues */
-   247,  /* (371) cmd ::= create_vtab */
-   247,  /* (372) cmd ::= create_vtab LP vtabarglist RP */
-   361,  /* (373) create_vtab ::= createkw VIRTUAL TABLE ifnotexists nm dbnm USING nm */
-   362,  /* (374) vtabarglist ::= vtabarg */
-   362,  /* (375) vtabarglist ::= vtabarglist COMMA vtabarg */
-   363,  /* (376) vtabarg ::= */
-   363,  /* (377) vtabarg ::= vtabarg vtabargtoken */
-   364,  /* (378) vtabargtoken ::= ANY */
-   364,  /* (379) vtabargtoken ::= lp anylist RP */
-   365,  /* (380) lp ::= LP */
-   366,  /* (381) anylist ::= */
-   366,  /* (382) anylist ::= anylist LP anylist RP */
-   366,  /* (383) anylist ::= anylist ANY */
-   370,  /* (384) windowdefn_list ::= windowdefn */
-   370,  /* (385) windowdefn_list ::= windowdefn_list COMMA windowdefn */
-   371,  /* (386) windowdefn ::= nm AS LP window RP */
-   372,  /* (387) window ::= PARTITION BY nexprlist orderby_opt frame_opt */
-   372,  /* (388) window ::= nm PARTITION BY nexprlist orderby_opt frame_opt */
-   372,  /* (389) window ::= ORDER BY sortlist frame_opt */
-   372,  /* (390) window ::= nm ORDER BY sortlist frame_opt */
-   372,  /* (391) window ::= frame_opt */
-   372,  /* (392) window ::= nm frame_opt */
-   373,  /* (393) frame_opt ::= */
-   373,  /* (394) frame_opt ::= range_or_rows frame_bound_s frame_exclude_opt */
-   373,  /* (395) frame_opt ::= range_or_rows BETWEEN frame_bound_s AND frame_bound_e frame_exclude_opt */
-   367,  /* (396) range_or_rows ::= RANGE|ROWS|GROUPS */
-   374,  /* (397) frame_bound_s ::= frame_bound */
-   374,  /* (398) frame_bound_s ::= UNBOUNDED PRECEDING */
-   375,  /* (399) frame_bound_e ::= frame_bound */
-   375,  /* (400) frame_bound_e ::= UNBOUNDED FOLLOWING */
-   376,  /* (401) frame_bound ::= expr PRECEDING|FOLLOWING */
-   376,  /* (402) frame_bound ::= CURRENT ROW */
-   368,  /* (403) frame_exclude_opt ::= */
-   368,  /* (404) frame_exclude_opt ::= EXCLUDE frame_exclude */
-   369,  /* (405) frame_exclude ::= NO OTHERS */
-   369,  /* (406) frame_exclude ::= CURRENT ROW */
-   369,  /* (407) frame_exclude ::= GROUP|TIES */
-   337,  /* (408) window_clause ::= WINDOW windowdefn_list */
-   252,  /* (409) filter_over ::= filter_clause over_clause */
-   252,  /* (410) filter_over ::= over_clause */
-   252,  /* (411) filter_over ::= filter_clause */
-   378,  /* (412) over_clause ::= OVER LP window RP */
-   378,  /* (413) over_clause ::= OVER nm */
-   377,  /* (414) filter_clause ::= FILTER LP WHERE expr RP */
-   379,  /* (415) perfetto_or_replace ::= */
-   379,  /* (416) perfetto_or_replace ::= OR REPLACE */
-   380,  /* (417) perfetto_arg_type ::= ID */
-   380,  /* (418) perfetto_arg_type ::= ID LP ID DOT ID RP */
-   381,  /* (419) perfetto_arg_def_list ::= */
-   381,  /* (420) perfetto_arg_def_list ::= perfetto_arg_def_list_ne */
-   382,  /* (421) perfetto_arg_def_list_ne ::= ID perfetto_arg_type */
-   382,  /* (422) perfetto_arg_def_list_ne ::= perfetto_arg_def_list_ne COMMA ID perfetto_arg_type */
-   382,  /* (423) perfetto_arg_def_list_ne ::= ID perfetto_arg_type DOT DOT DOT */
-   382,  /* (424) perfetto_arg_def_list_ne ::= perfetto_arg_def_list_ne COMMA ID perfetto_arg_type DOT DOT DOT */
-   383,  /* (425) perfetto_table_schema ::= */
-   383,  /* (426) perfetto_table_schema ::= LP perfetto_arg_def_list_ne RP */
-   384,  /* (427) perfetto_table_impl ::= */
-   384,  /* (428) perfetto_table_impl ::= USING ID */
-   385,  /* (429) perfetto_return_type ::= ID */
-   385,  /* (430) perfetto_return_type ::= TABLE LP perfetto_arg_def_list_ne RP */
-   386,  /* (431) perfetto_indexed_col_list ::= ID */
-   386,  /* (432) perfetto_indexed_col_list ::= perfetto_indexed_col_list COMMA ID */
-   387,  /* (433) perfetto_macro_arg_list ::= */
-   387,  /* (434) perfetto_macro_arg_list ::= perfetto_macro_arg_list_ne */
-   388,  /* (435) perfetto_macro_arg_list_ne ::= ID ID */
-   388,  /* (436) perfetto_macro_arg_list_ne ::= perfetto_macro_arg_list_ne COMMA ID ID */
-   389,  /* (437) perfetto_module_name ::= ID|STAR|INTERSECT */
-   389,  /* (438) perfetto_module_name ::= perfetto_module_name DOT ID|STAR|INTERSECT */
-   390,  /* (439) select_body_start ::= */
-   391,  /* (440) select_body_end ::= */
-   392,  /* (441) perfetto_pipe ::= PIPE */
-   393,  /* (442) perfetto_pipe_alias ::= */
-   393,  /* (443) perfetto_pipe_alias ::= AS nmorerr */
-   394,  /* (444) perfetto_pipe_source ::= nm dbnm perfetto_pipe_alias */
-   394,  /* (445) perfetto_pipe_source ::= LP select RP perfetto_pipe_alias */
-   394,  /* (446) perfetto_pipe_source ::= LP perfetto_keyword_pipeline RP perfetto_pipe_alias */
-   396,  /* (447) perfetto_tree_direction ::= UP */
-   396,  /* (448) perfetto_tree_direction ::= DOWN */
-   397,  /* (449) perfetto_aggregate ::= expr AS nm */
-   398,  /* (450) perfetto_aggregate_list ::= perfetto_aggregate */
-   398,  /* (451) perfetto_aggregate_list ::= perfetto_aggregate_list COMMA perfetto_aggregate */
-   399,  /* (452) perfetto_pipe_column ::= nm */
-   399,  /* (453) perfetto_pipe_column ::= nm DOT nm */
-   400,  /* (454) perfetto_pipe_named_column ::= nm AS nm */
-   400,  /* (455) perfetto_pipe_named_column ::= nm DOT nm AS nm */
-   401,  /* (456) perfetto_pipe_name_list ::= nm */
-   401,  /* (457) perfetto_pipe_name_list ::= perfetto_pipe_name_list COMMA nm */
-   402,  /* (458) perfetto_pipe_replace_item ::= nm AS nm */
-   402,  /* (459) perfetto_pipe_replace_item ::= nm DOT nm AS nm */
-   403,  /* (460) perfetto_pipe_replace_list ::= perfetto_pipe_replace_item */
-   403,  /* (461) perfetto_pipe_replace_list ::= perfetto_pipe_replace_list COMMA perfetto_pipe_replace_item */
-   404,  /* (462) perfetto_pipe_except ::= */
-   404,  /* (463) perfetto_pipe_except ::= EXCEPT LP perfetto_pipe_name_list RP */
-   405,  /* (464) perfetto_pipe_replace ::= */
-   405,  /* (465) perfetto_pipe_replace ::= REPLACE LP perfetto_pipe_replace_list RP */
-   406,  /* (466) perfetto_pipe_select_item ::= expr */
-   406,  /* (467) perfetto_pipe_select_item ::= expr AS nm */
-   406,  /* (468) perfetto_pipe_select_item ::= STAR perfetto_pipe_except perfetto_pipe_replace */
-   406,  /* (469) perfetto_pipe_select_item ::= nm DOT STAR perfetto_pipe_except perfetto_pipe_replace */
-   407,  /* (470) perfetto_pipe_select_list ::= perfetto_pipe_select_item */
-   407,  /* (471) perfetto_pipe_select_list ::= perfetto_pipe_select_list COMMA perfetto_pipe_select_item */
-   408,  /* (472) perfetto_pipe_rename_item ::= nm AS nm */
-   409,  /* (473) perfetto_pipe_rename_list ::= perfetto_pipe_rename_item */
-   409,  /* (474) perfetto_pipe_rename_list ::= perfetto_pipe_rename_list COMMA perfetto_pipe_rename_item */
-   410,  /* (475) perfetto_pipe_set_item ::= nm EQ expr */
-   411,  /* (476) perfetto_pipe_set_list ::= perfetto_pipe_set_item */
-   411,  /* (477) perfetto_pipe_set_list ::= perfetto_pipe_set_list COMMA perfetto_pipe_set_item */
-   412,  /* (478) perfetto_pipe_order_term ::= expr */
-   412,  /* (479) perfetto_pipe_order_term ::= expr ASC */
-   412,  /* (480) perfetto_pipe_order_term ::= expr DESC */
-   413,  /* (481) perfetto_pipe_order_list ::= perfetto_pipe_order_term */
-   413,  /* (482) perfetto_pipe_order_list ::= perfetto_pipe_order_list COMMA perfetto_pipe_order_term */
-   414,  /* (483) perfetto_pipe_group_item ::= perfetto_pipe_column */
-   414,  /* (484) perfetto_pipe_group_item ::= perfetto_pipe_named_column */
-   415,  /* (485) perfetto_pipe_group_list ::= perfetto_pipe_group_item */
-   415,  /* (486) perfetto_pipe_group_list ::= perfetto_pipe_group_list COMMA perfetto_pipe_group_item */
-   416,  /* (487) perfetto_pipe_group_by ::= */
-   416,  /* (488) perfetto_pipe_group_by ::= GROUP BY perfetto_pipe_group_list */
-   417,  /* (489) perfetto_tree_columns ::= perfetto_pipe_column */
-   417,  /* (490) perfetto_tree_columns ::= perfetto_tree_columns COMMA perfetto_pipe_column */
-   418,  /* (491) perfetto_tree_or_self ::= */
-   418,  /* (492) perfetto_tree_or_self ::= OR SELF */
-   419,  /* (493) perfetto_tree_find_order ::= */
-   419,  /* (494) perfetto_tree_find_order ::= ORDER BY perfetto_pipe_order_list */
-   420,  /* (495) perfetto_tree_fold_kind ::= CONTRACT */
-   420,  /* (496) perfetto_tree_fold_kind ::= ABSORB */
-   421,  /* (497) perfetto_tree_indirect ::= */
-   421,  /* (498) perfetto_tree_indirect ::= INDIRECT */
-   422,  /* (499) perfetto_tree_expand_order ::= */
-   422,  /* (500) perfetto_tree_expand_order ::= ORDER BY perfetto_tree_columns */
-   423,  /* (501) perfetto_tree_charge_end ::= LEAF */
-   423,  /* (502) perfetto_tree_charge_end ::= ROOT */
-   424,  /* (503) perfetto_pipe_stage ::= WHERE expr */
-   424,  /* (504) perfetto_pipe_stage ::= DISTINCT */
-   424,  /* (505) perfetto_pipe_stage ::= SELECT perfetto_pipe_select_list */
-   424,  /* (506) perfetto_pipe_stage ::= EXTEND perfetto_pipe_select_list */
-   424,  /* (507) perfetto_pipe_stage ::= DROP perfetto_pipe_name_list */
-   424,  /* (508) perfetto_pipe_stage ::= RENAME perfetto_pipe_rename_list */
-   424,  /* (509) perfetto_pipe_stage ::= SET perfetto_pipe_set_list */
-   424,  /* (510) perfetto_pipe_stage ::= INTERVAL FLATTEN perfetto_per AGGREGATE perfetto_aggregate_list */
-   424,  /* (511) perfetto_pipe_stage ::= INTERVAL FILL GAPS WITH perfetto_pipe_source perfetto_per */
-   424,  /* (512) perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list */
-   424,  /* (513) perfetto_pipe_stage ::= INTERVAL MERGE CONSECUTIVE BY perfetto_per_col_list perfetto_per AGGREGATE perfetto_aggregate_list */
-   424,  /* (514) perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop KEEPING LAST OPEN */
-   424,  /* (515) perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop CLOSING LAST AT LP expr RP */
-   424,  /* (516) perfetto_pipe_stage ::= joinop perfetto_pipe_source */
-   424,  /* (517) perfetto_pipe_stage ::= joinop perfetto_pipe_source ON expr */
-   424,  /* (518) perfetto_pipe_stage ::= joinop perfetto_pipe_source USING LP perfetto_pipe_name_list RP */
-   424,  /* (519) perfetto_pipe_stage ::= ORDER BY perfetto_pipe_order_list */
-   424,  /* (520) perfetto_pipe_stage ::= LIMIT expr */
-   424,  /* (521) perfetto_pipe_stage ::= LIMIT expr OFFSET expr */
-   424,  /* (522) perfetto_pipe_stage ::= AGGREGATE perfetto_aggregate_list perfetto_pipe_group_by */
-   424,  /* (523) perfetto_pipe_stage ::= AS nm */
-   424,  /* (524) perfetto_pipe_stage ::= TREE ACCUMULATE perfetto_tree_direction perfetto_aggregate_list */
-   424,  /* (525) perfetto_pipe_stage ::= TREE FIND perfetto_pipe_source NEAREST ANCESTOR perfetto_tree_or_self WHERE expr */
-   424,  /* (526) perfetto_pipe_stage ::= JOIN_KW TREE FIND perfetto_pipe_source NEAREST ANCESTOR perfetto_tree_or_self WHERE expr */
-   424,  /* (527) perfetto_pipe_stage ::= TREE FIND perfetto_pipe_source NEAREST DESCENDANT perfetto_tree_or_self WHERE expr perfetto_tree_find_order */
-   424,  /* (528) perfetto_pipe_stage ::= JOIN_KW TREE FIND perfetto_pipe_source NEAREST DESCENDANT perfetto_tree_or_self WHERE expr perfetto_tree_find_order */
-   424,  /* (529) perfetto_pipe_stage ::= TREE perfetto_tree_fold_kind AT perfetto_pipe_source AGGREGATE perfetto_aggregate_list */
-   424,  /* (530) perfetto_pipe_stage ::= TREE PRUNE AT perfetto_pipe_source */
-   424,  /* (531) perfetto_pipe_stage ::= TREE REPARENT TO NEAREST ANCESTOR IN perfetto_pipe_source */
-   424,  /* (532) perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_tree_columns AS LP nm COMMA nm RP */
-   424,  /* (533) perfetto_pipe_stage ::= TREE MERGE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list */
-   424,  /* (534) perfetto_pipe_stage ::= TREE MERGE CONSECUTIVE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list */
-   424,  /* (535) perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_tree_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list */
-   424,  /* (536) perfetto_pipe_stage ::= TREE INVERT */
-   424,  /* (537) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order */
-   424,  /* (538) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order CHARGE perfetto_tree_columns TO perfetto_tree_charge_end */
-   428,  /* (539) perfetto_pipe_stage_list ::= */
-   428,  /* (540) perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage */
-   429,  /* (541) perfetto_pipe_source_list ::= perfetto_pipe_source */
-   429,  /* (542) perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source */
-   426,  /* (543) perfetto_per_col_list ::= nm */
-   426,  /* (544) perfetto_per_col_list ::= perfetto_per_col_list COMMA nm */
-   425,  /* (545) perfetto_per ::= */
-   425,  /* (546) perfetto_per ::= PER perfetto_per_col_list */
-   427,  /* (547) perfetto_events_stop ::= */
-   427,  /* (548) perfetto_events_stop ::= STOP perfetto_pipe_source */
-   430,  /* (549) perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list */
-   431,  /* (550) perfetto_graph_tree_kind ::= BFS */
-   431,  /* (551) perfetto_graph_tree_kind ::= DFS */
-   431,  /* (552) perfetto_graph_tree_kind ::= DOMINATOR */
-   395,  /* (553) perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list */
-   395,  /* (554) perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list */
-   265,  /* (555) select ::= perfetto_from_pipeline */
-   247,  /* (556) cmd ::= perfetto_keyword_pipeline */
-   247,  /* (557) cmd ::= PERFETTO PRAGMA nm EQ expr */
-   247,  /* (558) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end */
-   247,  /* (559) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline */
-   247,  /* (560) cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end */
-   247,  /* (561) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end */
-   247,  /* (562) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID */
-   247,  /* (563) cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP */
-   432,  /* (564) before_macro_body ::= */
-   433,  /* (565) perfetto_macro_body ::= ANY */
-   433,  /* (566) perfetto_macro_body ::= perfetto_macro_body ANY */
-   247,  /* (567) cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body */
-   247,  /* (568) cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name */
-   247,  /* (569) cmd ::= DROP PERFETTO INDEX nm ON nm */
+   240,  /* (0) input ::= cmdlist */
+   241,  /* (1) cmdlist ::= cmdlist ecmd */
+   241,  /* (2) cmdlist ::= ecmd */
+   242,  /* (3) ecmd ::= SEMI */
+   242,  /* (4) ecmd ::= cmdx SEMI */
+   242,  /* (5) ecmd ::= error SEMI */
+   243,  /* (6) cmdx ::= cmd */
+   246,  /* (7) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP */
+   246,  /* (8) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP filter_over */
+   246,  /* (9) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP */
+   246,  /* (10) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP filter_over */
+   246,  /* (11) expr ::= CAST LP expr AS typetoken RP */
+   251,  /* (12) typetoken ::= */
+   251,  /* (13) typetoken ::= typename */
+   251,  /* (14) typetoken ::= typename LP signed RP */
+   251,  /* (15) typetoken ::= typename LP signed COMMA signed RP */
+   252,  /* (16) typename ::= ID|STRING */
+   252,  /* (17) typename ::= typename ID|STRING */
+   254,  /* (18) selcollist ::= sclp scanpt nm DOT STAR */
+   246,  /* (19) expr ::= ID|INDEXED|JOIN_KW */
+   246,  /* (20) expr ::= nm DOT nm */
+   246,  /* (21) expr ::= nm DOT nm DOT nm */
+   261,  /* (22) selectnowith ::= selectnowith multiselect_op oneselect */
+   258,  /* (23) multiselect_op ::= UNION */
+   258,  /* (24) multiselect_op ::= UNION ALL */
+   258,  /* (25) multiselect_op ::= EXCEPT|INTERSECT */
+   246,  /* (26) expr ::= LP select RP */
+   246,  /* (27) expr ::= EXISTS LP select RP */
+   259,  /* (28) in_op ::= IN */
+   259,  /* (29) in_op ::= NOT IN */
+   246,  /* (30) expr ::= expr in_op LP exprlist RP */
+   246,  /* (31) expr ::= expr in_op LP select RP */
+   246,  /* (32) expr ::= expr in_op nm dbnm paren_exprlist */
+   260,  /* (33) dbnm ::= */
+   260,  /* (34) dbnm ::= DOT nm */
+   264,  /* (35) paren_exprlist ::= */
+   264,  /* (36) paren_exprlist ::= LP exprlist RP */
+   246,  /* (37) expr ::= expr ISNULL|NOTNULL */
+   246,  /* (38) expr ::= expr NOT NULL */
+   246,  /* (39) expr ::= expr IS expr */
+   246,  /* (40) expr ::= expr IS NOT expr */
+   246,  /* (41) expr ::= expr IS NOT DISTINCT FROM expr */
+   246,  /* (42) expr ::= expr IS DISTINCT FROM expr */
+   266,  /* (43) between_op ::= BETWEEN */
+   266,  /* (44) between_op ::= NOT BETWEEN */
+   246,  /* (45) expr ::= expr between_op expr AND expr */
+   265,  /* (46) likeop ::= LIKE_KW|MATCH */
+   265,  /* (47) likeop ::= NOT LIKE_KW|MATCH */
+   246,  /* (48) expr ::= expr likeop expr */
+   246,  /* (49) expr ::= expr likeop expr ESCAPE expr */
+   246,  /* (50) expr ::= CASE case_operand case_exprlist case_else END */
+   268,  /* (51) case_exprlist ::= case_exprlist WHEN expr THEN expr */
+   268,  /* (52) case_exprlist ::= WHEN expr THEN expr */
+   269,  /* (53) case_else ::= ELSE expr */
+   269,  /* (54) case_else ::= */
+   267,  /* (55) case_operand ::= expr */
+   267,  /* (56) case_operand ::= */
+   245,  /* (57) cmd ::= create_table create_table_args */
+   287,  /* (58) create_table ::= createkw temp TABLE ifnotexists nm dbnm */
+   288,  /* (59) create_table_args ::= LP columnlist conslist_opt RP table_option_set */
+   288,  /* (60) create_table_args ::= AS select */
+   278,  /* (61) table_option_set ::= */
+   278,  /* (62) table_option_set ::= table_option */
+   278,  /* (63) table_option_set ::= table_option_set COMMA table_option */
+   279,  /* (64) table_option ::= WITHOUT nm */
+   279,  /* (65) table_option ::= nm */
+   292,  /* (66) columnlist ::= columnlist COMMA columnname carglist */
+   292,  /* (67) columnlist ::= columnname carglist */
+   282,  /* (68) carglist ::= carglist ccons */
+   282,  /* (69) carglist ::= */
+   281,  /* (70) ccons ::= CONSTRAINT nm */
+   281,  /* (71) ccons ::= DEFAULT scantok term */
+   281,  /* (72) ccons ::= DEFAULT LP expr RP */
+   281,  /* (73) ccons ::= DEFAULT PLUS scantok term */
+   281,  /* (74) ccons ::= DEFAULT MINUS scantok term */
+   281,  /* (75) ccons ::= DEFAULT scantok ID|INDEXED */
+   281,  /* (76) ccons ::= NULL onconf */
+   281,  /* (77) ccons ::= NOT NULL onconf */
+   281,  /* (78) ccons ::= PRIMARY KEY sortorder onconf autoinc */
+   281,  /* (79) ccons ::= UNIQUE onconf */
+   281,  /* (80) ccons ::= CHECK LP expr RP */
+   281,  /* (81) ccons ::= REFERENCES nm eidlist_opt refargs */
+   281,  /* (82) ccons ::= defer_subclause */
+   281,  /* (83) ccons ::= COLLATE ID|STRING */
+   281,  /* (84) ccons ::= GENERATED ALWAYS AS generated */
+   281,  /* (85) ccons ::= AS generated */
+   286,  /* (86) generated ::= LP expr RP */
+   286,  /* (87) generated ::= LP expr RP ID */
+   271,  /* (88) autoinc ::= */
+   271,  /* (89) autoinc ::= AUTOINCR */
+   272,  /* (90) refargs ::= */
+   272,  /* (91) refargs ::= refargs refarg */
+   273,  /* (92) refarg ::= MATCH nm */
+   273,  /* (93) refarg ::= ON INSERT refact */
+   273,  /* (94) refarg ::= ON DELETE refact */
+   273,  /* (95) refarg ::= ON UPDATE refact */
+   274,  /* (96) refact ::= SET NULL */
+   274,  /* (97) refact ::= SET DEFAULT */
+   274,  /* (98) refact ::= CASCADE */
+   274,  /* (99) refact ::= RESTRICT */
+   274,  /* (100) refact ::= NO ACTION */
+   275,  /* (101) defer_subclause ::= NOT DEFERRABLE init_deferred_pred_opt */
+   275,  /* (102) defer_subclause ::= DEFERRABLE init_deferred_pred_opt */
+   276,  /* (103) init_deferred_pred_opt ::= */
+   276,  /* (104) init_deferred_pred_opt ::= INITIALLY DEFERRED */
+   276,  /* (105) init_deferred_pred_opt ::= INITIALLY IMMEDIATE */
+   293,  /* (106) conslist_opt ::= */
+   293,  /* (107) conslist_opt ::= COMMA conslist */
+   284,  /* (108) conslist ::= conslist tconscomma tcons */
+   284,  /* (109) conslist ::= tcons */
+   285,  /* (110) tconscomma ::= COMMA */
+   285,  /* (111) tconscomma ::= */
+   283,  /* (112) tcons ::= CONSTRAINT nm */
+   283,  /* (113) tcons ::= PRIMARY KEY LP sortlist autoinc RP onconf */
+   283,  /* (114) tcons ::= UNIQUE LP sortlist RP onconf */
+   283,  /* (115) tcons ::= CHECK LP expr RP onconf */
+   283,  /* (116) tcons ::= FOREIGN KEY LP eidlist RP REFERENCES nm eidlist_opt refargs defer_subclause_opt */
+   277,  /* (117) defer_subclause_opt ::= */
+   277,  /* (118) defer_subclause_opt ::= defer_subclause */
+   280,  /* (119) onconf ::= */
+   280,  /* (120) onconf ::= ON CONFLICT resolvetype */
+   270,  /* (121) scantok ::= */
+   263,  /* (122) select ::= WITH wqlist selectnowith */
+   263,  /* (123) select ::= WITH RECURSIVE wqlist selectnowith */
+   304,  /* (124) wqitem ::= withnm eidlist_opt wqas LP select RP */
+   303,  /* (125) wqlist ::= wqitem */
+   303,  /* (126) wqlist ::= wqlist COMMA wqitem */
+   300,  /* (127) withnm ::= nm */
+   301,  /* (128) wqas ::= AS */
+   301,  /* (129) wqas ::= AS MATERIALIZED */
+   301,  /* (130) wqas ::= AS NOT MATERIALIZED */
+   297,  /* (131) eidlist_opt ::= */
+   297,  /* (132) eidlist_opt ::= LP eidlist RP */
+   298,  /* (133) eidlist ::= nm collate sortorder */
+   298,  /* (134) eidlist ::= eidlist COMMA nm collate sortorder */
+   302,  /* (135) collate ::= */
+   302,  /* (136) collate ::= COLLATE ID|STRING */
+   305,  /* (137) with ::= */
+   305,  /* (138) with ::= WITH wqlist */
+   305,  /* (139) with ::= WITH RECURSIVE wqlist */
+   245,  /* (140) cmd ::= with DELETE FROM xfullname indexed_opt where_opt_ret orderby_opt limit_opt */
+   245,  /* (141) cmd ::= with UPDATE orconf xfullname indexed_opt SET setlist from where_opt_ret orderby_opt limit_opt */
+   245,  /* (142) cmd ::= with insert_cmd INTO xfullname idlist_opt select upsert */
+   245,  /* (143) cmd ::= with insert_cmd INTO xfullname idlist_opt DEFAULT VALUES returning */
+   306,  /* (144) insert_cmd ::= INSERT orconf */
+   306,  /* (145) insert_cmd ::= REPLACE */
+   307,  /* (146) orconf ::= */
+   307,  /* (147) orconf ::= OR resolvetype */
+   299,  /* (148) resolvetype ::= raisetype */
+   299,  /* (149) resolvetype ::= IGNORE */
+   299,  /* (150) resolvetype ::= REPLACE */
+   312,  /* (151) xfullname ::= nm */
+   312,  /* (152) xfullname ::= nm DOT nm */
+   312,  /* (153) xfullname ::= nm DOT nm AS nm */
+   312,  /* (154) xfullname ::= nm AS nm */
+   308,  /* (155) indexed_opt ::= */
+   308,  /* (156) indexed_opt ::= indexed_by */
+   309,  /* (157) where_opt_ret ::= */
+   309,  /* (158) where_opt_ret ::= WHERE expr */
+   309,  /* (159) where_opt_ret ::= RETURNING selcollist */
+   309,  /* (160) where_opt_ret ::= WHERE expr RETURNING selcollist */
+   315,  /* (161) setlist ::= setlist COMMA nm EQ expr */
+   315,  /* (162) setlist ::= setlist COMMA LP idlist RP EQ expr */
+   315,  /* (163) setlist ::= nm EQ expr */
+   315,  /* (164) setlist ::= LP idlist RP EQ expr */
+   317,  /* (165) idlist_opt ::= */
+   317,  /* (166) idlist_opt ::= LP idlist RP */
+   310,  /* (167) upsert ::= */
+   310,  /* (168) upsert ::= RETURNING selcollist */
+   310,  /* (169) upsert ::= ON CONFLICT LP sortlist RP where_opt DO UPDATE SET setlist where_opt upsert */
+   310,  /* (170) upsert ::= ON CONFLICT LP sortlist RP where_opt DO NOTHING upsert */
+   310,  /* (171) upsert ::= ON CONFLICT DO NOTHING returning */
+   310,  /* (172) upsert ::= ON CONFLICT DO UPDATE SET setlist where_opt returning */
+   311,  /* (173) returning ::= RETURNING selcollist */
+   311,  /* (174) returning ::= */
+   246,  /* (175) expr ::= error */
+   246,  /* (176) expr ::= term */
+   246,  /* (177) expr ::= LP expr RP */
+   246,  /* (178) expr ::= expr PLUS|MINUS expr */
+   246,  /* (179) expr ::= expr STAR|SLASH|REM expr */
+   246,  /* (180) expr ::= expr LT|GT|GE|LE expr */
+   246,  /* (181) expr ::= expr EQ|NE expr */
+   246,  /* (182) expr ::= expr AND expr */
+   246,  /* (183) expr ::= expr OR expr */
+   246,  /* (184) expr ::= expr BITAND|BITOR|LSHIFT|RSHIFT expr */
+   246,  /* (185) expr ::= expr CONCAT expr */
+   246,  /* (186) expr ::= expr PTR expr */
+   246,  /* (187) expr ::= PLUS|MINUS expr */
+   246,  /* (188) expr ::= BITNOT expr */
+   246,  /* (189) expr ::= NOT expr */
+   248,  /* (190) exprlist ::= nexprlist */
+   248,  /* (191) exprlist ::= */
+   322,  /* (192) nexprlist ::= nexprlist COMMA expr */
+   322,  /* (193) nexprlist ::= expr */
+   246,  /* (194) expr ::= LP nexprlist COMMA expr RP */
+   246,  /* (195) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP */
+   246,  /* (196) expr ::= ID|INDEXED|JOIN_KW LP STAR RP */
+   246,  /* (197) expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP filter_over */
+   246,  /* (198) expr ::= ID|INDEXED|JOIN_KW LP STAR RP filter_over */
+   257,  /* (199) nm ::= ID|INDEXED|JOIN_KW */
+   257,  /* (200) nm ::= STRING */
+   323,  /* (201) nmorerr ::= nm */
+   323,  /* (202) nmorerr ::= error */
+   295,  /* (203) term ::= INTEGER */
+   295,  /* (204) term ::= STRING */
+   295,  /* (205) term ::= NULL|FLOAT|BLOB */
+   295,  /* (206) term ::= QNUMBER */
+   295,  /* (207) term ::= CTIME_KW */
+   246,  /* (208) expr ::= VARIABLE */
+   246,  /* (209) expr ::= expr COLLATE ID|STRING */
+   249,  /* (210) sortlist ::= sortlist COMMA expr sortorder nulls */
+   249,  /* (211) sortlist ::= expr sortorder nulls */
+   296,  /* (212) sortorder ::= ASC */
+   296,  /* (213) sortorder ::= DESC */
+   296,  /* (214) sortorder ::= */
+   324,  /* (215) nulls ::= NULLS FIRST */
+   324,  /* (216) nulls ::= NULLS LAST */
+   324,  /* (217) nulls ::= */
+   246,  /* (218) expr ::= RAISE LP IGNORE RP */
+   246,  /* (219) expr ::= RAISE LP raisetype COMMA expr RP */
+   318,  /* (220) raisetype ::= ROLLBACK */
+   318,  /* (221) raisetype ::= ABORT */
+   318,  /* (222) raisetype ::= FAIL */
+   330,  /* (223) fullname ::= nmorerr */
+   330,  /* (224) fullname ::= nmorerr DOT nmorerr */
+   325,  /* (225) ifexists ::= IF EXISTS */
+   325,  /* (226) ifexists ::= */
+   245,  /* (227) cmd ::= DROP TABLE ifexists fullname */
+   245,  /* (228) cmd ::= DROP VIEW ifexists fullname */
+   245,  /* (229) cmd ::= DROP INDEX ifexists fullname */
+   245,  /* (230) cmd ::= DROP TRIGGER ifexists fullname */
+   245,  /* (231) cmd ::= ALTER TABLE fullname RENAME TO nmorerr */
+   245,  /* (232) cmd ::= ALTER TABLE fullname RENAME kwcolumn_opt nmorerr TO nmorerr */
+   245,  /* (233) cmd ::= ALTER TABLE fullname DROP kwcolumn_opt nmorerr */
+   245,  /* (234) cmd ::= ALTER TABLE add_column_fullname ADD kwcolumn_opt columnname carglist */
+   331,  /* (235) add_column_fullname ::= fullname */
+   329,  /* (236) kwcolumn_opt ::= */
+   329,  /* (237) kwcolumn_opt ::= COLUMNKW */
+   294,  /* (238) columnname ::= nmorerr typetoken */
+   245,  /* (239) cmd ::= BEGIN transtype trans_opt */
+   245,  /* (240) cmd ::= COMMIT|END trans_opt */
+   245,  /* (241) cmd ::= ROLLBACK trans_opt */
+   326,  /* (242) transtype ::= */
+   326,  /* (243) transtype ::= DEFERRED */
+   326,  /* (244) transtype ::= IMMEDIATE */
+   326,  /* (245) transtype ::= EXCLUSIVE */
+   327,  /* (246) trans_opt ::= */
+   327,  /* (247) trans_opt ::= TRANSACTION */
+   327,  /* (248) trans_opt ::= TRANSACTION nm */
+   328,  /* (249) savepoint_opt ::= SAVEPOINT */
+   328,  /* (250) savepoint_opt ::= */
+   245,  /* (251) cmd ::= SAVEPOINT nmorerr */
+   245,  /* (252) cmd ::= RELEASE savepoint_opt nmorerr */
+   245,  /* (253) cmd ::= ROLLBACK trans_opt TO savepoint_opt nmorerr */
+   245,  /* (254) cmd ::= select */
+   263,  /* (255) select ::= selectnowith */
+   261,  /* (256) selectnowith ::= oneselect */
+   262,  /* (257) oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt orderby_opt limit_opt */
+   262,  /* (258) oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt window_clause orderby_opt limit_opt */
+   254,  /* (259) selcollist ::= sclp scanpt expr scanpt as */
+   254,  /* (260) selcollist ::= sclp scanpt STAR */
+   255,  /* (261) sclp ::= selcollist COMMA */
+   255,  /* (262) sclp ::= */
+   256,  /* (263) scanpt ::= */
+   332,  /* (264) as ::= AS nmorerr */
+   332,  /* (265) as ::= ID|STRING */
+   332,  /* (266) as ::= */
+   247,  /* (267) distinct ::= DISTINCT */
+   247,  /* (268) distinct ::= ALL */
+   247,  /* (269) distinct ::= */
+   316,  /* (270) from ::= */
+   316,  /* (271) from ::= FROM seltablist */
+   321,  /* (272) where_opt ::= */
+   321,  /* (273) where_opt ::= WHERE expr */
+   333,  /* (274) groupby_opt ::= */
+   333,  /* (275) groupby_opt ::= GROUP BY nexprlist */
+   334,  /* (276) having_opt ::= */
+   334,  /* (277) having_opt ::= HAVING expr */
+   313,  /* (278) orderby_opt ::= */
+   313,  /* (279) orderby_opt ::= ORDER BY sortlist */
+   314,  /* (280) limit_opt ::= */
+   314,  /* (281) limit_opt ::= LIMIT expr */
+   314,  /* (282) limit_opt ::= LIMIT expr OFFSET expr */
+   314,  /* (283) limit_opt ::= LIMIT expr COMMA expr */
+   339,  /* (284) stl_prefix ::= seltablist joinop */
+   339,  /* (285) stl_prefix ::= */
+   336,  /* (286) seltablist ::= stl_prefix nm dbnm as on_using */
+   336,  /* (287) seltablist ::= stl_prefix nm dbnm as indexed_by on_using */
+   336,  /* (288) seltablist ::= stl_prefix nm dbnm LP exprlist RP as on_using */
+   336,  /* (289) seltablist ::= stl_prefix LP select RP as on_using */
+   336,  /* (290) seltablist ::= stl_prefix LP seltablist RP as on_using */
+   338,  /* (291) joinop ::= COMMA|JOIN */
+   338,  /* (292) joinop ::= JOIN_KW JOIN */
+   338,  /* (293) joinop ::= JOIN_KW nm JOIN */
+   338,  /* (294) joinop ::= JOIN_KW nm nm JOIN */
+   337,  /* (295) on_using ::= ON expr */
+   337,  /* (296) on_using ::= USING LP idlist RP */
+   337,  /* (297) on_using ::= */
+   319,  /* (298) indexed_by ::= INDEXED BY nm */
+   319,  /* (299) indexed_by ::= NOT INDEXED */
+   320,  /* (300) idlist ::= idlist COMMA nm */
+   320,  /* (301) idlist ::= nm */
+   245,  /* (302) cmd ::= createkw trigger_decl BEGIN trigger_cmd_list END */
+   343,  /* (303) trigger_decl ::= temp TRIGGER ifnotexists nm dbnm trigger_time trigger_event ON fullname foreach_clause when_clause */
+   340,  /* (304) trigger_time ::= BEFORE|AFTER */
+   340,  /* (305) trigger_time ::= INSTEAD OF */
+   340,  /* (306) trigger_time ::= */
+   345,  /* (307) trigger_event ::= DELETE|INSERT */
+   345,  /* (308) trigger_event ::= UPDATE */
+   345,  /* (309) trigger_event ::= UPDATE OF idlist */
+   341,  /* (310) foreach_clause ::= */
+   341,  /* (311) foreach_clause ::= FOR EACH ROW */
+   346,  /* (312) when_clause ::= */
+   346,  /* (313) when_clause ::= WHEN expr */
+   344,  /* (314) trigger_cmd_list ::= trigger_cmd_list trigger_cmd SEMI */
+   344,  /* (315) trigger_cmd_list ::= trigger_cmd SEMI */
+   342,  /* (316) trnm ::= nm */
+   342,  /* (317) trnm ::= nm DOT nm */
+   348,  /* (318) tridxby ::= */
+   348,  /* (319) tridxby ::= INDEXED BY nm */
+   348,  /* (320) tridxby ::= NOT INDEXED */
+   347,  /* (321) trigger_cmd ::= UPDATE orconf trnm tridxby SET setlist from where_opt scanpt */
+   347,  /* (322) trigger_cmd ::= scanpt insert_cmd INTO trnm idlist_opt select upsert scanpt */
+   347,  /* (323) trigger_cmd ::= DELETE FROM trnm tridxby where_opt scanpt */
+   347,  /* (324) trigger_cmd ::= scanpt select scanpt */
+   245,  /* (325) cmd ::= PRAGMA nm dbnm */
+   245,  /* (326) cmd ::= PRAGMA nm dbnm EQ nmnum */
+   245,  /* (327) cmd ::= PRAGMA nm dbnm LP nmnum RP */
+   245,  /* (328) cmd ::= PRAGMA nm dbnm EQ minus_num */
+   245,  /* (329) cmd ::= PRAGMA nm dbnm LP minus_num RP */
+   352,  /* (330) nmnum ::= plus_num */
+   352,  /* (331) nmnum ::= nm */
+   352,  /* (332) nmnum ::= ON */
+   352,  /* (333) nmnum ::= DELETE */
+   352,  /* (334) nmnum ::= DEFAULT */
+   350,  /* (335) plus_num ::= PLUS INTEGER|FLOAT */
+   350,  /* (336) plus_num ::= INTEGER|FLOAT */
+   351,  /* (337) minus_num ::= MINUS INTEGER|FLOAT */
+   253,  /* (338) signed ::= plus_num */
+   253,  /* (339) signed ::= minus_num */
+   245,  /* (340) cmd ::= ANALYZE */
+   245,  /* (341) cmd ::= ANALYZE nm dbnm */
+   245,  /* (342) cmd ::= REINDEX */
+   245,  /* (343) cmd ::= REINDEX nm dbnm */
+   245,  /* (344) cmd ::= ATTACH database_kw_opt expr AS expr key_opt */
+   245,  /* (345) cmd ::= DETACH database_kw_opt expr */
+   349,  /* (346) database_kw_opt ::= DATABASE */
+   349,  /* (347) database_kw_opt ::= */
+   355,  /* (348) key_opt ::= */
+   355,  /* (349) key_opt ::= KEY expr */
+   245,  /* (350) cmd ::= VACUUM vinto */
+   245,  /* (351) cmd ::= VACUUM nm vinto */
+   356,  /* (352) vinto ::= INTO expr */
+   356,  /* (353) vinto ::= */
+   242,  /* (354) ecmd ::= explain cmdx SEMI */
+   354,  /* (355) explain ::= EXPLAIN */
+   354,  /* (356) explain ::= EXPLAIN QUERY PLAN */
+   245,  /* (357) cmd ::= createkw uniqueflag INDEX ifnotexists nm dbnm ON nm LP sortlist RP where_opt */
+   353,  /* (358) uniqueflag ::= UNIQUE */
+   353,  /* (359) uniqueflag ::= */
+   291,  /* (360) ifnotexists ::= */
+   291,  /* (361) ifnotexists ::= IF NOT EXISTS */
+   245,  /* (362) cmd ::= createkw temp VIEW ifnotexists nm dbnm eidlist_opt AS select */
+   289,  /* (363) createkw ::= CREATE */
+   290,  /* (364) temp ::= TEMP */
+   290,  /* (365) temp ::= */
+   357,  /* (366) values ::= VALUES LP nexprlist RP */
+   358,  /* (367) mvalues ::= values COMMA LP nexprlist RP */
+   358,  /* (368) mvalues ::= mvalues COMMA LP nexprlist RP */
+   262,  /* (369) oneselect ::= values */
+   262,  /* (370) oneselect ::= mvalues */
+   245,  /* (371) cmd ::= create_vtab */
+   245,  /* (372) cmd ::= create_vtab LP vtabarglist RP */
+   359,  /* (373) create_vtab ::= createkw VIRTUAL TABLE ifnotexists nm dbnm USING nm */
+   360,  /* (374) vtabarglist ::= vtabarg */
+   360,  /* (375) vtabarglist ::= vtabarglist COMMA vtabarg */
+   361,  /* (376) vtabarg ::= */
+   361,  /* (377) vtabarg ::= vtabarg vtabargtoken */
+   362,  /* (378) vtabargtoken ::= ANY */
+   362,  /* (379) vtabargtoken ::= lp anylist RP */
+   363,  /* (380) lp ::= LP */
+   364,  /* (381) anylist ::= */
+   364,  /* (382) anylist ::= anylist LP anylist RP */
+   364,  /* (383) anylist ::= anylist ANY */
+   368,  /* (384) windowdefn_list ::= windowdefn */
+   368,  /* (385) windowdefn_list ::= windowdefn_list COMMA windowdefn */
+   369,  /* (386) windowdefn ::= nm AS LP window RP */
+   370,  /* (387) window ::= PARTITION BY nexprlist orderby_opt frame_opt */
+   370,  /* (388) window ::= nm PARTITION BY nexprlist orderby_opt frame_opt */
+   370,  /* (389) window ::= ORDER BY sortlist frame_opt */
+   370,  /* (390) window ::= nm ORDER BY sortlist frame_opt */
+   370,  /* (391) window ::= frame_opt */
+   370,  /* (392) window ::= nm frame_opt */
+   371,  /* (393) frame_opt ::= */
+   371,  /* (394) frame_opt ::= range_or_rows frame_bound_s frame_exclude_opt */
+   371,  /* (395) frame_opt ::= range_or_rows BETWEEN frame_bound_s AND frame_bound_e frame_exclude_opt */
+   365,  /* (396) range_or_rows ::= RANGE|ROWS|GROUPS */
+   372,  /* (397) frame_bound_s ::= frame_bound */
+   372,  /* (398) frame_bound_s ::= UNBOUNDED PRECEDING */
+   373,  /* (399) frame_bound_e ::= frame_bound */
+   373,  /* (400) frame_bound_e ::= UNBOUNDED FOLLOWING */
+   374,  /* (401) frame_bound ::= expr PRECEDING|FOLLOWING */
+   374,  /* (402) frame_bound ::= CURRENT ROW */
+   366,  /* (403) frame_exclude_opt ::= */
+   366,  /* (404) frame_exclude_opt ::= EXCLUDE frame_exclude */
+   367,  /* (405) frame_exclude ::= NO OTHERS */
+   367,  /* (406) frame_exclude ::= CURRENT ROW */
+   367,  /* (407) frame_exclude ::= GROUP|TIES */
+   335,  /* (408) window_clause ::= WINDOW windowdefn_list */
+   250,  /* (409) filter_over ::= filter_clause over_clause */
+   250,  /* (410) filter_over ::= over_clause */
+   250,  /* (411) filter_over ::= filter_clause */
+   376,  /* (412) over_clause ::= OVER LP window RP */
+   376,  /* (413) over_clause ::= OVER nm */
+   375,  /* (414) filter_clause ::= FILTER LP WHERE expr RP */
+   377,  /* (415) perfetto_or_replace ::= */
+   377,  /* (416) perfetto_or_replace ::= OR REPLACE */
+   378,  /* (417) perfetto_arg_type ::= ID */
+   378,  /* (418) perfetto_arg_type ::= ID LP ID DOT ID RP */
+   379,  /* (419) perfetto_arg_def_list ::= */
+   379,  /* (420) perfetto_arg_def_list ::= perfetto_arg_def_list_ne */
+   380,  /* (421) perfetto_arg_def_list_ne ::= ID perfetto_arg_type */
+   380,  /* (422) perfetto_arg_def_list_ne ::= perfetto_arg_def_list_ne COMMA ID perfetto_arg_type */
+   380,  /* (423) perfetto_arg_def_list_ne ::= ID perfetto_arg_type DOT DOT DOT */
+   380,  /* (424) perfetto_arg_def_list_ne ::= perfetto_arg_def_list_ne COMMA ID perfetto_arg_type DOT DOT DOT */
+   381,  /* (425) perfetto_table_schema ::= */
+   381,  /* (426) perfetto_table_schema ::= LP perfetto_arg_def_list_ne RP */
+   382,  /* (427) perfetto_table_impl ::= */
+   382,  /* (428) perfetto_table_impl ::= USING ID */
+   383,  /* (429) perfetto_return_type ::= ID */
+   383,  /* (430) perfetto_return_type ::= TABLE LP perfetto_arg_def_list_ne RP */
+   384,  /* (431) perfetto_indexed_col_list ::= ID */
+   384,  /* (432) perfetto_indexed_col_list ::= perfetto_indexed_col_list COMMA ID */
+   385,  /* (433) perfetto_macro_arg_list ::= */
+   385,  /* (434) perfetto_macro_arg_list ::= perfetto_macro_arg_list_ne */
+   386,  /* (435) perfetto_macro_arg_list_ne ::= ID ID */
+   386,  /* (436) perfetto_macro_arg_list_ne ::= perfetto_macro_arg_list_ne COMMA ID ID */
+   387,  /* (437) perfetto_module_name ::= ID|STAR|INTERSECT */
+   387,  /* (438) perfetto_module_name ::= perfetto_module_name DOT ID|STAR|INTERSECT */
+   388,  /* (439) select_body_start ::= */
+   389,  /* (440) select_body_end ::= */
+   390,  /* (441) perfetto_pipe ::= PIPE */
+   391,  /* (442) perfetto_pipe_alias ::= */
+   391,  /* (443) perfetto_pipe_alias ::= AS nmorerr */
+   392,  /* (444) perfetto_pipe_source ::= nm dbnm perfetto_pipe_alias */
+   392,  /* (445) perfetto_pipe_source ::= LP select RP perfetto_pipe_alias */
+   392,  /* (446) perfetto_pipe_source ::= LP perfetto_keyword_pipeline RP perfetto_pipe_alias */
+   394,  /* (447) perfetto_tree_direction ::= UP */
+   394,  /* (448) perfetto_tree_direction ::= DOWN */
+   395,  /* (449) perfetto_aggregate ::= expr AS nm */
+   396,  /* (450) perfetto_aggregate_list ::= perfetto_aggregate */
+   396,  /* (451) perfetto_aggregate_list ::= perfetto_aggregate_list COMMA perfetto_aggregate */
+   397,  /* (452) perfetto_pipe_column ::= nm */
+   397,  /* (453) perfetto_pipe_column ::= nm DOT nm */
+   398,  /* (454) perfetto_pipe_named_column ::= nm AS nm */
+   398,  /* (455) perfetto_pipe_named_column ::= nm DOT nm AS nm */
+   399,  /* (456) perfetto_pipe_name_list ::= nm */
+   399,  /* (457) perfetto_pipe_name_list ::= perfetto_pipe_name_list COMMA nm */
+   400,  /* (458) perfetto_pipe_replace_item ::= nm AS nm */
+   400,  /* (459) perfetto_pipe_replace_item ::= nm DOT nm AS nm */
+   401,  /* (460) perfetto_pipe_replace_list ::= perfetto_pipe_replace_item */
+   401,  /* (461) perfetto_pipe_replace_list ::= perfetto_pipe_replace_list COMMA perfetto_pipe_replace_item */
+   402,  /* (462) perfetto_pipe_except ::= */
+   402,  /* (463) perfetto_pipe_except ::= EXCEPT LP perfetto_pipe_name_list RP */
+   403,  /* (464) perfetto_pipe_replace ::= */
+   403,  /* (465) perfetto_pipe_replace ::= REPLACE LP perfetto_pipe_replace_list RP */
+   404,  /* (466) perfetto_pipe_select_item ::= expr */
+   404,  /* (467) perfetto_pipe_select_item ::= expr AS nm */
+   404,  /* (468) perfetto_pipe_select_item ::= STAR perfetto_pipe_except perfetto_pipe_replace */
+   404,  /* (469) perfetto_pipe_select_item ::= nm DOT STAR perfetto_pipe_except perfetto_pipe_replace */
+   405,  /* (470) perfetto_pipe_select_list ::= perfetto_pipe_select_item */
+   405,  /* (471) perfetto_pipe_select_list ::= perfetto_pipe_select_list COMMA perfetto_pipe_select_item */
+   406,  /* (472) perfetto_pipe_rename_item ::= nm AS nm */
+   407,  /* (473) perfetto_pipe_rename_list ::= perfetto_pipe_rename_item */
+   407,  /* (474) perfetto_pipe_rename_list ::= perfetto_pipe_rename_list COMMA perfetto_pipe_rename_item */
+   408,  /* (475) perfetto_pipe_set_item ::= nm EQ expr */
+   409,  /* (476) perfetto_pipe_set_list ::= perfetto_pipe_set_item */
+   409,  /* (477) perfetto_pipe_set_list ::= perfetto_pipe_set_list COMMA perfetto_pipe_set_item */
+   410,  /* (478) perfetto_pipe_order_term ::= expr */
+   410,  /* (479) perfetto_pipe_order_term ::= expr ASC */
+   410,  /* (480) perfetto_pipe_order_term ::= expr DESC */
+   411,  /* (481) perfetto_pipe_order_list ::= perfetto_pipe_order_term */
+   411,  /* (482) perfetto_pipe_order_list ::= perfetto_pipe_order_list COMMA perfetto_pipe_order_term */
+   412,  /* (483) perfetto_pipe_group_item ::= perfetto_pipe_column */
+   412,  /* (484) perfetto_pipe_group_item ::= perfetto_pipe_named_column */
+   413,  /* (485) perfetto_pipe_group_list ::= perfetto_pipe_group_item */
+   413,  /* (486) perfetto_pipe_group_list ::= perfetto_pipe_group_list COMMA perfetto_pipe_group_item */
+   414,  /* (487) perfetto_pipe_group_by ::= */
+   414,  /* (488) perfetto_pipe_group_by ::= GROUP BY perfetto_pipe_group_list */
+   415,  /* (489) perfetto_pipe_columns ::= perfetto_pipe_column */
+   415,  /* (490) perfetto_pipe_columns ::= perfetto_pipe_columns COMMA perfetto_pipe_column */
+   416,  /* (491) perfetto_tree_or_self ::= */
+   416,  /* (492) perfetto_tree_or_self ::= OR SELF */
+   417,  /* (493) perfetto_tree_find_order ::= */
+   417,  /* (494) perfetto_tree_find_order ::= ORDER BY perfetto_pipe_order_list */
+   418,  /* (495) perfetto_tree_fold_kind ::= CONTRACT */
+   418,  /* (496) perfetto_tree_fold_kind ::= ABSORB */
+   419,  /* (497) perfetto_tree_indirect ::= */
+   419,  /* (498) perfetto_tree_indirect ::= INDIRECT */
+   420,  /* (499) perfetto_tree_column_order ::= */
+   420,  /* (500) perfetto_tree_column_order ::= ORDER BY perfetto_pipe_columns */
+   421,  /* (501) perfetto_tree_charge_end ::= LEAF */
+   421,  /* (502) perfetto_tree_charge_end ::= ROOT */
+   422,  /* (503) perfetto_pipe_stage ::= WHERE expr */
+   422,  /* (504) perfetto_pipe_stage ::= DISTINCT */
+   422,  /* (505) perfetto_pipe_stage ::= SELECT perfetto_pipe_select_list */
+   422,  /* (506) perfetto_pipe_stage ::= EXTEND perfetto_pipe_select_list */
+   422,  /* (507) perfetto_pipe_stage ::= DROP perfetto_pipe_name_list */
+   422,  /* (508) perfetto_pipe_stage ::= RENAME perfetto_pipe_rename_list */
+   422,  /* (509) perfetto_pipe_stage ::= SET perfetto_pipe_set_list */
+   422,  /* (510) perfetto_pipe_stage ::= INTERVAL FLATTEN perfetto_per AGGREGATE perfetto_aggregate_list */
+   422,  /* (511) perfetto_pipe_stage ::= INTERVAL FILL GAPS WITH perfetto_pipe_source perfetto_per */
+   422,  /* (512) perfetto_pipe_stage ::= INTERVAL KEY OVERLAPPING perfetto_per AS nm */
+   422,  /* (513) perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list */
+   422,  /* (514) perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop KEEPING LAST OPEN */
+   422,  /* (515) perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop CLOSING LAST AT LP expr RP */
+   422,  /* (516) perfetto_pipe_stage ::= joinop perfetto_pipe_source */
+   422,  /* (517) perfetto_pipe_stage ::= joinop perfetto_pipe_source ON expr */
+   422,  /* (518) perfetto_pipe_stage ::= joinop perfetto_pipe_source USING LP perfetto_pipe_name_list RP */
+   422,  /* (519) perfetto_pipe_stage ::= ORDER BY perfetto_pipe_order_list */
+   422,  /* (520) perfetto_pipe_stage ::= LIMIT expr perfetto_per */
+   422,  /* (521) perfetto_pipe_stage ::= LIMIT expr OFFSET expr perfetto_per */
+   422,  /* (522) perfetto_pipe_stage ::= AGGREGATE perfetto_aggregate_list perfetto_pipe_group_by */
+   422,  /* (523) perfetto_pipe_stage ::= AS nm */
+   422,  /* (524) perfetto_pipe_stage ::= TREE ACCUMULATE perfetto_tree_direction perfetto_aggregate_list */
+   422,  /* (525) perfetto_pipe_stage ::= TREE FIND perfetto_pipe_source NEAREST ANCESTOR perfetto_tree_or_self WHERE expr */
+   422,  /* (526) perfetto_pipe_stage ::= JOIN_KW TREE FIND perfetto_pipe_source NEAREST ANCESTOR perfetto_tree_or_self WHERE expr */
+   422,  /* (527) perfetto_pipe_stage ::= TREE FIND perfetto_pipe_source NEAREST DESCENDANT perfetto_tree_or_self WHERE expr perfetto_tree_find_order */
+   422,  /* (528) perfetto_pipe_stage ::= JOIN_KW TREE FIND perfetto_pipe_source NEAREST DESCENDANT perfetto_tree_or_self WHERE expr perfetto_tree_find_order */
+   422,  /* (529) perfetto_pipe_stage ::= TREE perfetto_tree_fold_kind AT perfetto_pipe_source AGGREGATE perfetto_aggregate_list */
+   422,  /* (530) perfetto_pipe_stage ::= TREE PRUNE AT perfetto_pipe_source */
+   422,  /* (531) perfetto_pipe_stage ::= TREE REPARENT TO NEAREST ANCESTOR IN perfetto_pipe_source */
+   422,  /* (532) perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_pipe_columns perfetto_tree_column_order AS LP nm COMMA nm RP */
+   422,  /* (533) perfetto_pipe_stage ::= TREE MERGE PATHS BY perfetto_pipe_columns perfetto_tree_column_order AGGREGATE perfetto_aggregate_list */
+   422,  /* (534) perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_pipe_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list */
+   422,  /* (535) perfetto_pipe_stage ::= TREE INVERT */
+   422,  /* (536) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order */
+   422,  /* (537) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order CHARGE perfetto_pipe_columns TO perfetto_tree_charge_end */
+   425,  /* (538) perfetto_pipe_stage_list ::= */
+   425,  /* (539) perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage */
+   426,  /* (540) perfetto_pipe_source_list ::= perfetto_pipe_source */
+   426,  /* (541) perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source */
+   423,  /* (542) perfetto_per ::= */
+   423,  /* (543) perfetto_per ::= PER perfetto_pipe_columns */
+   424,  /* (544) perfetto_events_stop ::= */
+   424,  /* (545) perfetto_events_stop ::= STOP perfetto_pipe_source */
+   427,  /* (546) perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list */
+   428,  /* (547) perfetto_graph_tree_kind ::= BFS */
+   428,  /* (548) perfetto_graph_tree_kind ::= DFS */
+   428,  /* (549) perfetto_graph_tree_kind ::= DOMINATOR */
+   393,  /* (550) perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list */
+   393,  /* (551) perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list */
+   263,  /* (552) select ::= perfetto_from_pipeline */
+   245,  /* (553) cmd ::= perfetto_keyword_pipeline */
+   245,  /* (554) cmd ::= PERFETTO PRAGMA nm EQ expr */
+   245,  /* (555) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end */
+   245,  /* (556) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline */
+   245,  /* (557) cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end */
+   245,  /* (558) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end */
+   245,  /* (559) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID */
+   245,  /* (560) cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP */
+   429,  /* (561) before_macro_body ::= */
+   430,  /* (562) perfetto_macro_body ::= ANY */
+   430,  /* (563) perfetto_macro_body ::= perfetto_macro_body ANY */
+   245,  /* (564) cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body */
+   245,  /* (565) cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name */
+   245,  /* (566) cmd ::= DROP PERFETTO INDEX nm ON nm */
 };
 
 /* For rule J, yyRuleInfoNRhs[J] contains the negative of the number
@@ -18527,8 +18511,8 @@ static const signed char yyRuleInfoNRhs[] = {
    -3,  /* (486) perfetto_pipe_group_list ::= perfetto_pipe_group_list COMMA perfetto_pipe_group_item */
     0,  /* (487) perfetto_pipe_group_by ::= */
    -3,  /* (488) perfetto_pipe_group_by ::= GROUP BY perfetto_pipe_group_list */
-   -1,  /* (489) perfetto_tree_columns ::= perfetto_pipe_column */
-   -3,  /* (490) perfetto_tree_columns ::= perfetto_tree_columns COMMA perfetto_pipe_column */
+   -1,  /* (489) perfetto_pipe_columns ::= perfetto_pipe_column */
+   -3,  /* (490) perfetto_pipe_columns ::= perfetto_pipe_columns COMMA perfetto_pipe_column */
     0,  /* (491) perfetto_tree_or_self ::= */
    -2,  /* (492) perfetto_tree_or_self ::= OR SELF */
     0,  /* (493) perfetto_tree_find_order ::= */
@@ -18537,8 +18521,8 @@ static const signed char yyRuleInfoNRhs[] = {
    -1,  /* (496) perfetto_tree_fold_kind ::= ABSORB */
     0,  /* (497) perfetto_tree_indirect ::= */
    -1,  /* (498) perfetto_tree_indirect ::= INDIRECT */
-    0,  /* (499) perfetto_tree_expand_order ::= */
-   -3,  /* (500) perfetto_tree_expand_order ::= ORDER BY perfetto_tree_columns */
+    0,  /* (499) perfetto_tree_column_order ::= */
+   -3,  /* (500) perfetto_tree_column_order ::= ORDER BY perfetto_pipe_columns */
    -1,  /* (501) perfetto_tree_charge_end ::= LEAF */
    -1,  /* (502) perfetto_tree_charge_end ::= ROOT */
    -2,  /* (503) perfetto_pipe_stage ::= WHERE expr */
@@ -18550,16 +18534,16 @@ static const signed char yyRuleInfoNRhs[] = {
    -2,  /* (509) perfetto_pipe_stage ::= SET perfetto_pipe_set_list */
    -5,  /* (510) perfetto_pipe_stage ::= INTERVAL FLATTEN perfetto_per AGGREGATE perfetto_aggregate_list */
    -6,  /* (511) perfetto_pipe_stage ::= INTERVAL FILL GAPS WITH perfetto_pipe_source perfetto_per */
-   -6,  /* (512) perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list */
-   -8,  /* (513) perfetto_pipe_stage ::= INTERVAL MERGE CONSECUTIVE BY perfetto_per_col_list perfetto_per AGGREGATE perfetto_aggregate_list */
+   -6,  /* (512) perfetto_pipe_stage ::= INTERVAL KEY OVERLAPPING perfetto_per AS nm */
+   -6,  /* (513) perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list */
    -8,  /* (514) perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop KEEPING LAST OPEN */
   -11,  /* (515) perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop CLOSING LAST AT LP expr RP */
    -2,  /* (516) perfetto_pipe_stage ::= joinop perfetto_pipe_source */
    -4,  /* (517) perfetto_pipe_stage ::= joinop perfetto_pipe_source ON expr */
    -6,  /* (518) perfetto_pipe_stage ::= joinop perfetto_pipe_source USING LP perfetto_pipe_name_list RP */
    -3,  /* (519) perfetto_pipe_stage ::= ORDER BY perfetto_pipe_order_list */
-   -2,  /* (520) perfetto_pipe_stage ::= LIMIT expr */
-   -4,  /* (521) perfetto_pipe_stage ::= LIMIT expr OFFSET expr */
+   -3,  /* (520) perfetto_pipe_stage ::= LIMIT expr perfetto_per */
+   -5,  /* (521) perfetto_pipe_stage ::= LIMIT expr OFFSET expr perfetto_per */
    -3,  /* (522) perfetto_pipe_stage ::= AGGREGATE perfetto_aggregate_list perfetto_pipe_group_by */
    -2,  /* (523) perfetto_pipe_stage ::= AS nm */
    -4,  /* (524) perfetto_pipe_stage ::= TREE ACCUMULATE perfetto_tree_direction perfetto_aggregate_list */
@@ -18570,44 +18554,41 @@ static const signed char yyRuleInfoNRhs[] = {
    -6,  /* (529) perfetto_pipe_stage ::= TREE perfetto_tree_fold_kind AT perfetto_pipe_source AGGREGATE perfetto_aggregate_list */
    -4,  /* (530) perfetto_pipe_stage ::= TREE PRUNE AT perfetto_pipe_source */
    -7,  /* (531) perfetto_pipe_stage ::= TREE REPARENT TO NEAREST ANCESTOR IN perfetto_pipe_source */
-  -11,  /* (532) perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_tree_columns AS LP nm COMMA nm RP */
-   -7,  /* (533) perfetto_pipe_stage ::= TREE MERGE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list */
-   -8,  /* (534) perfetto_pipe_stage ::= TREE MERGE CONSECUTIVE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list */
-   -9,  /* (535) perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_tree_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list */
-   -2,  /* (536) perfetto_pipe_stage ::= TREE INVERT */
-   -7,  /* (537) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order */
-  -11,  /* (538) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order CHARGE perfetto_tree_columns TO perfetto_tree_charge_end */
-    0,  /* (539) perfetto_pipe_stage_list ::= */
-   -3,  /* (540) perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage */
-   -1,  /* (541) perfetto_pipe_source_list ::= perfetto_pipe_source */
-   -3,  /* (542) perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source */
-   -1,  /* (543) perfetto_per_col_list ::= nm */
-   -3,  /* (544) perfetto_per_col_list ::= perfetto_per_col_list COMMA nm */
-    0,  /* (545) perfetto_per ::= */
-   -2,  /* (546) perfetto_per ::= PER perfetto_per_col_list */
-    0,  /* (547) perfetto_events_stop ::= */
-   -2,  /* (548) perfetto_events_stop ::= STOP perfetto_pipe_source */
-   -3,  /* (549) perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list */
-   -1,  /* (550) perfetto_graph_tree_kind ::= BFS */
-   -1,  /* (551) perfetto_graph_tree_kind ::= DFS */
-   -1,  /* (552) perfetto_graph_tree_kind ::= DOMINATOR */
-   -8,  /* (553) perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list */
-  -10,  /* (554) perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list */
-   -1,  /* (555) select ::= perfetto_from_pipeline */
-   -1,  /* (556) cmd ::= perfetto_keyword_pipeline */
-   -5,  /* (557) cmd ::= PERFETTO PRAGMA nm EQ expr */
-  -11,  /* (558) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end */
-   -9,  /* (559) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline */
-  -10,  /* (560) cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end */
-  -14,  /* (561) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end */
-  -13,  /* (562) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID */
-  -10,  /* (563) cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP */
-    0,  /* (564) before_macro_body ::= */
-   -1,  /* (565) perfetto_macro_body ::= ANY */
-   -2,  /* (566) perfetto_macro_body ::= perfetto_macro_body ANY */
-  -13,  /* (567) cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body */
-   -4,  /* (568) cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name */
-   -6,  /* (569) cmd ::= DROP PERFETTO INDEX nm ON nm */
+  -12,  /* (532) perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_pipe_columns perfetto_tree_column_order AS LP nm COMMA nm RP */
+   -8,  /* (533) perfetto_pipe_stage ::= TREE MERGE PATHS BY perfetto_pipe_columns perfetto_tree_column_order AGGREGATE perfetto_aggregate_list */
+   -9,  /* (534) perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_pipe_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list */
+   -2,  /* (535) perfetto_pipe_stage ::= TREE INVERT */
+   -7,  /* (536) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order */
+  -11,  /* (537) perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order CHARGE perfetto_pipe_columns TO perfetto_tree_charge_end */
+    0,  /* (538) perfetto_pipe_stage_list ::= */
+   -3,  /* (539) perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage */
+   -1,  /* (540) perfetto_pipe_source_list ::= perfetto_pipe_source */
+   -3,  /* (541) perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source */
+    0,  /* (542) perfetto_per ::= */
+   -2,  /* (543) perfetto_per ::= PER perfetto_pipe_columns */
+    0,  /* (544) perfetto_events_stop ::= */
+   -2,  /* (545) perfetto_events_stop ::= STOP perfetto_pipe_source */
+   -3,  /* (546) perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list */
+   -1,  /* (547) perfetto_graph_tree_kind ::= BFS */
+   -1,  /* (548) perfetto_graph_tree_kind ::= DFS */
+   -1,  /* (549) perfetto_graph_tree_kind ::= DOMINATOR */
+   -8,  /* (550) perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list */
+  -10,  /* (551) perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list */
+   -1,  /* (552) select ::= perfetto_from_pipeline */
+   -1,  /* (553) cmd ::= perfetto_keyword_pipeline */
+   -5,  /* (554) cmd ::= PERFETTO PRAGMA nm EQ expr */
+  -11,  /* (555) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end */
+   -9,  /* (556) cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline */
+  -10,  /* (557) cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end */
+  -14,  /* (558) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end */
+  -13,  /* (559) cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID */
+  -10,  /* (560) cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP */
+    0,  /* (561) before_macro_body ::= */
+   -1,  /* (562) perfetto_macro_body ::= ANY */
+   -2,  /* (563) perfetto_macro_body ::= perfetto_macro_body ANY */
+  -13,  /* (564) cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body */
+   -4,  /* (565) cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name */
+   -6,  /* (566) cmd ::= DROP PERFETTO INDEX nm ON nm */
 };
 
 static void yy_accept(yyParser*);  /* Forward Declaration */
@@ -18652,12 +18633,12 @@ static YYACTIONTYPE yy_reduce(
         YYMINORTYPE yylhsminor;
       case 0: /* input ::= cmdlist */
 {
-    pCtx->root = yymsp[0].minor.yy577;
+    pCtx->root = yymsp[0].minor.yy177;
 }
         break;
       case 1: /* cmdlist ::= cmdlist ecmd */
 {
-    yymsp[-1].minor.yy577 = synq_pass(pCtx, yymsp[0].minor.yy577);  // Just use the last command for now
+    yymsp[-1].minor.yy177 = synq_pass(pCtx, yymsp[0].minor.yy177);  // Just use the last command for now
 }
         break;
       case 2: /* cmdlist ::= ecmd */
@@ -18673,26 +18654,26 @@ static YYACTIONTYPE yy_reduce(
       case 399: /* frame_bound_e ::= frame_bound */ yytestcase(yyruleno==399);
       case 410: /* filter_over ::= over_clause */ yytestcase(yyruleno==410);
 {
-    yylhsminor.yy577 = yymsp[0].minor.yy577;
+    yylhsminor.yy177 = yymsp[0].minor.yy177;
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 3: /* ecmd ::= SEMI */
 {
-    yymsp[0].minor.yy577 = SYNTAQLITE_NULL_NODE;
+    yymsp[0].minor.yy177 = SYNTAQLITE_NULL_NODE;
     pCtx->stmt_completed = 1;
 }
         break;
       case 4: /* ecmd ::= cmdx SEMI */
       case 261: /* sclp ::= selcollist COMMA */ yytestcase(yyruleno==261);
 {
-    yylhsminor.yy577 = synq_pass(pCtx, yymsp[-1].minor.yy577);
+    yylhsminor.yy177 = synq_pass(pCtx, yymsp[-1].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 5: /* ecmd ::= error SEMI */
 {
-    yymsp[-1].minor.yy577 = SYNTAQLITE_NULL_NODE;
+    yymsp[-1].minor.yy177 = SYNTAQLITE_NULL_NODE;
     pCtx->root = SYNTAQLITE_NULL_NODE;
     pCtx->stmt_completed = 1;
 }
@@ -18700,8 +18681,8 @@ static YYACTIONTYPE yy_reduce(
       case 6: /* cmdx ::= cmd */
 {
     if (pCtx->pending_explain_mode) {
-        yylhsminor.yy577 = synq_parse_explain_stmt(
-            pCtx, (SyntaqliteExplainMode)(pCtx->pending_explain_mode - 1), yymsp[0].minor.yy577);
+        yylhsminor.yy177 = synq_parse_explain_stmt(
+            pCtx, (SyntaqliteExplainMode)(pCtx->pending_explain_mode - 1), yymsp[0].minor.yy177);
         pCtx->pending_explain_mode = 0;
         // Widen the wrapper node's extents to cover the EXPLAIN /
         // EXPLAIN QUERY PLAN keyword, otherwise node_text(),
@@ -18717,73 +18698,73 @@ static YYACTIONTYPE yy_reduce(
         // stack top; the `explain` entry sits directly below it — fold it in
         // and re-record the widened extents on the wrapper node.
         synq_extent_fold_below_into_top(pCtx);
-        synq_extent_record(pCtx, yylhsminor.yy577);
+        synq_extent_record(pCtx, yylhsminor.yy177);
     } else {
-        yylhsminor.yy577 = yymsp[0].minor.yy577;
+        yylhsminor.yy177 = yymsp[0].minor.yy177;
     }
-    pCtx->root = yylhsminor.yy577;
+    pCtx->root = yylhsminor.yy177;
     synq_parse_list_flush(pCtx);
     pCtx->stmt_completed = 1;
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 7: /* expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP */
 {
     synq_mark_as_function(pCtx, yymsp[-7].minor.yy0);
-    yylhsminor.yy577 = synq_parse_aggregate_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_aggregate_function_call(pCtx,
         synq_span(pCtx, yymsp[-7].minor.yy0),
-        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-5].minor.yy577 & 0xFF)},
-        yymsp[-4].minor.yy577,
-        yymsp[-1].minor.yy577,
+        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-5].minor.yy177 & 0xFF)},
+        yymsp[-4].minor.yy177,
+        yymsp[-1].minor.yy177,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-7].minor.yy577 = yylhsminor.yy577;
+  yymsp[-7].minor.yy177 = yylhsminor.yy177;
         break;
       case 8: /* expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist ORDER BY sortlist RP filter_over */
 {
-    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy577);
+    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy177);
     synq_mark_as_function(pCtx, yymsp[-8].minor.yy0);
-    yylhsminor.yy577 = synq_parse_aggregate_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_aggregate_function_call(pCtx,
         synq_span(pCtx, yymsp[-8].minor.yy0),
-        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-6].minor.yy577 & 0xFF)},
-        yymsp[-5].minor.yy577,
-        yymsp[-2].minor.yy577,
+        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-6].minor.yy177 & 0xFF)},
+        yymsp[-5].minor.yy177,
+        yymsp[-2].minor.yy177,
         fo->filter_expr,
         fo->over_def);
 }
-  yymsp[-8].minor.yy577 = yylhsminor.yy577;
+  yymsp[-8].minor.yy177 = yylhsminor.yy177;
         break;
       case 9: /* expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP */
 {
     synq_mark_as_function(pCtx, yymsp[-11].minor.yy0);
-    yylhsminor.yy577 = synq_parse_ordered_set_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_ordered_set_function_call(pCtx,
         synq_span(pCtx, yymsp[-11].minor.yy0),
-        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-9].minor.yy577 & 0xFF)},
-        yymsp[-8].minor.yy577,
-        yymsp[-1].minor.yy577,
+        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-9].minor.yy177 & 0xFF)},
+        yymsp[-8].minor.yy177,
+        yymsp[-1].minor.yy177,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-11].minor.yy577 = yylhsminor.yy577;
+  yymsp[-11].minor.yy177 = yylhsminor.yy177;
         break;
       case 10: /* expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP WITHIN GROUP LP ORDER BY expr RP filter_over */
 {
-    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy577);
+    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy177);
     synq_mark_as_function(pCtx, yymsp[-12].minor.yy0);
-    yylhsminor.yy577 = synq_parse_ordered_set_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_ordered_set_function_call(pCtx,
         synq_span(pCtx, yymsp[-12].minor.yy0),
-        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-10].minor.yy577 & 0xFF)},
-        yymsp[-9].minor.yy577,
-        yymsp[-2].minor.yy577,
+        (SyntaqliteAggregateFunctionCallFlags){.raw = (uint8_t)(yymsp[-10].minor.yy177 & 0xFF)},
+        yymsp[-9].minor.yy177,
+        yymsp[-2].minor.yy177,
         fo->filter_expr,
         fo->over_def);
 }
-  yymsp[-12].minor.yy577 = yylhsminor.yy577;
+  yymsp[-12].minor.yy177 = yylhsminor.yy177;
         break;
       case 11: /* expr ::= CAST LP expr AS typetoken RP */
 {
-    yymsp[-5].minor.yy577 = synq_parse_cast_expr(pCtx, yymsp[-3].minor.yy577, synq_span(pCtx, yymsp[-1].minor.yy0));
+    yymsp[-5].minor.yy177 = synq_parse_cast_expr(pCtx, yymsp[-3].minor.yy177, synq_span(pCtx, yymsp[-1].minor.yy0));
 }
         break;
       case 12: /* typetoken ::= */
@@ -18825,37 +18806,37 @@ static YYACTIONTYPE yy_reduce(
     uint32_t expr = synq_parse_ident_name(pCtx, synq_span(pCtx, yymsp[-2].minor.yy0));
     uint32_t col = synq_parse_result_column(pCtx, (SyntaqliteResultColumnFlags){.raw = 0x01},
                                            SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, expr);
-    yylhsminor.yy577 = synq_parse_result_column_list(pCtx, yymsp[-4].minor.yy577, col);
+    yylhsminor.yy177 = synq_parse_result_column_list(pCtx, yymsp[-4].minor.yy177, col);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 19: /* expr ::= ID|INDEXED|JOIN_KW */
 {
     synq_mark_as_id(pCtx, yymsp[0].minor.yy0);
-    yylhsminor.yy577 = synq_parse_column_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0),
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 20: /* expr ::= nm DOT nm */
 {
-    yylhsminor.yy577 = synq_parse_column_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0),
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
         SYNQ_NO_SPAN);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 21: /* expr ::= nm DOT nm DOT nm */
 {
-    yylhsminor.yy577 = synq_parse_column_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0),
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
         synq_span_dequote(pCtx, yymsp[-4].minor.yy0));
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 22: /* selectnowith ::= selectnowith multiselect_op oneselect */
 {
@@ -18864,52 +18845,52 @@ static YYACTIONTYPE yy_reduce(
     // An ORDER BY on a non-last arm stays put (SQLite rejects it later).
     uint32_t orderby = SYNTAQLITE_NULL_NODE;
     uint32_t limit = SYNTAQLITE_NULL_NODE;
-    SyntaqliteNode *arm = AST_NODE(&pCtx->ast, yymsp[0].minor.yy577);
+    SyntaqliteNode *arm = AST_NODE(&pCtx->ast, yymsp[0].minor.yy177);
     if (arm->tag == SYNTAQLITE_NODE_SELECT_STMT) {
         orderby = arm->select_stmt.orderby;
         limit = arm->select_stmt.limit_clause;
         arm->select_stmt.orderby = SYNTAQLITE_NULL_NODE;
         arm->select_stmt.limit_clause = SYNTAQLITE_NULL_NODE;
     }
-    yymsp[-2].minor.yy577 = synq_parse_compound_select(pCtx, (SyntaqliteCompoundOp)yymsp[-1].minor.yy564, yymsp[-2].minor.yy577, yymsp[0].minor.yy577, orderby, limit);
+    yymsp[-2].minor.yy177 = synq_parse_compound_select(pCtx, (SyntaqliteCompoundOp)yymsp[-1].minor.yy54, yymsp[-2].minor.yy177, yymsp[0].minor.yy177, orderby, limit);
 }
         break;
       case 23: /* multiselect_op ::= UNION */
-{ yylhsminor.yy564 = 0; (void)yymsp[0].minor.yy0; }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+{ yylhsminor.yy54 = 0; (void)yymsp[0].minor.yy0; }
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 24: /* multiselect_op ::= UNION ALL */
       case 29: /* in_op ::= NOT IN */ yytestcase(yyruleno==29);
       case 416: /* perfetto_or_replace ::= OR REPLACE */ yytestcase(yyruleno==416);
       case 492: /* perfetto_tree_or_self ::= OR SELF */ yytestcase(yyruleno==492);
-{ yymsp[-1].minor.yy564 = 1; }
+{ yymsp[-1].minor.yy54 = 1; }
         break;
       case 25: /* multiselect_op ::= EXCEPT|INTERSECT */
 {
-    yylhsminor.yy564 = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_INTERSECT) ? 2 : 3;
+    yylhsminor.yy54 = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_INTERSECT) ? 2 : 3;
 }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 26: /* expr ::= LP select RP */
 {
     pCtx->saw_subquery = 1;
-    yymsp[-2].minor.yy577 = synq_parse_subquery_expr(pCtx, yymsp[-1].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_subquery_expr(pCtx, yymsp[-1].minor.yy177);
 }
         break;
       case 27: /* expr ::= EXISTS LP select RP */
 {
     pCtx->saw_subquery = 1;
-    yymsp[-3].minor.yy577 = synq_parse_exists_expr(pCtx, yymsp[-1].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_exists_expr(pCtx, yymsp[-1].minor.yy177);
 }
         break;
       case 28: /* in_op ::= IN */
       case 441: /* perfetto_pipe ::= PIPE */ yytestcase(yyruleno==441);
-{ yymsp[0].minor.yy564 = 0; }
+{ yymsp[0].minor.yy54 = 0; }
         break;
       case 30: /* expr ::= expr in_op LP exprlist RP */
 {
-    yymsp[-4].minor.yy577 = synq_parse_in_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy564,
-                           SYNTAQLITE_BOOL_FALSE, yymsp[-4].minor.yy577, yymsp[-1].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_in_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy54,
+                           SYNTAQLITE_BOOL_FALSE, yymsp[-4].minor.yy177, yymsp[-1].minor.yy177);
 }
         break;
       case 31: /* expr ::= expr in_op LP select RP */
@@ -18917,8 +18898,8 @@ static YYACTIONTYPE yy_reduce(
     pCtx->saw_subquery = 1;
     // Pass the raw select node directly — InExpr's fmt block already adds
     // the surrounding parens, so wrapping in SubqueryExpr would double them.
-    yymsp[-4].minor.yy577 = synq_parse_in_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy564,
-                           SYNTAQLITE_BOOL_FALSE, yymsp[-4].minor.yy577, yymsp[-1].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_in_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy54,
+                           SYNTAQLITE_BOOL_FALSE, yymsp[-4].minor.yy177, yymsp[-1].minor.yy177);
 }
         break;
       case 32: /* expr ::= expr in_op nm dbnm paren_exprlist */
@@ -18933,12 +18914,12 @@ static YYACTIONTYPE yy_reduce(
         schema = SYNQ_NO_SPAN;
     }
     uint32_t tref = synq_parse_table_ref(pCtx, table_name, schema,
-                                         yymsp[0].minor.yy238.has_parens,
+                                         yymsp[0].minor.yy520.has_parens,
                                          SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE,
-                                         yymsp[0].minor.yy238.args,
+                                         yymsp[0].minor.yy520.args,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
-    yymsp[-4].minor.yy577 = synq_parse_in_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy564,
-                           SYNTAQLITE_BOOL_TRUE, yymsp[-4].minor.yy577, tref);
+    yymsp[-4].minor.yy177 = synq_parse_in_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy54,
+                           SYNTAQLITE_BOOL_TRUE, yymsp[-4].minor.yy177, tref);
 }
         break;
       case 33: /* dbnm ::= */
@@ -18949,71 +18930,71 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 35: /* paren_exprlist ::= */
 {
-    yymsp[1].minor.yy238.args = SYNTAQLITE_NULL_NODE;
-    yymsp[1].minor.yy238.has_parens = SYNTAQLITE_BOOL_FALSE;
+    yymsp[1].minor.yy520.args = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy520.has_parens = SYNTAQLITE_BOOL_FALSE;
 }
         break;
       case 36: /* paren_exprlist ::= LP exprlist RP */
 {
-    yymsp[-2].minor.yy238.args = synq_pass(pCtx, yymsp[-1].minor.yy577);
-    yymsp[-2].minor.yy238.has_parens = SYNTAQLITE_BOOL_TRUE;
+    yymsp[-2].minor.yy520.args = synq_pass(pCtx, yymsp[-1].minor.yy177);
+    yymsp[-2].minor.yy520.has_parens = SYNTAQLITE_BOOL_TRUE;
 }
         break;
       case 37: /* expr ::= expr ISNULL|NOTNULL */
 {
     SyntaqliteIsOp op = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_ISNULL) ? SYNTAQLITE_IS_OP_IS_NULL : SYNTAQLITE_IS_OP_NOT_NULL;
-    yylhsminor.yy577 = synq_parse_is_expr(pCtx, op, yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE);
+    yylhsminor.yy177 = synq_parse_is_expr(pCtx, op, yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 38: /* expr ::= expr NOT NULL */
 {
     // `NOT NULL` and `NOTNULL` mean the same thing but are different text.
-    yylhsminor.yy577 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_NOT_NULL_SPACED, yymsp[-2].minor.yy577,
+    yylhsminor.yy177 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_NOT_NULL_SPACED, yymsp[-2].minor.yy177,
                            SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 39: /* expr ::= expr IS expr */
 {
-    yylhsminor.yy577 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 40: /* expr ::= expr IS NOT expr */
 {
-    yylhsminor.yy577 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS_NOT, yymsp[-3].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS_NOT, yymsp[-3].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 41: /* expr ::= expr IS NOT DISTINCT FROM expr */
 {
-    yylhsminor.yy577 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS_NOT_DISTINCT, yymsp[-5].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS_NOT_DISTINCT, yymsp[-5].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-5].minor.yy577 = yylhsminor.yy577;
+  yymsp[-5].minor.yy177 = yylhsminor.yy177;
         break;
       case 42: /* expr ::= expr IS DISTINCT FROM expr */
 {
-    yylhsminor.yy577 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS_DISTINCT, yymsp[-4].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_is_expr(pCtx, SYNTAQLITE_IS_OP_IS_DISTINCT, yymsp[-4].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 43: /* between_op ::= BETWEEN */
 {
-    yymsp[0].minor.yy577 = 0;
+    yymsp[0].minor.yy177 = 0;
 }
         break;
       case 44: /* between_op ::= NOT BETWEEN */
       case 215: /* nulls ::= NULLS FIRST */ yytestcase(yyruleno==215);
 {
-    yymsp[-1].minor.yy577 = 1;
+    yymsp[-1].minor.yy177 = 1;
 }
         break;
       case 45: /* expr ::= expr between_op expr AND expr */
 {
-    yylhsminor.yy577 = synq_parse_between_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy577, yymsp[-4].minor.yy577, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_between_expr(pCtx, (SyntaqliteBool)yymsp[-3].minor.yy177, yymsp[-4].minor.yy177, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 46: /* likeop ::= LIKE_KW|MATCH */
 {
@@ -19035,9 +19016,9 @@ static YYACTIONTYPE yy_reduce(
         : (len == 5) ? SYNTAQLITE_LIKE_KEYWORD_MATCH
         : (yymsp[-1].minor.yy0.z[0] == 'g' || yymsp[-1].minor.yy0.z[0] == 'G') ? SYNTAQLITE_LIKE_KEYWORD_GLOB
         : SYNTAQLITE_LIKE_KEYWORD_LIKE;
-    yylhsminor.yy577 = synq_parse_like_expr(pCtx, negated, kw, yymsp[-2].minor.yy577, yymsp[0].minor.yy577, SYNTAQLITE_NULL_NODE);
+    yylhsminor.yy177 = synq_parse_like_expr(pCtx, negated, kw, yymsp[-2].minor.yy177, yymsp[0].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 49: /* expr ::= expr likeop expr ESCAPE expr */
 {
@@ -19047,26 +19028,26 @@ static YYACTIONTYPE yy_reduce(
         : (len == 5) ? SYNTAQLITE_LIKE_KEYWORD_MATCH
         : (yymsp[-3].minor.yy0.z[0] == 'g' || yymsp[-3].minor.yy0.z[0] == 'G') ? SYNTAQLITE_LIKE_KEYWORD_GLOB
         : SYNTAQLITE_LIKE_KEYWORD_LIKE;
-    yylhsminor.yy577 = synq_parse_like_expr(pCtx, negated, kw, yymsp[-4].minor.yy577, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_like_expr(pCtx, negated, kw, yymsp[-4].minor.yy177, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 50: /* expr ::= CASE case_operand case_exprlist case_else END */
 {
-    yymsp[-4].minor.yy577 = synq_parse_case_expr(pCtx, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577, yymsp[-2].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_case_expr(pCtx, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177, yymsp[-2].minor.yy177);
 }
         break;
       case 51: /* case_exprlist ::= case_exprlist WHEN expr THEN expr */
 {
-    uint32_t w = synq_parse_case_when(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_case_when_list(pCtx, yymsp[-4].minor.yy577, w);
+    uint32_t w = synq_parse_case_when(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_case_when_list(pCtx, yymsp[-4].minor.yy177, w);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 52: /* case_exprlist ::= WHEN expr THEN expr */
 {
-    uint32_t w = synq_parse_case_when(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
-    yymsp[-3].minor.yy577 = synq_parse_case_when_list(pCtx, SYNTAQLITE_NULL_NODE, w);
+    uint32_t w = synq_parse_case_when(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
+    yymsp[-3].minor.yy177 = synq_parse_case_when_list(pCtx, SYNTAQLITE_NULL_NODE, w);
 }
         break;
       case 53: /* case_else ::= ELSE expr */
@@ -19079,7 +19060,7 @@ static YYACTIONTYPE yy_reduce(
       case 352: /* vinto ::= INTO expr */ yytestcase(yyruleno==352);
       case 408: /* window_clause ::= WINDOW windowdefn_list */ yytestcase(yyruleno==408);
 {
-    yymsp[-1].minor.yy577 = synq_pass(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_pass(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 54: /* case_else ::= */
@@ -19104,46 +19085,46 @@ static YYACTIONTYPE yy_reduce(
       case 353: /* vinto ::= */ yytestcase(yyruleno==353);
       case 393: /* frame_opt ::= */ yytestcase(yyruleno==393);
 {
-    yymsp[1].minor.yy577 = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy177 = SYNTAQLITE_NULL_NODE;
 }
         break;
       case 57: /* cmd ::= create_table create_table_args */
 {
-    // yymsp[0].minor.yy577 is either: (1) a CreateTableStmt node with columns/constraints filled in
+    // yymsp[0].minor.yy177 is either: (1) a CreateTableStmt node with columns/constraints filled in
     // or: (2) a CreateTableStmt node with as_select filled in
-    // yymsp[-1].minor.yy577 has the table name/schema/temp/ifnotexists info packed as a node.
-    // We need to merge yymsp[-1].minor.yy577 info into yymsp[0].minor.yy577.
-    SyntaqliteNode *ct_node = AST_NODE(&pCtx->ast, yymsp[-1].minor.yy577);
-    SyntaqliteNode *args_node = AST_NODE(&pCtx->ast, yymsp[0].minor.yy577);
+    // yymsp[-1].minor.yy177 has the table name/schema/temp/ifnotexists info packed as a node.
+    // We need to merge yymsp[-1].minor.yy177 info into yymsp[0].minor.yy177.
+    SyntaqliteNode *ct_node = AST_NODE(&pCtx->ast, yymsp[-1].minor.yy177);
+    SyntaqliteNode *args_node = AST_NODE(&pCtx->ast, yymsp[0].minor.yy177);
     args_node->create_table_stmt.table_name = ct_node->create_table_stmt.table_name;
     args_node->create_table_stmt.schema = ct_node->create_table_stmt.schema;
     args_node->create_table_stmt.temporary = ct_node->create_table_stmt.temporary;
     args_node->create_table_stmt.if_not_exists = ct_node->create_table_stmt.if_not_exists;
-    yylhsminor.yy577 = synq_pass(pCtx, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_pass(pCtx, yymsp[0].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 58: /* create_table ::= createkw temp TABLE ifnotexists nm dbnm */
 {
     SyntaqliteTextSpan tbl_name = yymsp[0].minor.yy0.z ? synq_span_dequote(pCtx, yymsp[0].minor.yy0) : synq_span_dequote(pCtx, yymsp[-1].minor.yy0);
     SyntaqliteTextSpan tbl_schema = yymsp[0].minor.yy0.z ? synq_span_dequote(pCtx, yymsp[-1].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-5].minor.yy577 = synq_parse_create_table_stmt(pCtx,
-        tbl_name, tbl_schema, yymsp[-4].minor.yy600, (SyntaqliteBool)yymsp[-2].minor.yy564,
+    yymsp[-5].minor.yy177 = synq_parse_create_table_stmt(pCtx,
+        tbl_name, tbl_schema, yymsp[-4].minor.yy574, (SyntaqliteBool)yymsp[-2].minor.yy54,
         (SyntaqliteCreateTableStmtFlags){.raw = 0}, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 59: /* create_table_args ::= LP columnlist conslist_opt RP table_option_set */
 {
-    yymsp[-4].minor.yy577 = synq_parse_create_table_stmt(pCtx,
+    yymsp[-4].minor.yy177 = synq_parse_create_table_stmt(pCtx,
         SYNQ_NO_SPAN, SYNQ_NO_SPAN, SYNTAQLITE_TEMPORARY_QUALIFIER_NONE, SYNTAQLITE_BOOL_FALSE,
-        (SyntaqliteCreateTableStmtFlags){.raw = (uint8_t)(yymsp[0].minor.yy564 & 0xFF)}, yymsp[-3].minor.yy577, yymsp[-2].minor.yy577, SYNTAQLITE_NULL_NODE);
+        (SyntaqliteCreateTableStmtFlags){.raw = (uint8_t)(yymsp[0].minor.yy54 & 0xFF)}, yymsp[-3].minor.yy177, yymsp[-2].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 60: /* create_table_args ::= AS select */
 {
-    yymsp[-1].minor.yy577 = synq_parse_create_table_stmt(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_create_table_stmt(pCtx,
         SYNQ_NO_SPAN, SYNQ_NO_SPAN, SYNTAQLITE_TEMPORARY_QUALIFIER_NONE, SYNTAQLITE_BOOL_FALSE,
-        (SyntaqliteCreateTableStmtFlags){.raw = 0}, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+        (SyntaqliteCreateTableStmtFlags){.raw = 0}, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
         break;
       case 61: /* table_option_set ::= */
@@ -19157,7 +19138,7 @@ static YYACTIONTYPE yy_reduce(
       case 359: /* uniqueflag ::= */ yytestcase(yyruleno==359);
       case 360: /* ifnotexists ::= */ yytestcase(yyruleno==360);
 {
-    yymsp[1].minor.yy564 = 0;
+    yymsp[1].minor.yy54 = 0;
 }
         break;
       case 62: /* table_option_set ::= table_option */
@@ -19168,17 +19149,17 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 63: /* table_option_set ::= table_option_set COMMA table_option */
 {
-    yylhsminor.yy564 = yymsp[-2].minor.yy564 | yymsp[0].minor.yy564;
+    yylhsminor.yy54 = yymsp[-2].minor.yy54 | yymsp[0].minor.yy54;
 }
-  yymsp[-2].minor.yy564 = yylhsminor.yy564;
+  yymsp[-2].minor.yy54 = yylhsminor.yy54;
         break;
       case 64: /* table_option ::= WITHOUT nm */
 {
     // WITHOUT ROWID = bit 0
     if (yymsp[0].minor.yy0.n == 5 && SYNQ_STRNCASECMP(yymsp[0].minor.yy0.z, "rowid", 5) == 0) {
-        yymsp[-1].minor.yy564 = 1;
+        yymsp[-1].minor.yy54 = 1;
     } else {
-        yymsp[-1].minor.yy564 = 0;
+        yymsp[-1].minor.yy54 = 0;
         pCtx->error = 1;
     }
 }
@@ -19187,68 +19168,68 @@ static YYACTIONTYPE yy_reduce(
 {
     // STRICT = bit 1
     if (yymsp[0].minor.yy0.n == 6 && SYNQ_STRNCASECMP(yymsp[0].minor.yy0.z, "strict", 6) == 0) {
-        yylhsminor.yy564 = 2;
+        yylhsminor.yy54 = 2;
     } else {
-        yylhsminor.yy564 = 0;
+        yylhsminor.yy54 = 0;
         pCtx->error = 1;
     }
 }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 66: /* columnlist ::= columnlist COMMA columnname carglist */
 {
-    uint32_t col = synq_parse_column_def(pCtx, yymsp[-1].minor.yy524.name, yymsp[-1].minor.yy524.typetoken, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_column_def_list(pCtx, yymsp[-3].minor.yy577, col);
+    uint32_t col = synq_parse_column_def(pCtx, yymsp[-1].minor.yy212.name, yymsp[-1].minor.yy212.typetoken, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_column_def_list(pCtx, yymsp[-3].minor.yy177, col);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 67: /* columnlist ::= columnname carglist */
 {
-    uint32_t col = synq_parse_column_def(pCtx, yymsp[-1].minor.yy524.name, yymsp[-1].minor.yy524.typetoken, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_column_def_list(pCtx, SYNTAQLITE_NULL_NODE, col);
+    uint32_t col = synq_parse_column_def(pCtx, yymsp[-1].minor.yy212.name, yymsp[-1].minor.yy212.typetoken, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_column_def_list(pCtx, SYNTAQLITE_NULL_NODE, col);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 68: /* carglist ::= carglist ccons */
 {
-    yylhsminor.yy577 = synq_parse_column_constraint_list(pCtx, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_column_constraint_list(pCtx, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 70: /* ccons ::= CONSTRAINT nm */
 {
     SyntaqliteTextSpan name = synq_span(pCtx, yymsp[0].minor.yy0);
-    yymsp[-1].minor.yy577 = synq_parse_constraint_name_declaration(pCtx, name);
+    yymsp[-1].minor.yy177 = synq_parse_constraint_name_declaration(pCtx, name);
 }
         break;
       case 71: /* ccons ::= DEFAULT scantok term */
 {
-    yymsp[-2].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_DEFAULT,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
         SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_BOOL_FALSE,
-        yymsp[0].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        yymsp[0].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 72: /* ccons ::= DEFAULT LP expr RP */
 {
-    yymsp[-3].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_DEFAULT,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
         SYNTAQLITE_BOOL_TRUE, SYNTAQLITE_BOOL_FALSE,
-        yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 73: /* ccons ::= DEFAULT PLUS scantok term */
 {
-    uint32_t pos = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_PLUS, yymsp[0].minor.yy577);
-    yymsp[-3].minor.yy577 = synq_parse_column_constraint(pCtx,
+    uint32_t pos = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_PLUS, yymsp[0].minor.yy177);
+    yymsp[-3].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_DEFAULT,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
@@ -19261,8 +19242,8 @@ static YYACTIONTYPE yy_reduce(
       case 74: /* ccons ::= DEFAULT MINUS scantok term */
 {
     // Create a unary minus wrapping the term
-    uint32_t neg = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_MINUS, yymsp[0].minor.yy577);
-    yymsp[-3].minor.yy577 = synq_parse_column_constraint(pCtx,
+    uint32_t neg = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_MINUS, yymsp[0].minor.yy177);
+    yymsp[-3].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_DEFAULT,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
@@ -19278,7 +19259,7 @@ static YYACTIONTYPE yy_reduce(
     // a column reference: as an expression it would not be constant.
     uint32_t ref = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_STRING,
                                       synq_span(pCtx, yymsp[0].minor.yy0));
-    yymsp[-2].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_DEFAULT,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
@@ -19290,9 +19271,9 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 76: /* ccons ::= NULL onconf */
 {
-    yymsp[-1].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_NULL,
-        (SyntaqliteConflictAction)yymsp[0].minor.yy564, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
+        (SyntaqliteConflictAction)yymsp[0].minor.yy54, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
@@ -19302,9 +19283,9 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 77: /* ccons ::= NOT NULL onconf */
 {
-    yymsp[-2].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_NOT_NULL,
-        (SyntaqliteConflictAction)yymsp[0].minor.yy564, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
+        (SyntaqliteConflictAction)yymsp[0].minor.yy54, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
@@ -19314,9 +19295,9 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 78: /* ccons ::= PRIMARY KEY sortorder onconf autoinc */
 {
-    yymsp[-4].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-4].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_PRIMARY_KEY,
-        (SyntaqliteConflictAction)yymsp[-1].minor.yy564, (SyntaqliteSortOrder)yymsp[-2].minor.yy577, (SyntaqliteBool)yymsp[0].minor.yy564,
+        (SyntaqliteConflictAction)yymsp[-1].minor.yy54, (SyntaqliteSortOrder)yymsp[-2].minor.yy177, (SyntaqliteBool)yymsp[0].minor.yy54,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
@@ -19326,9 +19307,9 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 79: /* ccons ::= UNIQUE onconf */
 {
-    yymsp[-1].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_UNIQUE,
-        (SyntaqliteConflictAction)yymsp[0].minor.yy564, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
+        (SyntaqliteConflictAction)yymsp[0].minor.yy54, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
@@ -19338,22 +19319,22 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 80: /* ccons ::= CHECK LP expr RP */
 {
-    yymsp[-3].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_CHECK,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
         SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_BOOL_FALSE,
-        SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 81: /* ccons ::= REFERENCES nm eidlist_opt refargs */
 {
     uint32_t fk = synq_parse_foreign_key_clause(pCtx,
-        synq_span(pCtx, yymsp[-2].minor.yy0), yymsp[-1].minor.yy577, yymsp[0].minor.yy577,
+        synq_span(pCtx, yymsp[-2].minor.yy0), yymsp[-1].minor.yy177, yymsp[0].minor.yy177,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET);
-    yymsp[-3].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_REFERENCES,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
@@ -19365,21 +19346,21 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 82: /* ccons ::= defer_subclause */
 {
-    yylhsminor.yy577 = synq_parse_column_constraint(pCtx,
+    yylhsminor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_DEFERRABLE,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
-        yymsp[0].minor.yy343.deferrable, yymsp[0].minor.yy343.initial,
+        yymsp[0].minor.yy473.deferrable, yymsp[0].minor.yy473.initial,
         SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 83: /* ccons ::= COLLATE ID|STRING */
 {
-    yymsp[-1].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_COLLATE,
         0, 0, 0,
         synq_span(pCtx, yymsp[0].minor.yy0),
@@ -19391,32 +19372,32 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 84: /* ccons ::= GENERATED ALWAYS AS generated */
 {
-    yymsp[-3].minor.yy577 = yymsp[0].minor.yy577;
-    if (yymsp[-3].minor.yy577 != SYNTAQLITE_NULL_NODE) {
-        SyntaqliteNode *node = AST_NODE(&pCtx->ast, yymsp[-3].minor.yy577);
+    yymsp[-3].minor.yy177 = yymsp[0].minor.yy177;
+    if (yymsp[-3].minor.yy177 != SYNTAQLITE_NULL_NODE) {
+        SyntaqliteNode *node = AST_NODE(&pCtx->ast, yymsp[-3].minor.yy177);
         node->column_constraint.generated_always = SYNTAQLITE_BOOL_TRUE;
     }
 }
         break;
       case 85: /* ccons ::= AS generated */
 {
-    yymsp[-1].minor.yy577 = yymsp[0].minor.yy577;
-    if (yymsp[-1].minor.yy577 != SYNTAQLITE_NULL_NODE && pCtx->generated_always) {
-        SyntaqliteNode *node = AST_NODE(&pCtx->ast, yymsp[-1].minor.yy577);
+    yymsp[-1].minor.yy177 = yymsp[0].minor.yy177;
+    if (yymsp[-1].minor.yy177 != SYNTAQLITE_NULL_NODE && pCtx->generated_always) {
+        SyntaqliteNode *node = AST_NODE(&pCtx->ast, yymsp[-1].minor.yy177);
         node->column_constraint.generated_always = SYNTAQLITE_BOOL_TRUE;
     }
 }
         break;
       case 86: /* generated ::= LP expr RP */
 {
-    yymsp[-2].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_GENERATED,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         SYNTAQLITE_GENERATED_COLUMN_STORAGE_NONE,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
         SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_BOOL_FALSE,
-        SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE);
+        SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 87: /* generated ::= LP expr RP ID */
@@ -19428,14 +19409,14 @@ static YYACTIONTYPE yy_reduce(
         // Quoted spellings land here too, and upstream rejects those as well.
         pCtx->error = 1;
     }
-    yymsp[-3].minor.yy577 = synq_parse_column_constraint(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_column_constraint(pCtx,
         SYNTAQLITE_COLUMN_CONSTRAINT_TYPE_GENERATED,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_SORT_ORDER_NONE, SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN,
         storage,
         SYNTAQLITE_DEFERRABLE_UNSET, SYNTAQLITE_INITIAL_DEFER_MODE_UNSET,
         SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_BOOL_FALSE,
-        SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[-2].minor.yy577, SYNTAQLITE_NULL_NODE);
+        SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[-2].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 89: /* autoinc ::= AUTOINCR */
@@ -19444,181 +19425,181 @@ static YYACTIONTYPE yy_reduce(
       case 346: /* database_kw_opt ::= DATABASE */ yytestcase(yyruleno==346);
       case 358: /* uniqueflag ::= UNIQUE */ yytestcase(yyruleno==358);
 {
-    yymsp[0].minor.yy564 = 1;
+    yymsp[0].minor.yy54 = 1;
 }
         break;
       case 91: /* refargs ::= refargs refarg */
 {
-    yymsp[-1].minor.yy577 = synq_parse_foreign_key_option_list(pCtx, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_foreign_key_option_list(pCtx, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 92: /* refarg ::= MATCH nm */
 {
-    yymsp[-1].minor.yy577 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_MATCH,
+    yymsp[-1].minor.yy177 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_MATCH,
         SYNTAQLITE_FOREIGN_KEY_ACTION_UNSET, synq_span(pCtx, yymsp[0].minor.yy0));
 }
         break;
       case 93: /* refarg ::= ON INSERT refact */
 {
-    yymsp[-2].minor.yy577 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_ON_INSERT,
-        (SyntaqliteForeignKeyAction)yymsp[0].minor.yy564, SYNQ_NO_SPAN);
+    yymsp[-2].minor.yy177 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_ON_INSERT,
+        (SyntaqliteForeignKeyAction)yymsp[0].minor.yy54, SYNQ_NO_SPAN);
 }
         break;
       case 94: /* refarg ::= ON DELETE refact */
 {
-    yymsp[-2].minor.yy577 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_ON_DELETE,
-        (SyntaqliteForeignKeyAction)yymsp[0].minor.yy564, SYNQ_NO_SPAN);
+    yymsp[-2].minor.yy177 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_ON_DELETE,
+        (SyntaqliteForeignKeyAction)yymsp[0].minor.yy54, SYNQ_NO_SPAN);
 }
         break;
       case 95: /* refarg ::= ON UPDATE refact */
 {
-    yymsp[-2].minor.yy577 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_ON_UPDATE,
-        (SyntaqliteForeignKeyAction)yymsp[0].minor.yy564, SYNQ_NO_SPAN);
+    yymsp[-2].minor.yy177 = synq_parse_foreign_key_option(pCtx, SYNTAQLITE_FOREIGN_KEY_OPTION_KIND_ON_UPDATE,
+        (SyntaqliteForeignKeyAction)yymsp[0].minor.yy54, SYNQ_NO_SPAN);
 }
         break;
       case 96: /* refact ::= SET NULL */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_SET_NULL;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_SET_NULL;
 }
         break;
       case 97: /* refact ::= SET DEFAULT */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_SET_DEFAULT;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_SET_DEFAULT;
 }
         break;
       case 98: /* refact ::= CASCADE */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_CASCADE;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_CASCADE;
 }
         break;
       case 99: /* refact ::= RESTRICT */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_RESTRICT;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_RESTRICT;
 }
         break;
       case 100: /* refact ::= NO ACTION */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_NO_ACTION;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_FOREIGN_KEY_ACTION_NO_ACTION;
 }
         break;
       case 101: /* defer_subclause ::= NOT DEFERRABLE init_deferred_pred_opt */
 {
-    yymsp[-2].minor.yy343.deferrable = SYNTAQLITE_DEFERRABLE_NOT_DEFERRABLE;
-    yymsp[-2].minor.yy343.initial = (SyntaqliteInitialDeferMode)yymsp[0].minor.yy564;
+    yymsp[-2].minor.yy473.deferrable = SYNTAQLITE_DEFERRABLE_NOT_DEFERRABLE;
+    yymsp[-2].minor.yy473.initial = (SyntaqliteInitialDeferMode)yymsp[0].minor.yy54;
 }
         break;
       case 102: /* defer_subclause ::= DEFERRABLE init_deferred_pred_opt */
 {
-    yymsp[-1].minor.yy343.deferrable = SYNTAQLITE_DEFERRABLE_DEFERRABLE;
-    yymsp[-1].minor.yy343.initial = (SyntaqliteInitialDeferMode)yymsp[0].minor.yy564;
+    yymsp[-1].minor.yy473.deferrable = SYNTAQLITE_DEFERRABLE_DEFERRABLE;
+    yymsp[-1].minor.yy473.initial = (SyntaqliteInitialDeferMode)yymsp[0].minor.yy54;
 }
         break;
       case 103: /* init_deferred_pred_opt ::= */
 {
-    yymsp[1].minor.yy564 = (int)SYNTAQLITE_INITIAL_DEFER_MODE_UNSET;
+    yymsp[1].minor.yy54 = (int)SYNTAQLITE_INITIAL_DEFER_MODE_UNSET;
 }
         break;
       case 104: /* init_deferred_pred_opt ::= INITIALLY DEFERRED */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_INITIAL_DEFER_MODE_DEFERRED;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_INITIAL_DEFER_MODE_DEFERRED;
 }
         break;
       case 105: /* init_deferred_pred_opt ::= INITIALLY IMMEDIATE */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_INITIAL_DEFER_MODE_IMMEDIATE;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_INITIAL_DEFER_MODE_IMMEDIATE;
 }
         break;
       case 107: /* conslist_opt ::= COMMA conslist */
 {
-    yymsp[-1].minor.yy577 = synq_parse_table_constraint_list(pCtx, yymsp[0].minor.yy165.list, yymsp[0].minor.yy165.group);
+    yymsp[-1].minor.yy177 = synq_parse_table_constraint_list(pCtx, yymsp[0].minor.yy721.list, yymsp[0].minor.yy721.group);
 }
         break;
       case 108: /* conslist ::= conslist tconscomma tcons */
 {
-    yylhsminor.yy165.list = yymsp[-2].minor.yy165.list;
-    uint32_t group = yymsp[-2].minor.yy165.group;
-    if (yymsp[-1].minor.yy564) {
-        yylhsminor.yy165.list = synq_parse_table_constraint_list(pCtx, yymsp[-2].minor.yy165.list, yymsp[-2].minor.yy165.group);
+    yylhsminor.yy721.list = yymsp[-2].minor.yy721.list;
+    uint32_t group = yymsp[-2].minor.yy721.group;
+    if (yymsp[-1].minor.yy54) {
+        yylhsminor.yy721.list = synq_parse_table_constraint_list(pCtx, yymsp[-2].minor.yy721.list, yymsp[-2].minor.yy721.group);
         group = SYNTAQLITE_NULL_NODE;
     }
-    yylhsminor.yy165.group = synq_parse_list_append_from_children(pCtx,
-        SYNTAQLITE_NODE_TABLE_CONSTRAINT_GROUP, group, yymsp[0].minor.yy577);
+    yylhsminor.yy721.group = synq_parse_list_append_from_children(pCtx,
+        SYNTAQLITE_NODE_TABLE_CONSTRAINT_GROUP, group, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy165 = yylhsminor.yy165;
+  yymsp[-2].minor.yy721 = yylhsminor.yy721;
         break;
       case 109: /* conslist ::= tcons */
 {
-    yylhsminor.yy165.list = SYNTAQLITE_NULL_NODE;
-    yylhsminor.yy165.group = synq_parse_list_append_from_children(pCtx,
-        SYNTAQLITE_NODE_TABLE_CONSTRAINT_GROUP, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy721.list = SYNTAQLITE_NULL_NODE;
+    yylhsminor.yy721.group = synq_parse_list_append_from_children(pCtx,
+        SYNTAQLITE_NODE_TABLE_CONSTRAINT_GROUP, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy165 = yylhsminor.yy165;
+  yymsp[0].minor.yy721 = yylhsminor.yy721;
         break;
       case 110: /* tconscomma ::= COMMA */
       case 498: /* perfetto_tree_indirect ::= INDIRECT */ yytestcase(yyruleno==498);
-{ yymsp[0].minor.yy564 = 1; }
+{ yymsp[0].minor.yy54 = 1; }
         break;
       case 111: /* tconscomma ::= */
       case 415: /* perfetto_or_replace ::= */ yytestcase(yyruleno==415);
       case 491: /* perfetto_tree_or_self ::= */ yytestcase(yyruleno==491);
       case 497: /* perfetto_tree_indirect ::= */ yytestcase(yyruleno==497);
-{ yymsp[1].minor.yy564 = 0; }
+{ yymsp[1].minor.yy54 = 0; }
         break;
       case 112: /* tcons ::= CONSTRAINT nm */
 {
-    yymsp[-1].minor.yy577 = synq_parse_constraint_name_declaration(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
+    yymsp[-1].minor.yy177 = synq_parse_constraint_name_declaration(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
 }
         break;
       case 113: /* tcons ::= PRIMARY KEY LP sortlist autoinc RP onconf */
 {
-    yymsp[-6].minor.yy577 = synq_parse_table_constraint(pCtx,
+    yymsp[-6].minor.yy177 = synq_parse_table_constraint(pCtx,
         SYNTAQLITE_TABLE_CONSTRAINT_TYPE_PRIMARY_KEY,
-        (SyntaqliteConflictAction)yymsp[0].minor.yy564, (SyntaqliteBool)yymsp[-2].minor.yy564,
-        yymsp[-3].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        (SyntaqliteConflictAction)yymsp[0].minor.yy54, (SyntaqliteBool)yymsp[-2].minor.yy54,
+        yymsp[-3].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 114: /* tcons ::= UNIQUE LP sortlist RP onconf */
 {
-    yymsp[-4].minor.yy577 = synq_parse_table_constraint(pCtx,
+    yymsp[-4].minor.yy177 = synq_parse_table_constraint(pCtx,
         SYNTAQLITE_TABLE_CONSTRAINT_TYPE_UNIQUE,
-        (SyntaqliteConflictAction)yymsp[0].minor.yy564, SYNTAQLITE_BOOL_FALSE,
-        yymsp[-2].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        (SyntaqliteConflictAction)yymsp[0].minor.yy54, SYNTAQLITE_BOOL_FALSE,
+        yymsp[-2].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 115: /* tcons ::= CHECK LP expr RP onconf */
 {
-    yymsp[-4].minor.yy577 = synq_parse_table_constraint(pCtx,
+    yymsp[-4].minor.yy177 = synq_parse_table_constraint(pCtx,
         SYNTAQLITE_TABLE_CONSTRAINT_TYPE_CHECK,
-        (SyntaqliteConflictAction)yymsp[0].minor.yy564, SYNTAQLITE_BOOL_FALSE,
-        SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[-2].minor.yy577, SYNTAQLITE_NULL_NODE);
+        (SyntaqliteConflictAction)yymsp[0].minor.yy54, SYNTAQLITE_BOOL_FALSE,
+        SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[-2].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 116: /* tcons ::= FOREIGN KEY LP eidlist RP REFERENCES nm eidlist_opt refargs defer_subclause_opt */
 {
     uint32_t fk = synq_parse_foreign_key_clause(pCtx,
-        synq_span(pCtx, yymsp[-3].minor.yy0), yymsp[-2].minor.yy577, yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy343.deferrable, yymsp[0].minor.yy343.initial);
-    yymsp[-9].minor.yy577 = synq_parse_table_constraint(pCtx,
+        synq_span(pCtx, yymsp[-3].minor.yy0), yymsp[-2].minor.yy177, yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy473.deferrable, yymsp[0].minor.yy473.initial);
+    yymsp[-9].minor.yy177 = synq_parse_table_constraint(pCtx,
         SYNTAQLITE_TABLE_CONSTRAINT_TYPE_FOREIGN_KEY,
         SYNTAQLITE_CONFLICT_ACTION_DEFAULT, SYNTAQLITE_BOOL_FALSE,
-        SYNTAQLITE_NULL_NODE, yymsp[-6].minor.yy577, SYNTAQLITE_NULL_NODE, fk);
+        SYNTAQLITE_NULL_NODE, yymsp[-6].minor.yy177, SYNTAQLITE_NULL_NODE, fk);
 }
         break;
       case 117: /* defer_subclause_opt ::= */
 {
-    yymsp[1].minor.yy343.deferrable = SYNTAQLITE_DEFERRABLE_UNSET;
-    yymsp[1].minor.yy343.initial = SYNTAQLITE_INITIAL_DEFER_MODE_UNSET;
+    yymsp[1].minor.yy473.deferrable = SYNTAQLITE_DEFERRABLE_UNSET;
+    yymsp[1].minor.yy473.initial = SYNTAQLITE_INITIAL_DEFER_MODE_UNSET;
 }
         break;
       case 119: /* onconf ::= */
       case 146: /* orconf ::= */ yytestcase(yyruleno==146);
 {
-    yymsp[1].minor.yy564 = (int)SYNTAQLITE_CONFLICT_ACTION_DEFAULT;
+    yymsp[1].minor.yy54 = (int)SYNTAQLITE_CONFLICT_ACTION_DEFAULT;
 }
         break;
       case 120: /* onconf ::= ON CONFLICT resolvetype */
 {
-    yymsp[-2].minor.yy564 = yymsp[0].minor.yy564;
+    yymsp[-2].minor.yy54 = yymsp[0].minor.yy54;
 }
         break;
       case 121: /* scantok ::= */
@@ -19630,29 +19611,29 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 122: /* select ::= WITH wqlist selectnowith */
 {
-    yymsp[-2].minor.yy577 = synq_parse_with_clause(pCtx, 0, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_with_clause(pCtx, 0, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 123: /* select ::= WITH RECURSIVE wqlist selectnowith */
 {
-    yymsp[-3].minor.yy577 = synq_parse_with_clause(pCtx, 1, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_with_clause(pCtx, 1, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 124: /* wqitem ::= withnm eidlist_opt wqas LP select RP */
 {
-    yylhsminor.yy577 = synq_parse_cte_definition(pCtx, synq_span_dequote(pCtx, yymsp[-5].minor.yy0), (SyntaqliteMaterialized)yymsp[-3].minor.yy564, yymsp[-4].minor.yy577, yymsp[-1].minor.yy577);
+    yylhsminor.yy177 = synq_parse_cte_definition(pCtx, synq_span_dequote(pCtx, yymsp[-5].minor.yy0), (SyntaqliteMaterialized)yymsp[-3].minor.yy54, yymsp[-4].minor.yy177, yymsp[-1].minor.yy177);
 }
-  yymsp[-5].minor.yy577 = yylhsminor.yy577;
+  yymsp[-5].minor.yy177 = yylhsminor.yy177;
         break;
       case 125: /* wqlist ::= wqitem */
 {
-    yylhsminor.yy577 = synq_parse_cte_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_cte_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 126: /* wqlist ::= wqlist COMMA wqitem */
 {
-    yymsp[-2].minor.yy577 = synq_parse_cte_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_cte_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 127: /* withnm ::= nm */
@@ -19662,78 +19643,78 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 128: /* wqas ::= AS */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_MATERIALIZED_DEFAULT;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_MATERIALIZED_DEFAULT;
 }
         break;
       case 129: /* wqas ::= AS MATERIALIZED */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_MATERIALIZED_MATERIALIZED;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_MATERIALIZED_MATERIALIZED;
 }
         break;
       case 130: /* wqas ::= AS NOT MATERIALIZED */
 {
-    yymsp[-2].minor.yy564 = (int)SYNTAQLITE_MATERIALIZED_NOT_MATERIALIZED;
+    yymsp[-2].minor.yy54 = (int)SYNTAQLITE_MATERIALIZED_NOT_MATERIALIZED;
 }
         break;
       case 132: /* eidlist_opt ::= LP eidlist RP */
       case 166: /* idlist_opt ::= LP idlist RP */ yytestcase(yyruleno==166);
       case 324: /* trigger_cmd ::= scanpt select scanpt */ yytestcase(yyruleno==324);
 {
-    yymsp[-2].minor.yy577 = synq_pass(pCtx, yymsp[-1].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_pass(pCtx, yymsp[-1].minor.yy177);
 }
         break;
       case 133: /* eidlist ::= nm collate sortorder */
 {
-    if (yymsp[-1].minor.yy564 || yymsp[0].minor.yy577 != SYNQ_SORTORDER_NONE) {
+    if (yymsp[-1].minor.yy54 || yymsp[0].minor.yy177 != SYNQ_SORTORDER_NONE) {
         pCtx->error = 1;
     }
     uint32_t col = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN);
-    yylhsminor.yy577 = synq_parse_expr_list(pCtx, SYNTAQLITE_NULL_NODE, col);
+    yylhsminor.yy177 = synq_parse_expr_list(pCtx, SYNTAQLITE_NULL_NODE, col);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 134: /* eidlist ::= eidlist COMMA nm collate sortorder */
 {
-    if (yymsp[-1].minor.yy564 || yymsp[0].minor.yy577 != SYNQ_SORTORDER_NONE) {
+    if (yymsp[-1].minor.yy54 || yymsp[0].minor.yy177 != SYNQ_SORTORDER_NONE) {
         pCtx->error = 1;
     }
     uint32_t col = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN);
-    yymsp[-4].minor.yy577 = synq_parse_expr_list(pCtx, yymsp[-4].minor.yy577, col);
+    yymsp[-4].minor.yy177 = synq_parse_expr_list(pCtx, yymsp[-4].minor.yy177, col);
 }
         break;
       case 136: /* collate ::= COLLATE ID|STRING */
       case 225: /* ifexists ::= IF EXISTS */ yytestcase(yyruleno==225);
 {
-    yymsp[-1].minor.yy564 = 1;
+    yymsp[-1].minor.yy54 = 1;
 }
         break;
       case 137: /* with ::= */
 {
-    yymsp[1].minor.yy581.cte_list = SYNTAQLITE_NULL_NODE;
-    yymsp[1].minor.yy581.is_recursive = 0;
+    yymsp[1].minor.yy259.cte_list = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy259.is_recursive = 0;
 }
         break;
       case 138: /* with ::= WITH wqlist */
 {
-    yymsp[-1].minor.yy581.cte_list = yymsp[0].minor.yy577;
-    yymsp[-1].minor.yy581.is_recursive = 0;
+    yymsp[-1].minor.yy259.cte_list = yymsp[0].minor.yy177;
+    yymsp[-1].minor.yy259.is_recursive = 0;
 }
         break;
       case 139: /* with ::= WITH RECURSIVE wqlist */
 {
-    yymsp[-2].minor.yy581.cte_list = yymsp[0].minor.yy577;
-    yymsp[-2].minor.yy581.is_recursive = 1;
+    yymsp[-2].minor.yy259.cte_list = yymsp[0].minor.yy177;
+    yymsp[-2].minor.yy259.is_recursive = 1;
 }
         break;
       case 140: /* cmd ::= with DELETE FROM xfullname indexed_opt where_opt_ret orderby_opt limit_opt */
 {
-    if (yymsp[-1].minor.yy577 != SYNTAQLITE_NULL_NODE || yymsp[0].minor.yy577 != SYNTAQLITE_NULL_NODE) {
+    if (yymsp[-1].minor.yy177 != SYNTAQLITE_NULL_NODE || yymsp[0].minor.yy177 != SYNTAQLITE_NULL_NODE) {
         pCtx->saw_update_delete_limit = 1;
         if (!SYNQ_HAS_CFLAG(pCtx->env, SYNQ_CFLAG_IDX_ENABLE_UPDATE_DELETE_LIMIT)) {
             pCtx->error = 1;
@@ -19742,16 +19723,16 @@ static YYACTIONTYPE yy_reduce(
     SyntaqliteIndexHint ih = (yymsp[-3].minor.yy0.z != NULL) ? SYNTAQLITE_INDEX_HINT_INDEXED
                            : (yymsp[-3].minor.yy0.n == 1)    ? SYNTAQLITE_INDEX_HINT_NOT_INDEXED
                            :                 SYNTAQLITE_INDEX_HINT_DEFAULT;
-    yylhsminor.yy577 = synq_parse_delete_stmt(pCtx,
-        yymsp[-7].minor.yy581.cte_list,
-        yymsp[-7].minor.yy581.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-4].minor.yy577, ih, synq_span(pCtx, yymsp[-3].minor.yy0), yymsp[-2].minor.yy351.where_expr, yymsp[-1].minor.yy577, yymsp[0].minor.yy577, yymsp[-2].minor.yy351.returning);
+    yylhsminor.yy177 = synq_parse_delete_stmt(pCtx,
+        yymsp[-7].minor.yy259.cte_list,
+        yymsp[-7].minor.yy259.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-4].minor.yy177, ih, synq_span(pCtx, yymsp[-3].minor.yy0), yymsp[-2].minor.yy849.where_expr, yymsp[-1].minor.yy177, yymsp[0].minor.yy177, yymsp[-2].minor.yy849.returning);
 }
-  yymsp[-7].minor.yy577 = yylhsminor.yy577;
+  yymsp[-7].minor.yy177 = yylhsminor.yy177;
         break;
       case 141: /* cmd ::= with UPDATE orconf xfullname indexed_opt SET setlist from where_opt_ret orderby_opt limit_opt */
 {
-    if (yymsp[-1].minor.yy577 != SYNTAQLITE_NULL_NODE || yymsp[0].minor.yy577 != SYNTAQLITE_NULL_NODE) {
+    if (yymsp[-1].minor.yy177 != SYNTAQLITE_NULL_NODE || yymsp[0].minor.yy177 != SYNTAQLITE_NULL_NODE) {
         pCtx->saw_update_delete_limit = 1;
         if (!SYNQ_HAS_CFLAG(pCtx->env, SYNQ_CFLAG_IDX_ENABLE_UPDATE_DELETE_LIMIT)) {
             pCtx->error = 1;
@@ -19760,108 +19741,108 @@ static YYACTIONTYPE yy_reduce(
     SyntaqliteIndexHint ih = (yymsp[-6].minor.yy0.z != NULL) ? SYNTAQLITE_INDEX_HINT_INDEXED
                            : (yymsp[-6].minor.yy0.n == 1)    ? SYNTAQLITE_INDEX_HINT_NOT_INDEXED
                            :                 SYNTAQLITE_INDEX_HINT_DEFAULT;
-    yylhsminor.yy577 = synq_parse_update_stmt(pCtx,
-        yymsp[-10].minor.yy581.cte_list,
-        yymsp[-10].minor.yy581.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        (SyntaqliteConflictAction)yymsp[-8].minor.yy564, yymsp[-7].minor.yy577, ih, synq_span(pCtx, yymsp[-6].minor.yy0), yymsp[-4].minor.yy577, yymsp[-3].minor.yy577, yymsp[-2].minor.yy351.where_expr, yymsp[-1].minor.yy577, yymsp[0].minor.yy577, yymsp[-2].minor.yy351.returning);
+    yylhsminor.yy177 = synq_parse_update_stmt(pCtx,
+        yymsp[-10].minor.yy259.cte_list,
+        yymsp[-10].minor.yy259.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        (SyntaqliteConflictAction)yymsp[-8].minor.yy54, yymsp[-7].minor.yy177, ih, synq_span(pCtx, yymsp[-6].minor.yy0), yymsp[-4].minor.yy177, yymsp[-3].minor.yy177, yymsp[-2].minor.yy849.where_expr, yymsp[-1].minor.yy177, yymsp[0].minor.yy177, yymsp[-2].minor.yy849.returning);
 }
-  yymsp[-10].minor.yy577 = yylhsminor.yy577;
+  yymsp[-10].minor.yy177 = yylhsminor.yy177;
         break;
       case 142: /* cmd ::= with insert_cmd INTO xfullname idlist_opt select upsert */
 {
-    yylhsminor.yy577 = synq_parse_insert_stmt(pCtx,
-        yymsp[-6].minor.yy581.cte_list,
-        yymsp[-6].minor.yy581.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-5].minor.yy790.keyword, yymsp[-5].minor.yy790.conflict_action, yymsp[-3].minor.yy577, yymsp[-2].minor.yy577, yymsp[-1].minor.yy577, yymsp[0].minor.yy816.clauses, yymsp[0].minor.yy816.returning);
+    yylhsminor.yy177 = synq_parse_insert_stmt(pCtx,
+        yymsp[-6].minor.yy259.cte_list,
+        yymsp[-6].minor.yy259.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-5].minor.yy124.keyword, yymsp[-5].minor.yy124.conflict_action, yymsp[-3].minor.yy177, yymsp[-2].minor.yy177, yymsp[-1].minor.yy177, yymsp[0].minor.yy660.clauses, yymsp[0].minor.yy660.returning);
 }
-  yymsp[-6].minor.yy577 = yylhsminor.yy577;
+  yymsp[-6].minor.yy177 = yylhsminor.yy177;
         break;
       case 143: /* cmd ::= with insert_cmd INTO xfullname idlist_opt DEFAULT VALUES returning */
 {
-    yylhsminor.yy577 = synq_parse_insert_stmt(pCtx,
-        yymsp[-7].minor.yy581.cte_list,
-        yymsp[-7].minor.yy581.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-6].minor.yy790.keyword, yymsp[-6].minor.yy790.conflict_action, yymsp[-4].minor.yy577, yymsp[-3].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_insert_stmt(pCtx,
+        yymsp[-7].minor.yy259.cte_list,
+        yymsp[-7].minor.yy259.is_recursive ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-6].minor.yy124.keyword, yymsp[-6].minor.yy124.conflict_action, yymsp[-4].minor.yy177, yymsp[-3].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[-7].minor.yy577 = yylhsminor.yy577;
+  yymsp[-7].minor.yy177 = yylhsminor.yy177;
         break;
       case 144: /* insert_cmd ::= INSERT orconf */
 {
-    yymsp[-1].minor.yy790.keyword = SYNTAQLITE_INSERT_KEYWORD_INSERT;
-    yymsp[-1].minor.yy790.conflict_action = (SyntaqliteConflictAction)yymsp[0].minor.yy564;
+    yymsp[-1].minor.yy124.keyword = SYNTAQLITE_INSERT_KEYWORD_INSERT;
+    yymsp[-1].minor.yy124.conflict_action = (SyntaqliteConflictAction)yymsp[0].minor.yy54;
 }
         break;
       case 145: /* insert_cmd ::= REPLACE */
 {
-    yymsp[0].minor.yy790.keyword = SYNTAQLITE_INSERT_KEYWORD_REPLACE;
-    yymsp[0].minor.yy790.conflict_action = SYNTAQLITE_CONFLICT_ACTION_REPLACE;
+    yymsp[0].minor.yy124.keyword = SYNTAQLITE_INSERT_KEYWORD_REPLACE;
+    yymsp[0].minor.yy124.conflict_action = SYNTAQLITE_CONFLICT_ACTION_REPLACE;
 }
         break;
       case 147: /* orconf ::= OR resolvetype */
       case 404: /* frame_exclude_opt ::= EXCLUDE frame_exclude */ yytestcase(yyruleno==404);
 {
-    yymsp[-1].minor.yy564 = yymsp[0].minor.yy564;
+    yymsp[-1].minor.yy54 = yymsp[0].minor.yy54;
 }
         break;
       case 148: /* resolvetype ::= raisetype */
 {
     // raisetype: ROLLBACK=1, ABORT=2, FAIL=3 (SynqRaiseType enum values)
     // ConflictAction: ROLLBACK=1, ABORT=2, FAIL=3 (same values, direct passthrough)
-    yylhsminor.yy564 = yymsp[0].minor.yy564;
+    yylhsminor.yy54 = yymsp[0].minor.yy54;
 }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 149: /* resolvetype ::= IGNORE */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_CONFLICT_ACTION_IGNORE;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_CONFLICT_ACTION_IGNORE;
 }
         break;
       case 150: /* resolvetype ::= REPLACE */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_CONFLICT_ACTION_REPLACE;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_CONFLICT_ACTION_REPLACE;
 }
         break;
       case 151: /* xfullname ::= nm */
 {
-    yylhsminor.yy577 = synq_parse_table_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_table_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0), SYNQ_NO_SPAN,
         SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 152: /* xfullname ::= nm DOT nm */
 {
-    yylhsminor.yy577 = synq_parse_table_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_table_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0), synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
         SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 153: /* xfullname ::= nm DOT nm AS nm */
 {
     uint32_t alias = synq_parse_ident_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_table_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_table_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0), synq_span_dequote(pCtx, yymsp[-4].minor.yy0),
         SYNTAQLITE_BOOL_FALSE,
         alias, SYNTAQLITE_BOOL_TRUE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 154: /* xfullname ::= nm AS nm */
 {
     uint32_t alias = synq_parse_ident_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_table_ref(pCtx,
+    yylhsminor.yy177 = synq_parse_table_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0), SYNQ_NO_SPAN,
         SYNTAQLITE_BOOL_FALSE,
         alias, SYNTAQLITE_BOOL_TRUE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 156: /* indexed_opt ::= indexed_by */
       case 316: /* trnm ::= nm */ yytestcase(yyruleno==316);
@@ -19880,116 +19861,116 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 157: /* where_opt_ret ::= */
 {
-    yymsp[1].minor.yy351.where_expr = SYNTAQLITE_NULL_NODE;
-    yymsp[1].minor.yy351.returning = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy849.where_expr = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy849.returning = SYNTAQLITE_NULL_NODE;
 }
         break;
       case 158: /* where_opt_ret ::= WHERE expr */
 {
-    yymsp[-1].minor.yy351.where_expr = yymsp[0].minor.yy577;
-    yymsp[-1].minor.yy351.returning = SYNTAQLITE_NULL_NODE;
+    yymsp[-1].minor.yy849.where_expr = yymsp[0].minor.yy177;
+    yymsp[-1].minor.yy849.returning = SYNTAQLITE_NULL_NODE;
 }
         break;
       case 159: /* where_opt_ret ::= RETURNING selcollist */
 {
-    yymsp[-1].minor.yy351.where_expr = SYNTAQLITE_NULL_NODE;
-    yymsp[-1].minor.yy351.returning = yymsp[0].minor.yy577;
+    yymsp[-1].minor.yy849.where_expr = SYNTAQLITE_NULL_NODE;
+    yymsp[-1].minor.yy849.returning = yymsp[0].minor.yy177;
 }
         break;
       case 160: /* where_opt_ret ::= WHERE expr RETURNING selcollist */
 {
-    yymsp[-3].minor.yy351.where_expr = yymsp[-2].minor.yy577;
-    yymsp[-3].minor.yy351.returning = yymsp[0].minor.yy577;
+    yymsp[-3].minor.yy849.where_expr = yymsp[-2].minor.yy177;
+    yymsp[-3].minor.yy849.returning = yymsp[0].minor.yy177;
 }
         break;
       case 161: /* setlist ::= setlist COMMA nm EQ expr */
 {
     uint32_t clause = synq_parse_set_clause(pCtx,
-        synq_span(pCtx, yymsp[-2].minor.yy0), SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_set_clause_list(pCtx, yymsp[-4].minor.yy577, clause);
+        synq_span(pCtx, yymsp[-2].minor.yy0), SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_set_clause_list(pCtx, yymsp[-4].minor.yy177, clause);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 162: /* setlist ::= setlist COMMA LP idlist RP EQ expr */
 {
     uint32_t clause = synq_parse_set_clause(pCtx,
-        SYNQ_NO_SPAN, yymsp[-3].minor.yy577, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_set_clause_list(pCtx, yymsp[-6].minor.yy577, clause);
+        SYNQ_NO_SPAN, yymsp[-3].minor.yy177, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_set_clause_list(pCtx, yymsp[-6].minor.yy177, clause);
 }
-  yymsp[-6].minor.yy577 = yylhsminor.yy577;
+  yymsp[-6].minor.yy177 = yylhsminor.yy177;
         break;
       case 163: /* setlist ::= nm EQ expr */
 {
     uint32_t clause = synq_parse_set_clause(pCtx,
-        synq_span(pCtx, yymsp[-2].minor.yy0), SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_set_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
+        synq_span(pCtx, yymsp[-2].minor.yy0), SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_set_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 164: /* setlist ::= LP idlist RP EQ expr */
 {
     uint32_t clause = synq_parse_set_clause(pCtx,
-        SYNQ_NO_SPAN, yymsp[-3].minor.yy577, yymsp[0].minor.yy577);
-    yymsp[-4].minor.yy577 = synq_parse_set_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
+        SYNQ_NO_SPAN, yymsp[-3].minor.yy177, yymsp[0].minor.yy177);
+    yymsp[-4].minor.yy177 = synq_parse_set_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
 }
         break;
       case 167: /* upsert ::= */
 {
-    yymsp[1].minor.yy816.clauses = SYNTAQLITE_NULL_NODE;
-    yymsp[1].minor.yy816.returning = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy660.clauses = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy660.returning = SYNTAQLITE_NULL_NODE;
 }
         break;
       case 168: /* upsert ::= RETURNING selcollist */
 {
-    yymsp[-1].minor.yy816.clauses = SYNTAQLITE_NULL_NODE;
-    yymsp[-1].minor.yy816.returning = yymsp[0].minor.yy577;
+    yymsp[-1].minor.yy660.clauses = SYNTAQLITE_NULL_NODE;
+    yymsp[-1].minor.yy660.returning = yymsp[0].minor.yy177;
 }
         break;
       case 169: /* upsert ::= ON CONFLICT LP sortlist RP where_opt DO UPDATE SET setlist where_opt upsert */
 {
-    uint32_t clause = synq_parse_upsert_clause(pCtx, yymsp[-8].minor.yy577, yymsp[-6].minor.yy577, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_UPDATE, yymsp[-2].minor.yy577, yymsp[-1].minor.yy577);
-    yymsp[-11].minor.yy816.clauses = synq_parse_upsert_clause_list(pCtx, yymsp[0].minor.yy816.clauses, clause);
-    yymsp[-11].minor.yy816.returning = yymsp[0].minor.yy816.returning;
+    uint32_t clause = synq_parse_upsert_clause(pCtx, yymsp[-8].minor.yy177, yymsp[-6].minor.yy177, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_UPDATE, yymsp[-2].minor.yy177, yymsp[-1].minor.yy177);
+    yymsp[-11].minor.yy660.clauses = synq_parse_upsert_clause_list(pCtx, yymsp[0].minor.yy660.clauses, clause);
+    yymsp[-11].minor.yy660.returning = yymsp[0].minor.yy660.returning;
 }
         break;
       case 170: /* upsert ::= ON CONFLICT LP sortlist RP where_opt DO NOTHING upsert */
 {
-    uint32_t clause = synq_parse_upsert_clause(pCtx, yymsp[-5].minor.yy577, yymsp[-3].minor.yy577, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_NOTHING, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
-    yymsp[-8].minor.yy816.clauses = synq_parse_upsert_clause_list(pCtx, yymsp[0].minor.yy816.clauses, clause);
-    yymsp[-8].minor.yy816.returning = yymsp[0].minor.yy816.returning;
+    uint32_t clause = synq_parse_upsert_clause(pCtx, yymsp[-5].minor.yy177, yymsp[-3].minor.yy177, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_NOTHING, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+    yymsp[-8].minor.yy660.clauses = synq_parse_upsert_clause_list(pCtx, yymsp[0].minor.yy660.clauses, clause);
+    yymsp[-8].minor.yy660.returning = yymsp[0].minor.yy660.returning;
 }
         break;
       case 171: /* upsert ::= ON CONFLICT DO NOTHING returning */
 {
     uint32_t clause = synq_parse_upsert_clause(pCtx, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_NOTHING, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
-    yymsp[-4].minor.yy816.clauses = synq_parse_upsert_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
-    yymsp[-4].minor.yy816.returning = yymsp[0].minor.yy577;
+    yymsp[-4].minor.yy660.clauses = synq_parse_upsert_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
+    yymsp[-4].minor.yy660.returning = yymsp[0].minor.yy177;
 }
         break;
       case 172: /* upsert ::= ON CONFLICT DO UPDATE SET setlist where_opt returning */
 {
-    uint32_t clause = synq_parse_upsert_clause(pCtx, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_UPDATE, yymsp[-2].minor.yy577, yymsp[-1].minor.yy577);
-    yymsp[-7].minor.yy816.clauses = synq_parse_upsert_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
-    yymsp[-7].minor.yy816.returning = yymsp[0].minor.yy577;
+    uint32_t clause = synq_parse_upsert_clause(pCtx, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, (SyntaqliteUpsertAction)SYNTAQLITE_UPSERT_ACTION_UPDATE, yymsp[-2].minor.yy177, yymsp[-1].minor.yy177);
+    yymsp[-7].minor.yy660.clauses = synq_parse_upsert_clause_list(pCtx, SYNTAQLITE_NULL_NODE, clause);
+    yymsp[-7].minor.yy660.returning = yymsp[0].minor.yy177;
 }
         break;
       case 175: /* expr ::= error */
       case 202: /* nmorerr ::= error */ yytestcase(yyruleno==202);
 {
-    yymsp[0].minor.yy577 = synq_parse_error(pCtx, synq_error_span(pCtx));
+    yymsp[0].minor.yy177 = synq_parse_error(pCtx, synq_error_span(pCtx));
 }
         break;
       case 177: /* expr ::= LP expr RP */
 {
-    yymsp[-2].minor.yy577 = synq_parse_paren_expr(pCtx, yymsp[-1].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_paren_expr(pCtx, yymsp[-1].minor.yy177);
 }
         break;
       case 178: /* expr ::= expr PLUS|MINUS expr */
 {
     SyntaqliteBinaryOp op = (yymsp[-1].minor.yy0.type == SYNTAQLITE_TK_PLUS) ? SYNTAQLITE_BINARY_OP_PLUS : SYNTAQLITE_BINARY_OP_MINUS;
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 179: /* expr ::= expr STAR|SLASH|REM expr */
 {
@@ -19999,9 +19980,9 @@ static YYACTIONTYPE yy_reduce(
         case SYNTAQLITE_TK_SLASH: op = SYNTAQLITE_BINARY_OP_SLASH; break;
         default:       op = SYNTAQLITE_BINARY_OP_REM; break;
     }
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 180: /* expr ::= expr LT|GT|GE|LE expr */
 {
@@ -20012,9 +19993,9 @@ static YYACTIONTYPE yy_reduce(
         case SYNTAQLITE_TK_LE: op = SYNTAQLITE_BINARY_OP_LE; break;
         default:    op = SYNTAQLITE_BINARY_OP_GE; break;
     }
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 181: /* expr ::= expr EQ|NE expr */
 {
@@ -20027,21 +20008,21 @@ static YYACTIONTYPE yy_reduce(
         op = (yymsp[-1].minor.yy0.n == 2 && yymsp[-1].minor.yy0.z[0] == '<') ? SYNTAQLITE_BINARY_OP_NE_ANGLE
                                            : SYNTAQLITE_BINARY_OP_NE;
     }
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 182: /* expr ::= expr AND expr */
 {
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, SYNTAQLITE_BINARY_OP_AND, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, SYNTAQLITE_BINARY_OP_AND, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 183: /* expr ::= expr OR expr */
 {
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, SYNTAQLITE_BINARY_OP_OR, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, SYNTAQLITE_BINARY_OP_OR, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 184: /* expr ::= expr BITAND|BITOR|LSHIFT|RSHIFT expr */
 {
@@ -20052,106 +20033,106 @@ static YYACTIONTYPE yy_reduce(
         case SYNTAQLITE_TK_LSHIFT: op = SYNTAQLITE_BINARY_OP_LSHIFT; break;
         default:        op = SYNTAQLITE_BINARY_OP_RSHIFT; break;
     }
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 185: /* expr ::= expr CONCAT expr */
 {
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, SYNTAQLITE_BINARY_OP_CONCAT, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, SYNTAQLITE_BINARY_OP_CONCAT, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 186: /* expr ::= expr PTR expr */
 {
     SyntaqliteBinaryOp op = (yymsp[-1].minor.yy0.n == 3) ? SYNTAQLITE_BINARY_OP_PTR2 : SYNTAQLITE_BINARY_OP_PTR;
-    yylhsminor.yy577 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_binary_expr(pCtx, op, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 187: /* expr ::= PLUS|MINUS expr */
 {
     SyntaqliteUnaryOp op = (yymsp[-1].minor.yy0.type == SYNTAQLITE_TK_MINUS) ? SYNTAQLITE_UNARY_OP_MINUS : SYNTAQLITE_UNARY_OP_PLUS;
-    yylhsminor.yy577 = synq_parse_unary_expr(pCtx, op, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_unary_expr(pCtx, op, yymsp[0].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 188: /* expr ::= BITNOT expr */
 {
-    yymsp[-1].minor.yy577 = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_BIT_NOT, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_BIT_NOT, yymsp[0].minor.yy177);
 }
         break;
       case 189: /* expr ::= NOT expr */
 {
-    yymsp[-1].minor.yy577 = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_NOT, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_unary_expr(pCtx, SYNTAQLITE_UNARY_OP_NOT, yymsp[0].minor.yy177);
 }
         break;
       case 192: /* nexprlist ::= nexprlist COMMA expr */
 {
-    yylhsminor.yy577 = synq_parse_expr_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_expr_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 193: /* nexprlist ::= expr */
 {
-    yylhsminor.yy577 = synq_parse_expr_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_expr_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 194: /* expr ::= LP nexprlist COMMA expr RP */
 {
-    yymsp[-4].minor.yy577 = synq_parse_row_value(pCtx, synq_parse_expr_list(pCtx, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577));
+    yymsp[-4].minor.yy177 = synq_parse_row_value(pCtx, synq_parse_expr_list(pCtx, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177));
 }
         break;
       case 195: /* expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP */
 {
     synq_mark_as_function(pCtx, yymsp[-4].minor.yy0);
-    yylhsminor.yy577 = synq_parse_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_function_call(pCtx,
         synq_span(pCtx, yymsp[-4].minor.yy0),
-        (SyntaqliteFunctionCallFlags){.raw = (uint8_t)(yymsp[-2].minor.yy577 & 0xFF)},
-        yymsp[-1].minor.yy577,
+        (SyntaqliteFunctionCallFlags){.raw = (uint8_t)(yymsp[-2].minor.yy177 & 0xFF)},
+        yymsp[-1].minor.yy177,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 196: /* expr ::= ID|INDEXED|JOIN_KW LP STAR RP */
 {
     synq_mark_as_function(pCtx, yymsp[-3].minor.yy0);
-    yylhsminor.yy577 = synq_parse_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_function_call(pCtx,
         synq_span(pCtx, yymsp[-3].minor.yy0),
         (SyntaqliteFunctionCallFlags){.raw = 0x02},
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 197: /* expr ::= ID|INDEXED|JOIN_KW LP distinct exprlist RP filter_over */
 {
-    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy577);
+    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy177);
     synq_mark_as_function(pCtx, yymsp[-5].minor.yy0);
-    yylhsminor.yy577 = synq_parse_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_function_call(pCtx,
         synq_span(pCtx, yymsp[-5].minor.yy0),
-        (SyntaqliteFunctionCallFlags){.raw = (uint8_t)(yymsp[-3].minor.yy577 & 0xFF)},
-        yymsp[-2].minor.yy577,
+        (SyntaqliteFunctionCallFlags){.raw = (uint8_t)(yymsp[-3].minor.yy177 & 0xFF)},
+        yymsp[-2].minor.yy177,
         fo->filter_expr,
         fo->over_def);
 }
-  yymsp[-5].minor.yy577 = yylhsminor.yy577;
+  yymsp[-5].minor.yy177 = yylhsminor.yy177;
         break;
       case 198: /* expr ::= ID|INDEXED|JOIN_KW LP STAR RP filter_over */
 {
-    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy577);
+    SyntaqliteFilterOver *fo = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy177);
     synq_mark_as_function(pCtx, yymsp[-4].minor.yy0);
-    yylhsminor.yy577 = synq_parse_function_call(pCtx,
+    yylhsminor.yy177 = synq_parse_function_call(pCtx,
         synq_span(pCtx, yymsp[-4].minor.yy0),
         (SyntaqliteFunctionCallFlags){.raw = 0x02},
         SYNTAQLITE_NULL_NODE,
         fo->filter_expr,
         fo->over_def);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 199: /* nm ::= ID|INDEXED|JOIN_KW */
       case 200: /* nm ::= STRING */ yytestcase(yyruleno==200);
@@ -20163,21 +20144,21 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 201: /* nmorerr ::= nm */
 {
-    yylhsminor.yy577 = synq_parse_ident_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_ident_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 203: /* term ::= INTEGER */
 {
-    yylhsminor.yy577 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_INTEGER, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_INTEGER, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 204: /* term ::= STRING */
 {
-    yylhsminor.yy577 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_STRING, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_STRING, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 205: /* term ::= NULL|FLOAT|BLOB */
 {
@@ -20188,24 +20169,24 @@ static YYACTIONTYPE yy_reduce(
         case SYNTAQLITE_TK_BLOB:  lit_type = SYNTAQLITE_LITERAL_TYPE_BLOB; break;
         default:       lit_type = SYNTAQLITE_LITERAL_TYPE_NULL; break;
     }
-    yylhsminor.yy577 = synq_parse_literal(pCtx, lit_type, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_literal(pCtx, lit_type, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 206: /* term ::= QNUMBER */
 {
     if (!synq_qnumber_is_valid(yymsp[0].minor.yy0.z, yymsp[0].minor.yy0.n)) {
         pCtx->error = 1;
     }
-    yylhsminor.yy577 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_QNUMBER, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_QNUMBER, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 207: /* term ::= CTIME_KW */
 {
-    yylhsminor.yy577 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_CURRENT, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_literal(pCtx, SYNTAQLITE_LITERAL_TYPE_CURRENT, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 208: /* expr ::= VARIABLE */
 {
@@ -20214,147 +20195,147 @@ static YYACTIONTYPE yy_reduce(
     if (yymsp[0].minor.yy0.n >= 2 && yymsp[0].minor.yy0.z[0] == '#' && yymsp[0].minor.yy0.z[1] >= '0' && yymsp[0].minor.yy0.z[1] <= '9') {
         pCtx->error = 1;
     }
-    yylhsminor.yy577 = synq_parse_variable(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_variable(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 209: /* expr ::= expr COLLATE ID|STRING */
 {
-    yylhsminor.yy577 = synq_parse_collate_expr(pCtx, yymsp[-2].minor.yy577, synq_span(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_collate_expr(pCtx, yymsp[-2].minor.yy177, synq_span(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 210: /* sortlist ::= sortlist COMMA expr sortorder nulls */
 {
-    uint32_t term = synq_parse_ordering_term(pCtx, yymsp[-2].minor.yy577, (SyntaqliteSortOrder)yymsp[-1].minor.yy577, (SyntaqliteNullsOrder)yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_order_by_list(pCtx, yymsp[-4].minor.yy577, term);
+    uint32_t term = synq_parse_ordering_term(pCtx, yymsp[-2].minor.yy177, (SyntaqliteSortOrder)yymsp[-1].minor.yy177, (SyntaqliteNullsOrder)yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_order_by_list(pCtx, yymsp[-4].minor.yy177, term);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 211: /* sortlist ::= expr sortorder nulls */
 {
-    uint32_t term = synq_parse_ordering_term(pCtx, yymsp[-2].minor.yy577, (SyntaqliteSortOrder)yymsp[-1].minor.yy577, (SyntaqliteNullsOrder)yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_order_by_list(pCtx, SYNTAQLITE_NULL_NODE, term);
+    uint32_t term = synq_parse_ordering_term(pCtx, yymsp[-2].minor.yy177, (SyntaqliteSortOrder)yymsp[-1].minor.yy177, (SyntaqliteNullsOrder)yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_order_by_list(pCtx, SYNTAQLITE_NULL_NODE, term);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 212: /* sortorder ::= ASC */
       case 267: /* distinct ::= DISTINCT */ yytestcase(yyruleno==267);
 {
-    yymsp[0].minor.yy577 = 1;
+    yymsp[0].minor.yy177 = 1;
 }
         break;
       case 213: /* sortorder ::= DESC */
 {
-    yymsp[0].minor.yy577 = 2;
+    yymsp[0].minor.yy177 = 2;
 }
         break;
       case 214: /* sortorder ::= */
 {
-    yymsp[1].minor.yy577 = SYNQ_SORTORDER_NONE;
+    yymsp[1].minor.yy177 = SYNQ_SORTORDER_NONE;
 }
         break;
       case 216: /* nulls ::= NULLS LAST */
 {
-    yymsp[-1].minor.yy577 = 2;
+    yymsp[-1].minor.yy177 = 2;
 }
         break;
       case 217: /* nulls ::= */
       case 269: /* distinct ::= */ yytestcase(yyruleno==269);
 {
-    yymsp[1].minor.yy577 = 0;
+    yymsp[1].minor.yy177 = 0;
 }
         break;
       case 218: /* expr ::= RAISE LP IGNORE RP */
 {
-    yymsp[-3].minor.yy577 = synq_parse_raise_expr(pCtx, SYNTAQLITE_RAISE_TYPE_IGNORE, SYNTAQLITE_NULL_NODE);
+    yymsp[-3].minor.yy177 = synq_parse_raise_expr(pCtx, SYNTAQLITE_RAISE_TYPE_IGNORE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 219: /* expr ::= RAISE LP raisetype COMMA expr RP */
 {
-    yymsp[-5].minor.yy577 = synq_parse_raise_expr(pCtx, (SyntaqliteRaiseType)yymsp[-3].minor.yy564, yymsp[-1].minor.yy577);
+    yymsp[-5].minor.yy177 = synq_parse_raise_expr(pCtx, (SyntaqliteRaiseType)yymsp[-3].minor.yy54, yymsp[-1].minor.yy177);
 }
         break;
       case 220: /* raisetype ::= ROLLBACK */
-{ yymsp[0].minor.yy564 = SYNTAQLITE_RAISE_TYPE_ROLLBACK; }
+{ yymsp[0].minor.yy54 = SYNTAQLITE_RAISE_TYPE_ROLLBACK; }
         break;
       case 221: /* raisetype ::= ABORT */
-{ yymsp[0].minor.yy564 = SYNTAQLITE_RAISE_TYPE_ABORT; }
+{ yymsp[0].minor.yy54 = SYNTAQLITE_RAISE_TYPE_ABORT; }
         break;
       case 222: /* raisetype ::= FAIL */
-{ yymsp[0].minor.yy564 = SYNTAQLITE_RAISE_TYPE_FAIL; }
+{ yymsp[0].minor.yy54 = SYNTAQLITE_RAISE_TYPE_FAIL; }
         break;
       case 223: /* fullname ::= nmorerr */
 {
-    yylhsminor.yy577 = synq_parse_qualified_name(pCtx,
-        yymsp[0].minor.yy577,
+    yylhsminor.yy177 = synq_parse_qualified_name(pCtx,
+        yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 224: /* fullname ::= nmorerr DOT nmorerr */
 {
-    yylhsminor.yy577 = synq_parse_qualified_name(pCtx,
-        yymsp[0].minor.yy577,
-        yymsp[-2].minor.yy577);
+    yylhsminor.yy177 = synq_parse_qualified_name(pCtx,
+        yymsp[0].minor.yy177,
+        yymsp[-2].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 227: /* cmd ::= DROP TABLE ifexists fullname */
 {
-    yymsp[-3].minor.yy577 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_TABLE, (SyntaqliteBool)yymsp[-1].minor.yy564, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_TABLE, (SyntaqliteBool)yymsp[-1].minor.yy54, yymsp[0].minor.yy177);
 }
         break;
       case 228: /* cmd ::= DROP VIEW ifexists fullname */
 {
-    yymsp[-3].minor.yy577 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_VIEW, (SyntaqliteBool)yymsp[-1].minor.yy564, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_VIEW, (SyntaqliteBool)yymsp[-1].minor.yy54, yymsp[0].minor.yy177);
 }
         break;
       case 229: /* cmd ::= DROP INDEX ifexists fullname */
 {
-    yymsp[-3].minor.yy577 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_INDEX, (SyntaqliteBool)yymsp[-1].minor.yy564, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_INDEX, (SyntaqliteBool)yymsp[-1].minor.yy54, yymsp[0].minor.yy177);
 }
         break;
       case 230: /* cmd ::= DROP TRIGGER ifexists fullname */
 {
-    yymsp[-3].minor.yy577 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_TRIGGER, (SyntaqliteBool)yymsp[-1].minor.yy564, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_drop_stmt(pCtx, SYNTAQLITE_DROP_OBJECT_TYPE_TRIGGER, (SyntaqliteBool)yymsp[-1].minor.yy54, yymsp[0].minor.yy177);
 }
         break;
       case 231: /* cmd ::= ALTER TABLE fullname RENAME TO nmorerr */
 {
-    yymsp[-5].minor.yy577 = synq_parse_alter_table_stmt(pCtx,
-        SYNTAQLITE_ALTER_OP_RENAME_TABLE, SYNTAQLITE_BOOL_FALSE, yymsp[-3].minor.yy577,
-        yymsp[0].minor.yy577,
+    yymsp[-5].minor.yy177 = synq_parse_alter_table_stmt(pCtx,
+        SYNTAQLITE_ALTER_OP_RENAME_TABLE, SYNTAQLITE_BOOL_FALSE, yymsp[-3].minor.yy177,
+        yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
 }
         break;
       case 232: /* cmd ::= ALTER TABLE fullname RENAME kwcolumn_opt nmorerr TO nmorerr */
 {
-    yymsp[-7].minor.yy577 = synq_parse_alter_table_stmt(pCtx,
+    yymsp[-7].minor.yy177 = synq_parse_alter_table_stmt(pCtx,
         SYNTAQLITE_ALTER_OP_RENAME_COLUMN,
-        yymsp[-3].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-5].minor.yy577,
-        yymsp[0].minor.yy577,
-        yymsp[-2].minor.yy577,
+        yymsp[-3].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-5].minor.yy177,
+        yymsp[0].minor.yy177,
+        yymsp[-2].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
         break;
       case 233: /* cmd ::= ALTER TABLE fullname DROP kwcolumn_opt nmorerr */
 {
-    yymsp[-5].minor.yy577 = synq_parse_alter_table_stmt(pCtx,
+    yymsp[-5].minor.yy177 = synq_parse_alter_table_stmt(pCtx,
         SYNTAQLITE_ALTER_OP_DROP_COLUMN,
-        yymsp[-1].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-3].minor.yy577,
+        yymsp[-1].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-3].minor.yy177,
         SYNTAQLITE_NULL_NODE,
-        yymsp[0].minor.yy577,
+        yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
         break;
       case 234: /* cmd ::= ALTER TABLE add_column_fullname ADD kwcolumn_opt columnname carglist */
 {
-    uint32_t col = synq_parse_column_def(pCtx, yymsp[-1].minor.yy524.name, yymsp[-1].minor.yy524.typetoken, yymsp[0].minor.yy577);
-    yymsp[-6].minor.yy577 = synq_parse_alter_table_stmt(pCtx,
+    uint32_t col = synq_parse_column_def(pCtx, yymsp[-1].minor.yy212.name, yymsp[-1].minor.yy212.typetoken, yymsp[0].minor.yy177);
+    yymsp[-6].minor.yy177 = synq_parse_alter_table_stmt(pCtx,
         SYNTAQLITE_ALTER_OP_ADD_COLUMN,
-        yymsp[-2].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-4].minor.yy577,
+        yymsp[-2].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-4].minor.yy177,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE,
         col);
@@ -20362,187 +20343,187 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 238: /* columnname ::= nmorerr typetoken */
 {
-    yylhsminor.yy524.name = yymsp[-1].minor.yy577;
+    yylhsminor.yy212.name = yymsp[-1].minor.yy177;
     pCtx->generated_always = synq_trim_generated_always(&yymsp[0].minor.yy0);
-    yylhsminor.yy524.typetoken = (yymsp[0].minor.yy0.z && yymsp[0].minor.yy0.n) ? synq_span(pCtx, yymsp[0].minor.yy0) : SYNQ_NO_SPAN;
+    yylhsminor.yy212.typetoken = (yymsp[0].minor.yy0.z && yymsp[0].minor.yy0.n) ? synq_span(pCtx, yymsp[0].minor.yy0) : SYNQ_NO_SPAN;
 }
-  yymsp[-1].minor.yy524 = yylhsminor.yy524;
+  yymsp[-1].minor.yy212 = yylhsminor.yy212;
         break;
       case 239: /* cmd ::= BEGIN transtype trans_opt */
 {
-    yymsp[-2].minor.yy577 = synq_parse_transaction_stmt(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_transaction_stmt(pCtx,
         SYNTAQLITE_TRANSACTION_OP_BEGIN,
-        (SyntaqliteTransactionType)yymsp[-1].minor.yy564,
-        yymsp[0].minor.yy656.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[0].minor.yy656.name.z ? synq_span(pCtx, yymsp[0].minor.yy656.name) : SYNQ_NO_SPAN);
+        (SyntaqliteTransactionType)yymsp[-1].minor.yy54,
+        yymsp[0].minor.yy306.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[0].minor.yy306.name.z ? synq_span(pCtx, yymsp[0].minor.yy306.name) : SYNQ_NO_SPAN);
 }
         break;
       case 240: /* cmd ::= COMMIT|END trans_opt */
 {
     // END and COMMIT mean the same thing to SQLite but are different text.
-    yylhsminor.yy577 = synq_parse_transaction_stmt(pCtx,
+    yylhsminor.yy177 = synq_parse_transaction_stmt(pCtx,
         yymsp[-1].minor.yy0.type == SYNTAQLITE_TK_END ? SYNTAQLITE_TRANSACTION_OP_END
                                     : SYNTAQLITE_TRANSACTION_OP_COMMIT,
         SYNTAQLITE_TRANSACTION_TYPE_NONE,
-        yymsp[0].minor.yy656.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[0].minor.yy656.name.z ? synq_span(pCtx, yymsp[0].minor.yy656.name) : SYNQ_NO_SPAN);
+        yymsp[0].minor.yy306.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[0].minor.yy306.name.z ? synq_span(pCtx, yymsp[0].minor.yy306.name) : SYNQ_NO_SPAN);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 241: /* cmd ::= ROLLBACK trans_opt */
 {
-    yymsp[-1].minor.yy577 = synq_parse_transaction_stmt(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_transaction_stmt(pCtx,
         SYNTAQLITE_TRANSACTION_OP_ROLLBACK,
         SYNTAQLITE_TRANSACTION_TYPE_NONE,
-        yymsp[0].minor.yy656.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[0].minor.yy656.name.z ? synq_span(pCtx, yymsp[0].minor.yy656.name) : SYNQ_NO_SPAN);
+        yymsp[0].minor.yy306.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[0].minor.yy306.name.z ? synq_span(pCtx, yymsp[0].minor.yy306.name) : SYNQ_NO_SPAN);
 }
         break;
       case 242: /* transtype ::= */
 {
-    yymsp[1].minor.yy564 = (int)SYNTAQLITE_TRANSACTION_TYPE_NONE;
+    yymsp[1].minor.yy54 = (int)SYNTAQLITE_TRANSACTION_TYPE_NONE;
 }
         break;
       case 243: /* transtype ::= DEFERRED */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_TRANSACTION_TYPE_DEFERRED;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_TRANSACTION_TYPE_DEFERRED;
 }
         break;
       case 244: /* transtype ::= IMMEDIATE */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_TRANSACTION_TYPE_IMMEDIATE;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_TRANSACTION_TYPE_IMMEDIATE;
 }
         break;
       case 245: /* transtype ::= EXCLUSIVE */
 {
-    yymsp[0].minor.yy564 = (int)SYNTAQLITE_TRANSACTION_TYPE_EXCLUSIVE;
+    yymsp[0].minor.yy54 = (int)SYNTAQLITE_TRANSACTION_TYPE_EXCLUSIVE;
 }
         break;
       case 246: /* trans_opt ::= */
 {
-    yymsp[1].minor.yy656.has_transaction = 0;
-    yymsp[1].minor.yy656.name.z = NULL; yymsp[1].minor.yy656.name.n = 0;
+    yymsp[1].minor.yy306.has_transaction = 0;
+    yymsp[1].minor.yy306.name.z = NULL; yymsp[1].minor.yy306.name.n = 0;
 }
         break;
       case 247: /* trans_opt ::= TRANSACTION */
 {
-    yymsp[0].minor.yy656.has_transaction = 1;
-    yymsp[0].minor.yy656.name.z = NULL; yymsp[0].minor.yy656.name.n = 0;
+    yymsp[0].minor.yy306.has_transaction = 1;
+    yymsp[0].minor.yy306.name.z = NULL; yymsp[0].minor.yy306.name.n = 0;
 }
         break;
       case 248: /* trans_opt ::= TRANSACTION nm */
 {
-    yymsp[-1].minor.yy656.has_transaction = 1;
-    yymsp[-1].minor.yy656.name = yymsp[0].minor.yy0;
+    yymsp[-1].minor.yy306.has_transaction = 1;
+    yymsp[-1].minor.yy306.name = yymsp[0].minor.yy0;
 }
         break;
       case 251: /* cmd ::= SAVEPOINT nmorerr */
 {
-    yymsp[-1].minor.yy577 = synq_parse_savepoint_stmt(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_savepoint_stmt(pCtx,
         SYNTAQLITE_SAVEPOINT_OP_SAVEPOINT,
-        yymsp[0].minor.yy577, SYNTAQLITE_BOOL_TRUE, SYNTAQLITE_BOOL_FALSE, SYNQ_NO_SPAN);
+        yymsp[0].minor.yy177, SYNTAQLITE_BOOL_TRUE, SYNTAQLITE_BOOL_FALSE, SYNQ_NO_SPAN);
 }
         break;
       case 252: /* cmd ::= RELEASE savepoint_opt nmorerr */
 {
-    yymsp[-2].minor.yy577 = synq_parse_savepoint_stmt(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_savepoint_stmt(pCtx,
         SYNTAQLITE_SAVEPOINT_OP_RELEASE,
-        yymsp[0].minor.yy577, yymsp[-1].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[0].minor.yy177, yymsp[-1].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_BOOL_FALSE, SYNQ_NO_SPAN);
 }
         break;
       case 253: /* cmd ::= ROLLBACK trans_opt TO savepoint_opt nmorerr */
 {
-    yymsp[-4].minor.yy577 = synq_parse_savepoint_stmt(pCtx,
+    yymsp[-4].minor.yy177 = synq_parse_savepoint_stmt(pCtx,
         SYNTAQLITE_SAVEPOINT_OP_ROLLBACK_TO,
-        yymsp[0].minor.yy577, yymsp[-1].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-3].minor.yy656.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-3].minor.yy656.name.z ? synq_span(pCtx, yymsp[-3].minor.yy656.name) : SYNQ_NO_SPAN);
+        yymsp[0].minor.yy177, yymsp[-1].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-3].minor.yy306.has_transaction ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-3].minor.yy306.name.z ? synq_span(pCtx, yymsp[-3].minor.yy306.name) : SYNQ_NO_SPAN);
 }
         break;
       case 257: /* oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt orderby_opt limit_opt */
 {
-    yymsp[-8].minor.yy577 = synq_parse_select_stmt(pCtx, (SyntaqliteSelectStmtFlags){.raw = (uint8_t)(yymsp[-7].minor.yy577 & 0xFF)}, yymsp[-6].minor.yy577, yymsp[-5].minor.yy577, yymsp[-4].minor.yy577, yymsp[-3].minor.yy577, yymsp[-2].minor.yy577, yymsp[-1].minor.yy577, yymsp[0].minor.yy577, SYNTAQLITE_NULL_NODE);
+    yymsp[-8].minor.yy177 = synq_parse_select_stmt(pCtx, (SyntaqliteSelectStmtFlags){.raw = (uint8_t)(yymsp[-7].minor.yy177 & 0xFF)}, yymsp[-6].minor.yy177, yymsp[-5].minor.yy177, yymsp[-4].minor.yy177, yymsp[-3].minor.yy177, yymsp[-2].minor.yy177, yymsp[-1].minor.yy177, yymsp[0].minor.yy177, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 258: /* oneselect ::= SELECT distinct selcollist from where_opt groupby_opt having_opt window_clause orderby_opt limit_opt */
 {
-    yymsp[-9].minor.yy577 = synq_parse_select_stmt(pCtx, (SyntaqliteSelectStmtFlags){.raw = (uint8_t)(yymsp[-8].minor.yy577 & 0xFF)}, yymsp[-7].minor.yy577, yymsp[-6].minor.yy577, yymsp[-5].minor.yy577, yymsp[-4].minor.yy577, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577, yymsp[0].minor.yy577, yymsp[-2].minor.yy577);
+    yymsp[-9].minor.yy177 = synq_parse_select_stmt(pCtx, (SyntaqliteSelectStmtFlags){.raw = (uint8_t)(yymsp[-8].minor.yy177 & 0xFF)}, yymsp[-7].minor.yy177, yymsp[-6].minor.yy177, yymsp[-5].minor.yy177, yymsp[-4].minor.yy177, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177, yymsp[0].minor.yy177, yymsp[-2].minor.yy177);
 }
         break;
       case 259: /* selcollist ::= sclp scanpt expr scanpt as */
 {
-    uint32_t col = synq_parse_result_column(pCtx, (SyntaqliteResultColumnFlags){0}, yymsp[0].minor.yy83.name, yymsp[0].minor.yy83.has_as, yymsp[-2].minor.yy577);
-    yylhsminor.yy577 = synq_parse_result_column_list(pCtx, yymsp[-4].minor.yy577, col);
+    uint32_t col = synq_parse_result_column(pCtx, (SyntaqliteResultColumnFlags){0}, yymsp[0].minor.yy53.name, yymsp[0].minor.yy53.has_as, yymsp[-2].minor.yy177);
+    yylhsminor.yy177 = synq_parse_result_column_list(pCtx, yymsp[-4].minor.yy177, col);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 260: /* selcollist ::= sclp scanpt STAR */
 {
     uint32_t col = synq_parse_result_column(pCtx, (SyntaqliteResultColumnFlags){.raw = 0x01},
                                            SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE,
                                            SYNTAQLITE_NULL_NODE);
-    yylhsminor.yy577 = synq_parse_result_column_list(pCtx, yymsp[-2].minor.yy577, col);
+    yylhsminor.yy177 = synq_parse_result_column_list(pCtx, yymsp[-2].minor.yy177, col);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 264: /* as ::= AS nmorerr */
 {
-    yymsp[-1].minor.yy83.name = synq_pass(pCtx, yymsp[0].minor.yy577);
-    yymsp[-1].minor.yy83.has_as = 1;
+    yymsp[-1].minor.yy53.name = synq_pass(pCtx, yymsp[0].minor.yy177);
+    yymsp[-1].minor.yy53.has_as = 1;
 }
         break;
       case 265: /* as ::= ID|STRING */
 {
-    yylhsminor.yy83.name = synq_parse_ident_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy83.has_as = 0;
+    yylhsminor.yy53.name = synq_parse_ident_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy53.has_as = 0;
 }
-  yymsp[0].minor.yy83 = yylhsminor.yy83;
+  yymsp[0].minor.yy53 = yylhsminor.yy53;
         break;
       case 266: /* as ::= */
 {
-    yymsp[1].minor.yy83.name = SYNTAQLITE_NULL_NODE;
-    yymsp[1].minor.yy83.has_as = 0;
+    yymsp[1].minor.yy53.name = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy53.has_as = 0;
 }
         break;
       case 268: /* distinct ::= ALL */
 {
     // Bit 2 is STAR in FunctionCallFlags, so ALL takes bit 4 in every set
     // that this value is cast into.
-    yymsp[0].minor.yy577 = 4;
+    yymsp[0].minor.yy177 = 4;
 }
         break;
       case 275: /* groupby_opt ::= GROUP BY nexprlist */
       case 279: /* orderby_opt ::= ORDER BY sortlist */ yytestcase(yyruleno==279);
 {
-    yymsp[-2].minor.yy577 = synq_pass(pCtx, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_pass(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 281: /* limit_opt ::= LIMIT expr */
 {
-    yymsp[-1].minor.yy577 = synq_parse_limit_clause(pCtx, yymsp[0].minor.yy577, SYNTAQLITE_NULL_NODE,
+    yymsp[-1].minor.yy177 = synq_parse_limit_clause(pCtx, yymsp[0].minor.yy177, SYNTAQLITE_NULL_NODE,
                                 SYNTAQLITE_BOOL_FALSE);
 }
         break;
       case 282: /* limit_opt ::= LIMIT expr OFFSET expr */
 {
-    yymsp[-3].minor.yy577 = synq_parse_limit_clause(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577, SYNTAQLITE_BOOL_FALSE);
+    yymsp[-3].minor.yy177 = synq_parse_limit_clause(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177, SYNTAQLITE_BOOL_FALSE);
 }
         break;
       case 283: /* limit_opt ::= LIMIT expr COMMA expr */
 {
-    yymsp[-3].minor.yy577 = synq_parse_limit_clause(pCtx, yymsp[0].minor.yy577, yymsp[-2].minor.yy577, SYNTAQLITE_BOOL_TRUE);
+    yymsp[-3].minor.yy177 = synq_parse_limit_clause(pCtx, yymsp[0].minor.yy177, yymsp[-2].minor.yy177, SYNTAQLITE_BOOL_TRUE);
 }
         break;
       case 284: /* stl_prefix ::= seltablist joinop */
 {
-    yymsp[-1].minor.yy577 = synq_parse_join_prefix(pCtx, yymsp[-1].minor.yy577, yymsp[0].minor.yy616.join_type, yymsp[0].minor.yy616.modifiers);
+    yymsp[-1].minor.yy177 = synq_parse_join_prefix(pCtx, yymsp[-1].minor.yy177, yymsp[0].minor.yy664.join_type, yymsp[0].minor.yy664.modifiers);
 }
         break;
       case 286: /* seltablist ::= stl_prefix nm dbnm as on_using */
 {
-    uint32_t alias = yymsp[-1].minor.yy83.name;
-    SyntaqliteBool alias_as = yymsp[-1].minor.yy83.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
+    uint32_t alias = yymsp[-1].minor.yy53.name;
+    SyntaqliteBool alias_as = yymsp[-1].minor.yy53.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
     SyntaqliteTextSpan table_name;
     SyntaqliteTextSpan schema;
     if (yymsp[-2].minor.yy0.z != NULL) {
@@ -20556,23 +20537,23 @@ static YYACTIONTYPE yy_reduce(
                                          SYNTAQLITE_BOOL_FALSE,
                                          alias, alias_as, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
-    if (yymsp[-4].minor.yy577 == SYNTAQLITE_NULL_NODE) {
-        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy752);
-        yymsp[-4].minor.yy577 = tref;
+    if (yymsp[-4].minor.yy177 == SYNTAQLITE_NULL_NODE) {
+        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy176);
+        yymsp[-4].minor.yy177 = tref;
     } else {
-        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-4].minor.yy577);
-        yymsp[-4].minor.yy577 = synq_parse_join_clause(pCtx,
+        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-4].minor.yy177);
+        yymsp[-4].minor.yy177 = synq_parse_join_clause(pCtx,
             pfx->join_prefix.join_type,
             pfx->join_prefix.modifiers,
             pfx->join_prefix.source,
-            tref, yymsp[0].minor.yy752.on_expr, yymsp[0].minor.yy752.using_cols);
+            tref, yymsp[0].minor.yy176.on_expr, yymsp[0].minor.yy176.using_cols);
     }
 }
         break;
       case 287: /* seltablist ::= stl_prefix nm dbnm as indexed_by on_using */
 {
-    uint32_t alias = yymsp[-2].minor.yy83.name;
-    SyntaqliteBool alias_as = yymsp[-2].minor.yy83.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
+    uint32_t alias = yymsp[-2].minor.yy53.name;
+    SyntaqliteBool alias_as = yymsp[-2].minor.yy53.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
     SyntaqliteTextSpan table_name;
     SyntaqliteTextSpan schema;
     if (yymsp[-3].minor.yy0.z != NULL) {
@@ -20589,23 +20570,23 @@ static YYACTIONTYPE yy_reduce(
                                          SYNTAQLITE_BOOL_FALSE,
                                          alias, alias_as, SYNTAQLITE_NULL_NODE,
                                          ih, synq_span(pCtx, yymsp[-1].minor.yy0));
-    if (yymsp[-5].minor.yy577 == SYNTAQLITE_NULL_NODE) {
-        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy752);
-        yymsp[-5].minor.yy577 = tref;
+    if (yymsp[-5].minor.yy177 == SYNTAQLITE_NULL_NODE) {
+        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy176);
+        yymsp[-5].minor.yy177 = tref;
     } else {
-        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-5].minor.yy577);
-        yymsp[-5].minor.yy577 = synq_parse_join_clause(pCtx,
+        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-5].minor.yy177);
+        yymsp[-5].minor.yy177 = synq_parse_join_clause(pCtx,
             pfx->join_prefix.join_type,
             pfx->join_prefix.modifiers,
             pfx->join_prefix.source,
-            tref, yymsp[0].minor.yy752.on_expr, yymsp[0].minor.yy752.using_cols);
+            tref, yymsp[0].minor.yy176.on_expr, yymsp[0].minor.yy176.using_cols);
     }
 }
         break;
       case 288: /* seltablist ::= stl_prefix nm dbnm LP exprlist RP as on_using */
 {
-    uint32_t alias = yymsp[-1].minor.yy83.name;
-    SyntaqliteBool alias_as = yymsp[-1].minor.yy83.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
+    uint32_t alias = yymsp[-1].minor.yy53.name;
+    SyntaqliteBool alias_as = yymsp[-1].minor.yy53.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
     SyntaqliteTextSpan table_name;
     SyntaqliteTextSpan schema;
     if (yymsp[-5].minor.yy0.z != NULL) {
@@ -20617,101 +20598,101 @@ static YYACTIONTYPE yy_reduce(
     }
     uint32_t tref = synq_parse_table_ref(pCtx, table_name, schema,
                                          SYNTAQLITE_BOOL_TRUE,
-                                         alias, alias_as, yymsp[-3].minor.yy577,
+                                         alias, alias_as, yymsp[-3].minor.yy177,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
-    if (yymsp[-7].minor.yy577 == SYNTAQLITE_NULL_NODE) {
-        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy752);
-        yymsp[-7].minor.yy577 = tref;
+    if (yymsp[-7].minor.yy177 == SYNTAQLITE_NULL_NODE) {
+        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy176);
+        yymsp[-7].minor.yy177 = tref;
     } else {
-        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-7].minor.yy577);
-        yymsp[-7].minor.yy577 = synq_parse_join_clause(pCtx,
+        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-7].minor.yy177);
+        yymsp[-7].minor.yy177 = synq_parse_join_clause(pCtx,
             pfx->join_prefix.join_type,
             pfx->join_prefix.modifiers,
             pfx->join_prefix.source,
-            tref, yymsp[0].minor.yy752.on_expr, yymsp[0].minor.yy752.using_cols);
+            tref, yymsp[0].minor.yy176.on_expr, yymsp[0].minor.yy176.using_cols);
     }
 }
         break;
       case 289: /* seltablist ::= stl_prefix LP select RP as on_using */
 {
     pCtx->saw_subquery = 1;
-    uint32_t alias = yymsp[-1].minor.yy83.name;
-    SyntaqliteBool alias_as = yymsp[-1].minor.yy83.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
-    uint32_t sub = synq_parse_subquery_table_source(pCtx, yymsp[-3].minor.yy577, alias, alias_as);
-    if (yymsp[-5].minor.yy577 == SYNTAQLITE_NULL_NODE) {
-        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy752);
-        yymsp[-5].minor.yy577 = sub;
+    uint32_t alias = yymsp[-1].minor.yy53.name;
+    SyntaqliteBool alias_as = yymsp[-1].minor.yy53.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE;
+    uint32_t sub = synq_parse_subquery_table_source(pCtx, yymsp[-3].minor.yy177, alias, alias_as);
+    if (yymsp[-5].minor.yy177 == SYNTAQLITE_NULL_NODE) {
+        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy176);
+        yymsp[-5].minor.yy177 = sub;
     } else {
-        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-5].minor.yy577);
-        yymsp[-5].minor.yy577 = synq_parse_join_clause(pCtx,
+        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-5].minor.yy177);
+        yymsp[-5].minor.yy177 = synq_parse_join_clause(pCtx,
             pfx->join_prefix.join_type,
             pfx->join_prefix.modifiers,
             pfx->join_prefix.source,
-            sub, yymsp[0].minor.yy752.on_expr, yymsp[0].minor.yy752.using_cols);
+            sub, yymsp[0].minor.yy176.on_expr, yymsp[0].minor.yy176.using_cols);
     }
 }
         break;
       case 290: /* seltablist ::= stl_prefix LP seltablist RP as on_using */
 {
     uint32_t paren = synq_parse_paren_table_source(
-        pCtx, yymsp[-3].minor.yy577, yymsp[-1].minor.yy83.name,
-        yymsp[-1].minor.yy83.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE);
-    if (yymsp[-5].minor.yy577 == SYNTAQLITE_NULL_NODE) {
-        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy752);
-        yymsp[-5].minor.yy577 = paren;
+        pCtx, yymsp[-3].minor.yy177, yymsp[-1].minor.yy53.name,
+        yymsp[-1].minor.yy53.has_as ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE);
+    if (yymsp[-5].minor.yy177 == SYNTAQLITE_NULL_NODE) {
+        synq_reject_dangling_on_using(pCtx, yymsp[0].minor.yy176);
+        yymsp[-5].minor.yy177 = paren;
     } else {
-        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-5].minor.yy577);
-        yymsp[-5].minor.yy577 = synq_parse_join_clause(pCtx,
+        SyntaqliteNode *pfx = AST_NODE(&pCtx->ast, yymsp[-5].minor.yy177);
+        yymsp[-5].minor.yy177 = synq_parse_join_clause(pCtx,
             pfx->join_prefix.join_type,
             pfx->join_prefix.modifiers,
             pfx->join_prefix.source,
-            paren, yymsp[0].minor.yy752.on_expr, yymsp[0].minor.yy752.using_cols);
+            paren, yymsp[0].minor.yy176.on_expr, yymsp[0].minor.yy176.using_cols);
     }
 }
         break;
       case 291: /* joinop ::= COMMA|JOIN */
 {
-    yylhsminor.yy616.join_type = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_COMMA)
+    yylhsminor.yy664.join_type = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_COMMA)
         ? SYNTAQLITE_JOIN_TYPE_COMMA
         : SYNTAQLITE_JOIN_TYPE_INNER;
-    yylhsminor.yy616.modifiers = SYNTAQLITE_NULL_NODE;
+    yylhsminor.yy664.modifiers = SYNTAQLITE_NULL_NODE;
 }
-  yymsp[0].minor.yy616 = yylhsminor.yy616;
+  yymsp[0].minor.yy664 = yylhsminor.yy664;
         break;
       case 292: /* joinop ::= JOIN_KW JOIN */
 {
-    yylhsminor.yy616 = synq_join_operator(pCtx, &yymsp[-1].minor.yy0, NULL, NULL);
+    yylhsminor.yy664 = synq_join_operator(pCtx, &yymsp[-1].minor.yy0, NULL, NULL);
 }
-  yymsp[-1].minor.yy616 = yylhsminor.yy616;
+  yymsp[-1].minor.yy664 = yylhsminor.yy664;
         break;
       case 293: /* joinop ::= JOIN_KW nm JOIN */
 {
-    yylhsminor.yy616 = synq_join_operator(pCtx, &yymsp[-2].minor.yy0, &yymsp[-1].minor.yy0, NULL);
+    yylhsminor.yy664 = synq_join_operator(pCtx, &yymsp[-2].minor.yy0, &yymsp[-1].minor.yy0, NULL);
 }
-  yymsp[-2].minor.yy616 = yylhsminor.yy616;
+  yymsp[-2].minor.yy664 = yylhsminor.yy664;
         break;
       case 294: /* joinop ::= JOIN_KW nm nm JOIN */
 {
-    yylhsminor.yy616 = synq_join_operator(pCtx, &yymsp[-3].minor.yy0, &yymsp[-2].minor.yy0, &yymsp[-1].minor.yy0);
+    yylhsminor.yy664 = synq_join_operator(pCtx, &yymsp[-3].minor.yy0, &yymsp[-2].minor.yy0, &yymsp[-1].minor.yy0);
 }
-  yymsp[-3].minor.yy616 = yylhsminor.yy616;
+  yymsp[-3].minor.yy664 = yylhsminor.yy664;
         break;
       case 295: /* on_using ::= ON expr */
 {
-    yymsp[-1].minor.yy752.on_expr = yymsp[0].minor.yy577;
-    yymsp[-1].minor.yy752.using_cols = SYNTAQLITE_NULL_NODE;
+    yymsp[-1].minor.yy176.on_expr = yymsp[0].minor.yy177;
+    yymsp[-1].minor.yy176.using_cols = SYNTAQLITE_NULL_NODE;
 }
         break;
       case 296: /* on_using ::= USING LP idlist RP */
 {
-    yymsp[-3].minor.yy752.on_expr = SYNTAQLITE_NULL_NODE;
-    yymsp[-3].minor.yy752.using_cols = yymsp[-1].minor.yy577;
+    yymsp[-3].minor.yy176.on_expr = SYNTAQLITE_NULL_NODE;
+    yymsp[-3].minor.yy176.using_cols = yymsp[-1].minor.yy177;
 }
         break;
       case 297: /* on_using ::= */
 {
-    yymsp[1].minor.yy752.on_expr = SYNTAQLITE_NULL_NODE;
-    yymsp[1].minor.yy752.using_cols = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy176.on_expr = SYNTAQLITE_NULL_NODE;
+    yymsp[1].minor.yy176.using_cols = SYNTAQLITE_NULL_NODE;
 }
         break;
       case 298: /* indexed_by ::= INDEXED BY nm */
@@ -20728,62 +20709,62 @@ static YYACTIONTYPE yy_reduce(
 {
     uint32_t col = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0), SYNQ_NO_SPAN, SYNQ_NO_SPAN);
-    yymsp[-2].minor.yy577 = synq_parse_expr_list(pCtx, yymsp[-2].minor.yy577, col);
+    yymsp[-2].minor.yy177 = synq_parse_expr_list(pCtx, yymsp[-2].minor.yy177, col);
 }
         break;
       case 301: /* idlist ::= nm */
 {
     uint32_t col = synq_parse_column_ref(pCtx,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0), SYNQ_NO_SPAN, SYNQ_NO_SPAN);
-    yylhsminor.yy577 = synq_parse_expr_list(pCtx, SYNTAQLITE_NULL_NODE, col);
+    yylhsminor.yy177 = synq_parse_expr_list(pCtx, SYNTAQLITE_NULL_NODE, col);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 302: /* cmd ::= createkw trigger_decl BEGIN trigger_cmd_list END */
 {
-    // yymsp[-3].minor.yy577 is a partially-built CreateTriggerStmt, fill in the body
-    SyntaqliteNode *trig = AST_NODE(&pCtx->ast, yymsp[-3].minor.yy577);
-    trig->create_trigger_stmt.body = yymsp[-1].minor.yy577;
-    yymsp[-4].minor.yy577 = synq_pass(pCtx, yymsp[-3].minor.yy577);
+    // yymsp[-3].minor.yy177 is a partially-built CreateTriggerStmt, fill in the body
+    SyntaqliteNode *trig = AST_NODE(&pCtx->ast, yymsp[-3].minor.yy177);
+    trig->create_trigger_stmt.body = yymsp[-1].minor.yy177;
+    yymsp[-4].minor.yy177 = synq_pass(pCtx, yymsp[-3].minor.yy177);
 }
         break;
       case 303: /* trigger_decl ::= temp TRIGGER ifnotexists nm dbnm trigger_time trigger_event ON fullname foreach_clause when_clause */
 {
     SyntaqliteTextSpan trig_name = yymsp[-6].minor.yy0.z ? synq_span(pCtx, yymsp[-6].minor.yy0) : synq_span(pCtx, yymsp[-7].minor.yy0);
     SyntaqliteTextSpan trig_schema = yymsp[-6].minor.yy0.z ? synq_span(pCtx, yymsp[-7].minor.yy0) : SYNQ_NO_SPAN;
-    // yylhsminor.yy577 TEMP trigger always lives in the temp schema, so it cannot be qualified.
-    if (yymsp[-10].minor.yy600 != SYNTAQLITE_TEMPORARY_QUALIFIER_NONE && yymsp[-6].minor.yy0.z) {
+    // yylhsminor.yy177 TEMP trigger always lives in the temp schema, so it cannot be qualified.
+    if (yymsp[-10].minor.yy574 != SYNTAQLITE_TEMPORARY_QUALIFIER_NONE && yymsp[-6].minor.yy0.z) {
         pCtx->error = 1;
     }
-    yylhsminor.yy577 = synq_parse_create_trigger_stmt(pCtx,
+    yylhsminor.yy177 = synq_parse_create_trigger_stmt(pCtx,
         trig_name,
         trig_schema,
-        yymsp[-10].minor.yy600,
-        (SyntaqliteBool)yymsp[-8].minor.yy564,
-        (SyntaqliteTriggerTiming)yymsp[-5].minor.yy564,
-        yymsp[-1].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-4].minor.yy577,
-        yymsp[-2].minor.yy577,
-        yymsp[0].minor.yy577,
+        yymsp[-10].minor.yy574,
+        (SyntaqliteBool)yymsp[-8].minor.yy54,
+        (SyntaqliteTriggerTiming)yymsp[-5].minor.yy54,
+        yymsp[-1].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-4].minor.yy177,
+        yymsp[-2].minor.yy177,
+        yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE);  // body filled in by cmd rule
 }
-  yymsp[-10].minor.yy577 = yylhsminor.yy577;
+  yymsp[-10].minor.yy177 = yylhsminor.yy177;
         break;
       case 304: /* trigger_time ::= BEFORE|AFTER */
 {
-    yylhsminor.yy564 = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_BEFORE) ? (int)SYNTAQLITE_TRIGGER_TIMING_BEFORE
+    yylhsminor.yy54 = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_BEFORE) ? (int)SYNTAQLITE_TRIGGER_TIMING_BEFORE
                                : (int)SYNTAQLITE_TRIGGER_TIMING_AFTER;
 }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 305: /* trigger_time ::= INSTEAD OF */
 {
-    yymsp[-1].minor.yy564 = (int)SYNTAQLITE_TRIGGER_TIMING_INSTEAD_OF;
+    yymsp[-1].minor.yy54 = (int)SYNTAQLITE_TRIGGER_TIMING_INSTEAD_OF;
 }
         break;
       case 306: /* trigger_time ::= */
 {
-    yymsp[1].minor.yy564 = (int)SYNTAQLITE_TRIGGER_TIMING_NONE;
+    yymsp[1].minor.yy54 = (int)SYNTAQLITE_TRIGGER_TIMING_NONE;
 }
         break;
       case 307: /* trigger_event ::= DELETE|INSERT */
@@ -20791,39 +20772,39 @@ static YYACTIONTYPE yy_reduce(
     SyntaqliteTriggerEventType evt = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_DELETE)
         ? SYNTAQLITE_TRIGGER_EVENT_TYPE_DELETE
         : SYNTAQLITE_TRIGGER_EVENT_TYPE_INSERT;
-    yylhsminor.yy577 = synq_parse_trigger_event(pCtx, evt, SYNTAQLITE_NULL_NODE);
+    yylhsminor.yy177 = synq_parse_trigger_event(pCtx, evt, SYNTAQLITE_NULL_NODE);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 308: /* trigger_event ::= UPDATE */
 {
-    yymsp[0].minor.yy577 = synq_parse_trigger_event(pCtx,
+    yymsp[0].minor.yy177 = synq_parse_trigger_event(pCtx,
         SYNTAQLITE_TRIGGER_EVENT_TYPE_UPDATE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 309: /* trigger_event ::= UPDATE OF idlist */
 {
-    yymsp[-2].minor.yy577 = synq_parse_trigger_event(pCtx,
-        SYNTAQLITE_TRIGGER_EVENT_TYPE_UPDATE, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_trigger_event(pCtx,
+        SYNTAQLITE_TRIGGER_EVENT_TYPE_UPDATE, yymsp[0].minor.yy177);
 }
         break;
       case 311: /* foreach_clause ::= FOR EACH ROW */
       case 361: /* ifnotexists ::= IF NOT EXISTS */ yytestcase(yyruleno==361);
 {
-    yymsp[-2].minor.yy564 = 1;
+    yymsp[-2].minor.yy54 = 1;
 }
         break;
       case 314: /* trigger_cmd_list ::= trigger_cmd_list trigger_cmd SEMI */
 {
-    yylhsminor.yy577 = synq_parse_trigger_cmd_list(pCtx, yymsp[-2].minor.yy577, yymsp[-1].minor.yy577);
+    yylhsminor.yy177 = synq_parse_trigger_cmd_list(pCtx, yymsp[-2].minor.yy177, yymsp[-1].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 315: /* trigger_cmd_list ::= trigger_cmd SEMI */
 {
-    yylhsminor.yy577 = synq_parse_trigger_cmd_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy577);
+    yylhsminor.yy177 = synq_parse_trigger_cmd_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 317: /* trnm ::= nm DOT nm */
 {
@@ -20851,11 +20832,11 @@ static YYACTIONTYPE yy_reduce(
         SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
-    yymsp[-8].minor.yy577 = synq_parse_update_stmt(pCtx,
+    yymsp[-8].minor.yy177 = synq_parse_update_stmt(pCtx,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE,
-        (SyntaqliteConflictAction)yymsp[-7].minor.yy564, tbl,
+        (SyntaqliteConflictAction)yymsp[-7].minor.yy54, tbl,
         SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN,
-        yymsp[-3].minor.yy577, yymsp[-2].minor.yy577, yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        yymsp[-3].minor.yy177, yymsp[-2].minor.yy177, yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 322: /* trigger_cmd ::= scanpt insert_cmd INTO trnm idlist_opt select upsert scanpt */
@@ -20865,13 +20846,13 @@ static YYACTIONTYPE yy_reduce(
         SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
-    if (yymsp[-1].minor.yy816.returning != SYNTAQLITE_NULL_NODE) {
+    if (yymsp[-1].minor.yy660.returning != SYNTAQLITE_NULL_NODE) {
         pCtx->error = 1;
     }
-    yymsp[-7].minor.yy577 = synq_parse_insert_stmt(pCtx,
+    yymsp[-7].minor.yy177 = synq_parse_insert_stmt(pCtx,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE,
-        yymsp[-6].minor.yy790.keyword, yymsp[-6].minor.yy790.conflict_action, tbl, yymsp[-3].minor.yy577, yymsp[-2].minor.yy577,
-        yymsp[-1].minor.yy816.clauses, yymsp[-1].minor.yy816.returning);
+        yymsp[-6].minor.yy124.keyword, yymsp[-6].minor.yy124.conflict_action, tbl, yymsp[-3].minor.yy177, yymsp[-2].minor.yy177,
+        yymsp[-1].minor.yy660.clauses, yymsp[-1].minor.yy660.returning);
 }
         break;
       case 323: /* trigger_cmd ::= DELETE FROM trnm tridxby where_opt scanpt */
@@ -20881,18 +20862,18 @@ static YYACTIONTYPE yy_reduce(
         SYNTAQLITE_BOOL_FALSE,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE, SYNTAQLITE_NULL_NODE,
                                          SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN);
-    yymsp[-5].minor.yy577 = synq_parse_delete_stmt(pCtx,
+    yymsp[-5].minor.yy177 = synq_parse_delete_stmt(pCtx,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_BOOL_FALSE,
         tbl,
         SYNTAQLITE_INDEX_HINT_DEFAULT, SYNQ_NO_SPAN,
-        yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
+        yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 325: /* cmd ::= PRAGMA nm dbnm */
 {
     SyntaqliteTextSpan name_span = yymsp[0].minor.yy0.z ? synq_span(pCtx, yymsp[0].minor.yy0) : synq_span(pCtx, yymsp[-1].minor.yy0);
     SyntaqliteTextSpan schema_span = yymsp[0].minor.yy0.z ? synq_span(pCtx, yymsp[-1].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-2].minor.yy577 = synq_parse_pragma_stmt(pCtx, name_span, schema_span, SYNQ_NO_SPAN, SYNTAQLITE_PRAGMA_FORM_BARE);
+    yymsp[-2].minor.yy177 = synq_parse_pragma_stmt(pCtx, name_span, schema_span, SYNQ_NO_SPAN, SYNTAQLITE_PRAGMA_FORM_BARE);
 }
         break;
       case 326: /* cmd ::= PRAGMA nm dbnm EQ nmnum */
@@ -20900,7 +20881,7 @@ static YYACTIONTYPE yy_reduce(
 {
     SyntaqliteTextSpan name_span = yymsp[-2].minor.yy0.z ? synq_span(pCtx, yymsp[-2].minor.yy0) : synq_span(pCtx, yymsp[-3].minor.yy0);
     SyntaqliteTextSpan schema_span = yymsp[-2].minor.yy0.z ? synq_span(pCtx, yymsp[-3].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-4].minor.yy577 = synq_parse_pragma_stmt(pCtx, name_span, schema_span, synq_span(pCtx, yymsp[0].minor.yy0), SYNTAQLITE_PRAGMA_FORM_EQ);
+    yymsp[-4].minor.yy177 = synq_parse_pragma_stmt(pCtx, name_span, schema_span, synq_span(pCtx, yymsp[0].minor.yy0), SYNTAQLITE_PRAGMA_FORM_EQ);
 }
         break;
       case 327: /* cmd ::= PRAGMA nm dbnm LP nmnum RP */
@@ -20908,7 +20889,7 @@ static YYACTIONTYPE yy_reduce(
 {
     SyntaqliteTextSpan name_span = yymsp[-3].minor.yy0.z ? synq_span(pCtx, yymsp[-3].minor.yy0) : synq_span(pCtx, yymsp[-4].minor.yy0);
     SyntaqliteTextSpan schema_span = yymsp[-3].minor.yy0.z ? synq_span(pCtx, yymsp[-4].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-5].minor.yy577 = synq_parse_pragma_stmt(pCtx, name_span, schema_span, synq_span(pCtx, yymsp[-1].minor.yy0), SYNTAQLITE_PRAGMA_FORM_CALL);
+    yymsp[-5].minor.yy177 = synq_parse_pragma_stmt(pCtx, name_span, schema_span, synq_span(pCtx, yymsp[-1].minor.yy0), SYNTAQLITE_PRAGMA_FORM_CALL);
 }
         break;
       case 335: /* plus_num ::= PLUS INTEGER|FLOAT */
@@ -20928,7 +20909,7 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 340: /* cmd ::= ANALYZE */
 {
-    yymsp[0].minor.yy577 = synq_parse_analyze_or_reindex_stmt(pCtx,
+    yymsp[0].minor.yy177 = synq_parse_analyze_or_reindex_stmt(pCtx,
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN,
         SYNTAQLITE_ANALYZE_OR_REINDEX_OP_ANALYZE);
@@ -20938,12 +20919,12 @@ static YYACTIONTYPE yy_reduce(
 {
     SyntaqliteTextSpan name_span = yymsp[0].minor.yy0.z ? synq_span(pCtx, yymsp[0].minor.yy0) : synq_span(pCtx, yymsp[-1].minor.yy0);
     SyntaqliteTextSpan schema_span = yymsp[0].minor.yy0.z ? synq_span(pCtx, yymsp[-1].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-2].minor.yy577 = synq_parse_analyze_or_reindex_stmt(pCtx, name_span, schema_span, SYNTAQLITE_ANALYZE_OR_REINDEX_OP_ANALYZE);
+    yymsp[-2].minor.yy177 = synq_parse_analyze_or_reindex_stmt(pCtx, name_span, schema_span, SYNTAQLITE_ANALYZE_OR_REINDEX_OP_ANALYZE);
 }
         break;
       case 342: /* cmd ::= REINDEX */
 {
-    yymsp[0].minor.yy577 = synq_parse_analyze_or_reindex_stmt(pCtx,
+    yymsp[0].minor.yy177 = synq_parse_analyze_or_reindex_stmt(pCtx,
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN,
         SYNTAQLITE_ANALYZE_OR_REINDEX_OP_REINDEX);
@@ -20953,51 +20934,51 @@ static YYACTIONTYPE yy_reduce(
 {
     SyntaqliteTextSpan name_span = yymsp[0].minor.yy0.z ? synq_span(pCtx, yymsp[0].minor.yy0) : synq_span(pCtx, yymsp[-1].minor.yy0);
     SyntaqliteTextSpan schema_span = yymsp[0].minor.yy0.z ? synq_span(pCtx, yymsp[-1].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-2].minor.yy577 = synq_parse_analyze_or_reindex_stmt(pCtx, name_span, schema_span, 1);
+    yymsp[-2].minor.yy177 = synq_parse_analyze_or_reindex_stmt(pCtx, name_span, schema_span, 1);
 }
         break;
       case 344: /* cmd ::= ATTACH database_kw_opt expr AS expr key_opt */
 {
-    yymsp[-5].minor.yy577 = synq_parse_attach_stmt(pCtx,
-        yymsp[-4].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-5].minor.yy177 = synq_parse_attach_stmt(pCtx,
+        yymsp[-4].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 345: /* cmd ::= DETACH database_kw_opt expr */
 {
-    yymsp[-2].minor.yy577 = synq_parse_detach_stmt(pCtx,
-        yymsp[-1].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_detach_stmt(pCtx,
+        yymsp[-1].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE, yymsp[0].minor.yy177);
 }
         break;
       case 350: /* cmd ::= VACUUM vinto */
 {
-    yymsp[-1].minor.yy577 = synq_parse_vacuum_stmt(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_vacuum_stmt(pCtx,
         SYNQ_NO_SPAN,
-        yymsp[0].minor.yy577);
+        yymsp[0].minor.yy177);
 }
         break;
       case 351: /* cmd ::= VACUUM nm vinto */
 {
-    yymsp[-2].minor.yy577 = synq_parse_vacuum_stmt(pCtx,
+    yymsp[-2].minor.yy177 = synq_parse_vacuum_stmt(pCtx,
         synq_span(pCtx, yymsp[-1].minor.yy0),
-        yymsp[0].minor.yy577);
+        yymsp[0].minor.yy177);
 }
         break;
       case 354: /* ecmd ::= explain cmdx SEMI */
 {
-    (void)yymsp[-2].minor.yy564;
-    yylhsminor.yy577 = synq_pass(pCtx, yymsp[-1].minor.yy577);
+    (void)yymsp[-2].minor.yy54;
+    yylhsminor.yy177 = synq_pass(pCtx, yymsp[-1].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 355: /* explain ::= EXPLAIN */
 {
-    yymsp[0].minor.yy564 = 1;
+    yymsp[0].minor.yy54 = 1;
     pCtx->pending_explain_mode = 1;
 }
         break;
       case 356: /* explain ::= EXPLAIN QUERY PLAN */
 {
-    yymsp[-2].minor.yy564 = 2;
+    yymsp[-2].minor.yy54 = 2;
     pCtx->pending_explain_mode = 2;
 }
         break;
@@ -21005,59 +20986,59 @@ static YYACTIONTYPE yy_reduce(
 {
     SyntaqliteTextSpan idx_name = yymsp[-6].minor.yy0.z ? synq_span(pCtx, yymsp[-6].minor.yy0) : synq_span(pCtx, yymsp[-7].minor.yy0);
     SyntaqliteTextSpan idx_schema = yymsp[-6].minor.yy0.z ? synq_span(pCtx, yymsp[-7].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-11].minor.yy577 = synq_parse_create_index_stmt(pCtx,
+    yymsp[-11].minor.yy177 = synq_parse_create_index_stmt(pCtx,
         idx_name,
         idx_schema,
         synq_span_dequote(pCtx, yymsp[-4].minor.yy0),
-        (SyntaqliteBool)yymsp[-10].minor.yy564,
-        (SyntaqliteBool)yymsp[-8].minor.yy564,
-        yymsp[-2].minor.yy577,
-        yymsp[0].minor.yy577);
+        (SyntaqliteBool)yymsp[-10].minor.yy54,
+        (SyntaqliteBool)yymsp[-8].minor.yy54,
+        yymsp[-2].minor.yy177,
+        yymsp[0].minor.yy177);
 }
         break;
       case 362: /* cmd ::= createkw temp VIEW ifnotexists nm dbnm eidlist_opt AS select */
 {
     SyntaqliteTextSpan view_name = yymsp[-3].minor.yy0.z ? synq_span_dequote(pCtx, yymsp[-3].minor.yy0) : synq_span_dequote(pCtx, yymsp[-4].minor.yy0);
     SyntaqliteTextSpan view_schema = yymsp[-3].minor.yy0.z ? synq_span_dequote(pCtx, yymsp[-4].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-8].minor.yy577 = synq_parse_create_view_stmt(pCtx,
+    yymsp[-8].minor.yy177 = synq_parse_create_view_stmt(pCtx,
         view_name,
         view_schema,
-        yymsp[-7].minor.yy600,
-        (SyntaqliteBool)yymsp[-5].minor.yy564,
-        yymsp[-2].minor.yy577,
-        yymsp[0].minor.yy577);
+        yymsp[-7].minor.yy574,
+        (SyntaqliteBool)yymsp[-5].minor.yy54,
+        yymsp[-2].minor.yy177,
+        yymsp[0].minor.yy177);
 }
         break;
       case 364: /* temp ::= TEMP */
 {
     // SQLite maps both spellings to TEMP; retain the authored choice here.
-    yylhsminor.yy600 = yymsp[0].minor.yy0.n == 4 ? SYNTAQLITE_TEMPORARY_QUALIFIER_TEMP
+    yylhsminor.yy574 = yymsp[0].minor.yy0.n == 4 ? SYNTAQLITE_TEMPORARY_QUALIFIER_TEMP
                  : SYNTAQLITE_TEMPORARY_QUALIFIER_TEMPORARY;
 }
-  yymsp[0].minor.yy600 = yylhsminor.yy600;
+  yymsp[0].minor.yy574 = yylhsminor.yy574;
         break;
       case 365: /* temp ::= */
 {
-    yymsp[1].minor.yy600 = SYNTAQLITE_TEMPORARY_QUALIFIER_NONE;
+    yymsp[1].minor.yy574 = SYNTAQLITE_TEMPORARY_QUALIFIER_NONE;
 }
         break;
       case 366: /* values ::= VALUES LP nexprlist RP */
 {
-    yymsp[-3].minor.yy577 = synq_parse_values_row_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_values_row_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy177);
 }
         break;
       case 367: /* mvalues ::= values COMMA LP nexprlist RP */
       case 368: /* mvalues ::= mvalues COMMA LP nexprlist RP */ yytestcase(yyruleno==368);
 {
-    yymsp[-4].minor.yy577 = synq_parse_values_row_list(pCtx, yymsp[-4].minor.yy577, yymsp[-1].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_values_row_list(pCtx, yymsp[-4].minor.yy177, yymsp[-1].minor.yy177);
 }
         break;
       case 369: /* oneselect ::= values */
       case 370: /* oneselect ::= mvalues */ yytestcase(yyruleno==370);
 {
-    yylhsminor.yy577 = synq_parse_values_clause(pCtx, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_values_clause(pCtx, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 372: /* cmd ::= create_vtab LP vtabarglist RP */
 {
@@ -21065,7 +21046,7 @@ static YYACTIONTYPE yy_reduce(
     // Use token offsets/layer_id so this works correctly when the statement
     // is produced by a macro expansion; LP and RP share a layer within the
     // same reduction.
-    SyntaqliteNode *vtab = AST_NODE(&pCtx->ast, yymsp[-3].minor.yy577);
+    SyntaqliteNode *vtab = AST_NODE(&pCtx->ast, yymsp[-3].minor.yy177);
     uint32_t args_start = yymsp[-2].minor.yy0.offset + yymsp[-2].minor.yy0.n;
     uint32_t args_end = yymsp[0].minor.yy0.offset;
     vtab->create_virtual_table_stmt.has_module_args = SYNTAQLITE_BOOL_TRUE;
@@ -21075,19 +21056,19 @@ static YYACTIONTYPE yy_reduce(
         .flags = 0,
         ._layer_id = yymsp[-2].minor.yy0.layer_id,
     };
-    yylhsminor.yy577 = synq_pass(pCtx, yymsp[-3].minor.yy577);
+    yylhsminor.yy177 = synq_pass(pCtx, yymsp[-3].minor.yy177);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 373: /* create_vtab ::= createkw VIRTUAL TABLE ifnotexists nm dbnm USING nm */
 {
     SyntaqliteTextSpan tbl_name = yymsp[-2].minor.yy0.z ? synq_span(pCtx, yymsp[-2].minor.yy0) : synq_span(pCtx, yymsp[-3].minor.yy0);
     SyntaqliteTextSpan tbl_schema = yymsp[-2].minor.yy0.z ? synq_span(pCtx, yymsp[-3].minor.yy0) : SYNQ_NO_SPAN;
-    yymsp[-7].minor.yy577 = synq_parse_create_virtual_table_stmt(pCtx,
+    yymsp[-7].minor.yy177 = synq_parse_create_virtual_table_stmt(pCtx,
         tbl_name,
         tbl_schema,
         synq_span(pCtx, yymsp[0].minor.yy0),
-        (SyntaqliteBool)yymsp[-4].minor.yy564,
+        (SyntaqliteBool)yymsp[-4].minor.yy54,
         SYNTAQLITE_BOOL_FALSE,
         SYNQ_NO_SPAN);  // module_args = none by default
 }
@@ -21106,130 +21087,130 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 384: /* windowdefn_list ::= windowdefn */
 {
-    yylhsminor.yy577 = synq_parse_named_window_def_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_named_window_def_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 385: /* windowdefn_list ::= windowdefn_list COMMA windowdefn */
 {
-    yylhsminor.yy577 = synq_parse_named_window_def_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_named_window_def_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 386: /* windowdefn ::= nm AS LP window RP */
 {
-    yylhsminor.yy577 = synq_parse_named_window_def(pCtx,
+    yylhsminor.yy177 = synq_parse_named_window_def(pCtx,
         synq_span(pCtx, yymsp[-4].minor.yy0),
-        yymsp[-1].minor.yy577);
+        yymsp[-1].minor.yy177);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 387: /* window ::= PARTITION BY nexprlist orderby_opt frame_opt */
 {
-    yymsp[-4].minor.yy577 = synq_parse_window_def(pCtx,
+    yymsp[-4].minor.yy177 = synq_parse_window_def(pCtx,
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN,
-        yymsp[-2].minor.yy577,
-        yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy577);
+        yymsp[-2].minor.yy177,
+        yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy177);
 }
         break;
       case 388: /* window ::= nm PARTITION BY nexprlist orderby_opt frame_opt */
 {
-    yylhsminor.yy577 = synq_parse_window_def(pCtx,
+    yylhsminor.yy177 = synq_parse_window_def(pCtx,
         SYNQ_NO_SPAN,
         synq_span(pCtx, yymsp[-5].minor.yy0),
-        yymsp[-2].minor.yy577,
-        yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy577);
+        yymsp[-2].minor.yy177,
+        yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy177);
 }
-  yymsp[-5].minor.yy577 = yylhsminor.yy577;
+  yymsp[-5].minor.yy177 = yylhsminor.yy177;
         break;
       case 389: /* window ::= ORDER BY sortlist frame_opt */
 {
-    yymsp[-3].minor.yy577 = synq_parse_window_def(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_window_def(pCtx,
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN,
         SYNTAQLITE_NULL_NODE,
-        yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy577);
+        yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy177);
 }
         break;
       case 390: /* window ::= nm ORDER BY sortlist frame_opt */
 {
-    yylhsminor.yy577 = synq_parse_window_def(pCtx,
+    yylhsminor.yy177 = synq_parse_window_def(pCtx,
         SYNQ_NO_SPAN,
         synq_span(pCtx, yymsp[-4].minor.yy0),
         SYNTAQLITE_NULL_NODE,
-        yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy577);
+        yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy177);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 391: /* window ::= frame_opt */
 {
-    yylhsminor.yy577 = synq_parse_window_def(pCtx,
+    yylhsminor.yy177 = synq_parse_window_def(pCtx,
         SYNQ_NO_SPAN,
         SYNQ_NO_SPAN,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE,
-        yymsp[0].minor.yy577);
+        yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 392: /* window ::= nm frame_opt */
 {
-    yylhsminor.yy577 = synq_parse_window_def(pCtx,
+    yylhsminor.yy177 = synq_parse_window_def(pCtx,
         SYNQ_NO_SPAN,
         synq_span(pCtx, yymsp[-1].minor.yy0),
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE,
-        yymsp[0].minor.yy577);
+        yymsp[0].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 394: /* frame_opt ::= range_or_rows frame_bound_s frame_exclude_opt */
 {
     // Preserve shorthand: the semantic end is CURRENT ROW, but no end-bound
     // syntax was authored, so do not manufacture a node for it.
-    yylhsminor.yy577 = synq_parse_frame_spec(pCtx,
-        (SyntaqliteFrameType)yymsp[-2].minor.yy564,
-        (SyntaqliteFrameExclude)yymsp[0].minor.yy564,
-        yymsp[-1].minor.yy577,
+    yylhsminor.yy177 = synq_parse_frame_spec(pCtx,
+        (SyntaqliteFrameType)yymsp[-2].minor.yy54,
+        (SyntaqliteFrameExclude)yymsp[0].minor.yy54,
+        yymsp[-1].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 395: /* frame_opt ::= range_or_rows BETWEEN frame_bound_s AND frame_bound_e frame_exclude_opt */
 {
-    yylhsminor.yy577 = synq_parse_frame_spec(pCtx,
-        (SyntaqliteFrameType)yymsp[-5].minor.yy564,
-        (SyntaqliteFrameExclude)yymsp[0].minor.yy564,
-        yymsp[-3].minor.yy577,
-        yymsp[-1].minor.yy577);
+    yylhsminor.yy177 = synq_parse_frame_spec(pCtx,
+        (SyntaqliteFrameType)yymsp[-5].minor.yy54,
+        (SyntaqliteFrameExclude)yymsp[0].minor.yy54,
+        yymsp[-3].minor.yy177,
+        yymsp[-1].minor.yy177);
 }
-  yymsp[-5].minor.yy577 = yylhsminor.yy577;
+  yymsp[-5].minor.yy177 = yylhsminor.yy177;
         break;
       case 396: /* range_or_rows ::= RANGE|ROWS|GROUPS */
 {
     switch (yymsp[0].minor.yy0.type) {
-        case SYNTAQLITE_TK_RANGE:  yylhsminor.yy564 = SYNTAQLITE_FRAME_TYPE_RANGE; break;
-        case SYNTAQLITE_TK_ROWS:   yylhsminor.yy564 = SYNTAQLITE_FRAME_TYPE_ROWS; break;
-        default:        yylhsminor.yy564 = SYNTAQLITE_FRAME_TYPE_GROUPS; break;
+        case SYNTAQLITE_TK_RANGE:  yylhsminor.yy54 = SYNTAQLITE_FRAME_TYPE_RANGE; break;
+        case SYNTAQLITE_TK_ROWS:   yylhsminor.yy54 = SYNTAQLITE_FRAME_TYPE_ROWS; break;
+        default:        yylhsminor.yy54 = SYNTAQLITE_FRAME_TYPE_GROUPS; break;
     }
 }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 398: /* frame_bound_s ::= UNBOUNDED PRECEDING */
 {
-    yymsp[-1].minor.yy577 = synq_parse_frame_bound(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_frame_bound(pCtx,
         SYNTAQLITE_FRAME_BOUND_TYPE_UNBOUNDED_PRECEDING,
         SYNTAQLITE_NULL_NODE);
 }
         break;
       case 400: /* frame_bound_e ::= UNBOUNDED FOLLOWING */
 {
-    yymsp[-1].minor.yy577 = synq_parse_frame_bound(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_frame_bound(pCtx,
         SYNTAQLITE_FRAME_BOUND_TYPE_UNBOUNDED_FOLLOWING,
         SYNTAQLITE_NULL_NODE);
 }
@@ -21239,65 +21220,65 @@ static YYACTIONTYPE yy_reduce(
     SyntaqliteFrameBoundType bt = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_PRECEDING)
         ? SYNTAQLITE_FRAME_BOUND_TYPE_EXPR_PRECEDING
         : SYNTAQLITE_FRAME_BOUND_TYPE_EXPR_FOLLOWING;
-    yylhsminor.yy577 = synq_parse_frame_bound(pCtx, bt, yymsp[-1].minor.yy577);
+    yylhsminor.yy177 = synq_parse_frame_bound(pCtx, bt, yymsp[-1].minor.yy177);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 402: /* frame_bound ::= CURRENT ROW */
 {
-    yymsp[-1].minor.yy577 = synq_parse_frame_bound(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_frame_bound(pCtx,
         SYNTAQLITE_FRAME_BOUND_TYPE_CURRENT_ROW,
         SYNTAQLITE_NULL_NODE);
 }
         break;
       case 403: /* frame_exclude_opt ::= */
 {
-    yymsp[1].minor.yy564 = SYNTAQLITE_FRAME_EXCLUDE_NONE;
+    yymsp[1].minor.yy54 = SYNTAQLITE_FRAME_EXCLUDE_NONE;
 }
         break;
       case 405: /* frame_exclude ::= NO OTHERS */
 {
-    yymsp[-1].minor.yy564 = SYNTAQLITE_FRAME_EXCLUDE_NO_OTHERS;
+    yymsp[-1].minor.yy54 = SYNTAQLITE_FRAME_EXCLUDE_NO_OTHERS;
 }
         break;
       case 406: /* frame_exclude ::= CURRENT ROW */
 {
-    yymsp[-1].minor.yy564 = SYNTAQLITE_FRAME_EXCLUDE_CURRENT_ROW;
+    yymsp[-1].minor.yy54 = SYNTAQLITE_FRAME_EXCLUDE_CURRENT_ROW;
 }
         break;
       case 407: /* frame_exclude ::= GROUP|TIES */
 {
-    yylhsminor.yy564 = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_GROUP)
+    yylhsminor.yy54 = (yymsp[0].minor.yy0.type == SYNTAQLITE_TK_GROUP)
         ? SYNTAQLITE_FRAME_EXCLUDE_GROUP
         : SYNTAQLITE_FRAME_EXCLUDE_TIES;
 }
-  yymsp[0].minor.yy564 = yylhsminor.yy564;
+  yymsp[0].minor.yy54 = yylhsminor.yy54;
         break;
       case 409: /* filter_over ::= filter_clause over_clause */
 {
     // Unpack the over_clause FilterOver to combine with filter expr
-    SyntaqliteFilterOver *fo_over = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy577);
-    yylhsminor.yy577 = synq_parse_filter_over(pCtx,
-        yymsp[-1].minor.yy577,
+    SyntaqliteFilterOver *fo_over = AST_NODE_AS(SyntaqliteFilterOver, &pCtx->ast, yymsp[0].minor.yy177);
+    yylhsminor.yy177 = synq_parse_filter_over(pCtx,
+        yymsp[-1].minor.yy177,
         fo_over->over_def,
         SYNQ_NO_SPAN);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 411: /* filter_over ::= filter_clause */
 {
-    yylhsminor.yy577 = synq_parse_filter_over(pCtx,
-        yymsp[0].minor.yy577,
+    yylhsminor.yy177 = synq_parse_filter_over(pCtx,
+        yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE,
         SYNQ_NO_SPAN);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 412: /* over_clause ::= OVER LP window RP */
 {
-    yymsp[-3].minor.yy577 = synq_parse_filter_over(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_filter_over(pCtx,
         SYNTAQLITE_NULL_NODE,
-        yymsp[-1].minor.yy577,
+        yymsp[-1].minor.yy177,
         SYNQ_NO_SPAN);
 }
         break;
@@ -21309,7 +21290,7 @@ static YYACTIONTYPE yy_reduce(
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_NULL_NODE);
-    yymsp[-1].minor.yy577 = synq_parse_filter_over(pCtx,
+    yymsp[-1].minor.yy177 = synq_parse_filter_over(pCtx,
         SYNTAQLITE_NULL_NODE,
         wdef,
         SYNQ_NO_SPAN);
@@ -21317,7 +21298,7 @@ static YYACTIONTYPE yy_reduce(
         break;
       case 414: /* filter_clause ::= FILTER LP WHERE expr RP */
 {
-    yymsp[-4].minor.yy577 = synq_pass(pCtx, yymsp[-1].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_pass(pCtx, yymsp[-1].minor.yy177);
 }
         break;
       case 418: /* perfetto_arg_type ::= ID LP ID DOT ID RP */
@@ -21343,117 +21324,117 @@ static YYACTIONTYPE yy_reduce(
       case 464: /* perfetto_pipe_replace ::= */ yytestcase(yyruleno==464);
       case 487: /* perfetto_pipe_group_by ::= */ yytestcase(yyruleno==487);
       case 493: /* perfetto_tree_find_order ::= */ yytestcase(yyruleno==493);
-      case 499: /* perfetto_tree_expand_order ::= */ yytestcase(yyruleno==499);
-      case 539: /* perfetto_pipe_stage_list ::= */ yytestcase(yyruleno==539);
-      case 545: /* perfetto_per ::= */ yytestcase(yyruleno==545);
-      case 547: /* perfetto_events_stop ::= */ yytestcase(yyruleno==547);
-{ yymsp[1].minor.yy577 = SYNTAQLITE_NULL_NODE; }
+      case 499: /* perfetto_tree_column_order ::= */ yytestcase(yyruleno==499);
+      case 538: /* perfetto_pipe_stage_list ::= */ yytestcase(yyruleno==538);
+      case 542: /* perfetto_per ::= */ yytestcase(yyruleno==542);
+      case 544: /* perfetto_events_stop ::= */ yytestcase(yyruleno==544);
+{ yymsp[1].minor.yy177 = SYNTAQLITE_NULL_NODE; }
         break;
       case 420: /* perfetto_arg_def_list ::= perfetto_arg_def_list_ne */
       case 434: /* perfetto_macro_arg_list ::= perfetto_macro_arg_list_ne */ yytestcase(yyruleno==434);
       case 483: /* perfetto_pipe_group_item ::= perfetto_pipe_column */ yytestcase(yyruleno==483);
       case 484: /* perfetto_pipe_group_item ::= perfetto_pipe_named_column */ yytestcase(yyruleno==484);
-      case 555: /* select ::= perfetto_from_pipeline */ yytestcase(yyruleno==555);
-      case 556: /* cmd ::= perfetto_keyword_pipeline */ yytestcase(yyruleno==556);
-{ yylhsminor.yy577 = yymsp[0].minor.yy577; }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+      case 552: /* select ::= perfetto_from_pipeline */ yytestcase(yyruleno==552);
+      case 553: /* cmd ::= perfetto_keyword_pipeline */ yytestcase(yyruleno==553);
+{ yylhsminor.yy177 = yymsp[0].minor.yy177; }
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 421: /* perfetto_arg_def_list_ne ::= ID perfetto_arg_type */
 {
     uint32_t arg = synq_parse_perfetto_arg_def(pCtx,
         synq_parse_ident_name(pCtx, synq_span(pCtx, yymsp[-1].minor.yy0)), synq_span(pCtx, yymsp[0].minor.yy0),
         SYNTAQLITE_BOOL_FALSE);
-    yylhsminor.yy577 = synq_parse_perfetto_arg_def_list(pCtx, SYNTAQLITE_NULL_NODE, arg);
+    yylhsminor.yy177 = synq_parse_perfetto_arg_def_list(pCtx, SYNTAQLITE_NULL_NODE, arg);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 422: /* perfetto_arg_def_list_ne ::= perfetto_arg_def_list_ne COMMA ID perfetto_arg_type */
 {
     uint32_t arg = synq_parse_perfetto_arg_def(pCtx,
         synq_parse_ident_name(pCtx, synq_span(pCtx, yymsp[-1].minor.yy0)), synq_span(pCtx, yymsp[0].minor.yy0),
         SYNTAQLITE_BOOL_FALSE);
-    yylhsminor.yy577 = synq_parse_perfetto_arg_def_list(pCtx, yymsp[-3].minor.yy577, arg);
+    yylhsminor.yy177 = synq_parse_perfetto_arg_def_list(pCtx, yymsp[-3].minor.yy177, arg);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 423: /* perfetto_arg_def_list_ne ::= ID perfetto_arg_type DOT DOT DOT */
 {
     uint32_t arg = synq_parse_perfetto_arg_def(pCtx,
         synq_parse_ident_name(pCtx, synq_span(pCtx, yymsp[-4].minor.yy0)), synq_span(pCtx, yymsp[-3].minor.yy0),
         SYNTAQLITE_BOOL_TRUE);
-    yylhsminor.yy577 = synq_parse_perfetto_arg_def_list(pCtx, SYNTAQLITE_NULL_NODE, arg);
+    yylhsminor.yy177 = synq_parse_perfetto_arg_def_list(pCtx, SYNTAQLITE_NULL_NODE, arg);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 424: /* perfetto_arg_def_list_ne ::= perfetto_arg_def_list_ne COMMA ID perfetto_arg_type DOT DOT DOT */
 {
     uint32_t arg = synq_parse_perfetto_arg_def(pCtx,
         synq_parse_ident_name(pCtx, synq_span(pCtx, yymsp[-4].minor.yy0)), synq_span(pCtx, yymsp[-3].minor.yy0),
         SYNTAQLITE_BOOL_TRUE);
-    yylhsminor.yy577 = synq_parse_perfetto_arg_def_list(pCtx, yymsp[-6].minor.yy577, arg);
+    yylhsminor.yy177 = synq_parse_perfetto_arg_def_list(pCtx, yymsp[-6].minor.yy177, arg);
 }
-  yymsp[-6].minor.yy577 = yylhsminor.yy577;
+  yymsp[-6].minor.yy177 = yylhsminor.yy177;
         break;
       case 426: /* perfetto_table_schema ::= LP perfetto_arg_def_list_ne RP */
-{ yymsp[-2].minor.yy577 = yymsp[-1].minor.yy577; }
+{ yymsp[-2].minor.yy177 = yymsp[-1].minor.yy177; }
         break;
       case 428: /* perfetto_table_impl ::= USING ID */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_table_impl(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_table_impl(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
 }
         break;
       case 429: /* perfetto_return_type ::= ID */
 {
     synq_mark_as_type(pCtx, yymsp[0].minor.yy0);
-    yylhsminor.yy577 = synq_parse_perfetto_return_type(pCtx,
+    yylhsminor.yy177 = synq_parse_perfetto_return_type(pCtx,
         SYNTAQLITE_PERFETTO_RETURN_KIND_SCALAR,
         synq_span(pCtx, yymsp[0].minor.yy0),
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 430: /* perfetto_return_type ::= TABLE LP perfetto_arg_def_list_ne RP */
 {
-    yymsp[-3].minor.yy577 = synq_parse_perfetto_return_type(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_perfetto_return_type(pCtx,
         SYNTAQLITE_PERFETTO_RETURN_KIND_TABLE,
         SYNQ_NO_SPAN,
-        yymsp[-1].minor.yy577);
+        yymsp[-1].minor.yy177);
 }
         break;
       case 431: /* perfetto_indexed_col_list ::= ID */
 {
     uint32_t col = synq_parse_perfetto_indexed_column(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_perfetto_indexed_column_list(pCtx, SYNTAQLITE_NULL_NODE, col);
+    yylhsminor.yy177 = synq_parse_perfetto_indexed_column_list(pCtx, SYNTAQLITE_NULL_NODE, col);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 432: /* perfetto_indexed_col_list ::= perfetto_indexed_col_list COMMA ID */
 {
     uint32_t col = synq_parse_perfetto_indexed_column(pCtx, synq_span(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_perfetto_indexed_column_list(pCtx, yymsp[-2].minor.yy577, col);
+    yylhsminor.yy177 = synq_parse_perfetto_indexed_column_list(pCtx, yymsp[-2].minor.yy177, col);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 435: /* perfetto_macro_arg_list_ne ::= ID ID */
 {
     synq_mark_as_type(pCtx, yymsp[0].minor.yy0);
     uint32_t arg = synq_parse_perfetto_macro_arg(pCtx,
         synq_span(pCtx, yymsp[-1].minor.yy0), synq_span(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_perfetto_macro_arg_list(pCtx, SYNTAQLITE_NULL_NODE, arg);
+    yylhsminor.yy177 = synq_parse_perfetto_macro_arg_list(pCtx, SYNTAQLITE_NULL_NODE, arg);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 436: /* perfetto_macro_arg_list_ne ::= perfetto_macro_arg_list_ne COMMA ID ID */
 {
     synq_mark_as_type(pCtx, yymsp[0].minor.yy0);
     uint32_t arg = synq_parse_perfetto_macro_arg(pCtx,
         synq_span(pCtx, yymsp[-1].minor.yy0), synq_span(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_perfetto_macro_arg_list(pCtx, yymsp[-3].minor.yy577, arg);
+    yylhsminor.yy177 = synq_parse_perfetto_macro_arg_list(pCtx, yymsp[-3].minor.yy177, arg);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 437: /* perfetto_module_name ::= ID|STAR|INTERSECT */
-      case 565: /* perfetto_macro_body ::= ANY */ yytestcase(yyruleno==565);
+      case 562: /* perfetto_macro_body ::= ANY */ yytestcase(yyruleno==562);
 { yylhsminor.yy0 = yymsp[0].minor.yy0; }
   yymsp[0].minor.yy0 = yylhsminor.yy0;
         break;
@@ -21471,13 +21452,13 @@ static YYACTIONTYPE yy_reduce(
   yymsp[-2].minor.yy0 = yylhsminor.yy0;
         break;
       case 439: /* select_body_start ::= */
-{ yymsp[1].minor.yy577 = pCtx->cur_shift_start; }
+{ yymsp[1].minor.yy177 = pCtx->cur_shift_start; }
         break;
       case 440: /* select_body_end ::= */
-{ yymsp[1].minor.yy577 = pCtx->last_shifted_end; }
+{ yymsp[1].minor.yy177 = pCtx->last_shifted_end; }
         break;
       case 443: /* perfetto_pipe_alias ::= AS nmorerr */
-{ yymsp[-1].minor.yy577 = synq_pass(pCtx, yymsp[0].minor.yy577); }
+{ yymsp[-1].minor.yy177 = synq_pass(pCtx, yymsp[0].minor.yy177); }
         break;
       case 444: /* perfetto_pipe_source ::= nm dbnm perfetto_pipe_alias */
 {
@@ -21490,586 +21471,563 @@ static YYACTIONTYPE yy_reduce(
         table_name = synq_span_dequote(pCtx, yymsp[-2].minor.yy0);
         schema = SYNQ_NO_SPAN;
     }
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_source(pCtx, table_name, schema,
-        SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_source(pCtx, table_name, schema,
+        SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 445: /* perfetto_pipe_source ::= LP select RP perfetto_pipe_alias */
       case 446: /* perfetto_pipe_source ::= LP perfetto_keyword_pipeline RP perfetto_pipe_alias */ yytestcase(yyruleno==446);
 {
-    yymsp[-3].minor.yy577 = synq_parse_perfetto_pipe_source(pCtx, SYNQ_NO_SPAN, SYNQ_NO_SPAN,
-        yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_perfetto_pipe_source(pCtx, SYNQ_NO_SPAN, SYNQ_NO_SPAN,
+        yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 447: /* perfetto_tree_direction ::= UP */
-{ yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_TREE_DIRECTION_UP; }
+{ yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_TREE_DIRECTION_UP; }
         break;
       case 448: /* perfetto_tree_direction ::= DOWN */
-{ yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_TREE_DIRECTION_DOWN; }
+{ yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_TREE_DIRECTION_DOWN; }
         break;
       case 449: /* perfetto_aggregate ::= expr AS nm */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_aggregate(pCtx, yymsp[-2].minor.yy577,
+    yylhsminor.yy177 = synq_parse_perfetto_aggregate(pCtx, yymsp[-2].minor.yy177,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 450: /* perfetto_aggregate_list ::= perfetto_aggregate */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_aggregate_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_aggregate_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 451: /* perfetto_aggregate_list ::= perfetto_aggregate_list COMMA perfetto_aggregate */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_aggregate_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_aggregate_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 452: /* perfetto_pipe_column ::= nm */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_column(pCtx, SYNQ_NO_SPAN,
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_column(pCtx, SYNQ_NO_SPAN,
         synq_span_dequote(pCtx, yymsp[0].minor.yy0), SYNQ_NO_SPAN);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 453: /* perfetto_pipe_column ::= nm DOT nm */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_column(pCtx, synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_column(pCtx, synq_span_dequote(pCtx, yymsp[-2].minor.yy0),
         synq_span_dequote(pCtx, yymsp[0].minor.yy0), SYNQ_NO_SPAN);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 454: /* perfetto_pipe_named_column ::= nm AS nm */
       case 458: /* perfetto_pipe_replace_item ::= nm AS nm */ yytestcase(yyruleno==458);
       case 472: /* perfetto_pipe_rename_item ::= nm AS nm */ yytestcase(yyruleno==472);
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_column(pCtx, SYNQ_NO_SPAN,
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_column(pCtx, SYNQ_NO_SPAN,
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0), synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 455: /* perfetto_pipe_named_column ::= nm DOT nm AS nm */
       case 459: /* perfetto_pipe_replace_item ::= nm DOT nm AS nm */ yytestcase(yyruleno==459);
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_column(pCtx, synq_span_dequote(pCtx, yymsp[-4].minor.yy0),
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_column(pCtx, synq_span_dequote(pCtx, yymsp[-4].minor.yy0),
         synq_span_dequote(pCtx, yymsp[-2].minor.yy0), synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 456: /* perfetto_pipe_name_list ::= nm */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_name_list(pCtx, SYNTAQLITE_NULL_NODE,
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_name_list(pCtx, SYNTAQLITE_NULL_NODE,
         synq_parse_perfetto_pipe_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0)));
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 457: /* perfetto_pipe_name_list ::= perfetto_pipe_name_list COMMA nm */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_name_list(pCtx, yymsp[-2].minor.yy577,
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_name_list(pCtx, yymsp[-2].minor.yy177,
         synq_parse_perfetto_pipe_name(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0)));
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 460: /* perfetto_pipe_replace_list ::= perfetto_pipe_replace_item */
       case 473: /* perfetto_pipe_rename_list ::= perfetto_pipe_rename_item */ yytestcase(yyruleno==473);
       case 485: /* perfetto_pipe_group_list ::= perfetto_pipe_group_item */ yytestcase(yyruleno==485);
-      case 489: /* perfetto_tree_columns ::= perfetto_pipe_column */ yytestcase(yyruleno==489);
+      case 489: /* perfetto_pipe_columns ::= perfetto_pipe_column */ yytestcase(yyruleno==489);
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_column_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_column_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 461: /* perfetto_pipe_replace_list ::= perfetto_pipe_replace_list COMMA perfetto_pipe_replace_item */
       case 474: /* perfetto_pipe_rename_list ::= perfetto_pipe_rename_list COMMA perfetto_pipe_rename_item */ yytestcase(yyruleno==474);
       case 486: /* perfetto_pipe_group_list ::= perfetto_pipe_group_list COMMA perfetto_pipe_group_item */ yytestcase(yyruleno==486);
-      case 490: /* perfetto_tree_columns ::= perfetto_tree_columns COMMA perfetto_pipe_column */ yytestcase(yyruleno==490);
+      case 490: /* perfetto_pipe_columns ::= perfetto_pipe_columns COMMA perfetto_pipe_column */ yytestcase(yyruleno==490);
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_column_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_column_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 463: /* perfetto_pipe_except ::= EXCEPT LP perfetto_pipe_name_list RP */
       case 465: /* perfetto_pipe_replace ::= REPLACE LP perfetto_pipe_replace_list RP */ yytestcase(yyruleno==465);
 {
-    yymsp[-3].minor.yy577 = yymsp[-1].minor.yy577;
+    yymsp[-3].minor.yy177 = yymsp[-1].minor.yy177;
 }
         break;
       case 466: /* perfetto_pipe_select_item ::= expr */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_expr_item(pCtx, yymsp[0].minor.yy577, SYNQ_NO_SPAN);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_expr_item(pCtx, yymsp[0].minor.yy177, SYNQ_NO_SPAN);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 467: /* perfetto_pipe_select_item ::= expr AS nm */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_expr_item(pCtx, yymsp[-2].minor.yy577, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_expr_item(pCtx, yymsp[-2].minor.yy177, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 468: /* perfetto_pipe_select_item ::= STAR perfetto_pipe_except perfetto_pipe_replace */
 {
-    yymsp[-2].minor.yy577 = synq_parse_perfetto_pipe_star(pCtx, SYNQ_NO_SPAN, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_perfetto_pipe_star(pCtx, SYNQ_NO_SPAN, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 469: /* perfetto_pipe_select_item ::= nm DOT STAR perfetto_pipe_except perfetto_pipe_replace */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_star(pCtx, synq_span_dequote(pCtx, yymsp[-4].minor.yy0), yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_star(pCtx, synq_span_dequote(pCtx, yymsp[-4].minor.yy0), yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-4].minor.yy577 = yylhsminor.yy577;
+  yymsp[-4].minor.yy177 = yylhsminor.yy177;
         break;
       case 470: /* perfetto_pipe_select_list ::= perfetto_pipe_select_item */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_select_item_list(pCtx, SYNTAQLITE_NULL_NODE,
-        yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_select_item_list(pCtx, SYNTAQLITE_NULL_NODE,
+        yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 471: /* perfetto_pipe_select_list ::= perfetto_pipe_select_list COMMA perfetto_pipe_select_item */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_select_item_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_select_item_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 475: /* perfetto_pipe_set_item ::= nm EQ expr */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_set_item(pCtx, synq_span_dequote(pCtx, yymsp[-2].minor.yy0), yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_set_item(pCtx, synq_span_dequote(pCtx, yymsp[-2].minor.yy0), yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 476: /* perfetto_pipe_set_list ::= perfetto_pipe_set_item */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_set_item_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_set_item_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 477: /* perfetto_pipe_set_list ::= perfetto_pipe_set_list COMMA perfetto_pipe_set_item */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_set_item_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_set_item_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 478: /* perfetto_pipe_order_term ::= expr */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_order_term(pCtx, yymsp[0].minor.yy577, SYNTAQLITE_SORT_ORDER_NONE);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_order_term(pCtx, yymsp[0].minor.yy177, SYNTAQLITE_SORT_ORDER_NONE);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 479: /* perfetto_pipe_order_term ::= expr ASC */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_order_term(pCtx, yymsp[-1].minor.yy577, SYNTAQLITE_SORT_ORDER_ASC);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_order_term(pCtx, yymsp[-1].minor.yy177, SYNTAQLITE_SORT_ORDER_ASC);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 480: /* perfetto_pipe_order_term ::= expr DESC */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_order_term(pCtx, yymsp[-1].minor.yy577, SYNTAQLITE_SORT_ORDER_DESC);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_order_term(pCtx, yymsp[-1].minor.yy177, SYNTAQLITE_SORT_ORDER_DESC);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 481: /* perfetto_pipe_order_list ::= perfetto_pipe_order_term */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_order_term_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_order_term_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
       case 482: /* perfetto_pipe_order_list ::= perfetto_pipe_order_list COMMA perfetto_pipe_order_term */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_order_term_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_order_term_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
       case 488: /* perfetto_pipe_group_by ::= GROUP BY perfetto_pipe_group_list */
-{ yymsp[-2].minor.yy577 = yymsp[0].minor.yy577; }
+{ yymsp[-2].minor.yy177 = yymsp[0].minor.yy177; }
         break;
       case 494: /* perfetto_tree_find_order ::= ORDER BY perfetto_pipe_order_list */
-      case 500: /* perfetto_tree_expand_order ::= ORDER BY perfetto_tree_columns */ yytestcase(yyruleno==500);
+      case 500: /* perfetto_tree_column_order ::= ORDER BY perfetto_pipe_columns */ yytestcase(yyruleno==500);
 {
-    yymsp[-2].minor.yy577 = yymsp[0].minor.yy577;
+    yymsp[-2].minor.yy177 = yymsp[0].minor.yy177;
 }
         break;
       case 495: /* perfetto_tree_fold_kind ::= CONTRACT */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_TREE_FOLD_KIND_CONTRACT;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_TREE_FOLD_KIND_CONTRACT;
 }
         break;
       case 496: /* perfetto_tree_fold_kind ::= ABSORB */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_TREE_FOLD_KIND_ABSORB;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_TREE_FOLD_KIND_ABSORB;
 }
         break;
       case 501: /* perfetto_tree_charge_end ::= LEAF */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_TREE_CHARGE_END_LEAF;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_TREE_CHARGE_END_LEAF;
 }
         break;
       case 502: /* perfetto_tree_charge_end ::= ROOT */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_TREE_CHARGE_END_ROOT;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_TREE_CHARGE_END_ROOT;
 }
         break;
       case 503: /* perfetto_pipe_stage ::= WHERE expr */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_where(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_where(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 504: /* perfetto_pipe_stage ::= DISTINCT */
 {
-    yymsp[0].minor.yy577 = synq_parse_perfetto_pipe_distinct(pCtx);
+    yymsp[0].minor.yy177 = synq_parse_perfetto_pipe_distinct(pCtx);
 }
         break;
       case 505: /* perfetto_pipe_stage ::= SELECT perfetto_pipe_select_list */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_select(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_select(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 506: /* perfetto_pipe_stage ::= EXTEND perfetto_pipe_select_list */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_extend(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_extend(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 507: /* perfetto_pipe_stage ::= DROP perfetto_pipe_name_list */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_drop(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_drop(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 508: /* perfetto_pipe_stage ::= RENAME perfetto_pipe_rename_list */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_rename(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_rename(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 509: /* perfetto_pipe_stage ::= SET perfetto_pipe_set_list */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_set(pCtx, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_set(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 510: /* perfetto_pipe_stage ::= INTERVAL FLATTEN perfetto_per AGGREGATE perfetto_aggregate_list */
 {
-    yymsp[-4].minor.yy577 = synq_parse_perfetto_interval_flatten(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_perfetto_interval_flatten(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 511: /* perfetto_pipe_stage ::= INTERVAL FILL GAPS WITH perfetto_pipe_source perfetto_per */
 {
-    yymsp[-5].minor.yy577 = synq_parse_perfetto_interval_fill_gaps(pCtx, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-5].minor.yy177 = synq_parse_perfetto_interval_fill_gaps(pCtx, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
-      case 512: /* perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list */
+      case 512: /* perfetto_pipe_stage ::= INTERVAL KEY OVERLAPPING perfetto_per AS nm */
 {
-    yymsp[-5].minor.yy577 = synq_parse_perfetto_interval_merge(pCtx,
-        SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_OVERLAPPING,
-        SYNTAQLITE_NULL_NODE, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-5].minor.yy177 = synq_parse_perfetto_interval_key_overlapping(pCtx, yymsp[-2].minor.yy177,
+        synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
         break;
-      case 513: /* perfetto_pipe_stage ::= INTERVAL MERGE CONSECUTIVE BY perfetto_per_col_list perfetto_per AGGREGATE perfetto_aggregate_list */
+      case 513: /* perfetto_pipe_stage ::= INTERVAL MERGE OVERLAPPING perfetto_per AGGREGATE perfetto_aggregate_list */
 {
-    yymsp[-7].minor.yy577 = synq_parse_perfetto_interval_merge(pCtx,
-        SYNTAQLITE_PERFETTO_INTERVAL_MERGE_KIND_CONSECUTIVE, yymsp[-3].minor.yy577, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-5].minor.yy177 = synq_parse_perfetto_interval_merge_overlapping(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 514: /* perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop KEEPING LAST OPEN */
 {
-    yymsp[-7].minor.yy577 = synq_parse_perfetto_intervals_from_events(pCtx, yymsp[-4].minor.yy577, yymsp[-3].minor.yy577,
+    yymsp[-7].minor.yy177 = synq_parse_perfetto_intervals_from_events(pCtx, yymsp[-4].minor.yy177, yymsp[-3].minor.yy177,
         SYNTAQLITE_PERFETTO_EVENTS_LAST_KEEP_OPEN, SYNTAQLITE_NULL_NODE);
 }
         break;
       case 515: /* perfetto_pipe_stage ::= INTERVALS FROM EVENTS perfetto_per perfetto_events_stop CLOSING LAST AT LP expr RP */
 {
-    yymsp[-10].minor.yy577 = synq_parse_perfetto_intervals_from_events(pCtx, yymsp[-7].minor.yy577, yymsp[-6].minor.yy577,
-        SYNTAQLITE_PERFETTO_EVENTS_LAST_CLOSE_AT, yymsp[-1].minor.yy577);
+    yymsp[-10].minor.yy177 = synq_parse_perfetto_intervals_from_events(pCtx, yymsp[-7].minor.yy177, yymsp[-6].minor.yy177,
+        SYNTAQLITE_PERFETTO_EVENTS_LAST_CLOSE_AT, yymsp[-1].minor.yy177);
 }
         break;
       case 516: /* perfetto_pipe_stage ::= joinop perfetto_pipe_source */
 {
-    if (yymsp[-1].minor.yy616.join_type == SYNTAQLITE_JOIN_TYPE_COMMA) pCtx->error = 1;
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_join(pCtx, yymsp[-1].minor.yy616.join_type, yymsp[0].minor.yy577,
+    if (yymsp[-1].minor.yy664.join_type == SYNTAQLITE_JOIN_TYPE_COMMA) pCtx->error = 1;
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_join(pCtx, yymsp[-1].minor.yy664.join_type, yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE, SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-1].minor.yy577 = yylhsminor.yy577;
+  yymsp[-1].minor.yy177 = yylhsminor.yy177;
         break;
       case 517: /* perfetto_pipe_stage ::= joinop perfetto_pipe_source ON expr */
 {
-    if (yymsp[-3].minor.yy616.join_type == SYNTAQLITE_JOIN_TYPE_COMMA) pCtx->error = 1;
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_join(pCtx, yymsp[-3].minor.yy616.join_type, yymsp[-2].minor.yy577, yymsp[0].minor.yy577,
+    if (yymsp[-3].minor.yy664.join_type == SYNTAQLITE_JOIN_TYPE_COMMA) pCtx->error = 1;
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_join(pCtx, yymsp[-3].minor.yy664.join_type, yymsp[-2].minor.yy177, yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-3].minor.yy577 = yylhsminor.yy577;
+  yymsp[-3].minor.yy177 = yylhsminor.yy177;
         break;
       case 518: /* perfetto_pipe_stage ::= joinop perfetto_pipe_source USING LP perfetto_pipe_name_list RP */
 {
-    if (yymsp[-5].minor.yy616.join_type == SYNTAQLITE_JOIN_TYPE_COMMA) pCtx->error = 1;
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_join(pCtx, yymsp[-5].minor.yy616.join_type, yymsp[-4].minor.yy577,
-        SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy577);
+    if (yymsp[-5].minor.yy664.join_type == SYNTAQLITE_JOIN_TYPE_COMMA) pCtx->error = 1;
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_join(pCtx, yymsp[-5].minor.yy664.join_type, yymsp[-4].minor.yy177,
+        SYNTAQLITE_NULL_NODE, yymsp[-1].minor.yy177);
 }
-  yymsp[-5].minor.yy577 = yylhsminor.yy577;
+  yymsp[-5].minor.yy177 = yylhsminor.yy177;
         break;
       case 519: /* perfetto_pipe_stage ::= ORDER BY perfetto_pipe_order_list */
 {
-    yymsp[-2].minor.yy577 = synq_parse_perfetto_pipe_order_by(pCtx, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_perfetto_pipe_order_by(pCtx, yymsp[0].minor.yy177);
 }
         break;
-      case 520: /* perfetto_pipe_stage ::= LIMIT expr */
+      case 520: /* perfetto_pipe_stage ::= LIMIT expr perfetto_per */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_limit(pCtx, yymsp[0].minor.yy577, SYNTAQLITE_NULL_NODE);
+    yymsp[-2].minor.yy177 = synq_parse_perfetto_pipe_limit(pCtx, yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
         break;
-      case 521: /* perfetto_pipe_stage ::= LIMIT expr OFFSET expr */
+      case 521: /* perfetto_pipe_stage ::= LIMIT expr OFFSET expr perfetto_per */
 {
-    yymsp[-3].minor.yy577 = synq_parse_perfetto_pipe_limit(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_perfetto_pipe_limit(pCtx, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 522: /* perfetto_pipe_stage ::= AGGREGATE perfetto_aggregate_list perfetto_pipe_group_by */
 {
-    yymsp[-2].minor.yy577 = synq_parse_perfetto_pipe_aggregate(pCtx, yymsp[-1].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_perfetto_pipe_aggregate(pCtx, yymsp[-1].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 523: /* perfetto_pipe_stage ::= AS nm */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_pipe_as(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_pipe_as(pCtx, synq_span_dequote(pCtx, yymsp[0].minor.yy0));
 }
         break;
       case 524: /* perfetto_pipe_stage ::= TREE ACCUMULATE perfetto_tree_direction perfetto_aggregate_list */
 {
-    yymsp[-3].minor.yy577 = synq_parse_perfetto_tree_accumulate(pCtx,
-        (SyntaqlitePerfettoTreeDirection)yymsp[-1].minor.yy564, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_perfetto_tree_accumulate(pCtx,
+        (SyntaqlitePerfettoTreeDirection)yymsp[-1].minor.yy54, yymsp[0].minor.yy177);
 }
         break;
       case 525: /* perfetto_pipe_stage ::= TREE FIND perfetto_pipe_source NEAREST ANCESTOR perfetto_tree_or_self WHERE expr */
 {
-    yymsp[-7].minor.yy577 = synq_parse_perfetto_tree_find(pCtx, SYNTAQLITE_JOIN_TYPE_INNER, yymsp[-5].minor.yy577,
-        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_ANCESTOR, (SyntaqliteBool)yymsp[-2].minor.yy564, yymsp[0].minor.yy577,
+    yymsp[-7].minor.yy177 = synq_parse_perfetto_tree_find(pCtx, SYNTAQLITE_JOIN_TYPE_INNER, yymsp[-5].minor.yy177,
+        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_ANCESTOR, (SyntaqliteBool)yymsp[-2].minor.yy54, yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
         break;
       case 526: /* perfetto_pipe_stage ::= JOIN_KW TREE FIND perfetto_pipe_source NEAREST ANCESTOR perfetto_tree_or_self WHERE expr */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_tree_find(pCtx,
-        synq_join_operator(pCtx, &yymsp[-8].minor.yy0, NULL, NULL).join_type, yymsp[-5].minor.yy577,
-        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_ANCESTOR, (SyntaqliteBool)yymsp[-2].minor.yy564, yymsp[0].minor.yy577,
+    yylhsminor.yy177 = synq_parse_perfetto_tree_find(pCtx,
+        synq_join_operator(pCtx, &yymsp[-8].minor.yy0, NULL, NULL).join_type, yymsp[-5].minor.yy177,
+        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_ANCESTOR, (SyntaqliteBool)yymsp[-2].minor.yy54, yymsp[0].minor.yy177,
         SYNTAQLITE_NULL_NODE);
 }
-  yymsp[-8].minor.yy577 = yylhsminor.yy577;
+  yymsp[-8].minor.yy177 = yylhsminor.yy177;
         break;
       case 527: /* perfetto_pipe_stage ::= TREE FIND perfetto_pipe_source NEAREST DESCENDANT perfetto_tree_or_self WHERE expr perfetto_tree_find_order */
 {
-    yymsp[-8].minor.yy577 = synq_parse_perfetto_tree_find(pCtx, SYNTAQLITE_JOIN_TYPE_INNER, yymsp[-6].minor.yy577,
-        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_DESCENDANT, (SyntaqliteBool)yymsp[-3].minor.yy564, yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy577);
+    yymsp[-8].minor.yy177 = synq_parse_perfetto_tree_find(pCtx, SYNTAQLITE_JOIN_TYPE_INNER, yymsp[-6].minor.yy177,
+        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_DESCENDANT, (SyntaqliteBool)yymsp[-3].minor.yy54, yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy177);
 }
         break;
       case 528: /* perfetto_pipe_stage ::= JOIN_KW TREE FIND perfetto_pipe_source NEAREST DESCENDANT perfetto_tree_or_self WHERE expr perfetto_tree_find_order */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_tree_find(pCtx,
-        synq_join_operator(pCtx, &yymsp[-9].minor.yy0, NULL, NULL).join_type, yymsp[-6].minor.yy577,
-        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_DESCENDANT, (SyntaqliteBool)yymsp[-3].minor.yy564, yymsp[-1].minor.yy577,
-        yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_tree_find(pCtx,
+        synq_join_operator(pCtx, &yymsp[-9].minor.yy0, NULL, NULL).join_type, yymsp[-6].minor.yy177,
+        SYNTAQLITE_PERFETTO_TREE_FIND_DIRECTION_DESCENDANT, (SyntaqliteBool)yymsp[-3].minor.yy54, yymsp[-1].minor.yy177,
+        yymsp[0].minor.yy177);
 }
-  yymsp[-9].minor.yy577 = yylhsminor.yy577;
+  yymsp[-9].minor.yy177 = yylhsminor.yy177;
         break;
       case 529: /* perfetto_pipe_stage ::= TREE perfetto_tree_fold_kind AT perfetto_pipe_source AGGREGATE perfetto_aggregate_list */
 {
-    yymsp[-5].minor.yy577 = synq_parse_perfetto_tree_fold(pCtx, (SyntaqlitePerfettoTreeFoldKind)yymsp[-4].minor.yy564,
-        yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-5].minor.yy177 = synq_parse_perfetto_tree_fold(pCtx, (SyntaqlitePerfettoTreeFoldKind)yymsp[-4].minor.yy54,
+        yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
       case 530: /* perfetto_pipe_stage ::= TREE PRUNE AT perfetto_pipe_source */
 {
-    yymsp[-3].minor.yy577 = synq_parse_perfetto_tree_prune(pCtx, yymsp[0].minor.yy577);
+    yymsp[-3].minor.yy177 = synq_parse_perfetto_tree_prune(pCtx, yymsp[0].minor.yy177);
 }
         break;
       case 531: /* perfetto_pipe_stage ::= TREE REPARENT TO NEAREST ANCESTOR IN perfetto_pipe_source */
 {
-    yymsp[-6].minor.yy577 = synq_parse_perfetto_tree_reparent(pCtx, yymsp[0].minor.yy577);
+    yymsp[-6].minor.yy177 = synq_parse_perfetto_tree_reparent(pCtx, yymsp[0].minor.yy177);
 }
         break;
-      case 532: /* perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_tree_columns AS LP nm COMMA nm RP */
+      case 532: /* perfetto_pipe_stage ::= TREE KEY PATHS BY perfetto_pipe_columns perfetto_tree_column_order AS LP nm COMMA nm RP */
 {
-    yymsp[-10].minor.yy577 = synq_parse_perfetto_tree_key_paths(pCtx, yymsp[-6].minor.yy577, synq_span_dequote(pCtx, yymsp[-3].minor.yy0),
-        synq_span_dequote(pCtx, yymsp[-1].minor.yy0));
+    yymsp[-11].minor.yy177 = synq_parse_perfetto_tree_key_paths(pCtx, yymsp[-7].minor.yy177, yymsp[-6].minor.yy177,
+        synq_span_dequote(pCtx, yymsp[-3].minor.yy0), synq_span_dequote(pCtx, yymsp[-1].minor.yy0));
 }
         break;
-      case 533: /* perfetto_pipe_stage ::= TREE MERGE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list */
+      case 533: /* perfetto_pipe_stage ::= TREE MERGE PATHS BY perfetto_pipe_columns perfetto_tree_column_order AGGREGATE perfetto_aggregate_list */
 {
-    yymsp[-6].minor.yy577 = synq_parse_perfetto_tree_merge_siblings(pCtx, SYNTAQLITE_BOOL_FALSE, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-7].minor.yy177 = synq_parse_perfetto_tree_merge_paths(pCtx, yymsp[-3].minor.yy177, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
         break;
-      case 534: /* perfetto_pipe_stage ::= TREE MERGE CONSECUTIVE SIBLINGS BY perfetto_tree_columns AGGREGATE perfetto_aggregate_list */
+      case 534: /* perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_pipe_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list */
 {
-    yymsp[-7].minor.yy577 = synq_parse_perfetto_tree_merge_siblings(pCtx, SYNTAQLITE_BOOL_TRUE, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yymsp[-8].minor.yy177 = synq_parse_perfetto_tree_merge_into_parent(pCtx, yymsp[-3].minor.yy177,
+        (SyntaqliteBool)yymsp[-2].minor.yy54, yymsp[0].minor.yy177);
 }
         break;
-      case 535: /* perfetto_pipe_stage ::= TREE MERGE INTO PARENT BY perfetto_tree_columns perfetto_tree_indirect AGGREGATE perfetto_aggregate_list */
+      case 535: /* perfetto_pipe_stage ::= TREE INVERT */
 {
-    yymsp[-8].minor.yy577 = synq_parse_perfetto_tree_merge_into_parent(pCtx, yymsp[-3].minor.yy577,
-        (SyntaqliteBool)yymsp[-2].minor.yy564, yymsp[0].minor.yy577);
+    yymsp[-1].minor.yy177 = synq_parse_perfetto_tree_invert(pCtx);
 }
         break;
-      case 536: /* perfetto_pipe_stage ::= TREE INVERT */
+      case 536: /* perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order */
 {
-    yymsp[-1].minor.yy577 = synq_parse_perfetto_tree_invert(pCtx);
-}
-        break;
-      case 537: /* perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order */
-{
-    yymsp[-6].minor.yy577 = synq_parse_perfetto_tree_expand(pCtx,
-        (SyntaqlitePerfettoTreeDirection)yymsp[-4].minor.yy564, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577, yymsp[0].minor.yy577, SYNTAQLITE_NULL_NODE,
+    yymsp[-6].minor.yy177 = synq_parse_perfetto_tree_expand(pCtx,
+        (SyntaqlitePerfettoTreeDirection)yymsp[-4].minor.yy54, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177, yymsp[0].minor.yy177, SYNTAQLITE_NULL_NODE,
         SYNTAQLITE_PERFETTO_TREE_CHARGE_END_LEAF);
 }
         break;
-      case 538: /* perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_tree_columns perfetto_tree_expand_order CHARGE perfetto_tree_columns TO perfetto_tree_charge_end */
+      case 537: /* perfetto_pipe_stage ::= TREE EXPAND perfetto_tree_direction perfetto_pipe_source BY perfetto_pipe_columns perfetto_tree_column_order CHARGE perfetto_pipe_columns TO perfetto_tree_charge_end */
 {
-    yymsp[-10].minor.yy577 = synq_parse_perfetto_tree_expand(pCtx,
-        (SyntaqlitePerfettoTreeDirection)yymsp[-8].minor.yy564, yymsp[-7].minor.yy577, yymsp[-5].minor.yy577, yymsp[-4].minor.yy577, yymsp[-2].minor.yy577,
-        (SyntaqlitePerfettoTreeChargeEnd)yymsp[0].minor.yy564);
+    yymsp[-10].minor.yy177 = synq_parse_perfetto_tree_expand(pCtx,
+        (SyntaqlitePerfettoTreeDirection)yymsp[-8].minor.yy54, yymsp[-7].minor.yy177, yymsp[-5].minor.yy177, yymsp[-4].minor.yy177, yymsp[-2].minor.yy177,
+        (SyntaqlitePerfettoTreeChargeEnd)yymsp[0].minor.yy54);
 }
         break;
-      case 540: /* perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage */
+      case 539: /* perfetto_pipe_stage_list ::= perfetto_pipe_stage_list perfetto_pipe perfetto_pipe_stage */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_stage_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_stage_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
-      case 541: /* perfetto_pipe_source_list ::= perfetto_pipe_source */
+      case 540: /* perfetto_pipe_source_list ::= perfetto_pipe_source */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_source_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_source_list(pCtx, SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
+  yymsp[0].minor.yy177 = yylhsminor.yy177;
         break;
-      case 542: /* perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source */
+      case 541: /* perfetto_pipe_source_list ::= perfetto_pipe_source_list COMMA perfetto_pipe_source */
 {
-    yylhsminor.yy577 = synq_parse_perfetto_pipe_source_list(pCtx, yymsp[-2].minor.yy577, yymsp[0].minor.yy577);
+    yylhsminor.yy177 = synq_parse_perfetto_pipe_source_list(pCtx, yymsp[-2].minor.yy177, yymsp[0].minor.yy177);
 }
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
+  yymsp[-2].minor.yy177 = yylhsminor.yy177;
         break;
-      case 543: /* perfetto_per_col_list ::= nm */
+      case 543: /* perfetto_per ::= PER perfetto_pipe_columns */
+      case 545: /* perfetto_events_stop ::= STOP perfetto_pipe_source */ yytestcase(yyruleno==545);
+{ yymsp[-1].minor.yy177 = yymsp[0].minor.yy177; }
+        break;
+      case 546: /* perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list */
 {
-    uint32_t col = synq_parse_perfetto_per_column(pCtx,
-        synq_span_dequote(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_perfetto_per_column_list(pCtx, SYNTAQLITE_NULL_NODE, col);
-}
-  yymsp[0].minor.yy577 = yylhsminor.yy577;
-        break;
-      case 544: /* perfetto_per_col_list ::= perfetto_per_col_list COMMA nm */
-{
-    uint32_t col = synq_parse_perfetto_per_column(pCtx,
-        synq_span_dequote(pCtx, yymsp[0].minor.yy0));
-    yylhsminor.yy577 = synq_parse_perfetto_per_column_list(pCtx, yymsp[-2].minor.yy577, col);
-}
-  yymsp[-2].minor.yy577 = yylhsminor.yy577;
-        break;
-      case 546: /* perfetto_per ::= PER perfetto_per_col_list */
-      case 548: /* perfetto_events_stop ::= STOP perfetto_pipe_source */ yytestcase(yyruleno==548);
-{ yymsp[-1].minor.yy577 = yymsp[0].minor.yy577; }
-        break;
-      case 549: /* perfetto_from_pipeline ::= FROM perfetto_pipe_source perfetto_pipe_stage_list */
-{
-    yymsp[-2].minor.yy577 = synq_parse_perfetto_pipeline(pCtx, yymsp[-1].minor.yy577, SYNTAQLITE_NULL_NODE,
-        SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    yymsp[-2].minor.yy177 = synq_parse_perfetto_pipeline(pCtx, yymsp[-1].minor.yy177, SYNTAQLITE_NULL_NODE,
+        SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
         break;
-      case 550: /* perfetto_graph_tree_kind ::= BFS */
+      case 547: /* perfetto_graph_tree_kind ::= BFS */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_BFS;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_BFS;
 }
         break;
-      case 551: /* perfetto_graph_tree_kind ::= DFS */
+      case 548: /* perfetto_graph_tree_kind ::= DFS */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_DFS;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_DFS;
 }
         break;
-      case 552: /* perfetto_graph_tree_kind ::= DOMINATOR */
+      case 549: /* perfetto_graph_tree_kind ::= DOMINATOR */
 {
-    yymsp[0].minor.yy564 = SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_DOMINATOR;
+    yymsp[0].minor.yy54 = SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_DOMINATOR;
 }
         break;
-      case 553: /* perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list */
+      case 550: /* perfetto_keyword_pipeline ::= INTERVAL INTERSECTION OF LP perfetto_pipe_source_list RP perfetto_per perfetto_pipe_stage_list */
 {
-    uint32_t src = synq_parse_perfetto_interval_intersection(pCtx, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577);
-    yymsp[-7].minor.yy577 = synq_parse_perfetto_pipeline(pCtx, SYNTAQLITE_NULL_NODE, src,
-        SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy577);
+    uint32_t src = synq_parse_perfetto_interval_intersection(pCtx, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177);
+    yymsp[-7].minor.yy177 = synq_parse_perfetto_pipeline(pCtx, SYNTAQLITE_NULL_NODE, src,
+        SYNTAQLITE_NULL_NODE, yymsp[0].minor.yy177);
 }
         break;
-      case 554: /* perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list */
+      case 551: /* perfetto_keyword_pipeline ::= GRAPH perfetto_graph_tree_kind TREE NODES perfetto_pipe_source EDGES perfetto_pipe_source FROM perfetto_pipe_source perfetto_pipe_stage_list */
 {
     uint32_t src = synq_parse_perfetto_graph_tree(pCtx,
-        (SyntaqlitePerfettoGraphTreeKind)yymsp[-8].minor.yy564, yymsp[-5].minor.yy577, yymsp[-3].minor.yy577, yymsp[-1].minor.yy577);
-    yymsp[-9].minor.yy577 = synq_parse_perfetto_pipeline(pCtx, SYNTAQLITE_NULL_NODE,
-        SYNTAQLITE_NULL_NODE, src, yymsp[0].minor.yy577);
+        (SyntaqlitePerfettoGraphTreeKind)yymsp[-8].minor.yy54, yymsp[-5].minor.yy177, yymsp[-3].minor.yy177, yymsp[-1].minor.yy177);
+    yymsp[-9].minor.yy177 = synq_parse_perfetto_pipeline(pCtx, SYNTAQLITE_NULL_NODE,
+        SYNTAQLITE_NULL_NODE, src, yymsp[0].minor.yy177);
 }
         break;
-      case 557: /* cmd ::= PERFETTO PRAGMA nm EQ expr */
+      case 554: /* cmd ::= PERFETTO PRAGMA nm EQ expr */
 {
-    yymsp[-4].minor.yy577 = synq_parse_perfetto_pragma_stmt(pCtx, synq_span_dequote(pCtx, yymsp[-2].minor.yy0), yymsp[0].minor.yy577);
+    yymsp[-4].minor.yy177 = synq_parse_perfetto_pragma_stmt(pCtx, synq_span_dequote(pCtx, yymsp[-2].minor.yy0), yymsp[0].minor.yy177);
 }
         break;
-      case 558: /* cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end */
+      case 555: /* cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS select_body_start select select_body_end */
 {
     SyntaqliteTextSpan select_span = {
-        .offset = yymsp[-2].minor.yy577,
-        .length = yymsp[0].minor.yy577 - yymsp[-2].minor.yy577,
+        .offset = yymsp[-2].minor.yy177,
+        .length = yymsp[0].minor.yy177 - yymsp[-2].minor.yy177,
     };
-    yymsp[-10].minor.yy577 = synq_parse_create_perfetto_table_stmt(pCtx,
+    yymsp[-10].minor.yy177 = synq_parse_create_perfetto_table_stmt(pCtx,
         synq_span(pCtx, yymsp[-6].minor.yy0),
-        yymsp[-9].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-5].minor.yy577, yymsp[-4].minor.yy577, yymsp[-1].minor.yy577, select_span);
+        yymsp[-9].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-5].minor.yy177, yymsp[-4].minor.yy177, yymsp[-1].minor.yy177, select_span);
 }
         break;
-      case 559: /* cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline */
+      case 556: /* cmd ::= CREATE perfetto_or_replace PERFETTO TABLE nm perfetto_table_impl perfetto_table_schema AS perfetto_keyword_pipeline */
 {
-    yymsp[-8].minor.yy577 = synq_parse_create_perfetto_table_stmt(pCtx,
+    yymsp[-8].minor.yy177 = synq_parse_create_perfetto_table_stmt(pCtx,
         synq_span(pCtx, yymsp[-4].minor.yy0),
-        yymsp[-7].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-3].minor.yy577, yymsp[-2].minor.yy577, yymsp[0].minor.yy577, SYNQ_NO_SPAN);
+        yymsp[-7].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-3].minor.yy177, yymsp[-2].minor.yy177, yymsp[0].minor.yy177, SYNQ_NO_SPAN);
 }
         break;
-      case 560: /* cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end */
+      case 557: /* cmd ::= CREATE perfetto_or_replace PERFETTO VIEW nm perfetto_table_schema AS select_body_start select select_body_end */
 {
     SyntaqliteTextSpan select_span = {
-        .offset = yymsp[-2].minor.yy577,
-        .length = yymsp[0].minor.yy577 - yymsp[-2].minor.yy577,
+        .offset = yymsp[-2].minor.yy177,
+        .length = yymsp[0].minor.yy177 - yymsp[-2].minor.yy177,
     };
-    yymsp[-9].minor.yy577 = synq_parse_create_perfetto_view_stmt(pCtx,
+    yymsp[-9].minor.yy177 = synq_parse_create_perfetto_view_stmt(pCtx,
         synq_span(pCtx, yymsp[-5].minor.yy0),
-        yymsp[-8].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-4].minor.yy577, yymsp[-1].minor.yy577, select_span);
+        yymsp[-8].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-4].minor.yy177, yymsp[-1].minor.yy177, select_span);
 }
         break;
-      case 561: /* cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end */
+      case 558: /* cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type AS select_body_start select select_body_end */
 {
     SyntaqliteTextSpan select_span = {
-        .offset = yymsp[-2].minor.yy577,
-        .length = yymsp[0].minor.yy577 - yymsp[-2].minor.yy577,
+        .offset = yymsp[-2].minor.yy177,
+        .length = yymsp[0].minor.yy177 - yymsp[-2].minor.yy177,
     };
-    yymsp[-13].minor.yy577 = synq_parse_create_perfetto_function_stmt(pCtx,
+    yymsp[-13].minor.yy177 = synq_parse_create_perfetto_function_stmt(pCtx,
         synq_span(pCtx, yymsp[-9].minor.yy0),
-        yymsp[-12].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-7].minor.yy577, yymsp[-4].minor.yy577, yymsp[-1].minor.yy577, select_span);
+        yymsp[-12].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-7].minor.yy177, yymsp[-4].minor.yy177, yymsp[-1].minor.yy177, select_span);
 }
         break;
-      case 562: /* cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID */
+      case 559: /* cmd ::= CREATE perfetto_or_replace PERFETTO FUNCTION nm LP perfetto_arg_def_list RP RETURNS perfetto_return_type DELEGATES TO ID */
 {
-    yymsp[-12].minor.yy577 = synq_parse_create_perfetto_delegating_function_stmt(pCtx,
+    yymsp[-12].minor.yy177 = synq_parse_create_perfetto_delegating_function_stmt(pCtx,
         synq_span(pCtx, yymsp[-8].minor.yy0),
-        yymsp[-11].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
-        yymsp[-6].minor.yy577, yymsp[-3].minor.yy577, synq_span(pCtx, yymsp[0].minor.yy0));
+        yymsp[-11].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-6].minor.yy177, yymsp[-3].minor.yy177, synq_span(pCtx, yymsp[0].minor.yy0));
 }
         break;
-      case 563: /* cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP */
+      case 560: /* cmd ::= CREATE perfetto_or_replace PERFETTO INDEX nm ON nm LP perfetto_indexed_col_list RP */
 {
-    yymsp[-9].minor.yy577 = synq_parse_create_perfetto_index_stmt(pCtx,
+    yymsp[-9].minor.yy177 = synq_parse_create_perfetto_index_stmt(pCtx,
         synq_span(pCtx, yymsp[-5].minor.yy0),
-        yymsp[-8].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-8].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
         synq_span(pCtx, yymsp[-3].minor.yy0),
-        yymsp[-1].minor.yy577);
+        yymsp[-1].minor.yy177);
 }
         break;
-      case 564: /* before_macro_body ::= */
+      case 561: /* before_macro_body ::= */
 {
     pCtx->in_macro_def_body++;
-    yymsp[1].minor.yy564 = 0;
+    yymsp[1].minor.yy54 = 0;
 }
         break;
-      case 566: /* perfetto_macro_body ::= perfetto_macro_body ANY */
+      case 563: /* perfetto_macro_body ::= perfetto_macro_body ANY */
 {
     yylhsminor.yy0 = (SynqParseToken){
         .z = yymsp[-1].minor.yy0.z,
@@ -22082,27 +22040,27 @@ static YYACTIONTYPE yy_reduce(
 }
   yymsp[-1].minor.yy0 = yylhsminor.yy0;
         break;
-      case 567: /* cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body */
+      case 564: /* cmd ::= CREATE perfetto_or_replace PERFETTO MACRO nm LP perfetto_macro_arg_list RP RETURNS ID before_macro_body AS perfetto_macro_body */
 {
     synq_mark_as_type(pCtx, yymsp[-3].minor.yy0);
     if (pCtx->in_macro_def_body > 0) pCtx->in_macro_def_body--;
-    yymsp[-12].minor.yy577 = synq_parse_create_perfetto_macro_stmt(pCtx,
+    yymsp[-12].minor.yy177 = synq_parse_create_perfetto_macro_stmt(pCtx,
         synq_span(pCtx, yymsp[-8].minor.yy0),
-        yymsp[-11].minor.yy564 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
+        yymsp[-11].minor.yy54 ? SYNTAQLITE_BOOL_TRUE : SYNTAQLITE_BOOL_FALSE,
         synq_span(pCtx, yymsp[-3].minor.yy0),
         synq_span(pCtx, yymsp[0].minor.yy0),
-        yymsp[-6].minor.yy577);
+        yymsp[-6].minor.yy177);
 }
         break;
-      case 568: /* cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name */
+      case 565: /* cmd ::= INCLUDE PERFETTO MODULE perfetto_module_name */
 {
-    yymsp[-3].minor.yy577 = synq_parse_include_perfetto_module_stmt(pCtx,
+    yymsp[-3].minor.yy177 = synq_parse_include_perfetto_module_stmt(pCtx,
         synq_span(pCtx, yymsp[0].minor.yy0));
 }
         break;
-      case 569: /* cmd ::= DROP PERFETTO INDEX nm ON nm */
+      case 566: /* cmd ::= DROP PERFETTO INDEX nm ON nm */
 {
-    yymsp[-5].minor.yy577 = synq_parse_drop_perfetto_index_stmt(pCtx,
+    yymsp[-5].minor.yy177 = synq_parse_drop_perfetto_index_stmt(pCtx,
         synq_span(pCtx, yymsp[-2].minor.yy0),
         synq_span(pCtx, yymsp[0].minor.yy0));
 }
@@ -22545,198 +22503,197 @@ return n;
 }
 
 /* syntaqlite extension: non-terminal IDs for completion context. */
-#define SYNQ_NT_INPUT 242
-#define SYNQ_NT_CMDLIST 243
-#define SYNQ_NT_ECMD 244
-#define SYNQ_NT_CMDX 245
-#define SYNQ_NT_ERROR 246
-#define SYNQ_NT_CMD 247
-#define SYNQ_NT_EXPR 248
-#define SYNQ_NT_DISTINCT 249
-#define SYNQ_NT_EXPRLIST 250
-#define SYNQ_NT_SORTLIST 251
-#define SYNQ_NT_FILTER_OVER 252
-#define SYNQ_NT_TYPETOKEN 253
-#define SYNQ_NT_TYPENAME 254
-#define SYNQ_NT_SIGNED 255
-#define SYNQ_NT_SELCOLLIST 256
-#define SYNQ_NT_SCLP 257
-#define SYNQ_NT_SCANPT 258
-#define SYNQ_NT_NM 259
-#define SYNQ_NT_MULTISELECT_OP 260
-#define SYNQ_NT_IN_OP 261
-#define SYNQ_NT_DBNM 262
-#define SYNQ_NT_SELECTNOWITH 263
-#define SYNQ_NT_ONESELECT 264
-#define SYNQ_NT_SELECT 265
-#define SYNQ_NT_PAREN_EXPRLIST 266
-#define SYNQ_NT_LIKEOP 267
-#define SYNQ_NT_BETWEEN_OP 268
-#define SYNQ_NT_CASE_OPERAND 269
-#define SYNQ_NT_CASE_EXPRLIST 270
-#define SYNQ_NT_CASE_ELSE 271
-#define SYNQ_NT_SCANTOK 272
-#define SYNQ_NT_AUTOINC 273
-#define SYNQ_NT_REFARGS 274
-#define SYNQ_NT_REFARG 275
-#define SYNQ_NT_REFACT 276
-#define SYNQ_NT_DEFER_SUBCLAUSE 277
-#define SYNQ_NT_INIT_DEFERRED_PRED_OPT 278
-#define SYNQ_NT_DEFER_SUBCLAUSE_OPT 279
-#define SYNQ_NT_TABLE_OPTION_SET 280
-#define SYNQ_NT_TABLE_OPTION 281
-#define SYNQ_NT_ONCONF 282
-#define SYNQ_NT_CCONS 283
-#define SYNQ_NT_CARGLIST 284
-#define SYNQ_NT_TCONS 285
-#define SYNQ_NT_CONSLIST 286
-#define SYNQ_NT_TCONSCOMMA 287
-#define SYNQ_NT_GENERATED 288
-#define SYNQ_NT_CREATE_TABLE 289
-#define SYNQ_NT_CREATE_TABLE_ARGS 290
-#define SYNQ_NT_CREATEKW 291
-#define SYNQ_NT_TEMP 292
-#define SYNQ_NT_IFNOTEXISTS 293
-#define SYNQ_NT_COLUMNLIST 294
-#define SYNQ_NT_CONSLIST_OPT 295
-#define SYNQ_NT_COLUMNNAME 296
-#define SYNQ_NT_TERM 297
-#define SYNQ_NT_SORTORDER 298
-#define SYNQ_NT_EIDLIST_OPT 299
-#define SYNQ_NT_EIDLIST 300
-#define SYNQ_NT_RESOLVETYPE 301
-#define SYNQ_NT_WITHNM 302
-#define SYNQ_NT_WQAS 303
-#define SYNQ_NT_COLLATE 304
-#define SYNQ_NT_WQLIST 305
-#define SYNQ_NT_WQITEM 306
-#define SYNQ_NT_WITH 307
-#define SYNQ_NT_INSERT_CMD 308
-#define SYNQ_NT_ORCONF 309
-#define SYNQ_NT_INDEXED_OPT 310
-#define SYNQ_NT_WHERE_OPT_RET 311
-#define SYNQ_NT_UPSERT 312
-#define SYNQ_NT_RETURNING 313
-#define SYNQ_NT_XFULLNAME 314
-#define SYNQ_NT_ORDERBY_OPT 315
-#define SYNQ_NT_LIMIT_OPT 316
-#define SYNQ_NT_SETLIST 317
-#define SYNQ_NT_FROM 318
-#define SYNQ_NT_IDLIST_OPT 319
-#define SYNQ_NT_RAISETYPE 320
-#define SYNQ_NT_INDEXED_BY 321
-#define SYNQ_NT_IDLIST 322
-#define SYNQ_NT_WHERE_OPT 323
-#define SYNQ_NT_NEXPRLIST 324
-#define SYNQ_NT_NMORERR 325
-#define SYNQ_NT_NULLS 326
-#define SYNQ_NT_IFEXISTS 327
-#define SYNQ_NT_TRANSTYPE 328
-#define SYNQ_NT_TRANS_OPT 329
-#define SYNQ_NT_SAVEPOINT_OPT 330
-#define SYNQ_NT_KWCOLUMN_OPT 331
-#define SYNQ_NT_FULLNAME 332
-#define SYNQ_NT_ADD_COLUMN_FULLNAME 333
-#define SYNQ_NT_AS 334
-#define SYNQ_NT_GROUPBY_OPT 335
-#define SYNQ_NT_HAVING_OPT 336
-#define SYNQ_NT_WINDOW_CLAUSE 337
-#define SYNQ_NT_SELTABLIST 338
-#define SYNQ_NT_ON_USING 339
-#define SYNQ_NT_JOINOP 340
-#define SYNQ_NT_STL_PREFIX 341
-#define SYNQ_NT_TRIGGER_TIME 342
-#define SYNQ_NT_FOREACH_CLAUSE 343
-#define SYNQ_NT_TRNM 344
-#define SYNQ_NT_TRIGGER_DECL 345
-#define SYNQ_NT_TRIGGER_CMD_LIST 346
-#define SYNQ_NT_TRIGGER_EVENT 347
-#define SYNQ_NT_WHEN_CLAUSE 348
-#define SYNQ_NT_TRIGGER_CMD 349
-#define SYNQ_NT_TRIDXBY 350
-#define SYNQ_NT_DATABASE_KW_OPT 351
-#define SYNQ_NT_PLUS_NUM 352
-#define SYNQ_NT_MINUS_NUM 353
-#define SYNQ_NT_NMNUM 354
-#define SYNQ_NT_UNIQUEFLAG 355
-#define SYNQ_NT_EXPLAIN 356
-#define SYNQ_NT_KEY_OPT 357
-#define SYNQ_NT_VINTO 358
-#define SYNQ_NT_VALUES 359
-#define SYNQ_NT_MVALUES 360
-#define SYNQ_NT_CREATE_VTAB 361
-#define SYNQ_NT_VTABARGLIST 362
-#define SYNQ_NT_VTABARG 363
-#define SYNQ_NT_VTABARGTOKEN 364
-#define SYNQ_NT_LP 365
-#define SYNQ_NT_ANYLIST 366
-#define SYNQ_NT_RANGE_OR_ROWS 367
-#define SYNQ_NT_FRAME_EXCLUDE_OPT 368
-#define SYNQ_NT_FRAME_EXCLUDE 369
-#define SYNQ_NT_WINDOWDEFN_LIST 370
-#define SYNQ_NT_WINDOWDEFN 371
-#define SYNQ_NT_WINDOW 372
-#define SYNQ_NT_FRAME_OPT 373
-#define SYNQ_NT_FRAME_BOUND_S 374
-#define SYNQ_NT_FRAME_BOUND_E 375
-#define SYNQ_NT_FRAME_BOUND 376
-#define SYNQ_NT_FILTER_CLAUSE 377
-#define SYNQ_NT_OVER_CLAUSE 378
-#define SYNQ_NT_PERFETTO_OR_REPLACE 379
-#define SYNQ_NT_PERFETTO_ARG_TYPE 380
-#define SYNQ_NT_PERFETTO_ARG_DEF_LIST 381
-#define SYNQ_NT_PERFETTO_ARG_DEF_LIST_NE 382
-#define SYNQ_NT_PERFETTO_TABLE_SCHEMA 383
-#define SYNQ_NT_PERFETTO_TABLE_IMPL 384
-#define SYNQ_NT_PERFETTO_RETURN_TYPE 385
-#define SYNQ_NT_PERFETTO_INDEXED_COL_LIST 386
-#define SYNQ_NT_PERFETTO_MACRO_ARG_LIST 387
-#define SYNQ_NT_PERFETTO_MACRO_ARG_LIST_NE 388
-#define SYNQ_NT_PERFETTO_MODULE_NAME 389
-#define SYNQ_NT_SELECT_BODY_START 390
-#define SYNQ_NT_SELECT_BODY_END 391
-#define SYNQ_NT_PERFETTO_PIPE 392
-#define SYNQ_NT_PERFETTO_PIPE_ALIAS 393
-#define SYNQ_NT_PERFETTO_PIPE_SOURCE 394
-#define SYNQ_NT_PERFETTO_KEYWORD_PIPELINE 395
-#define SYNQ_NT_PERFETTO_TREE_DIRECTION 396
-#define SYNQ_NT_PERFETTO_AGGREGATE 397
-#define SYNQ_NT_PERFETTO_AGGREGATE_LIST 398
-#define SYNQ_NT_PERFETTO_PIPE_COLUMN 399
-#define SYNQ_NT_PERFETTO_PIPE_NAMED_COLUMN 400
-#define SYNQ_NT_PERFETTO_PIPE_NAME_LIST 401
-#define SYNQ_NT_PERFETTO_PIPE_REPLACE_ITEM 402
-#define SYNQ_NT_PERFETTO_PIPE_REPLACE_LIST 403
-#define SYNQ_NT_PERFETTO_PIPE_EXCEPT 404
-#define SYNQ_NT_PERFETTO_PIPE_REPLACE 405
-#define SYNQ_NT_PERFETTO_PIPE_SELECT_ITEM 406
-#define SYNQ_NT_PERFETTO_PIPE_SELECT_LIST 407
-#define SYNQ_NT_PERFETTO_PIPE_RENAME_ITEM 408
-#define SYNQ_NT_PERFETTO_PIPE_RENAME_LIST 409
-#define SYNQ_NT_PERFETTO_PIPE_SET_ITEM 410
-#define SYNQ_NT_PERFETTO_PIPE_SET_LIST 411
-#define SYNQ_NT_PERFETTO_PIPE_ORDER_TERM 412
-#define SYNQ_NT_PERFETTO_PIPE_ORDER_LIST 413
-#define SYNQ_NT_PERFETTO_PIPE_GROUP_ITEM 414
-#define SYNQ_NT_PERFETTO_PIPE_GROUP_LIST 415
-#define SYNQ_NT_PERFETTO_PIPE_GROUP_BY 416
-#define SYNQ_NT_PERFETTO_TREE_COLUMNS 417
-#define SYNQ_NT_PERFETTO_TREE_OR_SELF 418
-#define SYNQ_NT_PERFETTO_TREE_FIND_ORDER 419
-#define SYNQ_NT_PERFETTO_TREE_FOLD_KIND 420
-#define SYNQ_NT_PERFETTO_TREE_INDIRECT 421
-#define SYNQ_NT_PERFETTO_TREE_EXPAND_ORDER 422
-#define SYNQ_NT_PERFETTO_TREE_CHARGE_END 423
-#define SYNQ_NT_PERFETTO_PIPE_STAGE 424
-#define SYNQ_NT_PERFETTO_PER 425
-#define SYNQ_NT_PERFETTO_PER_COL_LIST 426
-#define SYNQ_NT_PERFETTO_EVENTS_STOP 427
-#define SYNQ_NT_PERFETTO_PIPE_STAGE_LIST 428
-#define SYNQ_NT_PERFETTO_PIPE_SOURCE_LIST 429
-#define SYNQ_NT_PERFETTO_FROM_PIPELINE 430
-#define SYNQ_NT_PERFETTO_GRAPH_TREE_KIND 431
-#define SYNQ_NT_BEFORE_MACRO_BODY 432
-#define SYNQ_NT_PERFETTO_MACRO_BODY 433
+#define SYNQ_NT_INPUT 240
+#define SYNQ_NT_CMDLIST 241
+#define SYNQ_NT_ECMD 242
+#define SYNQ_NT_CMDX 243
+#define SYNQ_NT_ERROR 244
+#define SYNQ_NT_CMD 245
+#define SYNQ_NT_EXPR 246
+#define SYNQ_NT_DISTINCT 247
+#define SYNQ_NT_EXPRLIST 248
+#define SYNQ_NT_SORTLIST 249
+#define SYNQ_NT_FILTER_OVER 250
+#define SYNQ_NT_TYPETOKEN 251
+#define SYNQ_NT_TYPENAME 252
+#define SYNQ_NT_SIGNED 253
+#define SYNQ_NT_SELCOLLIST 254
+#define SYNQ_NT_SCLP 255
+#define SYNQ_NT_SCANPT 256
+#define SYNQ_NT_NM 257
+#define SYNQ_NT_MULTISELECT_OP 258
+#define SYNQ_NT_IN_OP 259
+#define SYNQ_NT_DBNM 260
+#define SYNQ_NT_SELECTNOWITH 261
+#define SYNQ_NT_ONESELECT 262
+#define SYNQ_NT_SELECT 263
+#define SYNQ_NT_PAREN_EXPRLIST 264
+#define SYNQ_NT_LIKEOP 265
+#define SYNQ_NT_BETWEEN_OP 266
+#define SYNQ_NT_CASE_OPERAND 267
+#define SYNQ_NT_CASE_EXPRLIST 268
+#define SYNQ_NT_CASE_ELSE 269
+#define SYNQ_NT_SCANTOK 270
+#define SYNQ_NT_AUTOINC 271
+#define SYNQ_NT_REFARGS 272
+#define SYNQ_NT_REFARG 273
+#define SYNQ_NT_REFACT 274
+#define SYNQ_NT_DEFER_SUBCLAUSE 275
+#define SYNQ_NT_INIT_DEFERRED_PRED_OPT 276
+#define SYNQ_NT_DEFER_SUBCLAUSE_OPT 277
+#define SYNQ_NT_TABLE_OPTION_SET 278
+#define SYNQ_NT_TABLE_OPTION 279
+#define SYNQ_NT_ONCONF 280
+#define SYNQ_NT_CCONS 281
+#define SYNQ_NT_CARGLIST 282
+#define SYNQ_NT_TCONS 283
+#define SYNQ_NT_CONSLIST 284
+#define SYNQ_NT_TCONSCOMMA 285
+#define SYNQ_NT_GENERATED 286
+#define SYNQ_NT_CREATE_TABLE 287
+#define SYNQ_NT_CREATE_TABLE_ARGS 288
+#define SYNQ_NT_CREATEKW 289
+#define SYNQ_NT_TEMP 290
+#define SYNQ_NT_IFNOTEXISTS 291
+#define SYNQ_NT_COLUMNLIST 292
+#define SYNQ_NT_CONSLIST_OPT 293
+#define SYNQ_NT_COLUMNNAME 294
+#define SYNQ_NT_TERM 295
+#define SYNQ_NT_SORTORDER 296
+#define SYNQ_NT_EIDLIST_OPT 297
+#define SYNQ_NT_EIDLIST 298
+#define SYNQ_NT_RESOLVETYPE 299
+#define SYNQ_NT_WITHNM 300
+#define SYNQ_NT_WQAS 301
+#define SYNQ_NT_COLLATE 302
+#define SYNQ_NT_WQLIST 303
+#define SYNQ_NT_WQITEM 304
+#define SYNQ_NT_WITH 305
+#define SYNQ_NT_INSERT_CMD 306
+#define SYNQ_NT_ORCONF 307
+#define SYNQ_NT_INDEXED_OPT 308
+#define SYNQ_NT_WHERE_OPT_RET 309
+#define SYNQ_NT_UPSERT 310
+#define SYNQ_NT_RETURNING 311
+#define SYNQ_NT_XFULLNAME 312
+#define SYNQ_NT_ORDERBY_OPT 313
+#define SYNQ_NT_LIMIT_OPT 314
+#define SYNQ_NT_SETLIST 315
+#define SYNQ_NT_FROM 316
+#define SYNQ_NT_IDLIST_OPT 317
+#define SYNQ_NT_RAISETYPE 318
+#define SYNQ_NT_INDEXED_BY 319
+#define SYNQ_NT_IDLIST 320
+#define SYNQ_NT_WHERE_OPT 321
+#define SYNQ_NT_NEXPRLIST 322
+#define SYNQ_NT_NMORERR 323
+#define SYNQ_NT_NULLS 324
+#define SYNQ_NT_IFEXISTS 325
+#define SYNQ_NT_TRANSTYPE 326
+#define SYNQ_NT_TRANS_OPT 327
+#define SYNQ_NT_SAVEPOINT_OPT 328
+#define SYNQ_NT_KWCOLUMN_OPT 329
+#define SYNQ_NT_FULLNAME 330
+#define SYNQ_NT_ADD_COLUMN_FULLNAME 331
+#define SYNQ_NT_AS 332
+#define SYNQ_NT_GROUPBY_OPT 333
+#define SYNQ_NT_HAVING_OPT 334
+#define SYNQ_NT_WINDOW_CLAUSE 335
+#define SYNQ_NT_SELTABLIST 336
+#define SYNQ_NT_ON_USING 337
+#define SYNQ_NT_JOINOP 338
+#define SYNQ_NT_STL_PREFIX 339
+#define SYNQ_NT_TRIGGER_TIME 340
+#define SYNQ_NT_FOREACH_CLAUSE 341
+#define SYNQ_NT_TRNM 342
+#define SYNQ_NT_TRIGGER_DECL 343
+#define SYNQ_NT_TRIGGER_CMD_LIST 344
+#define SYNQ_NT_TRIGGER_EVENT 345
+#define SYNQ_NT_WHEN_CLAUSE 346
+#define SYNQ_NT_TRIGGER_CMD 347
+#define SYNQ_NT_TRIDXBY 348
+#define SYNQ_NT_DATABASE_KW_OPT 349
+#define SYNQ_NT_PLUS_NUM 350
+#define SYNQ_NT_MINUS_NUM 351
+#define SYNQ_NT_NMNUM 352
+#define SYNQ_NT_UNIQUEFLAG 353
+#define SYNQ_NT_EXPLAIN 354
+#define SYNQ_NT_KEY_OPT 355
+#define SYNQ_NT_VINTO 356
+#define SYNQ_NT_VALUES 357
+#define SYNQ_NT_MVALUES 358
+#define SYNQ_NT_CREATE_VTAB 359
+#define SYNQ_NT_VTABARGLIST 360
+#define SYNQ_NT_VTABARG 361
+#define SYNQ_NT_VTABARGTOKEN 362
+#define SYNQ_NT_LP 363
+#define SYNQ_NT_ANYLIST 364
+#define SYNQ_NT_RANGE_OR_ROWS 365
+#define SYNQ_NT_FRAME_EXCLUDE_OPT 366
+#define SYNQ_NT_FRAME_EXCLUDE 367
+#define SYNQ_NT_WINDOWDEFN_LIST 368
+#define SYNQ_NT_WINDOWDEFN 369
+#define SYNQ_NT_WINDOW 370
+#define SYNQ_NT_FRAME_OPT 371
+#define SYNQ_NT_FRAME_BOUND_S 372
+#define SYNQ_NT_FRAME_BOUND_E 373
+#define SYNQ_NT_FRAME_BOUND 374
+#define SYNQ_NT_FILTER_CLAUSE 375
+#define SYNQ_NT_OVER_CLAUSE 376
+#define SYNQ_NT_PERFETTO_OR_REPLACE 377
+#define SYNQ_NT_PERFETTO_ARG_TYPE 378
+#define SYNQ_NT_PERFETTO_ARG_DEF_LIST 379
+#define SYNQ_NT_PERFETTO_ARG_DEF_LIST_NE 380
+#define SYNQ_NT_PERFETTO_TABLE_SCHEMA 381
+#define SYNQ_NT_PERFETTO_TABLE_IMPL 382
+#define SYNQ_NT_PERFETTO_RETURN_TYPE 383
+#define SYNQ_NT_PERFETTO_INDEXED_COL_LIST 384
+#define SYNQ_NT_PERFETTO_MACRO_ARG_LIST 385
+#define SYNQ_NT_PERFETTO_MACRO_ARG_LIST_NE 386
+#define SYNQ_NT_PERFETTO_MODULE_NAME 387
+#define SYNQ_NT_SELECT_BODY_START 388
+#define SYNQ_NT_SELECT_BODY_END 389
+#define SYNQ_NT_PERFETTO_PIPE 390
+#define SYNQ_NT_PERFETTO_PIPE_ALIAS 391
+#define SYNQ_NT_PERFETTO_PIPE_SOURCE 392
+#define SYNQ_NT_PERFETTO_KEYWORD_PIPELINE 393
+#define SYNQ_NT_PERFETTO_TREE_DIRECTION 394
+#define SYNQ_NT_PERFETTO_AGGREGATE 395
+#define SYNQ_NT_PERFETTO_AGGREGATE_LIST 396
+#define SYNQ_NT_PERFETTO_PIPE_COLUMN 397
+#define SYNQ_NT_PERFETTO_PIPE_NAMED_COLUMN 398
+#define SYNQ_NT_PERFETTO_PIPE_NAME_LIST 399
+#define SYNQ_NT_PERFETTO_PIPE_REPLACE_ITEM 400
+#define SYNQ_NT_PERFETTO_PIPE_REPLACE_LIST 401
+#define SYNQ_NT_PERFETTO_PIPE_EXCEPT 402
+#define SYNQ_NT_PERFETTO_PIPE_REPLACE 403
+#define SYNQ_NT_PERFETTO_PIPE_SELECT_ITEM 404
+#define SYNQ_NT_PERFETTO_PIPE_SELECT_LIST 405
+#define SYNQ_NT_PERFETTO_PIPE_RENAME_ITEM 406
+#define SYNQ_NT_PERFETTO_PIPE_RENAME_LIST 407
+#define SYNQ_NT_PERFETTO_PIPE_SET_ITEM 408
+#define SYNQ_NT_PERFETTO_PIPE_SET_LIST 409
+#define SYNQ_NT_PERFETTO_PIPE_ORDER_TERM 410
+#define SYNQ_NT_PERFETTO_PIPE_ORDER_LIST 411
+#define SYNQ_NT_PERFETTO_PIPE_GROUP_ITEM 412
+#define SYNQ_NT_PERFETTO_PIPE_GROUP_LIST 413
+#define SYNQ_NT_PERFETTO_PIPE_GROUP_BY 414
+#define SYNQ_NT_PERFETTO_PIPE_COLUMNS 415
+#define SYNQ_NT_PERFETTO_TREE_OR_SELF 416
+#define SYNQ_NT_PERFETTO_TREE_FIND_ORDER 417
+#define SYNQ_NT_PERFETTO_TREE_FOLD_KIND 418
+#define SYNQ_NT_PERFETTO_TREE_INDIRECT 419
+#define SYNQ_NT_PERFETTO_TREE_COLUMN_ORDER 420
+#define SYNQ_NT_PERFETTO_TREE_CHARGE_END 421
+#define SYNQ_NT_PERFETTO_PIPE_STAGE 422
+#define SYNQ_NT_PERFETTO_PER 423
+#define SYNQ_NT_PERFETTO_EVENTS_STOP 424
+#define SYNQ_NT_PERFETTO_PIPE_STAGE_LIST 425
+#define SYNQ_NT_PERFETTO_PIPE_SOURCE_LIST 426
+#define SYNQ_NT_PERFETTO_FROM_PIPELINE 427
+#define SYNQ_NT_PERFETTO_GRAPH_TREE_KIND 428
+#define SYNQ_NT_BEFORE_MACRO_BODY 429
+#define SYNQ_NT_PERFETTO_MACRO_BODY 430
 
 /* syntaqlite extension: probe the goto table to check if a state has
 ** an explicit goto entry for non-terminal `nt`. */

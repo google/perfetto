@@ -18,12 +18,12 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -53,8 +53,8 @@ class RowsSource final : public Source {
     }
   }
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = 0;
@@ -78,6 +78,7 @@ class RowsSource final : public Source {
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t emitted = 0;
   };
   std::vector<std::vector<int64_t>> rows_;
@@ -94,7 +95,6 @@ IntervalFillGapsSpec MakeSpec(uint32_t background, bool keyed) {
   IntervalFillGapsSpec spec;
   spec.input.ts_column = 0;
   spec.input.dur_column = 1;
-  spec.input.forever = true;
   if (keyed) {
     spec.input.key_columns = {2};
     spec.input.group_column = 4;
@@ -116,7 +116,7 @@ IntervalFillGapsSpec MakeSpec(uint32_t background, bool keyed) {
 class Fill {
  public:
   Fill(const Source& background, bool keyed)
-      : op_(MakeSpec(test::AddStream(pipelines_, background), keyed)) {
+      : op_(MakeSpec(test::AddStream(arena_, pipelines_, background), keyed)) {
     context_.SetPipelines(&pipelines_);
   }
 
@@ -124,6 +124,7 @@ class Fill {
   Context& context() { return context_; }
 
  private:
+  ObjectArena arena_;
   Pipelines pipelines_;
   IntervalFillGaps op_;
   Context context_;
@@ -136,7 +137,7 @@ std::vector<Row> RunFill(
     Context& context,
     const IntervalFillGaps& op,
     OperatorState& state,
-    const std::vector<std::vector<std::optional<int64_t>>>& input,
+    base::Span<const std::vector<std::optional<int64_t>>> input,
     uint32_t chunk) {
   RowBatch in, out;
   std::vector<Row> rows;
@@ -172,23 +173,23 @@ std::vector<Row> RunFill(
       group[row] = groups - 1;
     }
     in.Reset();
-    test::AddCopy(context, ts, &ts_valid, &in);
-    test::AddCopy(context, dur, nullptr, &in);
-    test::AddCopy(context, key, nullptr, &in);
-    test::AddCopy(context, value, nullptr, &in);
-    test::AddCopy(context, group, nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(ts), &ts_valid, &in);
+    test::AddCopy(context, base::MakeSpan(dur), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(key), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(value), nullptr, &in);
+    test::AddCopy(context, base::MakeSpan(group), nullptr, &in);
     in.SetRowCount(count);
     OpResult result;
     do {
       result = op.Execute(in, out, state);
-      EXPECT_NE(result, OpResult::kError) << op.status(state).message();
+      EXPECT_NE(result, OpResult::kError) << state.context().error().message();
       collect();
     } while (result == OpResult::kHaveMoreOutput);
   }
   OpResult result;
   do {
     result = op.Finish(out, state);
-    EXPECT_NE(result, OpResult::kError) << op.status(state).message();
+    EXPECT_NE(result, OpResult::kError) << state.context().error().message();
     collect();
   } while (result == OpResult::kHaveMoreOutput);
   std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
@@ -228,7 +229,7 @@ TEST(IntervalFillGapsTest, FillsEveryLaneAcrossBatches) {
   auto state = op.MakeState(fill.context());
   for (uint32_t chunk : {1u, 17u, kMaxBatchRows}) {
     SCOPED_TRACE(chunk);
-    state->EndRun();
+    test::NewRun(state->context());
     EXPECT_EQ(RunFill(fill.context(), op, *state, input, chunk), expected);
   }
 }
@@ -240,9 +241,9 @@ TEST(IntervalFillGapsTest, OverlappingRowsCoverTheirUnion) {
   auto state = op.MakeState(fill.context());
   // Some rows overlap and some touch. Together they cover [10, 30) and
   // [50, 60).
-  std::vector<Row> rows = RunFill(
-      fill.context(), op, *state,
-      {{10, 10, 0, 3}, {12, 3, 0, 4}, {20, 10, 0, 2}, {50, 10, 0, 1}}, 2);
+  std::vector<std::vector<std::optional<int64_t>>> input = {
+      {10, 10, 0, 3}, {12, 3, 0, 4}, {20, 10, 0, 2}, {50, 10, 0, 1}};
+  std::vector<Row> rows = RunFill(fill.context(), op, *state, input, 2);
   EXPECT_EQ(rows, (std::vector<Row>{{0, 10, std::nullopt, 7},
                                     {10, 10, 0, 3},
                                     {12, 3, 0, 4},

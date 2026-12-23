@@ -85,8 +85,10 @@ class TraceSummaryTest : public ::testing::Test {
     TraceSummaryOutputSpec output_spec;
     output_spec.format = TraceSummaryOutputSpec::Format::kTextProto;
 
+    std::vector<std::string> tables;
     base::Status status =
-        Summarize(tp_.get(), pool_, {}, {spec}, &output, output_spec);
+        Summarize(tp_.get(), pool_, {}, {spec}, &output, output_spec, &tables);
+    DropTables(tp_.get(), tables);
     if (!status.ok()) {
       return status;
     }
@@ -105,8 +107,10 @@ class TraceSummaryTest : public ::testing::Test {
     spec.format = TraceSummarySpecBytes::Format::kTextProto;
 
     std::vector<uint8_t> output;
+    std::vector<std::string> tables;
     base::Status status =
-        Summarize(tp_.get(), pool_, {}, {spec}, &output, output_spec);
+        Summarize(tp_.get(), pool_, {}, {spec}, &output, output_spec, &tables);
+    DropTables(tp_.get(), tables);
     if (!status.ok()) {
       return status;
     }

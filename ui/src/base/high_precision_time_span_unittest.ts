@@ -97,6 +97,16 @@ describe('HighPrecisionTimeSpan', () => {
     expect(zoomed.duration).toBeCloseTo(20);
   });
 
+  test('scale ignores non-finite inputs and overflow', () => {
+    const span = HPTimeSpan.fromTime(t(10n), t(20n));
+    for (const center of [Infinity, -Infinity, NaN]) {
+      expect(span.scale(0.5, center, 0).equals(span)).toBe(true);
+    }
+    for (const ratio of [Infinity, -Infinity, NaN, Number.MAX_VALUE]) {
+      expect(span.scale(ratio, 0.5, 0).equals(span)).toBe(true);
+    }
+  });
+
   test('intersect', () => {
     const span = new HPTimeSpan(hptime('5'), 3);
 

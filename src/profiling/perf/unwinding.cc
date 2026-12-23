@@ -501,6 +501,9 @@ std::vector<FrameData> Unwinder::SymbolizeKernelCallchain(
   // delimit kernel vs user sections. We only consume the kernel section
   // here; the user section (if present, in UNWIND_KERNEL_FRAME_POINTER mode)
   // is handled by |SymbolizeKernelSuppliedUserFrames|.
+  if (sample.kernel_ips[0] == PERF_CONTEXT_USER) {
+    return ret;
+  }
   if (sample.kernel_ips[0] != PERF_CONTEXT_KERNEL) {
     PERFETTO_DFATAL_OR_ELOG(
         "Unexpected: 0th frame of callchain is not PERF_CONTEXT_KERNEL.");

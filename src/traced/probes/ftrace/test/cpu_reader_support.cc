@@ -30,6 +30,12 @@
 
 // TODO(rsavitski): rename to "cpu_reader_test_utils" or similar.
 namespace perfetto {
+const char kPageHeader64Bit[] =
+    R"(	field: u64 timestamp;	offset:0;	size:8;	signed:0;
+	field: local_t commit;	offset:8;	size:8;	signed:1;
+	field: int overwrite;	offset:8;	size:1;	signed:1;
+	field: char data;	offset:16;	size:4080;	signed:1;
+)";
 
 // Caching layer for proto translation tables used in tests
 // Note that this breaks test isolation, but we rarely mutate the tables.

@@ -249,6 +249,9 @@ message DataSourceConfig {
     // Flushes, and writers that wait for space, still ask for a drain at once.
     // The service rejects other values.
     //
+    // This threshold also sets how often the service returns chunks to
+    // writers during a drain pass.
+    //
     // As for chunk_size_options, the first instance that selects v2 sets it
     // for the connection, and the values of later instances have no effect.
     optional int32 drain_occupancy_percent = 3;
@@ -257,7 +260,7 @@ message DataSourceConfig {
 
   // Data source name: linux.ftrace
   optional FtraceConfig ftrace_config = 100 [lazy = true];
-  // Data source name: linux.inode_file_map
+  // Data source name: linux.inode_file_map (removed in perfetto v61)
   optional InodeFileConfig inode_file_config = 102 [lazy = true];
   // Data source name: linux.process_stats
   optional ProcessStatsConfig process_stats_config = 103 [lazy = true];

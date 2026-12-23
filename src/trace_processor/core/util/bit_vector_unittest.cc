@@ -818,5 +818,21 @@ TEST(BitVectorTest, CompactNonAlignedSize) {
   EXPECT_EQ(BvToStr(std::move(bv).Compact(keep)), "1101");
 }
 
+TEST(BitVectorTest, AllSet) {
+  BitVector bv = BitVector::CreateWithSize(200, true);
+  EXPECT_TRUE(bv.AllSet(0, 200));
+  EXPECT_TRUE(bv.AllSet(37, 0));
+  for (uint64_t clear : {0u, 36u, 63u, 64u, 127u, 128u, 199u}) {
+    BitVector one = BitVector::CreateWithSize(200, true);
+    one.clear(clear);
+    EXPECT_FALSE(one.AllSet(0, 200)) << clear;
+    EXPECT_FALSE(one.AllSet(clear, 1)) << clear;
+    EXPECT_TRUE(one.AllSet(clear + 1, 200 - clear - 1)) << clear;
+    if (clear > 0) {
+      EXPECT_TRUE(one.AllSet(0, clear)) << clear;
+      EXPECT_FALSE(one.AllSet(clear - 1, 2)) << clear;
+    }
+  }
+}
 }  // namespace
 }  // namespace perfetto::trace_processor::core

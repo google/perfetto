@@ -53,9 +53,12 @@
 }
 
 .pf-popup {
+  // Reset any inherited cap so nested popup portals mounted inside a parent
+  // .pf-popup do not inherit the parent's --pf-popup-max-height.
+  --pf-popup-max-height: initial;
   background: var(--pf-color-background);
   border: solid 1px var(--pf-color-border);
-  border-radius: $border-radius;
+  border-radius: $border-radius-large;
   box-shadow: 2px 2px 16px var(--pf-color-box-shadow);
   max-width: 350px; // Sensible default width for most popups
   // Uses standalone `translate` (not `transform`) so the entrance/exit glide
@@ -95,12 +98,25 @@
     --pf-popup-enter-y: 0px;
   }
 
-  .pf-popup-content {
+  > .pf-popup-content {
     // Ensures all content is rendered above the arrow
     position: relative;
+    box-sizing: border-box;
     // Default padding set to some sensible value that works for most content
-    padding: 4px;
-    overflow: hidden;
+    padding: 8px;
+    border-radius: $border-radius-large - 1px;
+    // Trim leading above cap height / below baseline on text-only edges so
+    // equal padding looks visually balanced without affecting block/flex children.
+    text-box-trim: trim-both;
+    text-box-edge: cap alphabetic;
+    // Constrained by Popper's maxSize modifier (minus 2px for .pf-popup's
+    // top/bottom border) so tall popups scroll inside the viewport. Using a
+    // direct-child selector ensures nested popup portals inside .pf-popup are
+    // never clipped.
+    max-height: calc(var(--pf-popup-max-height, 100vh) - 2px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   &--fit-content {

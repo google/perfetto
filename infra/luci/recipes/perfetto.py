@@ -13,6 +13,9 @@
 # limitations under the License.
 """Recipe for building Perfetto."""
 
+import re
+
+from recipe_engine.post_process import DoesNotRun, DropExpectation, StatusFailure
 from recipe_engine.recipe_api import Property
 
 DEPS = [
@@ -31,12 +34,13 @@ DEPS = [
     'windows_sdk',
 ]
 
+OFFICIAL_REPOSITORY = (
+    'https://chromium.googlesource.com/external/github.com/google/perfetto')
+ALLOWED_REF_RE = re.compile(
+    r'refs/(?:heads/upstream/main|tags/upstream/v[0-9A-Za-z._-]+)')
+
 PROPERTIES = {
-    'repository':
-        Property(
-            kind=str,
-            default='https://chromium.googlesource.com/external/github.com/google/perfetto'
-        ),
+    'repository': Property(kind=str, default=OFFICIAL_REPOSITORY),
 }
 
 ARTIFACTS = [
@@ -245,6 +249,24 @@ def BuildForPlatform(api, ctx, platform):
 
 
 def RunSteps(api, repository):
+  if repository != OFFICIAL_REPOSITORY:
+    api.step.empty(
+        'invalid repository',
+        status=api.step.FAILURE,
+        step_text='Expected %r, got %r' % (OFFICIAL_REPOSITORY, repository),
+    )
+
+  build_input = api.buildbucket.build.input
+  ref = (
+      build_input.gitiles_commit.ref
+      if build_input.gitiles_commit.ref else 'refs/heads/upstream/main')
+  if not ALLOWED_REF_RE.fullmatch(ref) or '..' in ref:
+    api.step.empty(
+        'invalid ref',
+        status=api.step.FAILURE,
+        step_text='Disallowed gitiles_commit.ref: %r' % (ref,),
+    )
+
   src_dir = api.path['cache'].join('builder', 'perfetto')
 
   # Crate the context we use in all the building stages.
@@ -255,12 +277,9 @@ def RunSteps(api, repository):
     api.file.ensure_directory('ensure source dir', src_dir)
     api.step('init', ['git', 'init', src_dir])
     with api.context(cwd=src_dir):
-      build_input = api.buildbucket.build.input
-      ref = (
-          build_input.gitiles_commit.ref
-          if build_input.gitiles_commit.ref else 'refs/heads/upstream/main')
       # Fetch tags so `git describe` works.
-      api.step('fetch', ['git', 'fetch', '--tags', '--force', repository, ref])
+      api.step('fetch',
+               ['git', 'fetch', '--tags', '--force', '--', repository, ref])
       api.step('checkout', ['git', 'checkout', 'FETCH_HEAD'])
 
       # Store information about the git revision and the tag if available.
@@ -320,6 +339,7 @@ def GenTests(api):
                project='perfetto',
                builder='perfetto-official-builder-%s' % target,
                git_repo='github.com/google/perfetto',
+               git_ref='refs/heads/upstream/main',
            ))
 
   yield (api.test('ci_tag') + api.platform.name('linux') +
@@ -331,4 +351,48 @@ def GenTests(api):
 
   yield (api.test('unofficial') + api.platform.name('linux') +
          api.buildbucket.ci_build(
-             project='perfetto', git_repo='github.com/google/perfetto'))
+             project='perfetto',
+             git_repo='github.com/google/perfetto',
+             git_ref='refs/heads/upstream/main'))
+
+  yield (api.test('invalid_repository', status='FAILURE') +
+         api.platform.name('linux') + api.buildbucket.ci_build(
+             project='perfetto',
+             builder='perfetto-official-builder-linux',
+             git_repo='github.com/google/perfetto',
+             git_ref='refs/heads/upstream/main',
+         ) + api.properties(repository='https://evil.example/perfetto.git') +
+         api.post_process(StatusFailure) +
+         api.post_process(DoesNotRun, 'git.fetch') +
+         api.post_process(DropExpectation))
+
+  yield (api.test('invalid_repository_flag', status='FAILURE') +
+         api.platform.name('linux') + api.buildbucket.ci_build(
+             project='perfetto',
+             builder='perfetto-official-builder-linux',
+             git_repo='github.com/google/perfetto',
+             git_ref='refs/heads/upstream/main',
+         ) + api.properties(repository='--upload-pack=evil') +
+         api.post_process(StatusFailure) +
+         api.post_process(DoesNotRun, 'git.fetch') +
+         api.post_process(DropExpectation))
+
+  yield (api.test('invalid_ref', status='FAILURE') +
+         api.platform.name('linux') + api.buildbucket.ci_build(
+             project='perfetto',
+             builder='perfetto-official-builder-linux',
+             git_repo='github.com/google/perfetto',
+             git_ref='refs/heads/upstream/dev/attacker',
+         ) + api.post_process(StatusFailure) +
+         api.post_process(DoesNotRun, 'git.fetch') +
+         api.post_process(DropExpectation))
+
+  yield (api.test('invalid_ref_traversal', status='FAILURE') +
+         api.platform.name('linux') + api.buildbucket.ci_build(
+             project='perfetto',
+             builder='perfetto-official-builder-linux',
+             git_repo='github.com/google/perfetto',
+             git_ref='refs/tags/upstream/v1..2',
+         ) + api.post_process(StatusFailure) +
+         api.post_process(DoesNotRun, 'git.fetch') +
+         api.post_process(DropExpectation))

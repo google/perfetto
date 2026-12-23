@@ -170,6 +170,9 @@ class PERFETTO_EXPORT_COMPONENT ProducerEndpoint {
   //   service's ProducerEndpointImpl.
   // - The ring buffer must be new: the reader starts at position 0. A ring
   //   buffer that another reader drained fails on the first drain.
+  // - |drain_occupancy_threshold| is the producer's drain threshold, in
+  //   positions. The service also publishes read_pos at this interval during
+  //   a drain pass, or only at the end of the pass if it is 0.
   //
   // Results:
   // - Accepted: the layout is valid and the reader exists. Data that the
@@ -185,6 +188,7 @@ class PERFETTO_EXPORT_COMPONENT ProducerEndpoint {
   //   copy |memory| first.
   virtual void AttachV2RingBuffer(const std::shared_ptr<SharedMemory>& memory,
                                   uint32_t chunk_size_bytes,
+                                  uint32_t drain_occupancy_threshold,
                                   std::function<void(bool)> callback);
 
   // Requests a drain of the tracing v2 ring buffer, the equivalent of
@@ -318,6 +322,10 @@ class PERFETTO_EXPORT_COMPONENT ConsumerEndpoint {
 
     // The unique_session_name of the session that should be cloned.
     std::string unique_session_name;
+
+    // If set, reads of the cloned buffers keep packets older than
+    // BufferTypeConfig.V3.max_retention_ms. Used for bugreports.
+    bool skip_max_retention_ms = false;
 
     // If set, the trace filter will not have effect on the cloned session.
     // Used for bugreports.

@@ -26,13 +26,11 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
-#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
-#include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -45,12 +43,13 @@ namespace ex = core::exec;
 using Op = ex::ExprStep::Op;
 using Type = ex::ExprType;
 
-// Deeper expressions are refused, so compiling one cannot run out of stack.
-constexpr uint32_t kMaxDepth = 256;
-
 bool IsArithmetic(Op op) {
   return op == Op::kAdd || op == Op::kSub || op == Op::kMul || op == Op::kDiv ||
          op == Op::kMod;
+}
+
+bool IsLogic(Op op) {
+  return op == Op::kAnd || op == Op::kOr || op == Op::kNot;
 }
 
 bool IsComparison(Op op) {
@@ -67,238 +66,41 @@ Op Flipped(Op op) {
                          : op;
 }
 
-core::Op CoreComparison(Op op) {
-  if (op == Op::kEq) {
-    return core::Eq{};
+// The steps which test one value, and the operations WHERE answers them with.
+struct PredicateOp {
+  Op step;
+  core::Op op;
+};
+constexpr PredicateOp kPredicateOps[] = {
+    {Op::kEq, core::Eq{}},
+    {Op::kNe, core::Ne{}},
+    {Op::kLt, core::Lt{}},
+    {Op::kLe, core::Le{}},
+    {Op::kGt, core::Gt{}},
+    {Op::kGe, core::Ge{}},
+    {Op::kGlob, core::Glob{}},
+    {Op::kRegexp, core::Regex{}},
+    {Op::kIsNotNull, core::IsNotNull{}},
+    {Op::kIsNull, core::IsNull{}},
+    {Op::kIn, core::In{}},
+};
+
+std::optional<core::Op> OpOfStep(Op step) {
+  for (const PredicateOp& p : kPredicateOps) {
+    if (p.step == step) {
+      return p.op;
+    }
   }
-  if (op == Op::kNe) {
-    return core::Ne{};
-  }
-  if (op == Op::kLt) {
-    return core::Lt{};
-  }
-  if (op == Op::kLe) {
-    return core::Le{};
-  }
-  if (op == Op::kGt) {
-    return core::Gt{};
-  }
-  PERFETTO_DCHECK(op == Op::kGe);
-  return core::Ge{};
+  return std::nullopt;
 }
 
-// Appends a node and returns its index.
-uint32_t Push(Expr* e, ex::ExprStep node) {
-  e->nodes.push_back(node);
-  return static_cast<uint32_t>(e->nodes.size() - 1);
-}
-
-ex::ExprStep Node2(Op op, uint32_t a, uint32_t b) {
-  ex::ExprStep node;
-  node.op = op;
-  node.a = a;
-  node.b = b;
-  return node;
-}
-
-// -----------------------------------------------------------------------------
-// Compiling
-// -----------------------------------------------------------------------------
-
-// Appends a constant holding `literal`.
-uint32_t PushConstant(Expr* e, Literal literal) {
-  ex::ExprStep node;
-  node.op = Op::kConstant;
-  node.a = static_cast<uint32_t>(e->literals.size());
-  e->literals.push_back(std::move(literal));
-  return Push(e, node);
-}
-
-std::optional<Op> BinaryOp(SyntaqliteBinaryOp op) {
-  switch (static_cast<int>(op)) {
-    case SYNTAQLITE_BINARY_OP_PLUS:
-      return Op::kAdd;
-    case SYNTAQLITE_BINARY_OP_MINUS:
-      return Op::kSub;
-    case SYNTAQLITE_BINARY_OP_STAR:
-      return Op::kMul;
-    case SYNTAQLITE_BINARY_OP_SLASH:
-      return Op::kDiv;
-    case SYNTAQLITE_BINARY_OP_REM:
-      return Op::kMod;
-    case SYNTAQLITE_BINARY_OP_EQ:
-    case SYNTAQLITE_BINARY_OP_EQ_DOUBLE:
-      return Op::kEq;
-    case SYNTAQLITE_BINARY_OP_NE:
-    case SYNTAQLITE_BINARY_OP_NE_ANGLE:
-      return Op::kNe;
-    case SYNTAQLITE_BINARY_OP_LT:
-      return Op::kLt;
-    case SYNTAQLITE_BINARY_OP_LE:
-      return Op::kLe;
-    case SYNTAQLITE_BINARY_OP_GT:
-      return Op::kGt;
-    case SYNTAQLITE_BINARY_OP_GE:
-      return Op::kGe;
-    default:
-      return std::nullopt;
-  }
-}
-
-base::Status Compile(Compiler* c, uint32_t at, uint32_t depth, Expr* e);
-
-// Appends the nodes of the coalesce, ifnull or iif at `at`.
-base::Status CompileFunction(Compiler* c,
-                             uint32_t at,
-                             const SyntaqliteFunctionCall& n,
-                             uint32_t depth,
-                             Expr* e) {
-  std::string name = base::ToLower(SpanText(c->parser(), n.func_name));
-  bool iif = name == "iif";
-  bool ifnull = name == "ifnull";
-  if (!iif && !ifnull && name != "coalesce") {
-    return c->Unsupported(at, "calling this function");
-  }
-  if (n.flags.bits.distinct || n.flags.bits.star ||
-      syntaqlite_node_is_present(n.filter_clause) ||
-      syntaqlite_node_is_present(n.over_clause) ||
-      !syntaqlite_node_is_present(n.args)) {
-    return c->Unsupported(at, "this form of " + name);
-  }
-  const auto& args = Node<SyntaqliteNode>(c->parser(), n.args)->expr_list;
-  if (iif && args.count != 3) {
-    return c->Expected(at, "iif to have 3 arguments");
-  }
-  if (ifnull && args.count != 2) {
-    return c->Expected(at, "ifnull to have 2 arguments");
-  }
-  if (args.count < 2) {
-    return c->Expected(at, "coalesce to have at least 2 arguments");
-  }
-  std::vector<uint32_t> values;
-  for (uint32_t i = 0; i < args.count; ++i) {
-    RETURN_IF_ERROR(Compile(c, args.children[i], depth + 1, e));
-    values.push_back(static_cast<uint32_t>(e->nodes.size() - 1));
-  }
-  if (iif) {
-    ex::ExprStep node = Node2(Op::kIif, values[0], values[1]);
-    node.c = values[2];
-    Push(e, node);
-    return base::OkStatus();
-  }
-  uint32_t rest = values.back();
-  for (uint32_t i = args.count - 1; i-- > 0;) {
-    rest = Push(e, Node2(Op::kCoalesce, values[i], rest));
-  }
-  return base::OkStatus();
-}
-
-// Appends the nodes of the expression at `at`, its result last.
-base::Status Compile(Compiler* c, uint32_t at, uint32_t depth, Expr* e) {
-  if (depth > kMaxDepth) {
-    return c->Unsupported(at, "an expression this deeply nested");
-  }
-  const auto* node = Node<SyntaqliteNode>(c->parser(), at);
-  switch (static_cast<int>(node->tag)) {
-    case SYNTAQLITE_NODE_COLUMN_REF: {
-      ASSIGN_OR_RETURN(ColumnId column, c->ResolveColumnExpr(at));
-      ex::ExprStep read;
-      read.op = Op::kColumn;
-      read.a = column;
-      Push(e, read);
-      return base::OkStatus();
+Op StepOfOp(core::Op op) {
+  for (const PredicateOp& p : kPredicateOps) {
+    if (p.op == op) {
+      return p.step;
     }
-    case SYNTAQLITE_NODE_LITERAL: {
-      if (node->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_NULL) {
-        ex::ExprStep null;
-        null.op = Op::kNull;
-        Push(e, null);
-        return base::OkStatus();
-      }
-      ASSIGN_OR_RETURN(Literal literal, CompileLiteral(c, at));
-      PushConstant(e, std::move(literal));
-      return base::OkStatus();
-    }
-    case SYNTAQLITE_NODE_PAREN_EXPR:
-      return Compile(c, node->paren_expr.expr, depth + 1, e);
-    case SYNTAQLITE_NODE_UNARY_EXPR: {
-      const SyntaqliteUnaryExpr& n = node->unary_expr;
-      if (n.op != SYNTAQLITE_UNARY_OP_PLUS &&
-          n.op != SYNTAQLITE_UNARY_OP_MINUS) {
-        return c->Unsupported(at, "this operator");
-      }
-      RETURN_IF_ERROR(Compile(c, n.operand, depth + 1, e));
-      if (n.op == SYNTAQLITE_UNARY_OP_PLUS) {
-        return base::OkStatus();
-      }
-      ex::ExprStep& operand = e->nodes.back();
-      if (operand.op == Op::kConstant) {
-        Literal& literal = e->literals[operand.a];
-        if (literal.is_string()) {
-          return c->Unsupported(at, "a negated string");
-        }
-        // Folded, so the smallest integer can be written.
-        literal.int_value = static_cast<int64_t>(
-            0ull - static_cast<uint64_t>(literal.int_value));
-        literal.double_value = -literal.double_value;
-        return base::OkStatus();
-      }
-      // As in SQLite, -x is x * -1: an integer overflows only at INT64_MIN,
-      // and a double zero becomes -0.0.
-      auto x = static_cast<uint32_t>(e->nodes.size() - 1);
-      Literal minus_one;
-      minus_one.int_value = -1;
-      Push(e, Node2(Op::kMul, x, PushConstant(e, std::move(minus_one))));
-      return base::OkStatus();
-    }
-    case SYNTAQLITE_NODE_LIKE_EXPR: {
-      const SyntaqliteLikeExpr& n = node->like_expr;
-      if (n.keyword != SYNTAQLITE_LIKE_KEYWORD_GLOB) {
-        return c->Unsupported(at, "this operator");
-      }
-      if (n.negated) {
-        return c->Unsupported(at, "NOT GLOB");
-      }
-      RETURN_IF_ERROR(Compile(c, n.operand, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      ASSIGN_OR_RETURN(Literal pattern, CompileLiteral(c, n.pattern));
-      if (!pattern.is_string()) {
-        return c->Expected(n.pattern, "a string as the pattern of GLOB");
-      }
-      auto index = static_cast<uint32_t>(e->literals.size());
-      e->literals.push_back(std::move(pattern));
-      Push(e, Node2(Op::kGlob, operand, index));
-      return base::OkStatus();
-    }
-    case SYNTAQLITE_NODE_IS_EXPR: {
-      const SyntaqliteIsExpr& n = node->is_expr;
-      ASSIGN_OR_RETURN(bool null, CompileIsNull(c, at, n));
-      RETURN_IF_ERROR(Compile(c, n.left, depth + 1, e));
-      auto operand = static_cast<uint32_t>(e->nodes.size() - 1);
-      ex::ExprStep test;
-      test.op = null ? Op::kIsNull : Op::kIsNotNull;
-      test.a = operand;
-      Push(e, test);
-      return base::OkStatus();
-    }
-    case SYNTAQLITE_NODE_BINARY_EXPR: {
-      const SyntaqliteBinaryExpr& n = node->binary_expr;
-      std::optional<Op> op = BinaryOp(n.op);
-      if (!op) {
-        return c->Unsupported(at, "this operator");
-      }
-      RETURN_IF_ERROR(Compile(c, n.left, depth + 1, e));
-      auto a = static_cast<uint32_t>(e->nodes.size() - 1);
-      RETURN_IF_ERROR(Compile(c, n.right, depth + 1, e));
-      auto b = static_cast<uint32_t>(e->nodes.size() - 1);
-      Push(e, Node2(*op, a, b));
-      return base::OkStatus();
-    }
-    case SYNTAQLITE_NODE_FUNCTION_CALL:
-      return CompileFunction(c, at, node->function_call, depth, e);
-    default:
-      return c->Unsupported(at, "this expression");
   }
+  PERFETTO_FATAL("No step for this operation");
 }
 
 // -----------------------------------------------------------------------------
@@ -354,11 +156,31 @@ class Typer {
     for (const ex::ExprStep& node : e.nodes) {
       uint32_t reg = 0;
       ASSIGN_OR_RETURN(Kind kind, Type(node, &reg));
-      can_fail_.push_back(CanFail(node, kind));
       kinds_.push_back(kind);
       regs_.push_back(reg);
     }
     return kinds_.back();
+  }
+
+  // Types `e` as a condition: its last step an integer, true unless zero.
+  base::Status RunCondition(const Expr& e) {
+    RETURN_IF_ERROR(Run(e).status());
+    auto last = static_cast<uint32_t>(e.nodes.size() - 1);
+    RETURN_IF_ERROR(CheckIsCondition(last));
+    if (!rows_) {
+      return base::OkStatus();
+    }
+    EndWith(AddCondition(last));
+    return base::OkStatus();
+  }
+
+  // Makes register `reg` the program's result, which is its last step.
+  void EndWith(uint32_t reg) {
+    if (reg != program_->steps.size() - 1) {
+      // An earlier step, such as a bare column: repeat it.
+      ex::ExprStep step = program_->steps[reg];
+      Add(step);
+    }
   }
 
   // The register holding node `i` as `kind`: a null of that type for a bare
@@ -396,8 +218,7 @@ class Typer {
       if (kind == Kind::kUnknown) {
         return base::ErrStatus("columns of a known type");
       }
-      ex::ExprStep step;
-      step.op = Op::kColumn;
+      ex::ExprStep step = ex::MakeStep(Op::kColumn, 0, 0);
       step.type = TypeOf(kind);
       step.a = *rows_->PositionOf(column);
       *reg = Add(step);
@@ -407,8 +228,7 @@ class Typer {
       const Literal& literal = expr_->literals[node.a];
       PERFETTO_DCHECK(!literal.is_given());
       if (rows_) {
-        ex::ExprStep step;
-        step.op = Op::kConstant;
+        ex::ExprStep step = ex::MakeStep(Op::kConstant, 0, 0);
         step.int_value = literal.int_value;
         step.double_value = literal.double_value;
         if (literal.is_string()) {
@@ -430,14 +250,21 @@ class Typer {
     if (IsComparison(node.op)) {
       return TypeComparison(node, reg);
     }
-    if (node.op == Op::kGlob) {
-      return TypeGlob(node, reg);
+    if (node.op == Op::kGlob || node.op == Op::kRegexp) {
+      return TypeMatch(node, reg);
     }
-    if (node.op == Op::kCoalesce) {
-      return TypeChoice(node, "coalesce", node.a, node.b, reg);
+    if (IsLogic(node.op)) {
+      return TypeLogic(node, reg);
     }
-    if (node.op == Op::kIif) {
-      return TypeChoice(node, "iif", node.b, node.c, reg);
+    if (node.op == Op::kIn) {
+      return TypeIn(node, reg);
+    }
+    if (node.op == Op::kWhen) {
+      // Its kCase types it.
+      return Kind::kNull;
+    }
+    if (node.op == Op::kCase) {
+      return TypeCase(node, reg);
     }
     if (node.op == Op::kIsNull || node.op == Op::kIsNotNull) {
       if (rows_) {
@@ -469,8 +296,8 @@ class Typer {
     Kind kind =
         a == Kind::kDouble || b == Kind::kDouble ? Kind::kDouble : Kind::kInt64;
     if (rows_) {
-      ex::ExprStep step =
-          Node2(node.op, Materialize(node.a, kind), Materialize(node.b, kind));
+      ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
+                                       Materialize(node.b, kind));
       step.type = TypeOf(kind);
       *reg = Add(step);
     }
@@ -480,11 +307,7 @@ class Typer {
   base::StatusOr<Kind> TypeComparison(const ex::ExprStep& node, uint32_t* reg) {
     Kind a = kinds_[node.a];
     Kind b = kinds_[node.b];
-    if ((a == Kind::kString && IsNumber(b)) ||
-        (b == Kind::kString && IsNumber(a))) {
-      return base::ErrStatus(
-          "values of one kind to compare, but got a number and a string");
-    }
+    RETURN_IF_ERROR(CheckOneKind(a, b, "compare"));
     // A comparison with NULL is NULL.
     if (a == Kind::kNull || b == Kind::kNull) {
       return Kind::kNull;
@@ -492,14 +315,9 @@ class Typer {
     if (a == Kind::kUnknown || b == Kind::kUnknown) {
       return Kind::kInt64;
     }
-    if (a != b) {
-      const ex::ExprStep* left = &expr_->nodes[node.a];
-      const ex::ExprStep* right = &expr_->nodes[node.b];
-      if (right->op != Op::kConstant && left->op != Op::kConstant) {
-        return base::ErrStatus(
-            "values of one type to compare, but got an integer and a double: "
-            "multiply the integer by 1.0 to compare it as a double");
-      }
+    const ex::ExprStep* left = &expr_->nodes[node.a];
+    const ex::ExprStep* right = &expr_->nodes[node.b];
+    if (a != b && (left->op == Op::kConstant || right->op == Op::kConstant)) {
       if (rows_) {
         *reg = right->op == Op::kConstant
                    ? AddLiteralComparison(node.op, node.a, *right)
@@ -507,8 +325,11 @@ class Typer {
       }
       return Kind::kInt64;
     }
+    // An integer compared with a double is widened, as arithmetic does.
     if (rows_) {
-      ex::ExprStep step = Node2(node.op, regs_[node.a], regs_[node.b]);
+      Kind kind = a == b ? a : Kind::kDouble;
+      ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
+                                       Materialize(node.b, kind));
       step.type = Type::kInt64;
       *reg = Add(step);
     }
@@ -522,85 +343,69 @@ class Typer {
                                 const ex::ExprStep& constant) {
     bool double_value = kinds_[value] == Kind::kDouble;
     ResolvedComparison resolved = ResolveLiteralComparison(
-        CoreComparison(op), expr_->literals[constant.a], double_value);
+        *OpOfStep(op), expr_->literals[constant.a], double_value);
     if (resolved.kind != ResolvedComparison::Kind::kCompare) {
-      ex::ExprStep step;
-      step.op = Op::kConstantWherePresent;
-      step.a = regs_[value];
+      ex::ExprStep step =
+          ex::MakeStep(Op::kConstantWherePresent, regs_[value], 0);
       step.int_value = resolved.kind == ResolvedComparison::Kind::kAlwaysTrue;
       return Add(step);
     }
-    ex::ExprStep literal;
-    literal.op = Op::kConstant;
+    ex::ExprStep literal = ex::MakeStep(Op::kConstant, 0, 0);
     literal.type = double_value ? Type::kDouble : Type::kInt64;
     literal.int_value = resolved.literal.int_value;
     literal.double_value = resolved.literal.double_value;
-    ex::ExprStep step = Node2(op, regs_[value], Add(literal));
+    ex::ExprStep step = ex::MakeStep(op, regs_[value], Add(literal));
     step.type = Type::kInt64;
     return Add(step);
   }
 
-  // Whether computing `node` can fail: only integer arithmetic can.
-  bool CanFail(const ex::ExprStep& node, Kind kind) const {
-    if (IsArithmetic(node.op)) {
-      return kind == Kind::kInt64 || can_fail_[node.a] || can_fail_[node.b];
+  // A CASE's values share one type, an integer widening to a double.
+  base::StatusOr<Kind> TypeCase(const ex::ExprStep& node, uint32_t* reg) {
+    const ex::ExprStep* whens = &expr_->nodes[node.a];
+    for (uint32_t k = 0; k < node.b; ++k) {
+      if (whens[k].a != ex::ExprStep::kPresent) {
+        RETURN_IF_ERROR(CheckIsCondition(whens[k].a));
+      }
     }
-    if (IsComparison(node.op)) {
-      return can_fail_[node.a] || can_fail_[node.b];
+    Kind kind = Kind::kNull;
+    bool unknown = false;
+    for (uint32_t k = 0; k <= node.b; ++k) {
+      Kind value = kinds_[k < node.b ? whens[k].b : node.c];
+      if (value == Kind::kUnknown) {
+        unknown = true;
+        continue;
+      }
+      RETURN_IF_ERROR(CheckOneKind(kind, value, "choose from"));
+      if (kind == Kind::kNull) {
+        kind = value;
+      } else if (value != Kind::kNull && value != kind) {
+        kind = Kind::kDouble;
+      }
     }
-    bool reads_a = node.op == Op::kGlob || node.op == Op::kIsNull ||
-                   node.op == Op::kIsNotNull || node.op == Op::kCoalesce ||
-                   node.op == Op::kIif;
-    return reads_a && can_fail_[node.a];
-  }
-
-  static const char* KindName(Kind kind) {
-    return kind == Kind::kDouble   ? "double"
-           : kind == Kind::kString ? "string"
-                                   : "integer";
-  }
-
-  // A coalesce or iif, choosing between nodes `x` and `y`. Every step runs for
-  // every row, so one only some rows choose must not be able to fail.
-  base::StatusOr<Kind> TypeChoice(const ex::ExprStep& node,
-                                  const char* name,
-                                  uint32_t x,
-                                  uint32_t y,
-                                  uint32_t* reg) {
-    bool iif = node.op == Op::kIif;
-    if ((iif && can_fail_[x]) || can_fail_[y]) {
-      return base::ErrStatus(
-          "no integer arithmetic in the arguments of %s which only some rows "
-          "use, as it could overflow on the others",
-          name);
+    if (unknown && kind == Kind::kNull) {
+      kind = Kind::kUnknown;
     }
-    if (iif && kinds_[node.a] == Kind::kString) {
-      return base::ErrStatus("a number as the condition of iif");
-    }
-    Kind a = kinds_[x];
-    Kind b = kinds_[y];
-    if (a != Kind::kNull && b != Kind::kNull && a != Kind::kUnknown &&
-        b != Kind::kUnknown && a != b) {
-      return base::ErrStatus(
-          "the arguments of %s to have one type, but got %s and %s", name,
-          KindName(a), KindName(b));
-    }
-    Kind kind = a == Kind::kNull || a == Kind::kUnknown ? b : a;
-    if (!rows_) {
+    if (!rows_ || kind == Kind::kNull) {
       return kind;
     }
-    // A result which is only ever NULL is a column of Int64 nulls.
-    Kind typed = kind == Kind::kNull ? Kind::kInt64 : kind;
-    ex::ExprStep step;
-    step.op = node.op;
-    step.type = TypeOf(typed);
-    if (iif) {
-      step.a = AddCondition(node.a);
-      step.b = Materialize(x, typed);
-      step.c = Materialize(y, typed);
-    } else {
-      step.a = Materialize(x, typed);
-      step.b = Materialize(y, typed);
+    std::vector<ex::ExprStep> branches;
+    for (uint32_t k = 0; k < node.b; ++k) {
+      ex::ExprStep when = ex::MakeStep(Op::kWhen, 0, 0);
+      when.type = TypeOf(kind);
+      when.a = whens[k].a == ex::ExprStep::kPresent ? ex::ExprStep::kPresent
+                                                    : AddCondition(whens[k].a);
+      when.b = Materialize(whens[k].b, kind);
+      branches.push_back(when);
+    }
+    ex::ExprStep step = ex::MakeStep(Op::kCase, 0, 0);
+    step.type = TypeOf(kind);
+    step.c = Materialize(node.c, kind);
+    step.b = node.b;
+    for (const ex::ExprStep& when : branches) {
+      uint32_t at = Add(when);
+      if (&when == &branches.front()) {
+        step.a = at;
+      }
     }
     *reg = Add(step);
     return kind;
@@ -612,17 +417,76 @@ class Typer {
     if (kinds_[i] != Kind::kDouble) {
       return Materialize(i, Kind::kInt64);
     }
-    ex::ExprStep zero;
-    zero.op = Op::kConstant;
+    ex::ExprStep zero = ex::MakeStep(Op::kConstant, 0, 0);
     zero.type = Type::kDouble;
-    ex::ExprStep step = Node2(Op::kNe, regs_[i], Add(zero));
+    ex::ExprStep step = ex::MakeStep(Op::kNe, regs_[i], Add(zero));
     return Add(step);
   }
 
-  base::StatusOr<Kind> TypeGlob(const ex::ExprStep& node, uint32_t* reg) {
+  // AND, OR or NOT, of numbers taken as conditions. NULL is unknown rather
+  // than making the result NULL: `NULL OR 1` is 1.
+  base::StatusOr<Kind> TypeLogic(const ex::ExprStep& node, uint32_t* reg) {
+    bool unary = node.op == Op::kNot;
+    RETURN_IF_ERROR(CheckIsCondition(node.a));
+    if (!unary) {
+      RETURN_IF_ERROR(CheckIsCondition(node.b));
+    }
+    if (rows_) {
+      uint32_t a = AddCondition(node.a);
+      ex::ExprStep step =
+          ex::MakeStep(node.op, a, unary ? 0 : AddCondition(node.b));
+      step.type = Type::kInt64;
+      *reg = Add(step);
+    }
+    return Kind::kInt64;
+  }
+
+  // A number not of `a`'s type, such as 2.5 for an integer, is not listed.
+  base::StatusOr<Kind> TypeIn(const ex::ExprStep& node, uint32_t* reg) {
+    Kind a = kinds_[node.a];
+    for (uint32_t i = 0; i < node.c; ++i) {
+      bool string = expr_->literals[node.b + i].is_string();
+      RETURN_IF_ERROR(
+          CheckOneKind(a, string ? Kind::kString : Kind::kInt64, "compare"));
+    }
+    // `NULL IN (...)` is NULL.
+    if (a == Kind::kNull) {
+      return Kind::kNull;
+    }
+    if (!rows_) {
+      return Kind::kInt64;
+    }
+    ex::ExprStep step = ex::MakeStep(Op::kIn, regs_[node.a], 0);
+    step.b = static_cast<uint32_t>(program_->values.size());
+    for (uint32_t i = 0; i < node.c; ++i) {
+      const Literal& literal = expr_->literals[node.b + i];
+      if (a == Kind::kString) {
+        program_->values.push_back(
+            pool_->InternString(base::StringView(literal.text)).raw_id());
+        continue;
+      }
+      bool doubles = a == Kind::kDouble;
+      ResolvedComparison resolved =
+          ResolveLiteralComparison(core::Eq{}, literal, doubles);
+      if (resolved.kind != ResolvedComparison::Kind::kCompare) {
+        continue;
+      }
+      program_->values.push_back(
+          doubles ? static_cast<int64_t>(
+                        base::CanonicalFloatBits(resolved.literal.double_value))
+                  : resolved.literal.int_value);
+    }
+    step.c = static_cast<uint32_t>(program_->values.size()) - step.b;
+    *reg = Add(step);
+    return Kind::kInt64;
+  }
+
+  // GLOB or REGEXP.
+  base::StatusOr<Kind> TypeMatch(const ex::ExprStep& node, uint32_t* reg) {
     Kind a = kinds_[node.a];
     if (IsNumber(a)) {
-      return base::ErrStatus("a string to match with GLOB");
+      return base::ErrStatus("a string to match with %s",
+                             node.op == Op::kGlob ? "GLOB" : "REGEXP");
     }
     // Matching NULL is NULL.
     if (a == Kind::kNull) {
@@ -634,6 +498,7 @@ class Typer {
       step.a = regs_[node.a];
       step.b = static_cast<uint32_t>(program_->patterns.size());
       program_->patterns.push_back(expr_->literals[node.b].text);
+      program_->match_pool = rows_->ShouldMatchPool(*pool_);
       *reg = Add(step);
     }
     return Kind::kInt64;
@@ -643,13 +508,28 @@ class Typer {
     return kind == Kind::kInt64 || kind == Kind::kDouble;
   }
 
+  base::Status CheckIsCondition(uint32_t i) const {
+    return kinds_[i] == Kind::kString
+               ? base::ErrStatus("numbers, not strings, as conditions")
+               : base::OkStatus();
+  }
+
+  // Fails if one of `a` and `b`, values to `use` together, is a number and
+  // the other a string.
+  static base::Status CheckOneKind(Kind a, Kind b, const char* use) {
+    if ((a == Kind::kString && IsNumber(b)) ||
+        (b == Kind::kString && IsNumber(a))) {
+      return base::ErrStatus(
+          "values of one kind to %s, but got a number and a string", use);
+    }
+    return base::OkStatus();
+  }
+
   const LogicalPlan* plan_ = nullptr;
   const OutputProperties* rows_ = nullptr;
   ex::ExprProgram* program_ = nullptr;
   StringPool* pool_ = nullptr;
   const Expr* expr_ = nullptr;
-  // By node, whether computing it can fail.
-  std::vector<bool> can_fail_;
   // By node, its kind and the register holding it.
   std::vector<Kind> kinds_;
   std::vector<uint32_t> regs_;
@@ -657,46 +537,41 @@ class Typer {
 
 }  // namespace
 
-base::StatusOr<bool> CompileIsNull(Compiler* c,
-                                   uint32_t expr,
-                                   const SyntaqliteIsExpr& node) {
-  switch (static_cast<int>(node.op)) {
-    case SYNTAQLITE_IS_OP_IS_NULL:
-      return true;
-    case SYNTAQLITE_IS_OP_NOT_NULL:
-    case SYNTAQLITE_IS_OP_NOT_NULL_SPACED:
-      return false;
-    case SYNTAQLITE_IS_OP_IS:
-    case SYNTAQLITE_IS_OP_IS_NOT: {
-      const auto* right = Node<SyntaqliteNode>(c->parser(), node.right);
-      if (right->tag != SYNTAQLITE_NODE_LITERAL ||
-          right->literal.literal_type != SYNTAQLITE_LITERAL_TYPE_NULL) {
-        return c->Unsupported(expr, "IS other than IS [NOT] NULL");
-      }
-      return node.op == SYNTAQLITE_IS_OP_IS;
-    }
-    default:
-      return c->Unsupported(expr, "IS other than IS [NOT] NULL");
-  }
-}
-
-base::Status CompileExpr(Compiler* c, uint32_t expr, Expr* out) {
-  return Compile(c, expr, 0, out);
-}
-
-base::StatusOr<PlanType> CheckExprType(const Compiler& c, const Expr& e) {
-  ASSIGN_OR_RETURN(Kind kind, Typer(c.plan()).Run(e));
+base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr& e) {
+  ASSIGN_OR_RETURN(Kind kind, Typer(plan).Run(e));
   if (kind == Kind::kUnknown) {
     return PlanType::Unknown();
   }
   return PlanType(StorageOf(kind));
 }
 
-void MarkExprColumns(const Expr& e, std::vector<bool>* needed) {
+base::Status CheckCondition(const LogicalPlan& plan, const Expr& conjunct) {
+  std::optional<WherePredicate> p = MatchPredicate(conjunct);
+  if (!p) {
+    return Typer(plan).RunCondition(conjunct);
+  }
+  std::optional<core::StorageType> type =
+      plan.columns()[p->column].type.storage();
+  std::optional<std::string> mismatch;
+  if (type) {
+    mismatch = CheckLiteralTypes(p->op, LiteralsOf(*p, conjunct), *type);
+  }
+  return mismatch ? base::ErrStatus("%s", mismatch->c_str()) : base::OkStatus();
+}
+
+std::vector<ColumnId> ExprColumns(const Expr& e) {
+  std::vector<ColumnId> columns;
   for (const ex::ExprStep& node : e.nodes) {
     if (node.op == Op::kColumn) {
-      (*needed)[node.a] = true;
+      columns.push_back(node.a);
     }
+  }
+  return columns;
+}
+
+void MarkExprColumns(const Expr& e, std::vector<bool>* needed) {
+  for (ColumnId column : ExprColumns(e)) {
+    (*needed)[column] = true;
   }
 }
 
@@ -711,15 +586,136 @@ base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
   }
   // A result which is only ever NULL is a column of Int64 nulls.
   Kind result = *kind == Kind::kNull ? Kind::kInt64 : *kind;
-  uint32_t reg =
-      typer.Materialize(static_cast<uint32_t>(e.nodes.size() - 1), result);
-  if (reg != typed.program.steps.size() - 1) {
-    // The result is an earlier step, such as a bare column: repeat it last.
-    ex::ExprStep step = typed.program.steps[reg];
-    typed.program.steps.push_back(step);
-  }
+  typer.EndWith(
+      typer.Materialize(static_cast<uint32_t>(e.nodes.size() - 1), result));
   typed.type = StorageOf(result);
   return typed;
+}
+
+namespace {
+
+// The expression of `e`'s node `root`. The nodes it does not read become
+// NULLs, which compute nothing, so every other node keeps its place.
+Expr Subexpr(const Expr& e, uint32_t root) {
+  Expr out = e;
+  out.nodes.resize(root + 1);
+  std::vector<bool> read(root + 1, false);
+  read[root] = true;
+  for (uint32_t i = root + 1; i-- > 0;) {
+    if (read[i]) {
+      ex::ForEachOperand(e.nodes[i], [&](uint32_t k) { read[k] = true; });
+    } else {
+      out.nodes[i] = ex::MakeStep(Op::kNull, 0, 0);
+    }
+  }
+  return out;
+}
+
+void AddConjuncts(const Expr& e, uint32_t root, std::vector<Expr>* out) {
+  const ex::ExprStep& node = e.nodes[root];
+  if (node.op == Op::kAnd) {
+    AddConjuncts(e, node.a, out);
+    AddConjuncts(e, node.b, out);
+    return;
+  }
+  if (node.op == Op::kOr && e.nodes[node.b].op == Op::kNull) {
+    AddConjuncts(e, node.a, out);
+    return;
+  }
+  out->push_back(root == e.nodes.size() - 1 ? e : Subexpr(e, root));
+}
+
+}  // namespace
+
+std::vector<Expr> Conjuncts(const Expr& expr) {
+  std::vector<Expr> out;
+  AddConjuncts(expr, static_cast<uint32_t>(expr.nodes.size() - 1), &out);
+  return out;
+}
+
+std::optional<WherePredicate> MatchPredicate(const Expr& conjunct) {
+  const std::vector<ex::ExprStep>& nodes = conjunct.nodes;
+  const ex::ExprStep& root = nodes.back();
+  std::optional<core::Op> op = OpOfStep(root.op);
+  if (!op) {
+    return std::nullopt;
+  }
+  const ex::ExprStep& a = nodes[root.a];
+  WherePredicate p;
+  if (IsComparison(root.op)) {
+    const ex::ExprStep& b = nodes[root.b];
+    bool column_first = a.op == Op::kColumn && b.op == Op::kConstant;
+    if (!column_first && !(a.op == Op::kConstant && b.op == Op::kColumn)) {
+      return std::nullopt;
+    }
+    p.column = column_first ? a.a : b.a;
+    p.op = column_first ? *op : *OpOfStep(Flipped(root.op));
+    p.first_literal = column_first ? b.a : a.a;
+    p.literal_count = 1;
+    return p;
+  }
+  if (a.op != Op::kColumn) {
+    return std::nullopt;
+  }
+  p.column = a.a;
+  p.op = *op;
+  p.first_literal = root.b;
+  p.literal_count = op->IsAnyOf<core::NullOp>() ? 0
+                    : root.op == Op::kIn        ? root.c
+                                                : 1;
+  return p;
+}
+
+std::vector<ColumnId> NullRejectingColumns(const Expr& conjunct) {
+  if (std::optional<WherePredicate> p = MatchPredicate(conjunct)) {
+    if (p->op.Is<core::IsNull>()) {
+      return {};
+    }
+    return {p->column};
+  }
+  const ex::ExprStep& root = conjunct.nodes.back();
+  std::vector<ColumnId> columns;
+  if (!IsComparison(root.op)) {
+    return columns;
+  }
+  for (uint32_t operand : {root.a, root.b}) {
+    if (conjunct.nodes[operand].op == Op::kColumn) {
+      columns.push_back(conjunct.nodes[operand].a);
+    }
+  }
+  return columns;
+}
+
+base::Span<const Literal> LiteralsOf(const WherePredicate& p,
+                                     const Expr& conjunct) {
+  const Literal* first = conjunct.literals.data() + p.first_literal;
+  return {first, first + p.literal_count};
+}
+
+Expr MakePredicate(ColumnId column,
+                   core::Op op,
+                   std::vector<Literal> literals) {
+  Expr e;
+  e.nodes.push_back(ex::MakeStep(Op::kColumn, column, 0));
+  ex::ExprStep test = ex::MakeStep(StepOfOp(op), 0, 0);
+  if (IsComparison(test.op)) {
+    test.b = static_cast<uint32_t>(e.nodes.size());
+    e.nodes.push_back(ex::MakeStep(Op::kConstant, 0, 0));
+  } else if (test.op == Op::kIn) {
+    test.c = static_cast<uint32_t>(literals.size());
+  }
+  e.nodes.push_back(test);
+  e.literals = std::move(literals);
+  return e;
+}
+
+base::StatusOr<ex::ExprProgram> TypeCondition(const OutputProperties& rows,
+                                              const Expr& condition,
+                                              StringPool* pool) {
+  ex::ExprProgram program;
+  Typer typer(rows, &program, pool);
+  RETURN_IF_ERROR(typer.RunCondition(condition));
+  return program;
 }
 
 void SerializeExpr(PlanCodec& c, Expr* e) {

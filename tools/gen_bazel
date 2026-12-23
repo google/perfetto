@@ -651,13 +651,18 @@ def gen_proto_label(target: GnParser.Target):
   return plugin_label
 
 
-def gen_proto_group_target(gn: GnParser, name: str, desc: Dict[str, Any]):
+def _proto_group_deps(gn: GnParser, desc: Dict[str, Any]):
   # Get a recursive list of the proto_library targets rooted here which
   # have src.
   deps_set = set(desc['sources'])
   for target_name in desc['sources']:
     target = gn.get_target(target_name)
     deps_set.update(d.name for d in target.transitive_proto_deps())
+  return deps_set
+
+
+def gen_proto_group_target(gn: GnParser, name: str, desc: Dict[str, Any]):
+  deps_set = _proto_group_deps(gn, desc)
 
   # First, create a root source set target which references all the child
   # source set targets. We publish this as well as depending on this in all
@@ -1034,6 +1039,47 @@ def gen_protozero_group_target(gn: GnParser):
   return [label]
 
 
+def gen_kt_proto_targets(gn: GnParser):
+  # kt_jvm_proto_library only generates code for direct_sources (b/369900177),
+  # so group targets use exports to forward per-leaf Kotlin proto libraries to
+  # callers (https://bazel.build/reference/be/java#java_library.exports).
+  labels = []
+  all_leaves = set()
+  for name, desc in proto_groups.items():
+    deps_set = _proto_group_deps(gn, desc)
+    leaf_names = sorted(
+        get_bazel_proto_sources_label(t)
+        for t in deps_set
+        if gn.get_target(t).sources)
+    all_leaves.update(leaf_names)
+
+    comment = f'''[{', '.join(desc['sources'])}]'''
+    for suffix, rule_type in (
+        ('_kt_proto', 'perfetto_kt_jvm_proto_group'),
+        ('_kt_proto_lite', 'perfetto_kt_jvm_lite_proto_group'),
+    ):
+      group = BazelLabel(name + suffix, rule_type)
+      group.exports = [':' + l + suffix for l in leaf_names]
+      group.comment = comment
+      if desc['visibility']:
+        group.visibility = desc['visibility']
+      labels.append(group)
+
+  # Emit full and lite Kotlin proto targets for each leaf.
+  for src_label_name in sorted(all_leaves):
+    for suffix, rule_type in (
+        ('_kt_proto', 'perfetto_kt_jvm_proto_library'),
+        ('_kt_proto_lite', 'perfetto_kt_jvm_lite_proto_library'),
+    ):
+      kt_leaf = BazelLabel(src_label_name + suffix, rule_type)
+      kt_leaf.deps = [':' + src_label_name]
+      # Keep leaves private so callers depend on the group targets.
+      kt_leaf.visibility = ['//visibility:private']
+      labels.append(kt_leaf)
+
+  return labels
+
+
 def gen_target(gn_target: GnParser.Target, win_target: GnParser.Target = None):
   targets = gen_target_helper(gn_target, win_target)
   if gn_target.name not in target_overrides:
@@ -1090,6 +1136,10 @@ load(
     "perfetto_go_proto_library",
     "perfetto_java_lite_proto_library",
     "perfetto_java_proto_library",
+    "perfetto_kt_jvm_lite_proto_group",
+    "perfetto_kt_jvm_lite_proto_library",
+    "perfetto_kt_jvm_proto_group",
+    "perfetto_kt_jvm_proto_library",
     "perfetto_proto_descriptor",
     "perfetto_proto_library",
     "perfetto_py_binary",
@@ -1173,6 +1223,9 @@ exports_files(["NOTICE"])
 
   # Generate targets for protozero group.
   res += ''.join(str(x) for x in gen_protozero_group_target(gn))
+
+  # Generate Kotlin proto group and leaf targets.
+  res += ''.join(str(x) for x in gen_kt_proto_targets(gn))
 
   # For any non-source set and non-descriptor targets, ensure the source set
   # associated to that target is discovered.

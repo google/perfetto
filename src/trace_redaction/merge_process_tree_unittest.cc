@@ -17,6 +17,7 @@
 #include "src/trace_redaction/merge_process_tree.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -328,6 +329,55 @@ TEST_F(MergeProcessTreeTest, ReduceLeavesOtherPacketsUnchanged) {
   ASSERT_EQ(after.timestamp(), 200u);
   ASSERT_EQ(after.trusted_uid(), 20);
   ASSERT_FALSE(after.has_process_tree());
+}
+
+TEST_F(MergeProcessTreeTest, AugmentListsExtraSyntheticThreads) {
+  context_.synthetic_process = std::make_unique<SyntheticProcess>();
+  const int32_t synth_tgid = context_.synthetic_process->tgid();
+  const int32_t cpu0_tid = context_.synthetic_process->AddCpuThread();
+  int32_t extra_tid =
+      context_.synthetic_process->AddThread("system_server binder");
+
+  TracePacket packet;
+  packet.set_timestamp(1000);
+  packet.set_trusted_uid(9999);
+  auto* tree = packet.mutable_process_tree();
+  AddProcess(tree, 10, 1, 10100, {"app"});
+  AddProcess(tree, synth_tgid, 1, 1000, {SyntheticProcess::kName});
+  AddThread(tree, cpu0_tid, synth_tgid, "CPU 0");
+  CollectPacket(packet);
+
+  std::string augmented_str;
+  ASSERT_OK(augment_.Augment(context_, &augmented_str));
+  TracePacket augmented;
+  ASSERT_TRUE(augmented.ParseFromString(augmented_str));
+  const auto* extra = FindThreadByTid(augmented.process_tree(), extra_tid);
+  ASSERT_NE(extra, nullptr);
+  EXPECT_EQ(extra->tgid(), synth_tgid);
+  EXPECT_EQ(extra->name(), "system_server binder");
+  // The synthetic process is listed once.
+  int synthetic_processes = 0;
+  for (const auto& p : augmented.process_tree().processes()) {
+    synthetic_processes += p.pid() == synth_tgid;
+  }
+  EXPECT_EQ(synthetic_processes, 1);
+}
+
+TEST_F(MergeProcessTreeTest, AugmentEmitsNamedThreadsWithoutProcessTrees) {
+  context_.synthetic_process = std::make_unique<SyntheticProcess>();
+  const int32_t synth_tgid = context_.synthetic_process->tgid();
+  context_.synthetic_process->AddCpuThread();
+  int32_t extra_tid = context_.synthetic_process->AddThread("x binder");
+
+  std::string augmented_str;
+  ASSERT_OK(augment_.Augment(context_, &augmented_str));
+  TracePacket augmented;
+  ASSERT_TRUE(augmented.ParseFromString(augmented_str));
+  const auto* process = FindProcessByPid(augmented.process_tree(), synth_tgid);
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(process->cmdline_size(), 1);
+  EXPECT_EQ(process->cmdline()[0], SyntheticProcess::kName);
+  ASSERT_NE(FindThreadByTid(augmented.process_tree(), extra_tid), nullptr);
 }
 
 }  // namespace perfetto::trace_redaction

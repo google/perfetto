@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <random>
@@ -32,18 +33,17 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_cursor.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 // A buffer from `context` holding `values`.
-ColumnBuffer Filled(Context& context, const std::vector<int64_t>& values) {
+ColumnBuffer Filled(Context& context, std::initializer_list<int64_t> values) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   std::copy(values.begin(), values.end(), buffer.chunk().Values<int64_t>());
   return buffer;
@@ -68,7 +68,8 @@ TEST(ExecutorContractTest, CopiesOfABatchHoldItsBuffers) {
   EXPECT_NE(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
   first.Reset();
   EXPECT_NE(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
-  EXPECT_THAT(test::ReadColumn<int64_t>(second, 0), ElementsAre(10, 20, 30));
+  EXPECT_THAT(test::ReadColumn<int64_t>(second, 0),
+              testing::ElementsAre(10, 20, 30));
   second.Reset();
   // The last copy gone, it is the first handed out again.
   EXPECT_EQ(&context.TakeBuffer(sizeof(int64_t)).chunk(), held);
@@ -230,11 +231,12 @@ class ContractSource final : public Source {
                  bool mark_last = false)
       : chunks_(std::move(chunks)), fail_(fail), mark_last_(mark_last) {}
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     size_t next = 0;
     bool failed = false;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().next = 0;
@@ -246,6 +248,9 @@ class ContractSource final : public Source {
     out.Reset();
     if (s.next == chunks_.size()) {
       s.failed = fail_;
+      if (fail_) {
+        s.Fail(base::ErrStatus("source failed"));
+      }
       return false;
     }
     const auto& values = chunks_[s.next++];
@@ -254,10 +259,6 @@ class ContractSource final : public Source {
     out.SetRowCount(static_cast<uint32_t>(values.size()));
     out.SetLast(mark_last_ && s.next == chunks_.size());
     return true;
-  }
-  base::Status status(const OperatorState& state) const override {
-    return state.Cast<const State>().failed ? base::ErrStatus("source failed")
-                                            : base::OkStatus();
   }
   mutable uint32_t pulls = 0;
 
@@ -274,10 +275,11 @@ class ContractFilter final : public Operator {
   void DescribeColumns(StepColumns*) const override {}
 
   struct State : OperatorState {
-    std::vector<uint32_t> selected;
+    explicit State(Context& context) : OperatorState(context) {}
+    std::vector<uint32_t>& selected = NewForState<std::vector<uint32_t>>();
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
@@ -327,14 +329,15 @@ class KeepNonNegative final : public Transform {
   explicit KeepNonNegative(bool hold) : hold_(hold) {}
 
   struct State : OperatorState {
-    std::vector<uint32_t> selected;
-    std::optional<Held<std::vector<int64_t>>> seen;
+    explicit State(Context& context) : OperatorState(context) {}
+    std::vector<uint32_t>& selected = NewForState<std::vector<uint32_t>>();
+    FlexVector<int64_t>* seen = nullptr;
   };
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    auto state = std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     if (hold_) {
-      state->seen.emplace(state.get());
-      seen = &*state->seen;
+      state->seen = &state->template NewForRun<FlexVector<int64_t>>();
+      seen = state->seen;
     }
     return state;
   }
@@ -352,7 +355,7 @@ class KeepNonNegative final : public Transform {
     batch.mutable_selection().Keep(s.selected);
     return true;
   }
-  mutable const std::vector<int64_t>* seen = nullptr;
+  mutable const FlexVector<int64_t>* seen = nullptr;
 
  private:
   bool hold_;
@@ -368,6 +371,7 @@ std::vector<int64_t> ReadAll(RowCursor& cursor) {
 class ExecutorBoundaryContractTest : public testing::TestWithParam<uint32_t> {};
 
 TEST_P(ExecutorBoundaryContractTest, FilteringIsIndependentOfBatchBoundaries) {
+  ObjectArena arena;
   std::vector<int64_t> expected;
   std::vector<std::vector<int64_t>> chunks(2);  // initial empty output
   for (uint32_t i = 0; i < 4103; ++i) {
@@ -382,8 +386,8 @@ TEST_P(ExecutorBoundaryContractTest, FilteringIsIndependentOfBatchBoundaries) {
   }
   chunks.emplace_back();
   ContractSource source(std::move(chunks));
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<ContractFilter>());
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<ContractFilter>());
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
   for (uint32_t run = 0; run < 2; ++run) {
@@ -406,15 +410,16 @@ TEST(ExecutorContractTest, EmptySourceBatchesAreNotEofWithoutOperators) {
   std::vector<int64_t> actual;
   for (bool more = cursor.Open(); more && !cursor.eof(); more = cursor.Next())
     actual.push_back(cursor.Value<int64_t>(0));
-  EXPECT_THAT(actual, ElementsAre(11, 22));
+  EXPECT_THAT(actual, testing::ElementsAre(11, 22));
   EXPECT_TRUE(cursor.status().ok());
 }
 
 TEST(ExecutorContractTest, FirstSurvivorDoesNotTriggerLookahead) {
+  ObjectArena arena;
   ContractSource source({{-1, -2}, {9, 10}, {11}});
-  auto filter = std::make_unique<ContractFilter>();
-  auto* observed = filter.get();
-  std::vector<Pipeline::Step> ops;
+  auto filter = arena.New<ContractFilter>();
+  auto* observed = filter;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(std::move(filter));
   Pipeline pipeline(source, std::move(ops));
   {
@@ -430,10 +435,11 @@ TEST(ExecutorContractTest, FirstSurvivorDoesNotTriggerLookahead) {
 }
 
 TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
+  ObjectArena arena;
   ContractSource source({{11}}, true);
-  auto probe = std::make_unique<FinishProbe>();
-  auto* observed = probe.get();
-  std::vector<Pipeline::Step> ops;
+  auto probe = arena.New<FinishProbe>();
+  auto* observed = probe;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
@@ -449,10 +455,11 @@ TEST(ExecutorContractTest, SourceFailureDoesNotFinalizeBufferedOperators) {
 
 // A plan known to return no rows still finishes its operators, every run.
 TEST(ExecutorContractTest, EmptySourceFinishesOperators) {
+  ObjectArena arena;
   EmptySource source;
-  std::vector<Pipeline::Step> ops;
-  auto probe = std::make_unique<FinishProbe>();
-  FinishProbe* observed = probe.get();
+  FlexVector<Pipeline::Step> ops;
+  auto probe = arena.New<FinishProbe>();
+  FinishProbe* observed = probe;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
@@ -469,7 +476,7 @@ TEST(ExecutorContractTest, LastBatchEndsTheRunWithoutAnotherPull) {
   Pipeline pipeline(source, {});
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
-    EXPECT_THAT(ReadAll(cursor), ElementsAre(1, 2, 3));
+    EXPECT_THAT(ReadAll(cursor), testing::ElementsAre(1, 2, 3));
     EXPECT_EQ(source.pulls, 2 * run);
     EXPECT_FALSE(cursor.Next());
     EXPECT_TRUE(cursor.status().ok());
@@ -478,25 +485,27 @@ TEST(ExecutorContractTest, LastBatchEndsTheRunWithoutAnotherPull) {
 
 // So does a last batch a transform keeps no rows of.
 TEST(ExecutorContractTest, EmptiedLastBatchEndsTheRunWithoutAnotherPull) {
+  ObjectArena arena;
   ContractSource source({{1}, {-1, -2}}, false, true);
-  std::vector<Pipeline::Step> steps;
-  steps.push_back(std::make_unique<KeepNonNegative>(false));
+  FlexVector<Pipeline::Step> steps;
+  steps.push_back(arena.New<KeepNonNegative>(false));
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
-    EXPECT_THAT(ReadAll(cursor), ElementsAre(1));
+    EXPECT_THAT(ReadAll(cursor), testing::ElementsAre(1));
     EXPECT_EQ(source.pulls, 2 * run);
     EXPECT_TRUE(cursor.status().ok());
   }
 }
 
-// A step holding state for the run still has it ended when the rows end,
-// which takes the pull finding the end.
+// A step holding state for the run has it ended when the rows end, without
+// another pull when the last batch says it is the last.
 TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
+  ObjectArena arena;
   ContractSource source({{1}, {2, -1}}, false, true);
-  auto keep = std::make_unique<KeepNonNegative>(true);
-  const KeepNonNegative* observed = keep.get();
-  std::vector<Pipeline::Step> steps;
+  auto keep = arena.New<KeepNonNegative>(true);
+  const KeepNonNegative* observed = keep;
+  FlexVector<Pipeline::Step> steps;
   steps.push_back(std::move(keep));
   Pipeline pipeline(source, std::move(steps));
   RowCursor cursor(pipeline);
@@ -506,36 +515,39 @@ TEST(ExecutorContractTest, LastBatchStillEndsTheRunsOfHoldingSteps) {
   EXPECT_EQ(observed->seen->size(), 3u);
   EXPECT_FALSE(cursor.Next());
   EXPECT_TRUE(observed->seen->empty());
-  EXPECT_EQ(source.pulls, 3u);
+  EXPECT_EQ(source.pulls, 2u);
 }
 
 // Operators after the source are finished even when its last batch is marked.
 TEST(ExecutorContractTest, LastBatchStillFinishesOperators) {
+  ObjectArena arena;
   ContractSource source({{1}, {2}}, false, true);
-  auto probe = std::make_unique<FinishProbe>();
-  FinishProbe* observed = probe.get();
-  std::vector<Pipeline::Step> ops;
+  auto probe = arena.New<FinishProbe>();
+  FinishProbe* observed = probe;
+  FlexVector<Pipeline::Step> ops;
   ops.push_back(std::move(probe));
   Pipeline pipeline(source, std::move(ops));
   RowCursor cursor(pipeline);
   for (uint32_t run = 1; run <= 2; ++run) {
-    EXPECT_THAT(ReadAll(cursor), ElementsAre(1, 2));
+    EXPECT_THAT(ReadAll(cursor), testing::ElementsAre(1, 2));
     EXPECT_EQ(observed->finishes, run);
   }
 }
 
 TEST(ExecutorContractTest, CombineBatchesKeepsOrder) {
+  ObjectArena arena;
   ContractSource source({{}, {1}, {2}, {3}, {4}, {5}});
-  std::vector<Pipeline::Step> ops;
-  ops.push_back(std::make_unique<CombineBatches>());
+  FlexVector<Pipeline::Step> ops;
+  ops.push_back(arena.New<CombineBatches>());
   Pipeline pipeline(source, std::move(ops));
   Context context;
   auto state = pipeline.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(pipeline.GetData(out, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2, 3, 4, 5));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
+              testing::ElementsAre(1, 2, 3, 4, 5));
   EXPECT_FALSE(pipeline.GetData(out, *state));
-  EXPECT_TRUE(pipeline.status(*state).ok());
+  EXPECT_TRUE(state->context().error().ok());
 }
 
 }  // namespace

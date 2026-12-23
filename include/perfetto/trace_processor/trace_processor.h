@@ -226,8 +226,7 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
   // Interrupts all the queries running now: their statements stop with an
   // "interrupted" error, and so does every statement which starts afterwards,
   // until the next query starts (ExecuteQuery(), or the first statement of
-  // ExecuteNextStatement()). Work run in between, such as computing metrics,
-  // can be stopped too. Typically used by a Ctrl-C handler.
+  // ExecuteNextStatement()). Typically used by a Ctrl-C handler.
   //
   // A running statement usually stops within about a millisecond, but a single
   // long operation, such as a big sort, runs to its end first. A running
@@ -321,6 +320,10 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
     // unrecognized members. It cannot be loaded back into Trace Processor; use
     // kPerfetto for that.
     kArrowTar,
+
+    // kArrowTar with every Arrow buffer compressed with zstd, using Arrow IPC's
+    // standard buffer compression. Requires a build with zstd support.
+    kArrowZstdTar,
   };
 
   class PERFETTO_EXPORT_COMPONENT ExportOutput {

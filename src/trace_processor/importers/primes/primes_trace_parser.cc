@@ -134,9 +134,9 @@ void PrimesTraceParser::HandleSliceBegin(
   }
 
   // Register this slice as a potential flow source.
-  context_->flow_tracker->Begin(track_id,
+  context_->flow_tracker->Begin(*slice_id,
                                 static_cast<FlowId>(edge_decoder.id()));
-  HandleFlows(track_id, details_decoder);
+  HandleFlows(*slice_id, details_decoder);
 }
 
 void PrimesTraceParser::HandleSliceEnd(
@@ -208,9 +208,9 @@ void PrimesTraceParser::HandleMark(int64_t ts,
   }
 
   // Register this mark as a potential flow source.
-  context_->flow_tracker->Begin(track_id,
+  context_->flow_tracker->Begin(*slice_id,
                                 static_cast<FlowId>(edge_decoder.id()));
-  HandleFlows(track_id, details_decoder);
+  HandleFlows(*slice_id, details_decoder);
 }
 
 // Handles both "follows_from" relationships (which are direct, causal links
@@ -222,17 +222,15 @@ void PrimesTraceParser::HandleMark(int64_t ts,
 // slice. For flow_ids: Manages the flow chain state (Begin/Step) to link the
 // current slice to the previous slice in the same flow chain.
 void PrimesTraceParser::HandleFlows(
-    TrackId track_id,
+    SliceId slice_id,
     const primespb::TraceEdge_TraceEntityDetails_Decoder& details_decoder) {
   // Convert follows-from relationships into flows.
   if (details_decoder.has_follows_from_ids()) {
     for (auto it = details_decoder.follows_from_ids(); it; ++it) {
       uint64_t follows_from_id = it->as_uint64();
-      // Connect the flow from the leader to the current slice (which is
-      // enclosing/open on track_id).
-      context_->flow_tracker->End(track_id,
+      // Connect the flow from the leader to the current slice.
+      context_->flow_tracker->End(slice_id,
                                   static_cast<FlowId>(follows_from_id),
-                                  /*bind_enclosing_slice=*/true,
                                   /*close_flow=*/false);
     }
   }
@@ -241,9 +239,9 @@ void PrimesTraceParser::HandleFlows(
     for (auto it = details_decoder.flow_ids(); it; ++it) {
       uint64_t flow_id = it->as_uint64();
       if (context_->flow_tracker->IsActive(flow_id)) {
-        context_->flow_tracker->Step(track_id, flow_id);
+        context_->flow_tracker->Step(slice_id, flow_id);
       } else {
-        context_->flow_tracker->Begin(track_id, flow_id);
+        context_->flow_tracker->Begin(slice_id, flow_id);
       }
     }
   }

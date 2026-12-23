@@ -16,14 +16,49 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "perfetto/ext/base/string_utils.h"
+#include "src/trace_processor/core/common/storage_types.h"
 
 namespace perfetto::trace_processor::pipeline {
+
+std::optional<PlanType> CommonType(const PlanType& a, const PlanType& b) {
+  if (a.is_null()) {
+    return b;
+  }
+  if (b.is_null()) {
+    return a;
+  }
+  if (a.is_unknown() && b.is_unknown()) {
+    return a;
+  }
+  if (a.is_unknown() || b.is_unknown()) {
+    const PlanType& known = a.is_unknown() ? b : a;
+    if (known.storage()->IsAnyOf<core::IntegerType>()) {
+      return PlanType(core::Int64{});
+    }
+    return known;
+  }
+  core::StorageType x = *a.storage();
+  core::StorageType y = *b.storage();
+  if (x == y) {
+    return a;
+  }
+  if (x.Is<core::String>() || y.Is<core::String>()) {
+    return std::nullopt;
+  }
+  if (x.Is<core::Double>() || y.Is<core::Double>()) {
+    return PlanType(core::Double{});
+  }
+  return PlanType(core::Int64{});
+}
 
 // A plan has tens of names, so a scan beats a hash table, in code as in time.
 NameId NameTable::Intern(std::string_view text) {
@@ -42,37 +77,69 @@ NameId NameTable::Intern(std::string_view text) {
   return id;
 }
 
-PlanNode::PlanNode(std::unique_ptr<PlanOperation> operation,
-                   std::vector<PlanNodeId> inputs)
-    : children_(std::move(inputs)), operation_(std::move(operation)) {}
-
-PlanNode::~PlanNode() = default;
-
-PlanNode::PlanNode(const PlanNode& other)
-    : children_(other.children()), operation_(other.operation_->Clone()) {}
-
-PlanNode& PlanNode::operator=(const PlanNode& other) {
-  if (this != &other) {
-    children_ = other.children();
-    operation_ = other.operation_->Clone();
-  }
-  return *this;
-}
-
-PlanNode::PlanNode(PlanNode&&) noexcept = default;
-PlanNode& PlanNode::operator=(PlanNode&&) noexcept = default;
-
-PlanNodeId LogicalPlan::AddNode(std::unique_ptr<PlanOperation> operation,
+PlanNodeId LogicalPlan::AddNode(PlanOperation* operation,
                                 std::initializer_list<PlanNodeId> children) {
-  return AddNode(std::move(operation), std::vector<PlanNodeId>(children));
+  return AddNode(operation, std::vector<PlanNodeId>(children));
 }
 
-PlanNodeId LogicalPlan::AddNode(std::unique_ptr<PlanOperation> operation,
+PlanNodeId LogicalPlan::AddNode(PlanOperation* operation,
                                 std::vector<PlanNodeId> children) {
   auto id = static_cast<PlanNodeId>(nodes_.size());
-  nodes_.emplace_back(std::move(operation), std::move(children));
+  nodes_.emplace_back(operation, std::move(children));
   root_ = id;
   return id;
+}
+
+PlanNodeId LogicalPlan::InsertBelow(PlanNodeId parent,
+                                    uint32_t input,
+                                    PlanOperation* operation) {
+  auto id = static_cast<PlanNodeId>(nodes_.size());
+  PlanNodeId child = nodes_[parent].children()[input];
+  nodes_.emplace_back(operation, std::vector<PlanNodeId>{child});
+  nodes_[parent].children()[input] = id;
+  return id;
+}
+
+void LogicalPlan::SortInputsFirst() {
+  constexpr PlanNodeId kUnplaced = UINT32_MAX;
+  std::vector<PlanNodeId> new_ids(nodes_.size(), kUnplaced);
+  std::vector<PlanNodeId> order;
+  std::vector<std::pair<PlanNodeId, size_t>> walk;
+  walk.emplace_back(root_, 0);
+  while (!walk.empty()) {
+    auto& [node, next] = walk.back();
+    const std::vector<PlanNodeId>& children = nodes_[node].children();
+    if (next < children.size()) {
+      PlanNodeId child = children[next++];
+      if (new_ids[child] == kUnplaced) {
+        walk.emplace_back(child, 0);
+      }
+      continue;
+    }
+    new_ids[node] = static_cast<PlanNodeId>(order.size());
+    order.push_back(node);
+    walk.pop_back();
+  }
+  std::vector<PlanNode> sorted;
+  sorted.reserve(order.size());
+  for (PlanNodeId id : order) {
+    sorted.push_back(std::move(nodes_[id]));
+    for (PlanNodeId& child : sorted.back().children()) {
+      child = new_ids[child];
+    }
+  }
+  nodes_ = std::move(sorted);
+  root_ = new_ids[root_];
+}
+
+std::vector<uint32_t> LogicalPlan::ParentCounts() const {
+  std::vector<uint32_t> parents(nodes_.size());
+  for (const PlanNode& node : nodes_) {
+    for (PlanNodeId child : node.children()) {
+      parents[child]++;
+    }
+  }
+  return parents;
 }
 
 void LogicalPlan::Bypass(PlanNodeId node) {
@@ -89,10 +156,18 @@ void LogicalPlan::Bypass(PlanNodeId node) {
   }
 }
 
-PlanOperation::~PlanOperation() = default;
-
 void PlanOperation::MoveSqlSourcesToDataframeArgs(const NameTable&,
                                                   std::vector<std::string>*) {}
+
+std::optional<uint32_t> PlanOperation::MovesCondition(ColumnId) const {
+  return std::nullopt;
+}
+
+std::vector<ColumnId> PlanOperation::RejectedNulls() const {
+  return {};
+}
+
+void PlanOperation::RejectNulls(ColumnId) {}
 
 void PlanOperation::Rewrite(BoundPlan*,
                             PlanNodeId,
@@ -108,7 +183,7 @@ std::vector<std::vector<InputColumn>> PlanOperation::CommonTypes() const {
 
 base::Status PlanOperation::ResolveDataframes(const LogicalPlan&,
                                               PlanNodeId,
-                                              const Catalog&,
+                                              const Catalog*,
                                               const PlanKey*,
                                               Bindings*) const {
   return base::OkStatus();
@@ -117,7 +192,7 @@ base::Status PlanOperation::ResolveDataframes(const LogicalPlan&,
 base::Status PlanOperation::BindDataframeArgs(
     const LogicalPlan&,
     PlanNodeId,
-    const std::vector<const core::dataframe::Dataframe*>&,
+    base::Span<const core::dataframe::Dataframe* const>,
     StringPool*,
     Bindings*) const {
   return base::OkStatus();

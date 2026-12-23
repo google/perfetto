@@ -18,24 +18,17 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/base/status.h"
-#include "perfetto/ext/base/status_macros.h"
-#include "perfetto/ext/base/status_or.h"
-#include "perfetto/ext/base/string_utils.h"
-#include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
-#include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/pipeline.h"
-#include "src/trace_processor/perfetto_sql/pipeline/compiler.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -43,99 +36,7 @@ namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 
 constexpr OperationRegistration IntervalIntersect::kRegistration{
-    SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION, &BuildPlan,
-    OperationRegistration::Encoding{2, &MakeOperation<IntervalIntersect>}};
-
-base::Status IntervalIntersect::BuildPlan(Compiler* c, uint32_t node) {
-  c->SetOperation("INTERVAL INTERSECTION");
-  const auto* n =
-      Node<SyntaqlitePerfettoIntervalIntersection>(c->parser(), node);
-  const auto* list =
-      Node<SyntaqlitePerfettoPipeSourceList>(c->parser(), n->operands);
-  uint32_t count = syntaqlite_list_count(list);
-  if (count < 2) {
-    return c->Expected(node, "at least two relations to intersect");
-  }
-  const SyntaqlitePerfettoPerColumnList* per =
-      syntaqlite_node_is_present(n->per)
-          ? Node<SyntaqlitePerfettoPerColumnList>(c->parser(), n->per)
-          : nullptr;
-  // A PER column listed again adds nothing to the grouping.
-  std::vector<std::pair<NameId, uint32_t>> per_columns;
-  for (uint32_t k = 0; per && k < syntaqlite_list_count(per); k++) {
-    uint32_t col_id = syntaqlite_list_child_id(per, k);
-    NameId name =
-        c->Name(Node<SyntaqlitePerfettoPerColumn>(c->parser(), col_id)->name);
-    if (std::none_of(per_columns.begin(), per_columns.end(),
-                     [&](const auto& p) { return c->Same(p.first, name); })) {
-      per_columns.emplace_back(name, col_id);
-    }
-  }
-
-  IntervalIntersect isect;
-  // The region's bounds are the operation's own, so they are named before an
-  // operand can bind anything.
-  NameId ts_name = c->Name("ts");
-  NameId dur_name = c->Name("dur");
-  isect.ts_ = c->AddColumn(ts_name, core::Int64{});
-  isect.dur_ = c->AddColumn(dur_name, core::Int64{});
-
-  c->Append({ts_name, isect.ts_}, node);
-  c->Append({dur_name, isect.dur_}, node);
-  std::vector<PlanNodeId> children;
-  for (uint32_t i = 0; i < count; i++) {
-    uint32_t source_id = syntaqlite_list_child_id(list, i);
-    const auto* source =
-        Node<SyntaqlitePerfettoPipeSource>(c->parser(), source_id);
-    std::optional<NameId> alias = Scan::SourceQualifier(c, *source);
-    if (!alias) {
-      return c->Expected(source_id,
-                         "an alias for the relation, as in `(...) AS x`");
-    }
-    if (c->FindAlias(*alias)) {
-      return c->Expected(source_id, "a different alias for each relation");
-    }
-    ASSIGN_OR_RETURN(SourceRelation relation,
-                     Scan::BuildRelation(c, source_id));
-    std::optional<ColumnId> ts = c->FindColumn(relation.columns, ts_name);
-    std::optional<ColumnId> dur = c->FindColumn(relation.columns, dur_name);
-    if (!ts || !dur) {
-      return c->Expected(source_id, c->Text(*alias) + " to have a " +
-                                        (ts ? "dur" : "ts") + " column");
-    }
-    IntervalIntersect::Operand operand;
-    operand.ts = *ts;
-    operand.dur = *dur;
-    for (const auto& [name, col_id] : per_columns) {
-      std::optional<ColumnId> key = c->FindColumn(relation.columns, name);
-      if (!key) {
-        return c->Expected(col_id, c->Text(*alias) + " to have a " +
-                                       c->Text(name) + " column");
-      }
-      operand.keys.push_back(*key);
-    }
-    // Every operand column is carried, reachable through the operand's alias
-    // and, for most, by its bare name too. The region's ts and dur are what
-    // a bare ts and dur mean, so an operand's own are found only through its
-    // alias. A PER column holds the same value in every operand, so only the
-    // first operand's is found by its bare name.
-    Compiler::Alias operand_alias{*alias, {}};
-    for (const NamedColumn& column : relation.columns) {
-      bool is_key = std::find(operand.keys.begin(), operand.keys.end(),
-                              column.id) != operand.keys.end();
-      bool is_bound = column.id == operand.ts || column.id == operand.dur;
-      c->Append(column, source_id,
-                /*qualified_only=*/is_bound || (is_key && i != 0));
-      operand_alias.columns.push_back(c->row().back());
-      operand.carried.push_back(column.id);
-    }
-    c->AddAlias(std::move(operand_alias));
-    children.push_back(relation.node);
-    isect.operands_.push_back(std::move(operand));
-  }
-  c->AddNode(std::move(isect), std::move(children));
-  return base::OkStatus();
-}
+    2, &MakeOperation<IntervalIntersect>};
 
 std::optional<uint32_t> IntervalIntersect::Prune(std::vector<bool>* needed) {
   // An intersection passes on only the operand columns used after it, but
@@ -159,7 +60,8 @@ std::optional<uint32_t> IntervalIntersect::Prune(std::vector<bool>* needed) {
 
 InputNeeds IntervalIntersect::Needs(uint32_t input) const {
   const Operand& operand = operands_[input];
-  return IntervalLaneNeeds(operand.ts, operand.dur, operand.keys);
+  return IntervalLaneNeeds("INTERVAL INTERSECTION", operand.ts, operand.dur,
+                           operand.keys);
 }
 
 std::vector<std::vector<InputColumn>> IntervalIntersect::CommonTypes() const {
@@ -194,9 +96,7 @@ OutputProperties IntervalIntersect::Derive(DeriveContext& c) const {
   std::vector<ColumnId> carried_keys;
   for (size_t k = 0; k < key_count; ++k) {
     for (const Operand& operand : operands_) {
-      const auto& carried = operand.carried;
-      if (std::find(carried.begin(), carried.end(), operand.keys[k]) !=
-          carried.end()) {
+      if (Contains(operand.carried, operand.keys[k])) {
         carried_keys.push_back(operand.keys[k]);
         break;
       }
@@ -205,6 +105,18 @@ OutputProperties IntervalIntersect::Derive(DeriveContext& c) const {
   if (key_count > 0 && carried_keys.size() == key_count) {
     out.arrangements.push_back({carried_keys, {}});
   }
+  // Each region starts at an operand's bound.
+  double max = 0;
+  double estimated = std::numeric_limits<double>::infinity();
+  for (uint32_t i = 0; i < operands_.size(); ++i) {
+    const std::optional<core::RowModel>& in = c.input(i).estimate;
+    if (!in) {
+      return out;
+    }
+    max += in->max();
+    estimated = std::min(estimated, in->estimated());
+  }
+  out.estimate = core::RowModel(max, std::min(estimated, max));
   return out;
 }
 
@@ -226,15 +138,11 @@ void IntervalIntersect::Lower(Lowering* c, const PlanNode& node) const {
     lowered.pipeline = side.FinishSide();
     inputs.push_back(std::move(lowered));
   }
-  c->SetSource(std::make_unique<ex::IntervalIntersect>(std::move(inputs)));
+  c->SetSource(c->New<ex::IntervalIntersect>(std::move(inputs)));
 }
 
 const OperationRegistration& IntervalIntersect::registration() const {
   return kRegistration;
-}
-
-std::unique_ptr<PlanOperation> IntervalIntersect::Clone() const {
-  return std::make_unique<IntervalIntersect>(*this);
 }
 
 void IntervalIntersect::Serialize(PlanCodec& c) {

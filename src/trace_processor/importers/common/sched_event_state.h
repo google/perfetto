@@ -20,6 +20,8 @@
 #include <limits>
 #include <vector>
 
+#include "perfetto/base/logging.h"
+#include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 
 namespace perfetto {
@@ -55,6 +57,7 @@ class SchedEventState {
   // Get the sched info for the given CPU, resizing the vector if necessary.
   PendingSchedInfo* GetPendingSchedInfoForCpu(uint32_t cpu) {
     if (PERFETTO_UNLIKELY(cpu >= pending_sched_per_cpu_.size())) {
+      PERFETTO_CHECK(cpu < CpuTracker::kMaxCpusPerMachine);
       pending_sched_per_cpu_.resize(cpu + 1);
     }
     return &pending_sched_per_cpu_[cpu];

@@ -17,9 +17,11 @@
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 
 #include <algorithm>
-#include <cstdint>
+#include <cstddef>
 #include <vector>
 
+#include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -37,17 +39,18 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
                                    }),
                     aggregates->end());
   for (const Aggregate& agg : *aggregates) {
-    if (agg.reads_column()) {
-      (*needed)[agg.column] = true;
+    for (ColumnId column : agg.columns) {
+      (*needed)[column] = true;
     }
   }
 }
 
-void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
+void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs) {
   for (const Aggregate& agg : aggregates) {
-    if (agg.reads_column()) {
-      needs->types_then.push_back({agg.column, core::Int64{}, false});
+    base::Span<const core::StorageType> types = agg.function->columns();
+    for (size_t i = 0; i < agg.columns.size(); ++i) {
+      needs->types_then.push_back({agg.columns[i], types[i], false});
     }
   }
 }
@@ -55,18 +58,23 @@ void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
   core::exec::AggregateCall call;
   call.function = agg.function;
-  if (agg.reads_column()) {
-    // TODO(lalitm): Replace this with numeric normalization and support
-    // Double totals. With dynamically typed input, a Double in a later batch
-    // may require promoting earlier Int64 values. Picking one numeric type
-    // for the whole column may then need a breaker that buffers the input.
-    call.column = c->QueryPosition(agg.column);
+  PERFETTO_CHECK(agg.columns.size() == agg.function->columns().size());
+  for (size_t i = 0; i < agg.columns.size(); ++i) {
+    call.columns[i] = c->QueryPosition(agg.columns[i]);
+    if (agg.function->columns()[i].Is<core::String>()) {
+      call.pool = c->context().pool;
+    }
   }
   return call;
 }
 
 void SerializeAggregates(PlanCodec& c, std::vector<Aggregate>* aggregates) {
-  c.Vec(aggregates);
+  aggregates->resize(c.Count(aggregates->size()));
+  for (Aggregate& agg : *aggregates) {
+    c.OneOf(core::exec::AggregateFunctions(), &agg.function);
+    c.Vec(&agg.columns);
+    c.Pod(&agg.output);
+  }
 }
 
 }  // namespace perfetto::trace_processor::pipeline

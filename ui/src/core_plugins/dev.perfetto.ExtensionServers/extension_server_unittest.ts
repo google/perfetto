@@ -12,14 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {
-  loadManifest,
-  initializeServers,
-  buildFetchRequest,
-} from './extension_server';
-import type {AppImpl} from '../../core/app_impl';
-import type {Macro} from '../../core/command_manager';
-import type {SqlPackage} from '../../public/extra_sql_packages';
+import {loadManifest, loadServers, buildFetchRequest} from './extension_server';
 import type {ExtensionServer, UserInput} from './types';
 
 // =============================================================================
@@ -42,30 +35,6 @@ function mockErrorResponse(status = 404) {
     ok: false,
     status,
   } as Response);
-}
-
-type MacroWithSource = Macro & {source?: string};
-
-// Mock AppImpl for testing initializeExtensions
-function createMockAppImpl() {
-  const macrosAdded: Array<Promise<ReadonlyArray<MacroWithSource>>> = [];
-  const sqlPackagesAdded: Array<Promise<ReadonlyArray<SqlPackage>>> = [];
-  const protoDescriptorsAdded: Array<Promise<ReadonlyArray<string>>> = [];
-
-  return {
-    addMacros: vi.fn((p: Promise<ReadonlyArray<MacroWithSource>>) => {
-      macrosAdded.push(p);
-    }),
-    addSqlPackages: vi.fn((p: Promise<ReadonlyArray<SqlPackage>>) => {
-      sqlPackagesAdded.push(p);
-    }),
-    addProtoDescriptors: vi.fn((p: Promise<ReadonlyArray<string>>) => {
-      protoDescriptorsAdded.push(p);
-    }),
-    getMacrosAdded: () => macrosAdded,
-    getSqlPackagesAdded: () => sqlPackagesAdded,
-    getProtoDescriptorsAdded: () => protoDescriptorsAdded,
-  };
 }
 
 // =============================================================================
@@ -135,14 +104,14 @@ describe('extension_server', () => {
     });
   });
 
-  describe('initializeExtensions', () => {
-    test('handles empty server list', () => {
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, []);
+  describe('loadServers', () => {
+    test('handles empty server list', async () => {
+      const content = await loadServers([]);
 
-      expect(mockApp.addMacros).not.toHaveBeenCalled();
-      expect(mockApp.addSqlPackages).not.toHaveBeenCalled();
-      expect(mockApp.addProtoDescriptors).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(content.macros).toEqual([]);
+      expect(content.sqlPackages).toEqual([]);
+      expect(content.protoDescriptors).toEqual([]);
     });
 
     test('skips disabled servers', async () => {
@@ -154,14 +123,10 @@ describe('extension_server', () => {
       };
       mockFetch.mockImplementation(() => mockJsonResponse(manifest));
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [
-        testExtServer({enabled: false}),
-      ]);
+      const content = await loadServers([testExtServer({enabled: false})]);
 
-      expect(mockApp.addMacros).not.toHaveBeenCalled();
-      expect(mockApp.addSqlPackages).not.toHaveBeenCalled();
-      expect(mockApp.addProtoDescriptors).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(content.macros).toEqual([]);
     });
 
     test('loads extensions for each enabled module', async () => {
@@ -201,19 +166,11 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
+      const content = await loadServers([testExtServer()]);
 
-      // Wait for all promises to settle
-      await Promise.all([
-        ...mockApp.getMacrosAdded(),
-        ...mockApp.getSqlPackagesAdded(),
-        ...mockApp.getProtoDescriptorsAdded(),
-      ]);
-
-      expect(mockApp.addMacros).toHaveBeenCalledTimes(1);
-      expect(mockApp.addSqlPackages).toHaveBeenCalledTimes(1);
-      expect(mockApp.addProtoDescriptors).toHaveBeenCalledTimes(1);
+      expect(content.macros.map((m) => m.id)).toEqual(['test.macro1']);
+      expect(content.sqlPackages).toHaveLength(1);
+      expect(content.protoDescriptors).toEqual(['base64descriptor']);
     });
 
     test('loads macros when feature is supported', async () => {
@@ -236,10 +193,7 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
-
-      const macrosResult = await mockApp.getMacrosAdded()[0];
+      const {macros: macrosResult} = await loadServers([testExtServer()]);
       expect(macrosResult).toEqual(macros.map((m) => ({...m, source: 'Test'})));
     });
 
@@ -258,14 +212,11 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
-
-      const [macros, sqlPackages, protos] = await Promise.all([
-        mockApp.getMacrosAdded()[0],
-        mockApp.getSqlPackagesAdded()[0],
-        mockApp.getProtoDescriptorsAdded()[0],
-      ]);
+      const {
+        macros,
+        sqlPackages,
+        protoDescriptors: protos,
+      } = await loadServers([testExtServer()]);
 
       expect(macros).toEqual([]);
       expect(sqlPackages).toEqual([]);
@@ -287,26 +238,21 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [
+      const {macros} = await loadServers([
         testExtServer(), // Requesting 'default' module which doesn't exist
       ]);
 
-      const macros = await mockApp.getMacrosAdded()[0];
       expect(macros).toEqual([]);
     });
 
     test('handles fetch failures gracefully', async () => {
       mockFetch.mockImplementation(() => mockErrorResponse(500));
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
-
-      const [macros, sqlPackages, protos] = await Promise.all([
-        mockApp.getMacrosAdded()[0],
-        mockApp.getSqlPackagesAdded()[0],
-        mockApp.getProtoDescriptorsAdded()[0],
-      ]);
+      const {
+        macros,
+        sqlPackages,
+        protoDescriptors: protos,
+      } = await loadServers([testExtServer()]);
 
       expect(macros).toEqual([]);
       expect(sqlPackages).toEqual([]);
@@ -341,17 +287,9 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [
+      const {macros} = await loadServers([
         testExtServer({enabledModules: ['default', 'android']}),
       ]);
-
-      // One aggregated call per server, regardless of module count.
-      expect(mockApp.addMacros).toHaveBeenCalledTimes(1);
-      expect(mockApp.addSqlPackages).toHaveBeenCalledTimes(1);
-      expect(mockApp.addProtoDescriptors).toHaveBeenCalledTimes(1);
-
-      const macros = await mockApp.getMacrosAdded()[0]!;
       expect(macros.map((m) => m.id).sort()).toEqual([
         'test.android1',
         'test.default1',
@@ -394,12 +332,9 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [
+      const {sqlPackages} = await loadServers([
         testExtServer({enabledModules: ['default', 'android']}),
       ]);
-
-      const sqlPackages = await mockApp.getSqlPackagesAdded()[0]!;
       expect(sqlPackages).toHaveLength(1);
       expect(sqlPackages[0]?.name).toBe('test');
       expect(sqlPackages[0]?.modules.map((m) => m.name).sort()).toEqual([
@@ -431,10 +366,7 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
-
-      const sqlPackages = await mockApp.getSqlPackagesAdded()[0]!;
+      const {sqlPackages} = await loadServers([testExtServer()]);
       expect(sqlPackages).toHaveLength(1);
       expect(sqlPackages[0]?.name).toBe('myext');
       expect(sqlPackages[0]?.modules).toHaveLength(2);
@@ -461,11 +393,8 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
-
       // Should return empty array due to validation failure
-      const macros = await mockApp.getMacrosAdded()[0];
+      const {macros} = await loadServers([testExtServer()]);
       expect(macros).toEqual([]);
     });
 
@@ -490,11 +419,8 @@ describe('extension_server', () => {
         return mockErrorResponse(404);
       });
 
-      const mockApp = createMockAppImpl();
-      initializeServers(mockApp as unknown as AppImpl, [testExtServer()]);
-
       // Should return empty array due to validation failure
-      const sqlPackages = await mockApp.getSqlPackagesAdded()[0];
+      const {sqlPackages} = await loadServers([testExtServer()]);
       expect(sqlPackages).toEqual([]);
     });
   });

@@ -13,25 +13,26 @@
 // limitations under the License.
 
 // The "Memory Breakdown" panel: a complete breakdown of resident
-// memory for one process, from smaps, rendered as a nested flame-chart. The
-// Native and Java blocks are optionally split a third level using cross-source
-// figures (heapprofd unreleased / heap-graph reachable). Self-contained: owns
-// its own query slot and loading logic and shows the latest smaps snapshot.
+// memory for one process, from smaps, rendered as an interactive SVG treemap
+// (with an optional sunburst toggle). The Native and Java blocks are
+// optionally split a third level using cross-source figures (heapprofd
+// unreleased / heap-graph reachable). Self-contained: owns its own query slot
+// and loading logic and shows the selected smaps snapshot.
 
 import m from 'mithril';
 import {AsyncMemo} from '../../../../../base/async_memo';
 import {Time, type time} from '../../../../../base/time';
-import {
-  FlamegraphChart,
-  type FlamegraphChartSegment,
-} from '../../../../../components/widgets/charts/flamegraph_chart';
+import type {HierarchySegment} from '../../../../../components/widgets/charts_svg/hierarchy_chart';
+import {SunburstSvg} from '../../../../../components/widgets/charts_svg/sunburst_svg';
+import {TreemapSvg} from '../../../../../components/widgets/charts_svg/treemap_svg';
 import type {Trace} from '../../../../../public/trace';
 import {SMAPS_TRACK_KIND} from '../../../../../public/track_kinds';
 import {LONG, NUM, STR} from '../../../../../trace_processor/query_result';
-import {Callout} from '../../../components/callout';
+import {Callout} from '../../../../../widgets/callout';
 import {Intent} from '../../../../../widgets/common';
+import {RadioGroup} from '../../../../../widgets/radio_group';
 import {Panel} from '../../../components/panel';
-import {deltaText, formatBytes, formatDelta} from '../mem_format';
+import {deltaText, formatDelta} from '../mem_format';
 import {findProcessTrack, showInTimelineLink} from '../process_links';
 import {nearestByTs} from '../selection';
 import {emptyPanel, loadingPanel} from '../section_widgets';
@@ -42,6 +43,7 @@ import {
   SMAPS_FILE_BUCKET_CASE_SQL,
   smapsCategoryColor,
 } from '../smaps_categories';
+import {formatBytesIec} from '../../../../../base/bytes_format';
 
 // File-backed subcategories for the memory map's second level, in display
 // order. Keys match the buckets produced by SMAPS_FILE_BUCKET_CASE_SQL. All
@@ -134,14 +136,16 @@ interface MemExtras {
   readonly javaReachable: number; // reachable Java heap + native registry bytes
 }
 
-// The flame-tree for the selected snapshot, built in a slot keyed by the
+// The hierarchy tree for the selected snapshot, built in a slot keyed by the
 // selection so it's constructed once per snapshot change rather than on every
 // redraw - the chart's hover tooltip drives frequent redraws, and rebuilding
 // the whole tree (and its baseline diff) on each one is wasted work. In compare
 // mode each block carries its Δ vs the baseline snapshot's tree.
 interface MemTreeResult {
-  readonly tree: FlamegraphChartSegment;
+  readonly tree: HierarchySegment;
 }
+
+type BreakdownChartMode = 'treemap' | 'sunburst';
 
 interface MemoryMapData {
   readonly snapshots: MemSnapshot[];
@@ -160,9 +164,10 @@ export interface MemoryMapAttrs {
 export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
   // Per-snapshot tree inputs (keyed by upid; the selection doesn't reload it).
   private readonly slot = new AsyncMemo<MemoryMapData>();
-  // The flame-tree for the selected/baseline snapshot, keyed by selection so it
-  // is only (re)built when the snapshot changes, not on every redraw.
+  // The hierarchy tree for the selected/baseline snapshot, keyed by selection
+  // so it is only (re)built when the snapshot changes, not on every redraw.
   private readonly treeSlot = new AsyncMemo<MemTreeResult>();
+  private chartMode: BreakdownChartMode = 'treemap';
 
   onremove() {
     this.slot.dispose();
@@ -189,16 +194,10 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
 
     // Resolve the selection to snapshots. No selection → latest.
     const snap = nearestByTs(snaps, selTs)!;
-    const selIdx = snaps.indexOf(snap);
-    const baseSnap =
-      baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
-    const base =
-      baseSnap !== undefined && baseSnap.ts !== snap.ts ? baseSnap : undefined;
-    const baseIdx = base !== undefined ? snaps.indexOf(base) : undefined;
-    const comparing = base !== undefined;
+    const base = baseTs !== undefined ? nearestByTs(snaps, baseTs) : undefined;
 
-    // The flame-tree for the resolved snapshot, built (with its baseline diff)
-    // in a slot keyed by the selection so it's only constructed when the
+    // The hierarchy tree for the resolved snapshot, built (with its baseline
+    // diff) in a slot keyed by the selection so it's only constructed when the
     // snapshot changes, not on every (hover-driven) redraw.
     const tree = this.treeSlot.use({
       key: {
@@ -209,14 +208,19 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       },
       compute: async () => {
         // In compare mode, annotate each block with its Δ vs the baseline tree.
+        const selExtras = await loadExtras(trace, upid, snap.ts);
         const baseByLabel =
           base !== undefined
             ? flattenMemTree(
-                buildMemTree(base, await loadExtras(trace, upid, base.ts)),
+                buildMemTree(
+                  base,
+                  base.ts === snap.ts
+                    ? selExtras
+                    : await loadExtras(trace, upid, base.ts),
+                ),
                 new Map(),
               )
             : undefined;
-        const selExtras = await loadExtras(trace, upid, snap.ts);
         return {tree: buildMemTree(snap, selExtras, baseByLabel)};
       },
     }).data?.tree;
@@ -272,38 +276,51 @@ export class MemoryMap implements m.ClassComponent<MemoryMapAttrs> {
       Panel,
       m(Panel.Header, {
         title: TITLE,
-        controls: showInTimelineLink(trace, smapsTrackNode?.uri, snap.eventId),
+        help:
+          'Proportional breakdown of RSS + swap from the selected ' +
+          '/proc/<pid>/smaps snapshot (profiler_smaps). Native and Java ' +
+          'sub-blocks cross-reference heapprofd and Java heap graph data ' +
+          'when available. Click any region to zoom in.',
+        controls: [
+          showInTimelineLink(trace, smapsTrackNode?.uri, snap.eventId),
+          m(
+            RadioGroup,
+            {
+              selectedValue: this.chartMode,
+              onValueChange: (value) => {
+                if (value === 'treemap' || value === 'sunburst') {
+                  this.chartMode = value;
+                }
+              },
+            },
+            m(
+              RadioGroup.Button,
+              {value: 'treemap', icon: 'grid_view', title: 'Treemap view'},
+              'Treemap',
+            ),
+            m(
+              RadioGroup.Button,
+              {value: 'sunburst', icon: 'donut_large', title: 'Sunburst view'},
+              'Sunburst',
+            ),
+          ),
+        ],
       }),
       m(
         Panel.Body,
         m('.pf-memscope-memmap', [
-          m(Callout, {intent: Intent.Primary}, insight),
-          m('.pf-memscope-memmap__section-header', [
-            m(
-              'span.pf-memscope-memmap__section-title',
-              {
-                className:
-                  comparing && baseIdx !== undefined
-                    ? 'pf-memscope-memmap__section-title--diff'
-                    : 'pf-memscope-memmap__section-title--straight',
-              },
-              comparing && baseIdx !== undefined
-                ? `Diffing snapshot #${baseIdx + 1} → #${selIdx + 1}`
-                : `Snapshot #${selIdx + 1} - t=${snap.x.toFixed(0)}s`,
-            ),
-            m(
-              'span.pf-memscope-memmap__section-hint',
-              comparing
-                ? 'block widths from the later snapshot - hover for Δ vs baseline'
-                : 'absolute resident memory - hover a block for details',
-            ),
-          ]),
+          m(Callout, {icon: 'lightbulb', intent: Intent.Primary}, insight),
           tree !== undefined
-            ? m(FlamegraphChart, {
-                data: tree,
-                formatValue: formatBytes,
-                hideRoot: true,
-              })
+            ? this.chartMode === 'treemap'
+              ? m(TreemapSvg, {
+                  data: tree,
+                  formatValue: formatBytesIec,
+                  maxVisibleDepth: 3,
+                })
+              : m(SunburstSvg, {
+                  data: tree,
+                  formatValue: formatBytesIec,
+                })
             : m('.pf-memscope-placeholder', 'Building memory map…'),
         ]),
       ),
@@ -452,19 +469,21 @@ async function loadExtras(
   return {nativeSeen, javaReachable};
 }
 
-// Builds the nested region tree for one snapshot, shaped for FlameChartSimple.
-// The root is the resident+swap total; each level splits proportionally:
+// Builds the nested region tree for one snapshot, shaped for TreemapSvg and
+// SunburstSvg. The root is the resident+swap total; each level splits
+// proportionally:
 //   root        → File-backed / Anonymous / Graphics / Other
 //   File-backed → .so / .jar-.oat / resources / other
 //   Anonymous   → Native / Java / Thread stacks / Other anon
 //   Native      → Seen by profiler / Allocator overhead
 //   Java        → Reachable / Unreachable / other
-// `baseByLabel` (compare mode) adds a "Δ vs baseline" line to each tooltip.
+// `baseByLabel` (compare mode) adds a "Δ vs baseline" line to each tooltip
+// and an inline delta badge in the synchronized legend.
 function buildMemTree(
   snap: MemSnapshot,
   extras: MemExtras,
   baseByLabel?: Map<string, number>,
-): FlamegraphChartSegment {
+): HierarchySegment {
   const get = (key: string) => snap.byCategory.get(key);
   const resSwap = (r?: CategoryBytes) => (r ? r.rss + r.swap : 0);
 
@@ -500,24 +519,36 @@ function buildMemTree(
     label: string,
     bytes: number,
     color: string,
-    children: FlamegraphChartSegment[] = [],
-  ): FlamegraphChartSegment => {
+    children: HierarchySegment[] = [],
+  ): HierarchySegment => {
     const share = total > 0 ? ((bytes / total) * 100).toFixed(1) : '0';
     const tip: m.Children = [
-      m('.pf-flamechart-tooltip__name', label),
-      m('.pf-flamechart-tooltip__value', `${formatBytes(bytes)} - ${share}%`),
+      m('.pf-hierarchy-tooltip__name', label),
+      m('.pf-hierarchy-tooltip__value', `${formatBytesIec(bytes)} · ${share}%`),
     ];
     const baseBytes = baseByLabel?.get(label);
+    const delta =
+      baseBytes !== undefined ? deltaText(bytes - baseBytes) : undefined;
     if (baseBytes !== undefined) {
       tip.push(
-        deltaText(bytes - baseBytes, `Δ ${formatDelta(bytes - baseBytes)}`),
+        m(
+          '.pf-hierarchy-tooltip__meta',
+          deltaText(bytes - baseBytes, `Δ ${formatDelta(bytes - baseBytes)}`),
+        ),
       );
     }
     const info = MEMMAP_BLOCK_INFO[label];
     if (info !== undefined) {
-      tip.push(m('.pf-flamechart-tooltip__desc', info));
+      tip.push(m('.pf-hierarchy-tooltip__desc', info));
     }
-    return {name: label, value: bytes, cssColor: color, children, tooltip: tip};
+    return {
+      name: label,
+      value: bytes,
+      color,
+      children,
+      delta,
+      tooltip: tip,
+    };
   };
 
   // File-backed second level: split into path buckets, scaled so they sum to
@@ -583,7 +614,7 @@ function buildMemTree(
 // Flattens a region tree to a label → bytes map, for diffing one snapshot's
 // tree against another's (labels are unique across the tree).
 function flattenMemTree(
-  seg: FlamegraphChartSegment,
+  seg: HierarchySegment,
   out: Map<string, number>,
 ): Map<string, number> {
   out.set(seg.name, seg.value);

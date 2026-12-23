@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 
 #include <cstdint>
-#include <memory>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/containers/string_pool.h"
@@ -83,8 +82,9 @@ base::Status ReadKeys(const ColumnView& column,
                       const Selection& selection,
                       bool nullable,
                       FlexVector<Variant>* out) {
-  Variant* keys = out->data();
   uint32_t count = selection.size();
+  out->resize(count);
+  Variant* keys = out->data();
   // Locals: the keys written could otherwise alias them.
   uint32_t start = column.start();
   const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
@@ -93,10 +93,10 @@ base::Status ReadKeys(const ColumnView& column,
     for (uint32_t i = 0; i < count; ++i) {
       const Variant& cell = cells[indices ? indices[i] : i];
       if (cell.type == Variant::Type::kDouble) {
-        return base::ErrStatus("TREE NUMBER NODES: an id cannot be a float");
+        return base::ErrStatus("an id cannot be a float");
       }
       if (cell.type == Variant::Type::kNull && !nullable) {
-        return base::ErrStatus("TREE NUMBER NODES: a row has no id");
+        return base::ErrStatus("a row has no id");
       }
       keys[i] = cell;
     }
@@ -115,7 +115,7 @@ base::Status ReadKeys(const ColumnView& column,
   } else if (type.Is<String>()) {
     KeysOf<StringPool::Id>(column, selection, keys);
   } else {
-    return base::ErrStatus("TREE NUMBER NODES: an id cannot be a float");
+    return base::ErrStatus("an id cannot be a float");
   }
   const BitVector* validity = column.validity();
   if (!validity) {
@@ -128,7 +128,7 @@ base::Status ReadKeys(const ColumnView& column,
       continue;
     }
     if (!nullable) {
-      return base::ErrStatus("TREE NUMBER NODES: a row has no id");
+      return base::ErrStatus("a row has no id");
     }
     keys[i] = Variant::Null();
   }
@@ -168,26 +168,13 @@ bool ParentsInOrder(const ColumnView& ids,
 
 }  // namespace
 
-TreeNumberNodes::TreeNumberNodes(uint32_t id_column, uint32_t parent_column)
-    : id_column_(id_column), parent_column_(parent_column) {}
+TreeNumberNodes::TreeNumberNodes(uint32_t id_column,
+                                 uint32_t parent_column,
+                                 const char* stage)
+    : id_column_(id_column), parent_column_(parent_column), stage_(stage) {}
 
-TreeNumberNodes::~TreeNumberNodes() = default;
-TreeNumberNodes::State::~State() = default;
-
-std::unique_ptr<OperatorState> TreeNumberNodes::MakeState(
-    Context& context) const {
-  auto state = std::make_unique<State>(context);
-  state->ids = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);
-  state->parents = FlexVector<Variant>::CreateWithSize(kMaxBatchRows);
-  return state;
-}
-
-base::Status TreeNumberNodes::status(const OperatorState& state) const {
-  return state.Cast<const State>().status;
-}
-
-bool TreeNumberNodes::IsDenseForTesting(const OperatorState& state) const {
-  return state.Cast<const State>().dense;
+OperatorState* TreeNumberNodes::MakeState(Context& context) const {
+  return context.NewState<State>();
 }
 
 uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
@@ -202,8 +189,8 @@ uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
       }
       if (key.value == static_cast<int64_t>(s.numbered)) {
         if (s.numbered == kNoNode) {
-          s.status = base::ErrStatus(
-              "TREE NUMBER NODES: the relation has too many nodes");
+          s.Fail(
+              base::ErrStatus("%s: the relation has too many nodes", stage_));
           return kNoNode;
         }
         return s.numbered++;
@@ -219,8 +206,7 @@ uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
     return *existing;
   }
   if (s.numbered == kNoNode) {
-    s.status =
-        base::ErrStatus("TREE NUMBER NODES: the relation has too many nodes");
+    s.Fail(base::ErrStatus("%s: the relation has too many nodes", stage_));
     return kNoNode;
   }
   uint32_t assigned = s.numbered++;
@@ -259,7 +245,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
     status = ReadKeys(in.column(parent_column_), selection, true, &s.parents);
   }
   if (!status.ok()) {
-    s.status = status;
+    s.Fail(base::ErrStatus("%s: %s", stage_, status.c_message()));
     return false;
   }
   // Locals: Number() and the numbers written could otherwise change them.
@@ -270,15 +256,14 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
   uint32_t* parent_nodes = output.parent_nodes;
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t node = Number(s, ids[i]);
-    if (!s.status.ok()) {
+    if (s.failed()) {
       return false;
     }
     if (s.has_row.size() <= node) {
       s.has_row.resize(node + 1);
     }
     if (s.has_row.is_set(node)) {
-      s.status = base::ErrStatus(
-          "TREE NUMBER NODES: more than one row has the same id");
+      s.Fail(base::ErrStatus("%s: more than one row has the same id", stage_));
       return false;
     }
     s.has_row.set(node);
@@ -290,7 +275,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
       continue;
     }
     parent_nodes[row] = Number(s, parents[i]);
-    if (!s.status.ok()) {
+    if (s.failed()) {
       return false;
     }
   }
@@ -300,8 +285,8 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
 bool TreeNumberNodes::Process(RowBatch& batch, OperatorState& state) const {
   State& s = state.Cast<State>();
   uint32_t count = batch.size();
-  ColumnBuffer nodes = s.context->TakeBuffer(sizeof(uint32_t));
-  ColumnBuffer parent_nodes = s.context->TakeBuffer(sizeof(uint32_t));
+  ColumnBuffer nodes = s.context().TakeBuffer(sizeof(uint32_t));
+  ColumnBuffer parent_nodes = s.context().TakeBuffer(sizeof(uint32_t));
   Numbers output{nodes.chunk().Values<uint32_t>(),
                  parent_nodes.chunk().Values<uint32_t>()};
   bool in_order = s.dense && NumberInOrder(batch, count, output, s);

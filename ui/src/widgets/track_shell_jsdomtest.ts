@@ -14,6 +14,7 @@
 
 import m from 'mithril';
 import {afterEach, beforeEach, describe, expect, test} from 'vitest';
+import {featureName} from '../base/feature_name';
 import {TrackShell} from './track_shell';
 
 let container: HTMLElement;
@@ -72,5 +73,66 @@ describe('TrackShell', () => {
 
     render(false);
     expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+  });
+
+  test('labels non-lite track headers with data-feature and omits it on lite or unowned tracks', () => {
+    const feature = featureName('cpu_frequency');
+    const render = (opts: {lite: boolean; pluginId?: string}) =>
+      m.render(
+        container,
+        m(TrackShell, {
+          title: 'T',
+          collapsed: true,
+          heightPx: 20,
+          pluginId: opts.pluginId,
+          feature,
+          lite: opts.lite,
+        }),
+      );
+
+    const header = () => container.querySelector('.pf-track__header');
+
+    render({lite: false, pluginId: 'com.example.A'});
+    expect(header()?.getAttribute('data-owner')).toBe('com.example.A');
+    expect(header()?.getAttribute('data-feature')).toBe('cpu_frequency');
+
+    render({lite: true, pluginId: 'com.example.A'});
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(header()?.hasAttribute('data-feature')).toBe(false);
+
+    render({lite: false, pluginId: undefined});
+    expect(header()?.hasAttribute('data-owner')).toBe(false);
+    expect(header()?.hasAttribute('data-feature')).toBe(false);
+  });
+
+  test('applies positioned class and layout vars only when topPx is provided', () => {
+    m.render(
+      container,
+      m(TrackShell, {
+        title: 'Normal flow',
+        collapsed: true,
+        heightPx: 24,
+      }),
+    );
+
+    const track = container.querySelector('.pf-track') as HTMLElement | null;
+    expect(track?.classList.contains('pf-track--positioned')).toBe(false);
+    expect(track?.style.getPropertyValue('--top')).toBe('');
+    expect(track?.style.getPropertyValue('--subtree-height')).toBe('');
+
+    m.render(
+      container,
+      m(TrackShell, {
+        title: 'Positioned',
+        collapsed: false,
+        heightPx: 18,
+        topPx: 0,
+        subtreeHeightPx: 90,
+      }),
+    );
+
+    expect(track?.classList.contains('pf-track--positioned')).toBe(true);
+    expect(track?.style.getPropertyValue('--top')).toBe('0');
+    expect(track?.style.getPropertyValue('--subtree-height')).toBe('90');
   });
 });

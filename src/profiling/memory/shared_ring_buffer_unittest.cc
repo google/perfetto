@@ -19,7 +19,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <mutex>
@@ -29,9 +31,15 @@
 #include <unordered_map>
 
 #include "perfetto/base/build_config.h"
+#include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/base/utils.h"
 #include "test/gtest_and_gmock.h"
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+#include <linux/memfd.h>
+#include <sys/syscall.h>
+#endif
 
 namespace perfetto {
 namespace profiling {
@@ -40,6 +48,32 @@ namespace {
 std::string ToString(const SharedRingBuffer::Buffer& buf_and_size) {
   return std::string(reinterpret_cast<const char*>(&buf_and_size.data[0]),
                      buf_and_size.size);
+}
+
+constexpr size_t kMaxMetaPageSize = 65536;
+
+base::ScopedFile CreateBackingFd(size_t total_size) {
+  base::ScopedFile fd;
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+  bool is_memfd = false;
+  fd.reset(static_cast<int>(syscall(__NR_memfd_create, "heapprofd_ringbuf_test",
+                                    MFD_CLOEXEC | MFD_ALLOW_SEALING)));
+  is_memfd = !!fd;
+#endif
+  if (!fd) {
+    fd = base::TempFile::Create(base::TempFile::LinkMode::kUnlinked)
+             .ValueOrDie()
+             .ReleaseFD();
+  }
+  PERFETTO_CHECK(fd);
+  PERFETTO_CHECK(ftruncate(fd.get(), static_cast<off_t>(total_size)) == 0);
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+  if (is_memfd) {
+    PERFETTO_CHECK(fcntl(*fd, F_ADD_SEALS,
+                         F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) == 0);
+  }
+#endif
+  return fd;
 }
 
 bool TryWrite(SharedRingBuffer* wr, const char* src, size_t size) {
@@ -272,6 +306,106 @@ TEST(SharedRingBufferTest, InvalidSize) {
   const size_t kBufSize = base::GetSysPageSize() * 4 + 1;
   std::optional<SharedRingBuffer> wr = SharedRingBuffer::Create(kBufSize);
   EXPECT_EQ(wr, std::nullopt);
+}
+
+TEST(SharedRingBufferTest, CreateMinimumSize) {
+  const size_t page_size = base::GetSysPageSize();
+  std::optional<SharedRingBuffer> wr = SharedRingBuffer::Create(page_size);
+  ASSERT_TRUE(wr);
+  EXPECT_EQ(wr->size(), page_size);
+
+  std::optional<SharedRingBuffer> rd =
+      SharedRingBuffer::Attach(base::ScopedFile(dup(wr->fd())));
+  ASSERT_TRUE(rd);
+  EXPECT_EQ(rd->size(), page_size);
+
+  const std::string chunk(page_size * 3 / 4, 'a');
+  for (int i = 0; i < 2; i++) {
+    ASSERT_TRUE(TryWrite(&*wr, chunk.data(), chunk.size()));
+    auto buf = rd->BeginRead();
+    ASSERT_EQ(ToString(buf), chunk);
+    rd->EndRead(std::move(buf));
+  }
+}
+
+TEST(SharedRingBufferTest, AttachLargerMetaPageSize) {
+  const size_t page_size = base::GetSysPageSize();
+  if (page_size >= kMaxMetaPageSize) {
+    GTEST_SKIP() << "Host page size already at max supported metadata size";
+  }
+
+  // Simulate attaching from a smaller-page-size process (e.g. 4 KiB compat) to
+  // a buffer created by a larger-page-size daemon (e.g. 16 KiB heapprofd).
+  const size_t meta_size = std::min<size_t>(page_size * 4, kMaxMetaPageSize);
+  const size_t data_size = meta_size * 4;
+  base::ScopedFile fd = CreateBackingFd(meta_size + data_size);
+
+  std::optional<SharedRingBuffer> wr =
+      SharedRingBuffer::Attach(base::ScopedFile(dup(*fd)));
+  std::optional<SharedRingBuffer> rd = SharedRingBuffer::Attach(std::move(fd));
+  ASSERT_TRUE(wr);
+  ASSERT_TRUE(rd);
+  EXPECT_EQ(wr->size(), data_size);
+  EXPECT_EQ(rd->size(), data_size);
+
+  StructuredTest(&*wr, &*rd);
+
+  SharedRingBuffer moved(std::move(*rd));
+  EXPECT_FALSE(rd->is_valid());
+  EXPECT_TRUE(moved.is_valid());
+  EXPECT_EQ(moved.size(), data_size);
+}
+
+TEST(SharedRingBufferTest, AttachLargerMetaPageSizeMinimalData) {
+  const size_t page_size = base::GetSysPageSize();
+  if (page_size >= kMaxMetaPageSize) {
+    GTEST_SKIP() << "Host page size already at max supported metadata size";
+  }
+
+  // Single-set-bit backing file size: data_size == meta_size
+  // (e.g. 16 KiB meta + 16 KiB data = 32 KiB).
+  const size_t meta_size = std::min<size_t>(page_size * 4, kMaxMetaPageSize);
+  base::ScopedFile fd = CreateBackingFd(meta_size * 2);
+
+  std::optional<SharedRingBuffer> wr =
+      SharedRingBuffer::Attach(base::ScopedFile(dup(*fd)));
+  std::optional<SharedRingBuffer> rd = SharedRingBuffer::Attach(std::move(fd));
+  ASSERT_TRUE(wr);
+  ASSERT_TRUE(rd);
+  EXPECT_EQ(wr->size(), meta_size);
+  EXPECT_EQ(rd->size(), meta_size);
+
+  // Exercise wrap-around across the second mmap alias at offset = meta_size.
+  const std::string chunk(meta_size * 3 / 4, 'x');
+  for (int i = 0; i < 2; i++) {
+    ASSERT_TRUE(TryWrite(&*wr, chunk.data(), chunk.size()));
+    auto buf = rd->BeginRead();
+    ASSERT_EQ(ToString(buf), chunk);
+    rd->EndRead(std::move(buf));
+  }
+}
+
+TEST(SharedRingBufferTest, AttachInvalidSizes) {
+  const size_t page_size = base::GetSysPageSize();
+  EXPECT_EQ(SharedRingBuffer::Attach(CreateBackingFd(0)), std::nullopt);
+  EXPECT_EQ(SharedRingBuffer::Attach(CreateBackingFd(page_size)), std::nullopt);
+  EXPECT_EQ(SharedRingBuffer::Attach(CreateBackingFd(page_size * 4 + 1)),
+            std::nullopt);
+  EXPECT_EQ(SharedRingBuffer::Attach(CreateBackingFd(page_size * 7)),
+            std::nullopt);
+
+  const size_t oversized_meta =
+      std::max<size_t>(page_size, kMaxMetaPageSize) * 2;
+  EXPECT_EQ(SharedRingBuffer::Attach(CreateBackingFd(oversized_meta * 2)),
+            std::nullopt);
+  EXPECT_EQ(SharedRingBuffer::Attach(
+                CreateBackingFd(oversized_meta + oversized_meta * 2)),
+            std::nullopt);
+
+  if (page_size > 4096) {
+    EXPECT_EQ(SharedRingBuffer::Attach(CreateBackingFd(4096 + page_size * 4)),
+              std::nullopt);
+  }
 }
 
 TEST(SharedRingBufferTest, EmptyWrite) {

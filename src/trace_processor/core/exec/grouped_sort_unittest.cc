@@ -29,12 +29,11 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-
-using testing::ElementsAre;
 
 struct Output {
   std::vector<uint32_t> ids;
@@ -59,7 +58,7 @@ Output Drain(const Source& source, std::unique_ptr<GroupedSort> grouped_sort) {
 
 // A GroupedSort that groups by `column` and sorts each group by `keys`.
 std::unique_ptr<GroupedSort> GroupOn(uint32_t column,
-                                     std::vector<SortKey> keys = {}) {
+                                     FlexVector<SortKey> keys = {}) {
   return std::make_unique<GroupedSort>(
       GroupedSortSpec{{column}, std::move(keys)});
 }
@@ -70,13 +69,13 @@ TEST(GroupedSortTest, GroupsInOrderOfFirstRow) {
   test::ArraySource source({7, 3, 7, 5, 3, 7});
   Output out = Drain(source, GroupOn(1));
   ASSERT_TRUE(out.status.ok()) << out.status.message();
-  EXPECT_THAT(out.ids, ElementsAre(0, 2, 5, 1, 4, 3));
-  EXPECT_THAT(out.groups, ElementsAre(0, 0, 0, 1, 1, 2));
+  EXPECT_THAT(out.ids, testing::ElementsAre(0, 2, 5, 1, 4, 3));
+  EXPECT_THAT(out.groups, testing::ElementsAre(0, 0, 0, 1, 1, 2));
 
   out = Drain(source, GroupOn(1, {{0, /*descending=*/true}}));
   ASSERT_TRUE(out.status.ok()) << out.status.message();
-  EXPECT_THAT(out.ids, ElementsAre(5, 2, 0, 4, 1, 3));
-  EXPECT_THAT(out.groups, ElementsAre(0, 0, 0, 1, 1, 2));
+  EXPECT_THAT(out.ids, testing::ElementsAre(5, 2, 0, 4, 1, 3));
+  EXPECT_THAT(out.groups, testing::ElementsAre(0, 0, 0, 1, 1, 2));
 }
 
 }  // namespace

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type {FeatureName} from '../base/feature_name';
+
 // Describes a custom omnibox mode that plugins can register.
 // When the user types the trigger character in search mode, the omnibox
 // switches to this mode. The mode controls placeholder text, styling, and
@@ -29,6 +31,9 @@ export interface OmniboxModeDescriptor {
 
   // Optional CSS class added to the omnibox container.
   readonly className?: string;
+
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
 
   // Called when the user presses Enter.
   // |text| is the current omnibox text.

@@ -24,6 +24,7 @@ import {
 } from '../component_harness/registry';
 import {Button, ButtonVariant} from './button';
 import {Callout} from './callout';
+import {Intent} from './common';
 import {HotkeyGlyphs} from './hotkey_glyphs';
 
 const SHORT_TEXT = 'This is a single-line callout message.';
@@ -159,6 +160,95 @@ export default {
       m(
         Callout,
         {
+          dismissible: args.dismissible !== 'false',
+          onDismiss: () => record('dismiss'),
+        },
+        LONG_TEXT,
+      ),
+    ),
+
+  // Callout with a title above the main content.
+  with_title: (args) =>
+    wrap(
+      args,
+      '360px',
+      m(
+        Callout,
+        {
+          icon: args.icon ?? Icons.Info,
+          title: args.title ?? 'Performance mode enabled',
+          dismissible: args.dismissible !== 'false',
+          onDismiss: () => record('dismiss'),
+        },
+        LONG_TEXT,
+      ),
+    ),
+
+  // Primary intent callout.
+  intent_primary: (args) =>
+    wrap(
+      args,
+      '360px',
+      m(
+        Callout,
+        {
+          icon: args.icon ?? Icons.Info,
+          intent: Intent.Primary,
+          title: args.title,
+          dismissible: args.dismissible !== 'false',
+          onDismiss: () => record('dismiss'),
+        },
+        LONG_TEXT,
+      ),
+    ),
+
+  // Success intent callout.
+  intent_success: (args) =>
+    wrap(
+      args,
+      '360px',
+      m(
+        Callout,
+        {
+          icon: args.icon ?? 'check_circle',
+          intent: Intent.Success,
+          title: args.title,
+          dismissible: args.dismissible !== 'false',
+          onDismiss: () => record('dismiss'),
+        },
+        LONG_TEXT,
+      ),
+    ),
+
+  // Warning intent callout.
+  intent_warning: (args) =>
+    wrap(
+      args,
+      '360px',
+      m(
+        Callout,
+        {
+          icon: args.icon ?? Icons.Warning,
+          intent: Intent.Warning,
+          title: args.title,
+          dismissible: args.dismissible !== 'false',
+          onDismiss: () => record('dismiss'),
+        },
+        LONG_TEXT,
+      ),
+    ),
+
+  // Danger intent callout.
+  intent_danger: (args) =>
+    wrap(
+      args,
+      '360px',
+      m(
+        Callout,
+        {
+          icon: args.icon ?? Icons.Error,
+          intent: Intent.Danger,
+          title: args.title,
           dismissible: args.dismissible !== 'false',
           onDismiss: () => record('dismiss'),
         },

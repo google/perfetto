@@ -63,7 +63,12 @@ export class TracingProtocol {
       const rxFrame = rxFrameBuf.readMessage();
       rxFrame && repsponsePromise.resolve(rxFrame);
     };
-    TracingProtocol.sendFrame(stream, txFrame);
+    stream.onClose = () => {
+      repsponsePromise.reject(
+        new Error('TracingProtocol stream closed during BindService'),
+      );
+    };
+    await TracingProtocol.sendFrame(stream, txFrame);
 
     // Wait for the IPC reply. There is no state machine or queueing needed at
     // this point (not just yet) because this is 1 req -> 1 reply.
@@ -107,6 +112,13 @@ export class TracingProtocol {
           : method.respType.create();
         resultPromise.resolve(response as ResponseType<T>);
       },
+      onError: (err: Error) => {
+        if ('failSilently' in method && method.failSilently) {
+          resultPromise.resolve(method.respType.create() as ResponseType<T>);
+        } else {
+          resultPromise.reject(err);
+        }
+      },
     };
     this.beginInvoke(methodName, req, pendingInvoke);
     return resultPromise;
@@ -124,6 +136,9 @@ export class TracingProtocol {
       onResponse: (data: Uint8Array | undefined, hasMore: boolean) => {
         streamDecoder.decode(data, hasMore);
       },
+      onError: (err: Error) => {
+        streamDecoder.fail(err);
+      },
     };
     this.beginInvoke(methodName, req, pendingInvoke);
     return streamDecoder as StreamingResponseType<T>;
@@ -138,7 +153,12 @@ export class TracingProtocol {
     if (this.stream.connected) {
       this.stream.close();
     }
+    const pending = [...this.pendingInvokes.values()];
     this.pendingInvokes.clear();
+    const closeErr = new Error('TracingProtocol stream closed');
+    for (const p of pending) {
+      p.onError(closeErr);
+    }
     this.onClose();
   }
 
@@ -157,6 +177,10 @@ export class TracingProtocol {
   ): void {
     const methodId = this.boundMethods.get(methodName);
     if (methodId === undefined) {
+      if (pendingInvoke.failSilently) {
+        pendingInvoke.onResponse(undefined, false);
+        return;
+      }
       throw new Error(`RPC Error: method ${methodName} not supported`);
     }
     const requestId = this.requestId++;
@@ -192,12 +216,18 @@ export class TracingProtocol {
     const frame = protos.IPCFrame.decode(frameData.slice());
     if (frame.msg === 'msgInvokeMethodReply') {
       const reply = ensureExists(frame.msgInvokeMethodReply);
-      const pendInvoke = ensureExists(this.pendingInvokes.get(frame.requestId));
-      // We process messages without a `replyProto` field (for instance
-      // `FreeBuffers` does not have `replyProto`). However, we ignore messages
-      // without a valid 'success' field.
+      const pendInvoke = this.pendingInvokes.get(frame.requestId);
+      if (pendInvoke === undefined) {
+        return;
+      }
+      // Reject via pendInvoke.onError rather than throwing synchronously inside
+      // stream.onData (which would crash AdbWebusbDevice.usbRxLoop).
       if (reply.success === false && !pendInvoke.failSilently) {
-        throw new Error(`Tracing Protocol: ${pendInvoke.methodName} failed`);
+        this.pendingInvokes.delete(frame.requestId);
+        pendInvoke.onError(
+          new Error(`Tracing Protocol: ${pendInvoke.methodName} failed`),
+        );
+        return;
       }
       pendInvoke.onResponse(
         reply.replyProto ?? undefined,
@@ -233,6 +263,7 @@ export class PacketStream {
   private traceBuf = new PacketAssembler();
 
   onTraceData: (packets: Uint8Array, hasMore: boolean) => void = () => {};
+  onError: (err: Error) => void = () => {};
 
   decode(data: Uint8Array | undefined, hasMore: boolean) {
     if (data === undefined) {
@@ -245,6 +276,10 @@ export class PacketStream {
     const rdresp = protos.ReadBuffersResponse.decode(data);
     const packets: Uint8Array = this.traceBuf.pushSlices(rdresp);
     this.onTraceData(packets, hasMore);
+  }
+
+  fail(err: Error) {
+    this.onError(err);
   }
 }
 
@@ -270,6 +305,11 @@ class ServiceStateMerger {
       this.promise.resolve(msg);
     }
   }
+
+  fail(err: Error) {
+    this.rxBuf.clear();
+    this.promise.reject(err);
+  }
 }
 
 const RPC_METHODS = {
@@ -293,6 +333,9 @@ const RPC_METHODS = {
   GetTraceStats: {
     argType: protos.GetTraceStatsRequest,
     respType: protos.GetTraceStatsResponse,
+    // Best-effort buffer-usage polling; avoid error dialogs on older traced or
+    // session stop races.
+    failSilently: true,
   },
   CloneSession: {
     argType: protos.CloneSessionRequest,
@@ -333,5 +376,6 @@ type StreamingResponseType<T extends RpcStreamingMethodName> = InstanceType<
 interface PendingInvoke {
   methodName: RpcAllMethodName; // This exists only to make debugging easier.
   onResponse: (data: Uint8Array | undefined, hasMore: boolean) => void;
+  onError: (err: Error) => void;
   failSilently?: boolean;
 }

@@ -7,11 +7,11 @@ protos/perfetto/common/.
 protos/perfetto/trace/.
 protos/third_party/android/.
 src/profiling/memory/test/data/.
-src/traced/probes/filesystem/testdata/.
 src/traced/probes/ftrace/test/data/.
 test/data/android_log_ring_buffer_mode.pb
 test/data/example_android_trace_30s.pb
 test/data/full_trace_filter.bytecode
 test/data/kallsyms.txt
 test/data/protovm_surfaceflinger.pftrace
+test/data/protovm_windowmanager.pftrace
 test/data/trace_with_uuid.pftrace

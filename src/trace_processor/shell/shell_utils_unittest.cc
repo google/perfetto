@@ -20,18 +20,21 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
+#include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/local_file_system.h"  // no-include-violation-check
+#include "src/trace_processor/shell/metrics.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor {
@@ -177,6 +180,56 @@ TEST(ShellUtilsTest, DisableFuchsia(ExportTraceToSqliteWritesToDisk)) {
       ScalarCount(reloaded.get(), "SELECT COUNT(*) FROM reimported." + table),
       ScalarCount(tp.get(), "SELECT COUNT(*) FROM " + table));
   reloaded.reset();
+}
+
+// Verifies SQL-only metric extension directories (empty protos/) succeed on
+// all builds, including Android-tree device builds without libprotobuf-full.
+TEST(ShellMetricsTest, LoadMetricExtensionProtosEmptyDirSucceeds) {
+  base::TempDir temp_dir = base::TempDir::Create();
+  auto tp = TraceProcessor::CreateInstance(Config());
+  base::Status status = LoadMetricExtensionProtos(
+      tp.get(), temp_dir.path() + "/", "protos/perfetto/metrics/ext/");
+  EXPECT_TRUE(status.ok()) << status.c_message();
+}
+
+// Verifies runtime .proto parsing fails cleanly on Android-tree device builds
+// (where libprotobuf-cpp-full is omitted) and succeeds elsewhere.
+TEST(ShellMetricsTest, RuntimeProtoParsingFollowsBuildConfig) {
+  base::TempDir temp_dir = base::TempDir::Create();
+  std::string proto_path = temp_dir.path() + "/test_ext.proto";
+  const char kProto[] =
+      "syntax = \"proto2\";\n"
+      "package perfetto.protos;\n"
+      "import \"protos/perfetto/metrics/metrics.proto\";\n"
+      "message TestShellMetric { optional int64 v = 1; }\n"
+      "extend TraceMetrics { optional TestShellMetric test_shell_metric = "
+      "9998; "
+      "}\n";
+  {
+    auto fd = base::OpenFile(proto_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    ASSERT_TRUE(fd);
+    ASSERT_GT(base::WriteAll(*fd, kProto, sizeof(kProto) - 1), 0);
+  }
+
+  auto tp_single = TraceProcessor::CreateInstance(Config());
+  base::Status single_status = ExtendMetricsProto(tp_single.get(), proto_path);
+  auto tp_dir = TraceProcessor::CreateInstance(Config());
+  base::Status dir_status = LoadMetricExtensionProtos(
+      tp_dir.get(), temp_dir.path() + "/", "protos/perfetto/metrics/ext/");
+  std::remove(proto_path.c_str());
+
+#if PERFETTO_BUILDFLAG(PERFETTO_ANDROID_BUILD) && \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+  EXPECT_FALSE(single_status.ok());
+  EXPECT_NE(single_status.message().find("not supported"), std::string::npos)
+      << single_status.c_message();
+  EXPECT_FALSE(dir_status.ok());
+  EXPECT_NE(dir_status.message().find("not supported"), std::string::npos)
+      << dir_status.c_message();
+#else
+  EXPECT_TRUE(single_status.ok()) << single_status.c_message();
+  EXPECT_TRUE(dir_status.ok()) << dir_status.c_message();
+#endif
 }
 
 }  // namespace

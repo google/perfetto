@@ -18,7 +18,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
@@ -34,10 +33,6 @@
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-using testing::Eq;
-using testing::Optional;
-
-using testing::ElementsAre;
 
 // Runs the step over a single batch of variants, in place.
 struct Asserted {
@@ -54,7 +49,7 @@ struct Asserted {
     batch.CopyFrom(input);
     return op.Process(batch, *state);
   }
-  base::Status status() const { return op.status(*state); }
+  base::Status status() const { return state->context().error(); }
 
   template <typename T>
   std::vector<T> Read() {
@@ -63,7 +58,7 @@ struct Asserted {
 
   Context context;
   AssertType op;
-  std::unique_ptr<OperatorState> state;
+  OperatorState* state;
   std::vector<Variant> values;
   RowBatch input;
   // The batch converted in place.
@@ -81,8 +76,10 @@ TEST(AssertTypeTest, TurnsVariantsIntoAFlatColumn) {
 
   EXPECT_EQ(run.batch.column(0).kind(), ColumnView::Kind::kFlat);
   EXPECT_TRUE(run.batch.column(0).type().Is<Int64>());
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(run.batch, 0),
-              ElementsAre(Optional(7), Eq(std::nullopt), Optional(9)));
+  EXPECT_THAT(
+      test::ReadNullableColumn<int64_t>(run.batch, 0),
+      testing::ElementsAre(testing::Optional(7), testing::Eq(std::nullopt),
+                           testing::Optional(9)));
 }
 
 // A value the target type cannot hold, either in a Variant or in a flat
@@ -127,12 +124,13 @@ TEST(AssertTypeTest, AValueTheTypeCannotHoldIsReported) {
             "an integer"},
        }) {
     AssertType op(0, c.type, "a");
-    std::unique_ptr<OperatorState> state = op.MakeState(context);
+    OperatorState* state = op.MakeState(context);
     RowBatch batch;
     batch.AddBorrowedColumn(ColumnView::Reference(c.stored, c.value));
     batch.SetRowCount(1);
     EXPECT_FALSE(op.Process(batch, *state));
-    EXPECT_THAT(op.status(*state).message(), testing::HasSubstr(c.message));
+    EXPECT_THAT(state->context().error().message(),
+                testing::HasSubstr(c.message));
   }
 }
 
@@ -142,26 +140,27 @@ TEST(AssertTypeTest, WideningASelectedFlatColumnRemapsValidity) {
   validity.set(1);
   Context context;
   AssertType op(0, AssertTypeTarget{Int64{}}, "a");
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch batch;
   batch.AddBorrowedColumn(
       ColumnView::Reference(StorageType{Uint32{}}, values.data(), &validity));
   test::Window(&batch, 1, 2);
 
   ASSERT_TRUE(op.Process(batch, *state));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(batch, 0),
-              ElementsAre(Optional(8), Eq(std::nullopt)));
-  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), ElementsAre(8, 0));
+  EXPECT_THAT(
+      test::ReadNullableColumn<int64_t>(batch, 0),
+      testing::ElementsAre(testing::Optional(8), testing::Eq(std::nullopt)));
+  EXPECT_THAT(test::ReadColumn<int64_t>(batch, 0), testing::ElementsAre(8, 0));
 }
 
 TEST(AssertTypeTest, AReusedNullSlotIsCleared) {
   Asserted run({Variant::Int64(7)}, AssertTypeTarget{Int64{}});
   ASSERT_TRUE(run.Process());
-  EXPECT_THAT(run.Read<int64_t>(), ElementsAre(7));
+  EXPECT_THAT(run.Read<int64_t>(), testing::ElementsAre(7));
 
   run.values[0] = Variant::Null();
   ASSERT_TRUE(run.Process());
-  EXPECT_THAT(run.Read<int64_t>(), ElementsAre(0));
+  EXPECT_THAT(run.Read<int64_t>(), testing::ElementsAre(0));
   EXPECT_FALSE(run.batch.column(0).validity()->is_set(0));
 }
 

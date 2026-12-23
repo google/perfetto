@@ -65,6 +65,10 @@ namespace perfetto::trace_processor::util {
 //    the first and last segments respectively by allowing them to happen
 //    somewhere after/before the beginning/end.
 //
+// A pattern with '?' or a character class is instead matched one UTF-8
+// character at a time, backtracking to the last star on a mismatch, as
+// SQLite does: such a pattern can match strings of different byte lengths.
+//
 // [1] https://research.swtch.com/glob
 class GlobMatcher {
  public:
@@ -87,17 +91,6 @@ class GlobMatcher {
   }
 
  private:
-  // Represents a portion of the pattern in between two * characters.
-  struct Segment {
-    // The portion of the pattern in the segment. Note that this will not
-    // contain a free '*' (i.e. outside a character class).
-    base::StringView pattern;
-
-    // The number of consumed characters in an input string if this segment
-    // matches.
-    uint32_t matched_chars;
-  };
-
   // It would be very rare for a glob pattern to have more than 4 stars so
   // reserve stack space for that many segments.
   static constexpr uint32_t kMaxSegmentsOnStack = 4;
@@ -107,52 +100,9 @@ class GlobMatcher {
   GlobMatcher(const GlobMatcher&) = delete;
   GlobMatcher& operator=(const GlobMatcher&) = delete;
 
-  // Returns whether |input| starts with the pattern in |segment| following
-  // glob matching rules.
-  bool StartsWith(base::StringView input, const Segment& segment) const {
-    if (!contains_char_class_or_question_) {
-      return base::StartsWith(input, segment.pattern);
-    }
-    return StartsWithSlow(input, segment);
-  }
-
-  // Returns whether |input| ends with the pattern in |segment| following
-  // glob matching rules.
-  bool EndsWith(base::StringView input, const Segment& segment) const {
-    if (!contains_char_class_or_question_) {
-      return base::EndsWith(input, segment.pattern);
-    }
-    // Ending with |segment| is the same as taking the substring of |in|
-    size_t start = input.size() - segment.matched_chars;
-    return StartsWithSlow(input.substr(start), segment);
-  }
-
-  // Returns the index where |input| matches the pattern in |segment|
-  // following glob matching rules or base::StringView::npos, if no such index
-  // exists.
-  size_t Find(base::StringView input,
-              const Segment& segment,
-              size_t start) const {
-    if (!contains_char_class_or_question_) {
-      return input.find(segment.pattern, start);
-    }
-    for (uint32_t i = 0; i < input.size(); ++i) {
-      if (StartsWithSlow(input.substr(i), segment)) {
-        return i;
-      }
-    }
-    return base::StringView::npos;
-  }
-
-  // Given a StringView starting at the boundary of a character class, returns
-  // a StringView containing only the parts inside the [] or base::StringView()
-  // if no character class exists.
-  static base::StringView ExtractCharacterClass(base::StringView input);
-
-  // Matches |in| against the given character class.
-  static bool MatchesCharacterClass(char input, base::StringView char_class);
-
-  static bool StartsWithSlow(base::StringView input, const Segment& segment);
+  // Matches |input| one character at a time: used when the pattern has '?' or
+  // a character class.
+  bool MatchesByCharacter(base::StringView input) const;
 
   // IMPORTANT: this should *not* be modified after the constructor as we store
   // pointers to the data inside here.
@@ -162,7 +112,7 @@ class GlobMatcher {
 
   // Chunks of the |pattern_| tokenized on '*'. See the class comment for more
   // info.
-  base::SmallVector<Segment, kMaxSegmentsOnStack> segments_;
+  base::SmallVector<base::StringView, kMaxSegmentsOnStack> segments_;
 
   bool leading_star_ = false;
   bool trailing_star_ = false;

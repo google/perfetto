@@ -17,6 +17,7 @@
 #include "src/trace_processor/importers/proto/graphics_event_module.h"
 
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include "perfetto/ext/base/flat_hash_map.h"
@@ -53,6 +54,7 @@ GraphicsEventModule::GraphicsEventModule(
       parser_(context),
       frame_parser_(context),
       frame_timeline_parser_(context),
+      vulkan_memory_tracker_(context),
       counter_id_key_id_(context->storage->InternString("counter_id")),
       counter_name_key_id_(context->storage->InternString("counter_name")) {
   RegisterForField(FrameworksNativeTracePacket::kFrameTimelineEventFieldNumber);
@@ -126,6 +128,10 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
 
     GpuCounterDescriptor::Decoder desc(interned->counter_descriptor());
     auto gpu_id = interned->gpu_id();
+    std::optional<uint32_t> gpu_domain_id;
+    if (interned->has_gpu_domain_id()) {
+      gpu_domain_id = interned->gpu_domain_id();
+    }
     auto group_metadata = parser_.BuildGroupMetadata(desc);
 
     base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>
@@ -136,7 +142,8 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
       if (!spec.has_counter_id() || !spec.has_name()) {
         continue;
       }
-      auto track_id = parser_.InternGpuCounterTrack(gpu_id, spec);
+      auto track_id =
+          parser_.InternGpuCounterTrack(gpu_id, spec, gpu_domain_id);
       if (counter_id_to_track.Insert(spec.counter_id(), track_id).second) {
         parser_.InsertCounterGroups(track_id, spec, group_metadata);
       }
@@ -246,7 +253,7 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
           args.ts, args.field.Cast<TracePacket::kGraphicsFrameEvent>());
       return;
     case TracePacket::kVulkanMemoryEventFieldNumber:
-      parser_.ParseVulkanMemoryEvent(
+      vulkan_memory_tracker_.ParseVulkanMemoryEvent(
           args.data.sequence_state.get(),
           args.field.Cast<TracePacket::kVulkanMemoryEvent>());
       return;
@@ -259,6 +266,10 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
           args.ts, args.field.Cast<TracePacket::kGpuMemTotalEvent>());
       return;
   }
+}
+
+void GraphicsEventModule::OnEventsFullyExtracted() {
+  parser_.OnEventsFullyExtracted();
 }
 
 }  // namespace perfetto::trace_processor

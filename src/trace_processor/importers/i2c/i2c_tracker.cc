@@ -15,7 +15,12 @@
  */
 
 #include "src/trace_processor/importers/i2c/i2c_tracker.h"
+
+#include <cinttypes>
+#include <cstdint>
+
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/public/compiler.h"
 
 namespace perfetto {
 namespace trace_processor {
@@ -31,11 +36,18 @@ I2cTracker::I2cTracker(TraceProcessorContext* context) : context_(context) {
 
 I2cTracker::~I2cTracker() = default;
 
+StringId I2cTracker::GetAdapterName(uint32_t adapter_nr) {
+  if (PERFETTO_LIKELY(adapter_nr < kMaxI2cAdapters))
+    return i2c_adapter_to_string_id_[adapter_nr];
+  base::StackString<32> name("i2c-%" PRIu32, adapter_nr);
+  return context_->storage->InternString(name.string_view());
+}
+
 void I2cTracker::Enter(int64_t ts,
                        UniqueTid utid,
                        uint32_t adapter_nr,
                        uint32_t msg_nr) {
-  StringId name = i2c_adapter_to_string_id_[adapter_nr];
+  StringId name = GetAdapterName(adapter_nr);
   if (name.is_null())
     return;
   TrackId track_id = context_->track_tracker->InternThreadTrack(utid);
@@ -55,7 +67,7 @@ void I2cTracker::Exit(int64_t ts,
                       UniqueTid utid,
                       uint32_t adapter_nr,
                       uint32_t nr_msgs) {
-  StringId name = i2c_adapter_to_string_id_[adapter_nr];
+  StringId name = GetAdapterName(adapter_nr);
   if (name.is_null())
     return;
   std::vector<I2cAdapterMessageCount>& ops = inflight_i2c_ops_[utid];

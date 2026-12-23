@@ -539,7 +539,9 @@ uint64_t EmitProtoTrackWithParentUuid(
     auto packet = trace_writer->NewTracePacket();
     auto* track_descriptor = packet->set_track_descriptor();
     track_descriptor->set_uuid(uuid);
-    track_descriptor->set_parent_uuid(parent_uuid);
+    if (parent_uuid) {
+      track_descriptor->set_parent_uuid(parent_uuid);
+    }
     AppendHlProtoFields(incr_state, track_descriptor, fields);
   }
   return uuid;

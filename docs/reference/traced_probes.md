@@ -161,7 +161,6 @@ data_sources: {
     *   `record_thread_names`: Record thread names.
     *   `scan_all_processes_on_start`: Dump the entire process tree at the
         start.
-    *   `resolve_process_fds`: Resolve file descriptor paths.
     *   `scan_smaps_rollup`: Read `/proc/[pid]/smaps_rollup`.
     *   `record_process_age`: Record process start time.
     *   `record_process_runtime`: Record user and kernel mode CPU times.
@@ -205,27 +204,6 @@ data_sources: {
     ```
 *   **Configuration**: This data source does not have a specific configuration
     proto.
-
-### `linux.inode_file_map` (Inode to File Path Mapping)
-
-*   **Description**: Maps inode numbers to file paths, which is useful for
-    correlating I/O events with the files being accessed.
-*   **Configuration Example**:
-    ```protobuf
-    data_sources: {
-      config {
-        name: "linux.inode_file_map"
-        inode_file_config {
-          scan_interval_ms: 10000
-          scan_delay_ms: 5000
-          scan_batch_size: 1000
-        }
-      }
-    }
-    ```
-*   **Configuration**: `InodeFileConfig` allows specifying `scan_mount_points`,
-    `mount_point_mapping` (to remap scan roots), `scan_interval_ms`,
-    `scan_delay_ms`, `scan_batch_size`, and `do_not_scan`.
 
 ### `perfetto.metatrace` (Perfetto Self-Tracing)
 

@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
@@ -36,15 +37,14 @@
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-
 AggregateCall Sum(uint32_t column) {
-  return {AggregateCall::Function::kSum, column};
+  return test::IntAggregate("SUM", column);
 }
 
 // Emits id, parent id and a value, in whatever order the rows were given.
@@ -70,9 +70,8 @@ class RowSource final : public Source {
     }
   }
 
-  std::unique_ptr<OperatorState> MakeState(Context& context) const override {
-    auto state = std::make_unique<State>();
-    state->context = &context;
+  OperatorState* MakeState(Context& context) const override {
+    auto state = context.NewState<State>();
     return state;
   }
   void Rewind(OperatorState& state) const override {
@@ -100,9 +99,9 @@ class RowSource final : public Source {
       }
     }
     out.Reset();
-    test::AddCopy(*s.context, s.ids, nullptr, &out);
-    test::AddCopy(*s.context, s.parents, &s.validity, &out);
-    test::AddCopy(*s.context, s.values, nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.ids), nullptr, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.parents), &s.validity, &out);
+    test::AddCopy(s.context(), base::MakeSpan(s.values), nullptr, &out);
     out.SetRowCount(count);
     s.offset += count;
     return true;
@@ -110,13 +109,12 @@ class RowSource final : public Source {
 
  private:
   struct State : OperatorState {
-    ~State() override;
-    Context* context = nullptr;
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t offset = 0;
-    std::vector<int64_t> ids;
-    std::vector<int64_t> parents;
-    std::vector<int64_t> values;
-    BitVector validity;
+    std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
+    std::vector<int64_t>& values = NewForState<std::vector<int64_t>>();
+    BitVector& validity = NewForState<BitVector>();
   };
 
   std::vector<int64_t> parents_;
@@ -125,12 +123,10 @@ class RowSource final : public Source {
   std::vector<uint32_t> order_;
 };
 
-RowSource::State::~State() = default;
-
 // The two folds written out directly: up sums everything below a node, down
 // sums everything above it.
-std::vector<int64_t> ReferenceUp(const std::vector<int64_t>& parent,
-                                 const std::vector<int64_t>& value) {
+std::vector<int64_t> ReferenceUp(base::Span<const int64_t> parent,
+                                 base::Span<const int64_t> value) {
   std::vector<int64_t> totals(parent.size(), 0);
   for (size_t row = 0; row < parent.size(); ++row) {
     for (int64_t walk = static_cast<int64_t>(row); walk >= 0;
@@ -141,8 +137,8 @@ std::vector<int64_t> ReferenceUp(const std::vector<int64_t>& parent,
   return totals;
 }
 
-std::vector<int64_t> ReferenceDown(const std::vector<int64_t>& parent,
-                                   const std::vector<int64_t>& value) {
+std::vector<int64_t> ReferenceDown(base::Span<const int64_t> parent,
+                                   base::Span<const int64_t> value) {
   std::vector<int64_t> totals(parent.size(), 0);
   for (size_t row = 0; row < parent.size(); ++row) {
     for (int64_t walk = static_cast<int64_t>(row); walk >= 0;
@@ -160,25 +156,29 @@ struct Result {
   uint32_t batches = 0;
 };
 
-Result Accumulate(const std::vector<int64_t>& parent,
-                  const std::vector<int64_t>& value,
+Result Accumulate(std::vector<int64_t> parent,
+                  std::vector<int64_t> value,
                   uint32_t chunk_rows,
                   bool up,
                   std::vector<uint32_t> order = {},
                   bool already_ordered = false) {
-  RowSource source(parent, value, chunk_rows, std::move(order));
+  ObjectArena arena;
+  size_t rows = parent.size();
+  RowSource source(std::move(parent), std::move(value), chunk_rows,
+                   std::move(order));
   // Ids become node numbers before anything else sees them.
-  std::vector<Pipeline::Step> number;
-  number.push_back(std::make_unique<TreeNumberNodes>(0, 1));
-  TreeAccumulateSpec spec{3, 4, {Sum(2)}};
-  std::vector<Pipeline::Step> accumulate;
+  FlexVector<Pipeline::Step> number;
+  number.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
+  FlexVector<Pipeline::Step> accumulate;
   if (up) {
-    accumulate.push_back(std::make_unique<TreeAccumulateUp>(spec));
+    accumulate.push_back(
+        arena.New<TreeAccumulateUp>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   } else {
-    accumulate.push_back(std::make_unique<TreeAccumulateDown>(spec));
+    accumulate.push_back(
+        arena.New<TreeAccumulateDown>(TreeAccumulateSpec{3, 4, {Sum(2)}}));
   }
   Result result;
-  result.totals.assign(parent.size(), 0);
+  result.totals.assign(rows, 0);
   auto read = [&result](const RowBatch& batch) {
     ++result.batches;
     std::vector<int64_t> ids = test::ReadColumn<int64_t>(batch, 0);
@@ -191,25 +191,25 @@ Result Accumulate(const std::vector<int64_t>& parent,
   if (up && !already_ordered) {
     // Child first holds every row, so ends the pipeline numbering them.
     test::AfterBreaker run(source, std::move(number),
-                           std::make_unique<TreeChildFirst>(3u, 4u),
+                           arena.New<TreeChildFirst>(3u, 4u, "TREE"),
                            std::move(accumulate));
     status = run.Drain(read);
   } else {
-    std::vector<Pipeline::Step> ops = std::move(number);
+    FlexVector<Pipeline::Step> ops = std::move(number);
     if (!already_ordered) {
-      ops.push_back(std::make_unique<TreeParentFirst>(3, 4));
+      ops.push_back(arena.New<TreeParentFirst>(3u, 4u, "TREE"));
     }
     for (auto& step : accumulate) {
       ops.push_back(std::move(step));
     }
     Context context;
     Pipeline pipeline(source, std::move(ops));
-    std::unique_ptr<OperatorState> state = pipeline.MakeState(context);
+    OperatorState* state = pipeline.MakeState(context);
     RowBatch batch;
     while (pipeline.GetData(batch, *state)) {
       read(batch);
     }
-    status = pipeline.status(*state);
+    status = state->context().error();
   }
   EXPECT_TRUE(status.ok()) << status.message();
   return result;
@@ -224,15 +224,15 @@ TEST(TreeAccumulateTest, ChildFirstDoesNotRequireDfsPostOrder) {
                            /*up=*/true, {3, 4, 1, 2, 0},
                            /*already_ordered=*/true)
                     .totals,
-                ElementsAre(15, 6, 8, 4, 5))
+                ::testing::ElementsAre(15, 6, 8, 4, 5))
         << "chunk " << chunk;
   }
 }
 
 // One batch of node, parent and value columns; `valid` null if no value is.
-RowBatch Batch(const std::vector<uint32_t>& nodes,
-               const std::vector<uint32_t>& parents,
-               const std::vector<int64_t>& values,
+RowBatch Batch(base::Span<const uint32_t> nodes,
+               base::Span<const uint32_t> parents,
+               base::Span<const int64_t> values,
                const BitVector* valid = nullptr) {
   RowBatch in;
   in.AddBorrowedColumn(
@@ -256,28 +256,29 @@ TEST(TreeAccumulateTest, IntegerOverflowIsReported) {
   RowBatch out;
 
   TreeAccumulateDown down({0, 1, {Sum(2)}});
-  std::unique_ptr<OperatorState> down_state = down.MakeState(context);
+  OperatorState* down_state = down.MakeState(context);
   RowBatch in = Batch(down_nodes, down_parents, values);
   EXPECT_FALSE(test::ProcessCopy(down, in, out, *down_state));
-  EXPECT_THAT(down.status(*down_state).message(),
+  EXPECT_THAT(down_state->context().error().message(),
               testing::HasSubstr("overflow"));
 
   TreeAccumulateUp up({0, 1, {Sum(2)}});
-  std::unique_ptr<OperatorState> up_state = up.MakeState(context);
+  OperatorState* up_state = up.MakeState(context);
   in = Batch(up_nodes, up_parents, values);
   EXPECT_FALSE(test::ProcessCopy(up, in, out, *up_state));
-  EXPECT_THAT(up.status(*up_state).message(), testing::HasSubstr("overflow"));
+  EXPECT_THAT(up_state->context().error().message(),
+              testing::HasSubstr("overflow"));
   values[0] = 1;
-  up_state->EndRun();
+  test::NewRun(up_state->context());
   EXPECT_TRUE(test::ProcessCopy(up, in, out, *up_state));
-  EXPECT_TRUE(up.status(*up_state).ok());
+  EXPECT_TRUE(up_state->context().error().ok());
 }
 
 TEST(TreeAccumulateTest, NullsAreSkipped) {
   // A root with no value and two children, in both directions. An aggregate
   // over only nulls is null.
-  AggregateCall min{AggregateCall::Function::kMin, 2};
-  AggregateCall max{AggregateCall::Function::kMax, 2};
+  AggregateCall min = test::IntAggregate("MIN", 2);
+  AggregateCall max = test::IntAggregate("MAX", 2);
   std::vector<uint32_t> up_nodes = {1, 2, 0};
   std::vector<uint32_t> up_parents = {0, 0, kNoNode};
   std::vector<int64_t> up_values = {-3, 4, 0};
@@ -286,13 +287,14 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   up_valid.set(1);
   Context context;
   TreeAccumulateUp up({0, 1, {min, max}});
-  std::unique_ptr<OperatorState> up_state = up.MakeState(context);
+  OperatorState* up_state = up.MakeState(context);
   RowBatch out;
   RowBatch in = Batch(up_nodes, up_parents, up_values, &up_valid);
   ASSERT_TRUE(test::ProcessCopy(up, in, out, *up_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
-              ElementsAre(-3, 4, -3));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4), ElementsAre(-3, 4, 4));
+              ::testing::ElementsAre(-3, 4, -3));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
+              ::testing::ElementsAre(-3, 4, 4));
 
   std::vector<uint32_t> down_nodes = {0, 1, 2};
   std::vector<uint32_t> down_parents = {kNoNode, 0, 0};
@@ -301,15 +303,15 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   down_valid.set(1);
   down_valid.set(2);
   TreeAccumulateDown down({0, 1, {min, max, Sum(2)}});
-  std::unique_ptr<OperatorState> down_state = down.MakeState(context);
+  OperatorState* down_state = down.MakeState(context);
   in = Batch(down_nodes, down_parents, down_values, &down_valid);
   ASSERT_TRUE(test::ProcessCopy(down, in, out, *down_state));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 4),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
   EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 5),
-              ElementsAre(std::nullopt, -3, 4));
+              ::testing::ElementsAre(std::nullopt, -3, 4));
 }
 
 TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
@@ -323,13 +325,14 @@ TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
   BitVector none = BitVector::CreateWithSize(1);
   Context context;
   TreeAccumulateUp op({0, 1, {Sum(2)}});
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch out;
   RowBatch first = Batch(children, to_root, child_values);
   ASSERT_TRUE(test::ProcessCopy(op, first, out, *state));
   RowBatch second = Batch(root, no_parent, root_value, &none);
   ASSERT_TRUE(test::ProcessCopy(op, second, out, *state));
-  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3), ElementsAre(7));
+  EXPECT_THAT(test::ReadNullableColumn<int64_t>(out, 3),
+              ::testing::ElementsAre(7));
 }
 
 std::vector<int64_t> RandomParents(std::mt19937& rng, uint32_t rows) {

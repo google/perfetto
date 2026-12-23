@@ -40,6 +40,8 @@ source_set("test_support") {
   sources = [
     "test/cpu_reader_support.cc",
     "test/cpu_reader_support.h",
+    "test/fake_tracefs.cc",
+    "test/fake_tracefs.h",
   ]
 }
 
@@ -72,6 +74,7 @@ perfetto_unittest_source_set("unittests") {
     "predefined_tracepoints_unittest.cc",
     "printk_formats_parser_unittest.cc",
     "proto_translation_table_unittest.cc",
+    "test/fake_tracefs_unittest.cc",
     "tracefs_unittest.cc",
     "vendor_tracepoints_unittest.cc",
   ]
@@ -116,7 +119,6 @@ source_set("ftrace") {
     ":tracefs",
     "..:data_source",
     "../../../../gn:default_deps",
-    "../../../../include/perfetto/ext/traced",
     "../../../../protos/perfetto/common:zero",
     "../../../../protos/perfetto/trace/interned_data:zero",
     "../../../../protos/perfetto/trace/profiling:zero",

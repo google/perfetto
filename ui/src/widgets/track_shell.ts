@@ -25,6 +25,7 @@ import {Chip} from './chip';
 import {type HTMLAttrs, Intent} from './common';
 import {Popup} from './popup';
 import {Stack} from './stack';
+import {FEATURE_ATTRIBUTE, type FeatureName} from '../base/feature_name';
 import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
 
 /**
@@ -67,6 +68,18 @@ export interface TrackShellAttrs extends HTMLAttrs {
   // Height of the track in pixels. All tracks have a fixed height.
   readonly heightPx: number;
 
+  // Optional vertical offset in pixels relative to the parent track container
+  // (or `.pf-track__children`). When provided, the track is absolutely
+  // positioned at this offset with explicit `subtreeHeightPx`, avoiding
+  // accumulated subpixel layout drift across many tracks under fractional
+  // browser/OS zoom while preserving native sticky header bounds.
+  readonly topPx?: number;
+
+  // Total height of this track and its expanded descendants in pixels. Used
+  // together with `topPx` to size the positioned track container. Defaults to
+  // `heightPx`.
+  readonly subtreeHeightPx?: number;
+
   // Optional buttons to place on the RHS of the track shell.
   readonly buttons?: m.Children;
 
@@ -104,6 +117,9 @@ export interface TrackShellAttrs extends HTMLAttrs {
 
   // The ID of the plugin that created this track.
   readonly pluginId?: string;
+
+  // Optional sub-feature name for usage attribution.
+  readonly feature?: FeatureName;
 
   // Render a lighter version of the track shell, with no buttons or chips, just
   // the track title. Only for tracks that are off screen, along with all their
@@ -151,6 +167,8 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
       id,
       summary,
       heightPx,
+      topPx,
+      subtreeHeightPx,
       ref,
       depth = 0,
       stickyTop = 0,
@@ -159,16 +177,23 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
 
     const expanded = collapsible && !collapsed;
     const trackHeight = heightPx;
+    const isPositioned = topPx !== undefined;
+    const style: Record<string, number> = {
+      '--height': trackHeight,
+      '--depth': clamp(depth, 0, 16),
+      '--sticky-top': Math.max(0, stickyTop),
+    };
+    if (isPositioned) {
+      style['--top'] = topPx;
+      style['--subtree-height'] = subtreeHeightPx ?? trackHeight;
+    }
 
     return m(
       '.pf-track',
       {
         id,
-        style: {
-          '--height': trackHeight,
-          '--depth': clamp(depth, 0, 16),
-          '--sticky-top': Math.max(0, stickyTop),
-        },
+        className: classNames(isPositioned && 'pf-track--positioned'),
+        style,
         ref,
       },
       m(
@@ -176,9 +201,11 @@ export class TrackShell implements m.ClassComponent<TrackShellAttrs> {
         {
           // Label the header rather than the whole track because the track
           // also contains its child tracks, which can belong to other plugins.
-          // Off-screen `lite` tracks omit `data-owner` so screen-share
-          // snapshots skip measuring thousands of hidden tracks.
+          // Off-screen `lite` tracks omit `data-owner` and `data-feature` so
+          // screen-share snapshots skip measuring thousands of hidden tracks.
           [OWNER_ATTRIBUTE]: lite ? undefined : attrs.pluginId,
+          [FEATURE_ATTRIBUTE]:
+            !lite && attrs.pluginId ? attrs.feature : undefined,
           className: classNames(
             summary && 'pf-track__header--summary',
             expanded && 'pf-track__header--expanded',

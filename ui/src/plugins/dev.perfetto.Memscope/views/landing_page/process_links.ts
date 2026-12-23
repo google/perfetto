@@ -46,15 +46,24 @@ export function showInTimelineLink(
   return m(
     Anchor,
     {
+      href: uri !== undefined ? '#!/viewer' : undefined,
       disabled: uri === undefined,
       icon: Icons.UpdateSelection,
-      onclick: () => {
-        if (uri === undefined) return;
+      onclick: (e: PointerEvent) => {
+        if (
+          uri === undefined ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.shiftKey ||
+          e.altKey ||
+          e.button !== 0
+        ) {
+          return;
+        }
         trace.selection.selectTrackEvent(uri, eventId, {
           clearSearch: true,
           scrollToSelection: true,
         });
-        trace.navigate('#!/viewer');
       },
     },
     'Show in timeline',
@@ -75,17 +84,26 @@ export function showAreaInTimelineLink(
   return m(
     Anchor,
     {
+      href: disabled ? undefined : '#!/viewer',
       disabled,
       icon: Icons.UpdateSelection,
-      onclick: () => {
-        if (uri === undefined || start === undefined || end === undefined) {
+      onclick: (e: PointerEvent) => {
+        if (
+          uri === undefined ||
+          start === undefined ||
+          end === undefined ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.shiftKey ||
+          e.altKey ||
+          e.button !== 0
+        ) {
           return;
         }
         trace.selection.selectArea(
           {start, end, trackUris: [uri]},
           {clearSearch: true, scrollToSelection: true},
         );
-        trace.navigate('#!/viewer');
       },
     },
     'Show in timeline',

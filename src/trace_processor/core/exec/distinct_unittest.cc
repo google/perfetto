@@ -17,7 +17,6 @@
 #include "src/trace_processor/core/exec/distinct.h"
 
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <vector>
 
@@ -35,10 +34,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using ::testing::ElementsAre;
-using ::testing::HasSubstr;
-using ::testing::IsEmpty;
-
 // Runs batches of one Int64 column through a Distinct over it.
 struct Batches {
   Batches() : op({0}), state(op.MakeState(context)) {}
@@ -51,13 +46,13 @@ struct Batches {
         ColumnView::Reference(StorageType{Int64{}}, batches.back().data()));
     in.SetRowCount(static_cast<uint32_t>(batches.back().size()));
     EXPECT_TRUE(test::ProcessCopy(op, in, out, *state))
-        << op.status(*state).message();
+        << state->context().error().message();
     return test::ReadColumn<int64_t>(out, 0);
   }
 
   Context context;
   Distinct op;
-  std::unique_ptr<OperatorState> state;
+  OperatorState* state;
   // Kept alive, as the batches borrow them.
   std::vector<std::vector<int64_t>> batches;
   RowBatch out;
@@ -65,14 +60,14 @@ struct Batches {
 
 TEST(DistinctTest, KeepsTheFirstOfEachValueInOrder) {
   Batches run;
-  EXPECT_THAT(run.Process({3, 1, 3, 2, 1, 2}), ElementsAre(3, 1, 2));
+  EXPECT_THAT(run.Process({3, 1, 3, 2, 1, 2}), ::testing::ElementsAre(3, 1, 2));
 }
 
 TEST(DistinctTest, ValuesSeenInEarlierBatchesAreDropped) {
   Batches run;
-  EXPECT_THAT(run.Process({1, 2}), ElementsAre(1, 2));
-  EXPECT_THAT(run.Process({2, 3, 1, 3}), ElementsAre(3));
-  EXPECT_THAT(run.Process({1, 2, 3}), IsEmpty());
+  EXPECT_THAT(run.Process({1, 2}), ::testing::ElementsAre(1, 2));
+  EXPECT_THAT(run.Process({2, 3, 1, 3}), ::testing::ElementsAre(3));
+  EXPECT_THAT(run.Process({1, 2, 3}), ::testing::IsEmpty());
 }
 
 TEST(DistinctTest, RowsAreEqualOnlyIfEveryColumnIs) {
@@ -90,11 +85,13 @@ TEST(DistinctTest, RowsAreEqualOnlyIfEveryColumnIs) {
 
   Context context;
   Distinct op({0, 1});
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 1, 2));
-  EXPECT_THAT(test::ReadColumn<StringPool::Id>(out, 1), ElementsAre(a, b, a));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
+              ::testing::ElementsAre(1, 1, 2));
+  EXPECT_THAT(test::ReadColumn<StringPool::Id>(out, 1),
+              ::testing::ElementsAre(a, b, a));
 }
 
 // As in SQL's DISTINCT, nulls equal each other but not zero, and 0.0 equals
@@ -112,11 +109,11 @@ TEST(DistinctTest, NullsAreOneValueAndZeroesAreEqual) {
 
   Context context;
   Distinct op({0});
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
   EXPECT_THAT(test::ReadNullableColumn<double>(out, 0),
-              ElementsAre(std::nullopt, 0.0, 1.5));
+              ::testing::ElementsAre(std::nullopt, 0.0, 1.5));
 }
 
 // A batch whose earlier steps dropped rows is read through its selection.
@@ -132,10 +129,10 @@ TEST(DistinctTest, OnlyTheRowsKeptAreRead) {
 
   Context context;
   Distinct op({0});
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
-  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2));
+  EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ::testing::ElementsAre(1, 2));
 }
 
 TEST(DistinctTest, AColumnChangingKindFailsTheRun) {
@@ -152,20 +149,21 @@ TEST(DistinctTest, AColumnChangingKindFailsTheRun) {
 
   Context context;
   Distinct op({0});
-  std::unique_ptr<OperatorState> state = op.MakeState(context);
+  OperatorState* state = op.MakeState(context);
   RowBatch out;
   ASSERT_TRUE(test::ProcessCopy(op, of_ints, out, *state));
   EXPECT_FALSE(test::ProcessCopy(op, of_doubles, out, *state));
-  EXPECT_THAT(op.status(*state).message(),
-              HasSubstr("DISTINCT: key 1 must be a column holding one type"));
+  EXPECT_THAT(state->context().error().message(),
+              ::testing::HasSubstr(
+                  "DISTINCT: key 1 must be a column holding one type"));
 
   // A new run starts with nothing seen.
-  state->EndRun();
-  EXPECT_TRUE(op.status(*state).ok());
+  test::NewRun(state->context());
+  EXPECT_TRUE(state->context().error().ok());
   ASSERT_TRUE(test::ProcessCopy(op, of_doubles, out, *state));
   ASSERT_TRUE(test::ProcessCopy(op, of_doubles, out, *state));
   EXPECT_EQ(out.size(), 0u);
-  state->EndRun();
+  test::NewRun(state->context());
   ASSERT_TRUE(test::ProcessCopy(op, of_doubles, out, *state));
   EXPECT_EQ(out.size(), 1u);
 }

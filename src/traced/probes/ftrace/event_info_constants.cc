@@ -53,10 +53,6 @@ bool SetTranslationStrategy(FtraceFieldType ftrace,
     *out = kCommonPid32ToInt32;
   } else if (ftrace == kFtraceCommonPid32 && proto == ProtoSchemaType::kInt64) {
     *out = kCommonPid32ToInt64;
-  } else if (ftrace == kFtraceInode32 && proto == ProtoSchemaType::kUint64) {
-    *out = kInode32ToUint64;
-  } else if (ftrace == kFtraceInode64 && proto == ProtoSchemaType::kUint64) {
-    *out = kInode64ToUint64;
   } else if (ftrace == kFtracePid32 && proto == ProtoSchemaType::kInt32) {
     *out = kPid32ToInt32;
   } else if (ftrace == kFtracePid32 && proto == ProtoSchemaType::kInt64) {

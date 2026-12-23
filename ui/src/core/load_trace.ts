@@ -145,15 +145,20 @@ export async function loadTrace(
   updateStatus(app, 'Opening trace');
   const loadStartMs = performance.now();
   const traceLoadId = createTraceLoadId();
-  const engineId = `${++lastEngineId}`;
-  const engine = await createEngine(app, engineId);
-  return await loadTraceIntoEngine(
-    app,
-    traceSource,
-    engine,
-    traceLoadId,
-    loadStartMs,
-  );
+  app.analytics.traceLoadStarted(traceLoadId, traceSource);
+  try {
+    const engineId = `${++lastEngineId}`;
+    const engine = await createEngine(app, engineId);
+    return await loadTraceIntoEngine(
+      app,
+      traceSource,
+      engine,
+      traceLoadId,
+      loadStartMs,
+    );
+  } finally {
+    app.analytics.traceLoadEnded(traceLoadId);
+  }
 }
 
 async function createEngine(
@@ -203,6 +208,7 @@ async function loadTraceIntoEngine(
   traceLoadId: TraceLoadId,
   loadStartMs: number,
 ): Promise<TraceImpl> {
+  app.analytics.traceLoadStageChanged(traceLoadId, 'loading_trace');
   let traceStream: TraceStream | undefined;
   const serializedAppState = traceSource.serializedAppState;
   if (traceSource.type === 'FILE') {
@@ -227,10 +233,13 @@ async function loadTraceIntoEngine(
   // trace_processor_shell). In this case we don't want the UI to load any
   // file/stream and we just want to jump to the loading phase.
   let streamBytesRead: number | undefined;
+  let streamReadMs = 0;
   if (traceStream !== undefined) {
     const tStart = performance.now();
     for (;;) {
+      const readStartMs = performance.now();
       const res = await traceStream.readChunk();
+      streamReadMs += performance.now() - readStartMs;
       await engine.parse(res.data);
       streamBytesRead = res.bytesRead;
       const elapsed = (performance.now() - tStart) / 1000;
@@ -306,6 +315,11 @@ async function loadTraceIntoEngine(
     deserializeAppStatePhase1(serializedAppState, trace);
   }
 
+  app.analytics.traceLoadStageChanged(
+    traceLoadId,
+    'loading_plugins',
+    traceDetails.fileSizeBytes,
+  );
   await app.plugins.onTraceLoad(trace, (id) => {
     updateStatus(app, `Running plugin: ${id}`);
   });
@@ -323,6 +337,7 @@ async function loadTraceIntoEngine(
   app.analytics.traceLoaded(
     traceDetails,
     loadMs,
+    streamReadMs,
     app.plugins.getLoadTimesMs(),
     pluginsWithTracks,
   );
@@ -646,7 +661,7 @@ async function getTraceInfo(
       break;
     case 'URL':
       traceUrl = traceSource.url;
-      traceTitle = traceUrl.split('/').pop()!;
+      traceTitle = traceSource.title ?? traceUrl.split('/').pop()!;
       fileSizeBytes = streamBytesRead;
       break;
     case 'ARRAY_BUFFER':

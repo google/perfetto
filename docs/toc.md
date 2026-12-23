@@ -10,8 +10,11 @@
   - [Tutorials](#)
 
     - [System Tracing](getting-started/system-tracing.md) {.tag-android .tag-linux}
-    - [In-App Tracing](getting-started/in-app-tracing.md) {.tag-cpp-rust}
-    - [Rust SDK](getting-started/rust-sdk.md) {.tag-cpp-rust}
+    - [C SDK](getting-started/c-sdk.md) {.tag-sdk .tag-linux .tag-android}
+    - [Java SDK (Android)](getting-started/java-sdk.md) {.tag-sdk .tag-android}
+    - [Rust SDK](getting-started/rust-sdk.md) {.tag-sdk}
+    - [C SDK: App and System Tracing](getting-started/c-sdk-system-tracing.md) {.tag-sdk}
+    - [In-App Tracing (C++ SDK)](getting-started/in-app-tracing.md) {.tag-sdk}
     - [Memory Profiling](getting-started/memory-profiling.md) {.tag-android .tag-linux}
     - [CPU Profiling](getting-started/cpu-profiling.md) {.tag-android .tag-linux}
     - [Instrumenting with atrace](getting-started/atrace.md) {.tag-android}
@@ -24,10 +27,10 @@
 
     - [Recording Android Traces Locally](getting-started/local-android-trace-recording.md) {.tag-android}
     - [Analyzing Android Traces](getting-started/android-trace-analysis.md) {.tag-android}
-    - [Analyzing Traces from the Command Line](getting-started/command-line-analysis.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+    - [Analyzing Traces from the Command Line](getting-started/command-line-analysis.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Tracing on Linux](getting-started/linux-cookbook.md) {.tag-linux}
     - [Capturing Periodic Trace Snapshots](getting-started/periodic-trace-snapshots.md) {.tag-android .tag-linux}
-    - [Using AI with Perfetto](getting-started/using-ai.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+    - [Using AI with Perfetto](getting-started/using-ai.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
   - [Case Studies](#)
 
@@ -43,12 +46,12 @@
 
   - [Concepts](#)
 
-    - [Service Model](concepts/service-model.md) {.tag-android .tag-linux .tag-cpp-rust}
-    - [Buffers and Dataflow](concepts/buffers.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome}
-    - [Trace Configuration](concepts/config.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome}
-    - [Clock Synchronization](concepts/clock-sync.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome}
-    - [Trace merging](concepts/merging-traces.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Concurrent Sessions](concepts/concurrent-tracing-sessions.md) {.tag-android .tag-linux .tag-cpp-rust}
+    - [Service Model](concepts/service-model.md) {.tag-android .tag-linux .tag-sdk}
+    - [Buffers and Dataflow](concepts/buffers.md) {.tag-android .tag-linux .tag-sdk .tag-chrome}
+    - [Trace Configuration](concepts/config.md) {.tag-android .tag-linux .tag-sdk .tag-chrome}
+    - [Clock Synchronization](concepts/clock-sync.md) {.tag-android .tag-linux .tag-sdk .tag-chrome}
+    - [Trace merging](concepts/merging-traces.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Concurrent Sessions](concepts/concurrent-tracing-sessions.md) {.tag-android .tag-linux .tag-sdk}
 
   - [Recording](#)
 
@@ -56,8 +59,8 @@
     - [Advanced Android Tracing](learning-more/android.md) {.tag-android}
     - [Symbolization and Deobfuscation](learning-more/symbolization.md) {.tag-android .tag-linux}
     - [Tracing across Reboots](data-sources/previous-boot-trace.md) {.tag-android .tag-linux}
-    - [Custom Proto Extensions](instrumentation/extensions.md) {.tag-cpp-rust .tag-android .tag-perf}
-    - [heapprofd API](instrumentation/heapprofd-api.md) {.tag-cpp-rust}
+    - [Custom Proto Extensions](instrumentation/extensions.md) {.tag-sdk .tag-android .tag-perf}
+    - [heapprofd API](instrumentation/heapprofd-api.md) {.tag-sdk}
     - [Multi-machine recording](learning-more/multi-machine-tracing.md) {.tag-android .tag-linux}
 
   - [Data Sources](#)
@@ -88,53 +91,62 @@
 
   - [Tracing SDK](#)
 
-    - [Tracing SDK](instrumentation/tracing-sdk.md) {.tag-cpp-rust}
-    - [Track Events](instrumentation/track-events.md) {.tag-cpp-rust}
+    - [Overview](instrumentation/tracing-sdk.md) {.tag-sdk .tag-android .tag-linux}
+    - [Choosing an SDK](instrumentation/choosing-an-sdk.md) {.tag-sdk .tag-android .tag-linux}
+    - [Slices, Instants, and Callstacks](instrumentation/slices-and-annotations.md) {.tag-sdk}
+    - [Counters and State Tracks](instrumentation/counters-and-states.md) {.tag-sdk}
+    - [Tracks, Flows, and Correlation](instrumentation/tracks-flows-and-correlation.md) {.tag-sdk}
+    - [Typed Protos and Data Sources](instrumentation/custom-data-sources-and-protos.md) {.tag-sdk}
+    - [Config, Testing, and Migration](instrumentation/production-and-migration.md) {.tag-sdk}
+    - [How the SDKs Work](instrumentation/sdk-architecture.md) {.tag-sdk .tag-contrib}
+    - [Migrating from C++ to C SDK](instrumentation/cpp-sdk-migration-and-legacy.md) {.tag-sdk}
+    - [Track Events (C++ SDK)](instrumentation/track-events.md) {.tag-sdk .tag-chrome}
 
   - [Visualization](#)
 
-    - [Perfetto UI](visualization/perfetto-ui.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Merging traces in the UI](visualization/merging-traces.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Data Explorer](visualization/data-explorer.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Opening Large Traces](visualization/large-traces.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Deep Linking](visualization/deep-linking-to-perfetto-ui.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Embedding the UI](visualization/embedding-the-ui.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Debug Tracks](analysis/debug-tracks.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+    - [Perfetto UI](visualization/perfetto-ui.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Merging traces in the UI](visualization/merging-traces.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Data Explorer](visualization/data-explorer.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Flamegraphs and Call Trees](visualization/flamegraphs.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Opening Large Traces](visualization/large-traces.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Deep Linking](visualization/deep-linking-to-perfetto-ui.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Embedding the UI](visualization/embedding-the-ui.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Debug Tracks](analysis/debug-tracks.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Heap Dump Explorer](visualization/heap-dump-explorer.md) {.tag-android}
     - [Memscope & Memory Overview](visualization/memscope.md) {.tag-android .tag-linux}
-    - [Google Drive Integration](visualization/google-drive.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+    - [Google Drive Integration](visualization/google-drive.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
     - [Extending the UI](#)
 
-      - [Overview](visualization/extending-the-ui.md) {.tag-android .tag-linux .tag-cpp-rust .tag-perf}
-      - [UI Automation](visualization/ui-automation.md) {.tag-android .tag-linux .tag-cpp-rust .tag-perf}
-      - [Commands Reference](visualization/commands-automation-reference.md) {.tag-android .tag-linux .tag-cpp-rust .tag-perf}
-      - [Extension Servers](visualization/extension-servers.md) {.tag-android .tag-linux .tag-cpp-rust .tag-perf}
-      - [Googler Features](visualization/googler-features.md) {.tag-android .tag-linux .tag-cpp-rust .tag-perf}
+      - [Overview](visualization/extending-the-ui.md) {.tag-android .tag-linux .tag-sdk .tag-perf}
+      - [UI Automation](visualization/ui-automation.md) {.tag-android .tag-linux .tag-sdk .tag-perf}
+      - [Commands Reference](visualization/commands-automation-reference.md) {.tag-android .tag-linux .tag-sdk .tag-perf}
+      - [Extension Servers](visualization/extension-servers.md) {.tag-android .tag-linux .tag-sdk .tag-perf}
+      - [Googler Features](visualization/googler-features.md) {.tag-android .tag-linux .tag-sdk .tag-perf}
 
   - [Trace Analysis](#)
 
-    - [Getting Started](analysis/getting-started.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+    - [Getting Started](analysis/getting-started.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
     - [PerfettoSQL](#)
 
-      - [Getting Started](analysis/perfetto-sql-getting-started.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Syntax](analysis/perfetto-sql-syntax.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Standard Library](analysis/stdlib-docs.autogen) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Style Guide](analysis/style-guide.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Backwards Compatibility](analysis/perfetto-sql-backcompat.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+      - [Getting Started](analysis/perfetto-sql-getting-started.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Syntax](analysis/perfetto-sql-syntax.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Standard Library](analysis/stdlib-docs.autogen) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Style Guide](analysis/style-guide.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Backwards Compatibility](analysis/perfetto-sql-backcompat.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
     - [Trace Processor](#)
 
-      - [C++ Library](analysis/trace-processor.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Python Library](analysis/trace-processor-python.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Batch Trace Processor](analysis/batch-trace-processor.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+      - [C++ Library](analysis/trace-processor.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Python Library](analysis/trace-processor-python.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Batch Trace Processor](analysis/batch-trace-processor.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
-    - [Merging traces from the command line](analysis/merging-traces.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Trace Summarization](analysis/trace-summary.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Converting from Perfetto](quickstart/traceconv.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome}
+    - [Merging traces from the command line](analysis/merging-traces.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Trace Summarization](analysis/trace-summary.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Converting from Perfetto](quickstart/traceconv.md) {.tag-android .tag-linux .tag-sdk .tag-chrome}
 
-  - [FAQ](faq.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+  - [FAQ](faq.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
 - [Diving Deep](#)
 
@@ -151,26 +163,33 @@
 
     - [Protos](#)
 
-      - [Trace Config](reference/trace-config-proto.autogen) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome}
-      - [Trace Packet](reference/trace-packet-proto.autogen) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+      - [Trace Config](reference/trace-config-proto.autogen) {.tag-android .tag-linux .tag-sdk .tag-chrome}
+      - [Trace Packet](reference/trace-packet-proto.autogen) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
 
     - [PerfettoSQL](#)
 
-      - [Prelude Tables](analysis/sql-tables.autogen) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Built-in Functions](analysis/builtin.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-      - [Stats Table](analysis/sql-stats.autogen) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+      - [Prelude Tables](analysis/sql-tables.autogen) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Built-in Functions](analysis/builtin.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+      - [Stats Table](analysis/sql-stats.autogen) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+
+    - [Tracing SDK](#)
+
+      - [C SDK API](reference/c-sdk-api.md) {.tag-sdk}
+      - [Java SDK API (Android)](reference/java-sdk-api.md) {.tag-sdk}
+      - [Rust SDK API](reference/rust-sdk-api.md) {.tag-sdk}
+      - [TrackEvent Config & SQL Schema](reference/track-event-config.md) {.tag-sdk}
 
     - [Synthetic Track Events](reference/synthetic-track-event.md) {.tag-perf}
     - [Kernel Track Events](reference/kernel-track-event.md) {.tag-android .tag-linux}
-    - [Trace manifest format](reference/perfetto-manifest.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Extension Server Protocol](visualization/extension-server-protocol.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
-    - [Embedding API](visualization/embedding-api-reference.md) {.tag-android .tag-linux .tag-cpp-rust .tag-chrome .tag-perf}
+    - [Trace manifest format](reference/perfetto-manifest.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Extension Server Protocol](visualization/extension-server-protocol.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Embedding API](visualization/embedding-api-reference.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Android Version Notes](reference/android-version-notes.md) {.tag-android}
 
   - [Advanced Topics](#)
 
     - [Detached Mode](concepts/detached-mode.md) {.tag-android}
-    - [Interceptors](instrumentation/interceptors.md) {.tag-cpp-rust}
+    - [Interceptors](instrumentation/interceptors.md) {.tag-sdk}
     - [Legacy (v1) Metrics](analysis/metrics.md) {.tag-android}
     - [Multi-machine architecture](deployment/multi-machine-architecture.md) {.tag-android .tag-linux}
     - [BigTrace (Single Machine)](deployment/deploying-bigtrace-on-a-single-machine.md) {.tag-android .tag-perf}

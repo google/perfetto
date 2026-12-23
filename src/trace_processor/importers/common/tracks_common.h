@@ -48,6 +48,9 @@ inline constexpr auto kUgpuDimensionBlueprint =
 inline constexpr auto kGpuIdDimensionBlueprint =
     tracks::UintDimensionBlueprint("gpu");
 
+inline constexpr auto kGpuHwQueueDimensionBlueprint =
+    tracks::LongDimensionBlueprint("gpu_hw_queue");
+
 inline constexpr auto kUidDimensionBlueprint =
     tracks::UintDimensionBlueprint("uid");
 
@@ -488,6 +491,17 @@ inline constexpr auto kGpuCounterBlueprint = tracks::CounterBlueprint(
     tracks::DynamicUnitBlueprint(),
     tracks::DimensionBlueprints(tracks::kUgpuDimensionBlueprint,
                                 tracks::kGpuIdDimensionBlueprint,
+                                tracks::kNameFromTraceDimensionBlueprint),
+    tracks::DynamicNameBlueprint());
+
+// Keep the same track type for consumers while including the domain in the
+// identity of counters that declare one. A missing domain is not domain 0.
+inline constexpr auto kGpuDomainCounterBlueprint = tracks::CounterBlueprint(
+    "gpu_counter",
+    tracks::DynamicUnitBlueprint(),
+    tracks::DimensionBlueprints(tracks::kUgpuDimensionBlueprint,
+                                tracks::kGpuIdDimensionBlueprint,
+                                tracks::UintDimensionBlueprint("gpu_domain"),
                                 tracks::kNameFromTraceDimensionBlueprint),
     tracks::DynamicNameBlueprint());
 

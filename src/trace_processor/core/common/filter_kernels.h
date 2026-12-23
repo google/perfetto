@@ -43,6 +43,7 @@
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
+#include "src/trace_processor/util/glob.h"
 #include "src/trace_processor/util/sorted_search.h"
 
 // Keeping the rows of a column which compare true with a value already cast
@@ -237,6 +238,12 @@ inline PERFETTO_ALWAYS_INLINE uint32_t* StringFilterNe(
                 id->raw_id(), std::not_equal_to<>());
 }
 
+// Sets in `matches` the small strings of `pool` which `matcher` matches, and
+// returns the id below which it covers them all.
+uint32_t MatchSmallStrings(const util::GlobMatcher& matcher,
+                           const StringPool& pool,
+                           BitVector* matches);
+
 // Keeps the strings which match the GLOB `pattern`. Compiled once, in
 // filter_kernels.cc, as it is too large to be worth inlining.
 uint32_t* StringFilterGlob(const StringPool* string_pool,
@@ -323,11 +330,12 @@ template <typename T, typename DataType, typename VL>
     const VL& vl) {
   using ValElem =
       StorageType::VariantTypeAtIndex<T, CastFilterValueListResult::Value>;
+  base::Span<const ValElem> values = vl.span();
   if constexpr (std::is_same_v<T, Id>) {
     struct Cmp {
       PERFETTO_ALWAYS_INLINE bool operator()(
           uint32_t lhs,
-          const FlexVector<ValElem>& k) const {
+          base::Span<const ValElem> k) const {
         for (const auto& v : k) {
           if (lhs == v.value)
             return true;
@@ -335,14 +343,14 @@ template <typename T, typename DataType, typename VL>
         return false;
       }
     };
-    return IdentityFilter(first_id, source_begin, source_end, dest, vl, Cmp());
+    return IdentityFilter(first_id, source_begin, source_end, dest, values,
+                          Cmp());
   } else {
     base::ignore_result(first_id);
     using D = std::remove_cv_t<std::remove_reference_t<decltype(*data)>>;
     struct Cmp {
-      PERFETTO_ALWAYS_INLINE bool operator()(
-          D lhs,
-          const FlexVector<ValElem>& k) const {
+      PERFETTO_ALWAYS_INLINE bool operator()(D lhs, base::Span<const ValElem> k)
+          const {
         for (const auto& v : k) {
           if (std::equal_to<>()(lhs, v))
             return true;
@@ -350,7 +358,7 @@ template <typename T, typename DataType, typename VL>
         return false;
       }
     };
-    return Filter(data, source_begin, source_end, dest, vl, Cmp());
+    return Filter(data, source_begin, source_end, dest, values, Cmp());
   }
 }
 

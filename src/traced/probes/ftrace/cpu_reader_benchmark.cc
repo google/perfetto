@@ -837,7 +837,6 @@ FtraceDataSourceConfig ConfigForTesting(CompactSchedConfig compact_cfg) {
       /*atrace_categories_sdk_optout=*/{},
       /*symbolize_ksyms=*/false,
       /*buffer_percent=*/0u,
-      /*syscalls_returning_fd=*/{},
       /*kprobes=*/
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>{0},
       /*debug_ftrace_abi=*/false,

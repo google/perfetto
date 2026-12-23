@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_ROW_CURSOR_H_
 
 #include <cstdint>
-#include <memory>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -78,6 +77,7 @@ class RowCursor {
     }
     // The source said this batch was its last: no pull needed to find eof.
     if (PERFETTO_LIKELY(exhausted_)) {
+      context_.EndRun();
       return false;
     }
     return Pull();
@@ -85,7 +85,7 @@ class RowCursor {
 
   bool eof() const { return index_ == size_; }
 
-  base::Status status() const { return source_.status(*state_); }
+  const base::Status& status() const { return context_.error(); }
 
   // The value of `column` at the current row.
   template <typename T>
@@ -129,7 +129,7 @@ class RowCursor {
   const Source& source_;
   // Before the state and the batch, which hold its buffers.
   Context context_;
-  std::unique_ptr<OperatorState> state_;
+  OperatorState* state_ = nullptr;
   RowBatch scratch_;
   // The source's current batch, valid until the next pull.
   RowBatch* batch_ = nullptr;

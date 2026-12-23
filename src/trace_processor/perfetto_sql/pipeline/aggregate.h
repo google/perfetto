@@ -19,6 +19,7 @@
 
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -29,19 +30,14 @@ struct InputNeeds;
 class PlanCodec;
 
 // One aggregate a stage computes, e.g. `SUM(dur) AS total`: one of the
-// executor's shared functions, the column it reads and the column it adds.
+// executor's shared functions, the columns it reads and the column it adds.
 // Every stage which aggregates lists these, so a function added to the
 // executor needs no stage of its own changed.
 struct Aggregate {
-  using Function = core::exec::AggregateCall::Function;
-  // Unused by COUNT(*).
-  ColumnId column = 0;
+  const core::exec::AggregateFunction* function = nullptr;
+  // Those `function` reads, in its order.
+  std::vector<ColumnId> columns;
   ColumnId output = 0;
-  Function function = Function::kCountStar;
-  // Explicit, so a plan's aggregates can be copied as bytes.
-  uint8_t pad_[3] = {};
-
-  bool reads_column() const { return function != Function::kCountStar; }
 };
 
 // Drops the aggregates whose outputs aren't `needed`, and marks the columns
@@ -49,11 +45,12 @@ struct Aggregate {
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed);
 
-// The executor's call for `aggregate`, its column at its lowered position.
 // What `aggregates` need of the rows they read.
-void AddAggregateNeeds(const std::vector<Aggregate>& aggregates,
+void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
+// The executor's call for the aggregate, its columns at their lowered
+// positions.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.

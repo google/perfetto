@@ -85,7 +85,7 @@ export function buildColumnNames(
   const columnNames: Record<string, string> = {};
   for (const colPath of columns) {
     columnNames[colPath] = schema
-      ? (getColumnInfo(schema, colPath)?.def.titleString ?? colPath)
+      ? (getColumnInfo(schema, colPath)?.titleString ?? colPath)
       : colPath;
   }
   return columnNames;

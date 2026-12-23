@@ -533,6 +533,7 @@ export class SelectionManagerImpl implements SelectionManager {
         id: tab.id,
         name: tab.name,
         priority: tab.priority,
+        feature: tab.feature,
         render: (selection) =>
           selection.kind === 'area' ? tab.render(selection) : undefined,
       }),
@@ -545,6 +546,7 @@ export class SelectionManagerImpl implements SelectionManager {
         id: tab.id,
         name: tab.name,
         priority: tab.priority,
+        feature: tab.feature,
         render: (selection) =>
           selection.kind === 'track_event' ? tab.render(selection) : undefined,
       }),

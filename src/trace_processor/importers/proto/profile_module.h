@@ -46,8 +46,6 @@ class ProfileModule : public ProtoImporterModule {
 
   void ParseField(const ParseFieldArgs& args) override;
 
-  void OnEventsFullyExtracted() override;
-
   // chrome stack sampling: sink callback for per-sample sorter events.
   void ParseStreamingProfileSample(int64_t ts, StreamingProfileSampleEvent);
 

@@ -503,3 +503,95 @@ class AndroidMemory(TestSuite):
         "zygote64","mem.rss.anon",10240000,10240000
         "zygote64","mem.rss.file",20480000,20480000
       """))
+
+  # linux.cgroup memcg values as intervals. A limit set to "max" is +inf: its
+  # delta is +inf when the limit becomes "max", -inf when it stops being "max"
+  # and NULL between two "max" values. A value missing from a packet (pid 42's
+  # current at 3000) doesn't end the previous interval.
+  def test_android_memcg_intervals(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              current: 100
+              high: 18446744073709551615
+              events_local { high: 0 }
+            }
+            cgroup { android_group: GROUP_APPS uid: 10001 current: 300 }
+            cgroup { android_group: GROUP_SYSTEM current: 1000 }
+          }
+        }
+        packet {
+          timestamp: 2000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              current: 150
+              high: 5000
+            }
+          }
+        }
+        packet {
+          timestamp: 3000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              high: 18446744073709551615
+              events_local { high: 3 }
+            }
+            cgroup { android_group: GROUP_APPS uid: 10001 current: 400 }
+          }
+        }
+        packet {
+          timestamp: 4000
+          memcg_stats {
+            cgroup {
+              android_group: GROUP_APPS
+              uid: 10001
+              pid: 42
+              high: 18446744073709551615
+            }
+            cgroup { android_group: GROUP_SYSTEM current: 1000 }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.memory.memcg;
+        SELECT
+          i.level,
+          i.subtree,
+          i.uid,
+          p.pid,
+          i.key,
+          i.ts,
+          i.dur,
+          i.value,
+          i.delta_value
+        FROM android_memcg_intervals AS i
+        LEFT JOIN process AS p USING (upid)
+        ORDER BY i.level, i.subtree, i.uid, i.key, i.ts;
+        """,
+        out=Csv("""
+        "level","subtree","uid","pid","key","ts","dur","value","delta_value"
+        "process","apps",10001,42,"current",1000,1000,100.000000,"[NULL]"
+        "process","apps",10001,42,"current",2000,2000,150.000000,50.000000
+        "process","apps",10001,42,"events.local.high",1000,2000,0.000000,"[NULL]"
+        "process","apps",10001,42,"events.local.high",3000,1000,3.000000,3.000000
+        "process","apps",10001,42,"high",1000,1000,inf,"[NULL]"
+        "process","apps",10001,42,"high",2000,1000,5000.000000,-inf
+        "process","apps",10001,42,"high",3000,1000,inf,inf
+        "process","apps",10001,42,"high",4000,0,inf,"[NULL]"
+        "top","system","[NULL]","[NULL]","current",1000,3000,1000.000000,"[NULL]"
+        "top","system","[NULL]","[NULL]","current",4000,0,1000.000000,0.000000
+        "uid","apps",10001,"[NULL]","current",1000,2000,300.000000,"[NULL]"
+        "uid","apps",10001,"[NULL]","current",3000,1000,400.000000,100.000000
+        """))

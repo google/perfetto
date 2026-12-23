@@ -93,8 +93,14 @@ export class ConsumerIpcTracingSession implements TracingSession {
   private async start(traceConfig: protos.ITraceConfig): Promise<void> {
     const req = new protos.EnableTracingRequest({traceConfig});
     this.log(`Starting trace, durationMs: ${traceConfig.durationMs}`);
-    const resp = await this.consumerIpc.invoke('EnableTracing', req);
-    this.onTraceStopped(resp.error);
+    try {
+      const resp = await this.consumerIpc.invoke('EnableTracing', req);
+      this.onTraceStopped(resp.error);
+    } catch (e) {
+      if (this._state === 'RECORDING') {
+        this.fail(`${e}`);
+      }
+    }
   }
 
   async stop(): Promise<void> {
@@ -117,7 +123,9 @@ export class ConsumerIpcTracingSession implements TracingSession {
   }
 
   async getBufferUsagePct(): Promise<number | undefined> {
-    if (this._state !== 'RECORDING') return undefined;
+    if (this._state !== 'RECORDING' || !this.consumerIpc.connected) {
+      return undefined;
+    }
     const req = new protos.GetTraceStatsRequest({});
     const resp = await this.consumerIpc.invoke('GetTraceStats', req);
     let totSize = 0;
@@ -127,6 +135,7 @@ export class ConsumerIpcTracingSession implements TracingSession {
       // bytesWritten can be >> bufferSize for ring buffer traces.
       usedSize += Math.min(buf.bytesWritten ?? 0, buf.bufferSize ?? 0);
     }
+    if (totSize === 0) return undefined;
     return Math.min(Math.round((100 * usedSize) / totSize), 100);
   }
 
@@ -246,15 +255,25 @@ export class ConsumerIpcTracingSession implements TracingSession {
 }
 
 function readAllTraceBytes(consumerIpc: TracingProtocol): Promise<Uint8Array> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    let settled = false;
     const buf = new ResizableArrayBuffer(64 * 1024);
     const stream = consumerIpc.invokeStreaming(
       'ReadBuffers',
       new protos.ReadBuffersRequest({}),
     );
     stream.onTraceData = (data: Uint8Array, hasMore: boolean) => {
+      if (settled) return;
       buf.append(data);
-      if (!hasMore) resolve(buf.get());
+      if (!hasMore) {
+        settled = true;
+        resolve(buf.get());
+      }
+    };
+    stream.onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
     };
   });
 }

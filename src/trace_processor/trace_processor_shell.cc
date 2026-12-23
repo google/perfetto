@@ -29,13 +29,6 @@
 #include <utility>
 #include <vector>
 
-#include <google/protobuf/compiler/parser.h>
-#include <google/protobuf/descriptor.pb.h>
-#include <google/protobuf/dynamic_message.h>
-#include <google/protobuf/io/tokenizer.h>
-#include <google/protobuf/io/zero_copy_stream_impl.h>
-#include <google/protobuf/text_format.h>
-
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -1033,17 +1026,10 @@ base::Status TraceProcessorShell::Run(int argc, char** argv) {
       RETURN_IF_ERROR(profiling::ResolveDebuginfodOptions(
           global.debuginfod_options, &global.debuginfod));
 
-      // Parse metric extensions and populate their descriptor pool. The
-      // pool is always created (built-in metrics need it for output
-      // formatting); extensions just add to it.
+      // Parse metric extension paths.
       RETURN_IF_ERROR(ParseMetricExtensionPaths(global.dev,
                                                 global.raw_metric_v1_extensions,
                                                 global.metric_extensions));
-      global.metric_descriptor_pool =
-          std::make_unique<google::protobuf::DescriptorPool>(
-              google::protobuf::DescriptorPool::generated_pool());
-      RETURN_IF_ERROR(PopulateDescriptorPool(*global.metric_descriptor_pool,
-                                             global.metric_extensions));
 
       return result.subcommand->Run(ctx);
     }

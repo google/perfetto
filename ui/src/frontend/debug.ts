@@ -18,6 +18,9 @@ import {raf} from '../core/raf_scheduler';
 import type {App} from '../public/app';
 import {AppImpl} from '../core/app_impl';
 import z from 'zod';
+import {findAttributionAt} from '../core/ownership';
+import {ScreenSnapshot} from '../core/screen_share/screen_snapshot';
+import {ownershipOverlay} from './ownership_debug';
 
 declare global {
   interface Window {
@@ -26,6 +29,11 @@ declare global {
     produce: typeof produce;
     raf: typeof raf;
     z: typeof z;
+    ownership: {
+      ScreenSnapshot: typeof ScreenSnapshot;
+      findAttributionAt: typeof findAttributionAt;
+      toggleOverlay: () => void;
+    };
   }
 }
 
@@ -35,4 +43,9 @@ export function registerDebugGlobals() {
   window.produce = produce;
   window.raf = raf;
   window.z = z;
+  window.ownership = {
+    ScreenSnapshot,
+    findAttributionAt,
+    toggleOverlay: () => ownershipOverlay.toggle(),
+  };
 }

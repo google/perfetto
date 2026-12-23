@@ -36,6 +36,9 @@ struct ExamplePage {
 // directory |name|. Caches the table for subsequent lookups.
 ProtoTranslationTable* GetTable(const std::string& name);
 
+// A page header ("events/header_page") as found on 64-bit kernels.
+extern const char kPageHeader64Bit[];
+
 // Convert xxd output into binary data.
 std::unique_ptr<uint8_t[]> PageFromXxd(const std::string& text);
 

@@ -15,6 +15,9 @@
 @use "../assets/theme" as *;
 
 .pf-callout {
+  $icon-size: 1.2em;
+  $title-size: 1.1em;
+
   @mixin color-theme($base-color) {
     color: $base-color;
     background: color-mix(in srgb, $base-color 15%, transparent);
@@ -29,23 +32,43 @@
   gap: 0.4em;
 
   &__icon {
+    display: flex;
+    align-items: center;
     margin-left: -2px;
     flex-shrink: 0;
     line-height: 1;
-    white-space: nowrap;
 
     &::before {
-      // Establish a text baseline in the surrounding font so the icon (which
-      // uses vertical-align: bottom) aligns with the first line of content
-      // under align-items: baseline, matching .pf-button.pf-icon-only.
+      // Establish a text baseline in the surrounding font as the first flex
+      // item; the larger icon centers vertically against it, so the icon stays
+      // centered on the first line of content under align-items: baseline.
       content: "\200B";
+    }
+
+    .pf-icon {
+      font-size: $icon-size;
     }
   }
 
-  &__content {
+  &:has(> .pf-callout__body > .pf-callout__title) > .pf-callout__icon::before {
+    font-size: $title-size;
+  }
+
+  &__body {
     flex: 1;
     min-width: 0;
+  }
 
+  &__title {
+    font-size: $title-size;
+    font-weight: 500;
+  }
+
+  &__title + &__content:not(:empty) {
+    margin-top: 4px;
+  }
+
+  &__content {
     > p:first-child {
       margin-top: 0;
     }

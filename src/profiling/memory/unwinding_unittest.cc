@@ -136,6 +136,7 @@ TEST(UnwindingTest, DoUnwind) {
   AllocRecord out;
   ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
                        /*last_maps_reparse_time=*/nullptr));
+  EXPECT_EQ(out.unwind_stats.stale_maps, AllocRecord::StaleMapsStatus::kNone);
   ASSERT_GT(out.frames.size(), 0u);
   int st;
   std::unique_ptr<char, base::FreeDeleter> demangled(abi::__cxa_demangle(
@@ -159,7 +160,9 @@ TEST(UnwindingTest, DoUnwindReparse) {
   AllocRecord out;
   ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
                        /*last_maps_reparse_time=*/nullptr));
-  EXPECT_TRUE(out.reparsed_map);
+  EXPECT_TRUE(out.unwind_stats.reparsed_map);
+  EXPECT_EQ(out.unwind_stats.stale_maps,
+            AllocRecord::StaleMapsStatus::kInitial);
   ASSERT_GT(out.frames.size(), 0u);
   int st;
   std::unique_ptr<char, base::FreeDeleter> demangled(abi::__cxa_demangle(
@@ -172,24 +175,57 @@ TEST(UnwindingTest, DoUnwindReparse) {
 
   // Reusing the same AllocRecord without another reparse must clear stale
   // flags.
-  out.error = true;
+  out.unwind_stats.error = true;
   ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out,
                        /*last_maps_reparse_time=*/nullptr));
-  EXPECT_FALSE(out.reparsed_map);
-  EXPECT_FALSE(out.error);
+  EXPECT_FALSE(out.unwind_stats.reparsed_map);
+  EXPECT_FALSE(out.unwind_stats.error);
+  EXPECT_EQ(out.unwind_stats.stale_maps, AllocRecord::StaleMapsStatus::kNone);
+  EXPECT_EQ(out.unwind_stats.unknown_mapping_frames, 0u);
+}
+
+TEST(UnwindingTest, DoUnwindStaleMapsRateLimited) {
+  base::ScopedFile proc_maps(base::OpenFile("/proc/self/maps", O_RDONLY));
+  base::ScopedFile proc_mem(base::OpenFile("/proc/self/mem", O_RDONLY));
+  auto unwind_state =
+      ProcessUnwindState::Create(std::move(proc_maps), std::move(proc_mem));
+  unwind_state->ResetMaps();
+  WireMessage msg;
+  auto record = GetRecord(&msg);
+  AllocRecord out;
+  // Pretend we just reparsed, so the retry is rate limited.
+  base::TimeMillis last_reparse = base::GetWallTimeMs();
+  ASSERT_TRUE(DoUnwind(&msg, unwind_state.get(), &out, &last_reparse));
+  EXPECT_EQ(out.unwind_stats.stale_maps,
+            AllocRecord::StaleMapsStatus::kInitial);
+  EXPECT_FALSE(out.unwind_stats.reparsed_map);
+  EXPECT_GE(out.unwind_stats.unknown_mapping_frames, 1u);
+  // Frames without a mapping have no function name either.
+  EXPECT_GE(out.unwind_stats.unknown_frames,
+            out.unwind_stats.unknown_mapping_frames);
 }
 
 TEST(AllocRecordArenaTest, Smoke) {
   AllocRecordArena a;
   auto borrowed = a.BorrowAllocRecord();
   EXPECT_NE(borrowed, nullptr);
-  borrowed->reparsed_map = true;
-  borrowed->error = true;
+  borrowed->unwind_stats.reparsed_map = true;
+  borrowed->unwind_stats.error = true;
+  borrowed->unwind_stats.stale_maps =
+      AllocRecord::StaleMapsStatus::kAfterReparse;
+  borrowed->unwind_stats.unknown_mapping_frames = 3;
+  borrowed->unwind_stats.unknown_frames = 5;
+  borrowed->unwind_stats.unwinding_time_us = 42;
   a.ReturnAllocRecord(std::move(borrowed));
   auto reused = a.BorrowAllocRecord();
   EXPECT_NE(reused, nullptr);
-  EXPECT_FALSE(reused->reparsed_map);
-  EXPECT_FALSE(reused->error);
+  EXPECT_FALSE(reused->unwind_stats.reparsed_map);
+  EXPECT_FALSE(reused->unwind_stats.error);
+  EXPECT_EQ(reused->unwind_stats.stale_maps,
+            AllocRecord::StaleMapsStatus::kNone);
+  EXPECT_EQ(reused->unwind_stats.unknown_mapping_frames, 0u);
+  EXPECT_EQ(reused->unwind_stats.unknown_frames, 0u);
+  EXPECT_EQ(reused->unwind_stats.unwinding_time_us, 0u);
   a.ReturnAllocRecord(std::move(reused));
 }
 

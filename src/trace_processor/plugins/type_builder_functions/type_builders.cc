@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -478,6 +479,12 @@ struct TimestampSetAgg
   }
 };
 
+// Whether two counter values are the same, treating the NaNs that stand for
+// NULLs as equal so that runs of NULLs are collapsed like any other run.
+bool SameCounterValue(double a, double b) {
+  return std::equal_to<double>()(a, b) || (std::isnan(a) && std::isnan(b));
+}
+
 struct CounterPerTrackAgg
     : public sqlite::AggregateFunction<perfetto_sql::PartitionedCounter> {
   static constexpr char kName[] = "__intrinsic_counter_per_track_agg";
@@ -495,7 +502,12 @@ struct CounterPerTrackAgg
     int64_t id = sqlite::value::Int64(argv[0]);
     int64_t ts = sqlite::value::Int64(argv[1]);
     int64_t track_id = static_cast<uint32_t>(sqlite::value::Int64(argv[2]));
-    double val = sqlite::value::Double(argv[3]);
+    // Use quiet_NaN as an internal NULL sentinel so PartitionedCounter::val
+    // stays a vector<double> (8 bytes/row); CounterIntervals explicitly emits
+    // SQL NULL via builder.PushNull().
+    double val = PERFETTO_UNLIKELY(sqlite::value::IsNull(argv[3]))
+                     ? std::numeric_limits<double>::quiet_NaN()
+                     : sqlite::value::Double(argv[3]);
 
     auto* new_rows_track = tracks.partitions_map.Find(track_id);
     if (!new_rows_track) {
@@ -516,8 +528,8 @@ struct CounterPerTrackAgg
       // correctly too.
       const std::vector<double>& prev_vals = new_rows_track->val;
       auto size = prev_vals.size();
-      if (std::equal_to<double>()(prev_vals[size - 1], val) && size > 1 &&
-          std::equal_to<double>()(prev_vals[size - 2], val)) {
+      if (SameCounterValue(prev_vals[size - 1], val) && size > 1 &&
+          SameCounterValue(prev_vals[size - 2], val)) {
         new_rows_track->last_equal_id = id;
         new_rows_track->last_equal_ts = ts;
         new_rows_track->last_equal_val = val;

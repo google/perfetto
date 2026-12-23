@@ -235,8 +235,6 @@ ProtoSchemaType ToGenericProtoField(FtraceFieldType ftrace_type) {
     case kFtraceDevId32:
     case kFtraceDevId64:
     case kFtraceUint64:
-    case kFtraceInode32:
-    case kFtraceInode64:
     case kFtraceSymAddr32:
     case kFtraceSymAddr64:
       return ProtoSchemaType::kUint64;
@@ -387,17 +385,6 @@ bool InferFtraceType(const std::string& type_and_name,
   if (base::StartsWith(type_and_name, "bool ")) {
     *out = kFtraceBool;
     return true;
-  }
-
-  if (base::StartsWith(type_and_name, "ino_t ") ||
-      base::StartsWith(type_and_name, "i_ino ")) {
-    if (size == 4) {
-      *out = kFtraceInode32;
-      return true;
-    } else if (size == 8) {
-      *out = kFtraceInode64;
-      return true;
-    }
   }
 
   if (base::StartsWith(type_and_name, "dev_t ")) {

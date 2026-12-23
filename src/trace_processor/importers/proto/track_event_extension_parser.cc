@@ -32,9 +32,52 @@ TrackEventExtensionParser::Result TrackEventExtensionParser::OnTrackEventField(
   return Result::kIgnored;
 }
 
+void TrackEventExtensionParser::OnTrackDescriptorField(
+    const TypedProtoField&,
+    TrackDescriptorFieldContext*) {}
+
 void TrackEventExtensionParser::RegisterTrackEventExtension(uint32_t field_id) {
   PERFETTO_CHECK(!context_->parsers_by_field.Find(field_id));
   context_->parsers_by_field.Insert(field_id, this);
+}
+
+void TrackEventExtensionParser::RegisterTrackDescriptorExtension(
+    uint32_t field_id) {
+  PERFETTO_CHECK(!context_->descriptor_parsers_by_field.Find(field_id));
+  context_->descriptor_parsers_by_field.Insert(field_id, this);
+}
+
+WellKnownDimensionId TrackEventExtensionParser::RegisterWellKnownDimension(
+    TraceStorage* storage,
+    base::StringView name) {
+  PERFETTO_CHECK(!name.empty());
+  PERFETTO_CHECK(!TrackEventExtensionParserContext::IsCoreDimensionName(name));
+  StringId id = storage->InternString(name);
+  PERFETTO_CHECK(!context_->parsers_by_dimension.Find(id));
+  context_->parsers_by_dimension.Insert(id, this);
+  return WellKnownDimensionId(id);
+}
+
+bool TrackEventExtensionParserContext::IsCoreDimensionName(
+    base::StringView name) {
+  return name == "machine" || name == "cpu" || name == "process" ||
+         name == "thread";
+}
+
+bool TrackEventExtensionParserContext::IsReservedDimensionName(
+    const TraceStorage* storage,
+    base::StringView name,
+    std::optional<StringId>* resolved_id) const {
+  if (IsCoreDimensionName(name)) {
+    return true;
+  }
+  std::optional<StringId> id = (resolved_id && *resolved_id)
+                                   ? *resolved_id
+                                   : storage->string_pool().GetId(name);
+  if (resolved_id) {
+    *resolved_id = id;
+  }
+  return id && parsers_by_dimension.Find(*id) != nullptr;
 }
 
 }  // namespace perfetto::trace_processor

@@ -57,6 +57,7 @@ import {
   toggleMetatrace,
 } from '../../frontend/trace_actions';
 import {isMetatracingEnabled} from '../../core/metatracing';
+import {TRACECONV_ENABLED} from '../../virtual/build_config';
 import {legacyMacrosConfigSchema} from './legacy_macros_schema';
 import {Intent} from '../../widgets/common';
 
@@ -412,23 +413,25 @@ export default class CoreCommands implements PerfettoPlugin {
 
     // The explicit sortOrders keep these after convert items that other
     // plugins add without one.
-    trace.sidebar.addMenuItem({
-      section: 'convert_trace',
-      sortOrder: 1,
-      text: 'Convert to .json',
-      action: async () => await convertTraceToJson(trace),
-      icon: 'file_download',
-      disabled: downloadDisabled,
-    });
-    if (trace.traceInfo.hasFtrace) {
+    if (TRACECONV_ENABLED) {
       trace.sidebar.addMenuItem({
         section: 'convert_trace',
-        sortOrder: 2,
-        text: 'Convert to .systrace',
-        action: async () => await convertTraceToSystrace(trace),
+        sortOrder: 1,
+        text: 'Convert to .json',
+        action: async () => await convertTraceToJson(trace),
         icon: 'file_download',
         disabled: downloadDisabled,
       });
+      if (trace.traceInfo.hasFtrace) {
+        trace.sidebar.addMenuItem({
+          section: 'convert_trace',
+          sortOrder: 2,
+          text: 'Convert to .systrace',
+          action: async () => await convertTraceToSystrace(trace),
+          icon: 'file_download',
+          disabled: downloadDisabled,
+        });
+      }
     }
 
     trace.sidebar.addMenuItem({

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {featureName} from '../base/feature_name';
 import type {
   AreaSelectionTab,
   ContentWithLoadingFlag,
@@ -29,6 +30,7 @@ describe('SelectionManagerImpl ownership', () => {
     const tab: AreaSelectionTab = {
       id: 'area',
       name: 'Area',
+      feature: featureName('area_summary'),
       render: () => CONTENT,
     };
     setOwner(tab, PLUGIN);
@@ -36,6 +38,7 @@ describe('SelectionManagerImpl ownership', () => {
     const stored = selection.selectionTabs.at(-1)!;
     expect(stored).not.toBe(tab);
     expect(getOwner(stored)).toBe(PLUGIN);
+    expect(stored.feature).toBe('area_summary');
   });
 
   test('track event selection tab adapter carries the owner', () => {
@@ -43,6 +46,7 @@ describe('SelectionManagerImpl ownership', () => {
     const tab: TrackEventSelectionTab = {
       id: 'track_event',
       name: 'Track event',
+      feature: featureName('event_details'),
       render: () => CONTENT,
     };
     setOwner(tab, PLUGIN);
@@ -50,6 +54,7 @@ describe('SelectionManagerImpl ownership', () => {
     const stored = selection.selectionTabs.at(-1)!;
     expect(stored).not.toBe(tab);
     expect(getOwner(stored)).toBe(PLUGIN);
+    expect(stored.feature).toBe('event_details');
   });
 
   test('adapter leaves an unowned tab unowned', () => {

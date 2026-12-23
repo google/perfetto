@@ -1,0 +1,271 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+.pf-treemap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.pf-treemap__layout {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 20px 24px;
+  width: 100%;
+}
+
+.pf-treemap__card {
+  flex: 3 1 520px;
+  min-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(
+    in srgb,
+    var(--pf-color-background-secondary) 52%,
+    var(--pf-color-background)
+  );
+  border: 1px solid color-mix(in srgb, var(--pf-color-border) 65%, transparent);
+}
+
+.pf-treemap__card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.pf-treemap__focus-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pf-treemap__back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--pf-color-border) 70%, transparent);
+  border-radius: 5px;
+  background: var(--pf-color-background);
+  color: var(--pf-color-text);
+  cursor: pointer;
+
+  .pf-icon {
+    font-size: 14px;
+  }
+
+  &:hover {
+    border-color: var(--pf-color-primary);
+    color: var(--pf-color-primary);
+  }
+}
+
+.pf-treemap__focus-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pf-color-text);
+}
+
+.pf-treemap__focus-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-text);
+}
+
+.pf-treemap__focus-pct {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-color-primary);
+}
+
+.pf-treemap__canvas-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.pf-treemap__svg {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  user-select: none;
+
+  &--animating .pf-treemap__group,
+  &--animating .pf-treemap__tile {
+    transition: none;
+  }
+}
+
+.pf-treemap__exiting {
+  pointer-events: none;
+}
+
+.pf-treemap__group {
+  transition: opacity 0.12s ease;
+
+  &--dimmed {
+    opacity: 0.24;
+  }
+}
+
+.pf-treemap__group-bg {
+  fill: var(--pf-group-color);
+  stroke: var(--pf-group-color);
+  fill-opacity: 0.14;
+  stroke-opacity: 0.45;
+  stroke-width: 1;
+  transition:
+    fill-opacity 0.12s ease,
+    stroke-opacity 0.12s ease;
+
+  &--nested {
+    fill-opacity: 0.2;
+    stroke-opacity: 0.55;
+  }
+
+  &--active {
+    fill-opacity: 0.28;
+    stroke-opacity: 0.9;
+    stroke-width: 1.5;
+  }
+}
+
+.pf-treemap__group-swatch {
+  fill: var(--pf-group-color);
+}
+
+.pf-treemap__group-header {
+  &--clickable {
+    cursor: pointer;
+  }
+}
+
+.pf-treemap__group-hit {
+  fill: transparent;
+}
+
+.pf-treemap__group-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  fill: var(--pf-color-text);
+  pointer-events: none;
+
+  &--nested {
+    font-size: 9.5px;
+  }
+}
+
+.pf-treemap__group-val {
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  fill: var(--pf-color-text-muted);
+  text-anchor: end;
+  pointer-events: none;
+
+  &--nested {
+    font-size: 9px;
+  }
+}
+
+.pf-treemap__tile {
+  transition:
+    opacity 0.12s ease,
+    filter 0.12s ease;
+
+  &--clickable {
+    cursor: pointer;
+  }
+
+  &--active {
+    filter: brightness(1.08);
+  }
+
+  &--sibling {
+    opacity: 0.52;
+  }
+
+  &--dimmed {
+    opacity: 0.22;
+  }
+}
+
+.pf-treemap__tile-rect {
+  fill: var(--pf-seg-color);
+  stroke: var(--pf-color-background);
+  stroke-width: 1;
+
+  &--active {
+    stroke: var(--pf-color-text);
+    stroke-width: 1.5;
+  }
+}
+
+.pf-treemap__tile-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  fill: var(--pf-chart-color-on);
+  fill: oklch(
+    from var(--pf-seg-color) clamp(0.18, (0.67 - l) * 1000, 0.96) 0 0
+  );
+  pointer-events: none;
+}
+
+.pf-treemap__tile-sub {
+  font-size: 9.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  fill: var(--pf-chart-color-on);
+  fill: oklch(
+    from var(--pf-seg-color) clamp(0.28, (0.67 - l) * 1000, 0.88) 0 0 / 0.85
+  );
+  pointer-events: none;
+}
+
+.pf-treemap__card-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 20px;
+  padding-top: 6px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--pf-color-border) 45%, transparent);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-treemap__footer-name {
+  font-weight: 600;
+  color: var(--pf-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-treemap__footer-val {
+  color: var(--pf-color-text-muted);
+  white-space: nowrap;
+}

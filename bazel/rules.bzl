@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@com_google_protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@perfetto//bazel:proto_gen.bzl", "proto_descriptor_gen", "proto_gen")
 load("@perfetto//bazel:run_ait_with_adb.bzl", "android_instrumentation_test")
 load("@perfetto_cfg//:perfetto_cfg.bzl", "PERFETTO_CONFIG")
@@ -98,15 +99,30 @@ def perfetto_dart_proto_library(**kwargs):
 def perfetto_go_proto_library(**kwargs):
     _rule_override("go_proto_library", **kwargs)
 
-# Unlike the other rules, this is an noop by default because Bazel does not
-# support Python proto libraries.
 def perfetto_py_proto_library(**kwargs):
-    _rule_override("py_proto_library", **kwargs)
+    if not _rule_override("py_proto_library", **kwargs):
+        py_proto_library(**kwargs)
 
 # Unlike the other rules, this is an noop by default because Bazel does not
 # support Javascript/Typescript proto libraries.
 def perfetto_jspb_proto_library(**kwargs):
     _rule_override("jspb_proto_library", **kwargs)
+
+# Unlike the other rules, this is a noop by default because Bazel does not
+# support Kotlin proto libraries.
+def perfetto_kt_jvm_proto_library(**kwargs):
+    _rule_override("kt_jvm_proto_library", **kwargs)
+
+def perfetto_kt_jvm_lite_proto_library(**kwargs):
+    _rule_override("kt_jvm_lite_proto_library", **kwargs)
+
+# Group targets export leaf Kotlin proto libraries because kt_jvm_proto_library
+# does not support sourceless forwarding proto_library targets (b/369900177).
+def perfetto_kt_jvm_proto_group(**kwargs):
+    _rule_override("kt_jvm_proto_group", **kwargs)
+
+def perfetto_kt_jvm_lite_proto_group(**kwargs):
+    _rule_override("kt_jvm_lite_proto_group", **kwargs)
 
 # +----------------------------------------------------------------------------+
 # | Android-related rules                                                      |

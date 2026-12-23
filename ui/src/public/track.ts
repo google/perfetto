@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type m from 'mithril';
+import type {FeatureName} from '../base/feature_name';
 import type {duration, time} from '../base/time';
 import type {Size2D, VerticalBounds} from '../base/geom';
 import type {TimeScale} from '../base/time_scale';
@@ -163,6 +164,9 @@ export interface Track {
 
   // Filled in by the core.
   readonly pluginId?: string;
+
+  // Optional sub-feature name for usage attribution, created with featureName().
+  readonly feature?: FeatureName;
 }
 
 /**
@@ -348,6 +352,10 @@ interface WellKnownTrackTags {
 
   // Track type, used for filtering
   type: string;
+
+  // Optional: HSL hue (0-360) for flow arrows terminating on this track.
+  // When unset, the flow renderer uses its default hue.
+  incomingFlowHue: number;
 }
 
 /**

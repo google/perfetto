@@ -16,11 +16,11 @@
 
 #include "src/trace_processor/core/exec/filter.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <memory>
 #include <numeric>
 #include <type_traits>
 #include <utility>
@@ -40,19 +40,18 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/expression.h"
+#include "src/trace_processor/core/exec/match.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/util/glob.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
-
-using filter::CastFilterValueListResult;
-using filter::CastFilterValueResult;
 
 // The batch rows kept so far: `count` of them from `rows`, in the order they
 // are kept. Each condition narrows them in place.
@@ -79,42 +78,57 @@ PERFETTO_ALWAYS_INLINE inline Rows MaybeMaterialize(Rows r) {
   return r.contiguous ? Materialize(r) : r;
 }
 
-// Keeps the rows which are null if `nulls`, or which are not otherwise.
-PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
-                                  bool nulls,
-                                  Rows r) {
-  const BitVector* validity = column.validity();
-  if (column.kind() != ColumnView::Kind::kVariant && !validity) {
+// Keeps the rows of a variant `column` which are null if `nulls`, or which
+// are not otherwise.
+Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
+  r = MaybeMaterialize(r);
+  const auto* data =
+      static_cast<const Variant*>(column.data()) + column.start();
+  uint32_t* rows = r.rows;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < r.count; ++i) {
+    uint32_t row = rows[i];
+    rows[kept] = row;
+    kept += (data[row].type == Variant::Type::kNull) == nulls;
+  }
+  r.count = kept;
+  return r;
+}
+
+// Keeps the rows of a flat column with `validity` from `start` which are null
+// if `nulls`, or which are not otherwise.
+Rows KeepFlatNulls(const BitVector& validity,
+                   uint32_t start,
+                   bool nulls,
+                   Rows r) {
+  // Most nullable columns hold few nulls, so most batches hold none.
+  if (r.contiguous && validity.AllSet(start, r.count)) {
     r.count = nulls ? 0 : r.count;
     return r;
   }
   r = MaybeMaterialize(r);
-  if (column.kind() == ColumnView::Kind::kVariant) {
-    const auto* data = static_cast<const Variant*>(column.data());
-    uint32_t start = column.start();
-    uint32_t* rows = r.rows;
-    uint32_t count = r.count;
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-      uint32_t row = rows[i];
-      if ((data[start + row].type == Variant::Type::kNull) == nulls) {
-        rows[kept++] = row;
-      }
-    }
-    r.count = kept;
-    return r;
-  }
-  uint32_t start = column.start();
   uint32_t* rows = r.rows;
-  uint32_t count = r.count;
   uint32_t kept = 0;
-  for (uint32_t i = 0; i < count; ++i) {
+  for (uint32_t i = 0; i < r.count; ++i) {
     uint32_t row = rows[i];
-    if (validity->is_set(start + row) != nulls) {
-      rows[kept++] = row;
-    }
+    rows[kept] = row;
+    kept += validity.is_set(start + row) != nulls;
   }
   r.count = kept;
+  return r;
+}
+
+// Keeps the rows which are null if `nulls`, or which are not otherwise.
+PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
+                                  bool nulls,
+                                  Rows r) {
+  if (column.kind() == ColumnView::Kind::kVariant) {
+    return KeepVariantNulls(column, nulls, r);
+  }
+  if (const BitVector* validity = column.validity()) {
+    return KeepFlatNulls(*validity, column.start(), nulls, r);
+  }
+  r.count = nulls ? 0 : r.count;
   return r;
 }
 
@@ -140,7 +154,7 @@ PERFETTO_ALWAYS_INLINE inline Rows KeepNonNullFlat(const ColumnView& column,
 }
 
 PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
-                                        GlobMatch& glob,
+                                        const GlobMatch& glob,
                                         const StringPool& pool,
                                         Rows r);
 
@@ -175,7 +189,8 @@ Rows Compare(const ColumnView& column,
       }
     } else {
       using M =
-          StorageType::VariantTypeAtIndex<T, CastFilterValueResult::Value>;
+          StorageType::VariantTypeAtIndex<T,
+                                          filter::CastFilterValueResult::Value>;
       const auto* data = static_cast<const M*>(column.data()) + column.start();
       // A local, not to be reloaded after every row written.
       M value = base::unchecked_get<M>(cast.value);
@@ -194,7 +209,7 @@ Rows Compare(const ColumnView& column,
   uint32_t* kept;
   if constexpr (std::is_same_v<T, String>) {
     if constexpr (std::is_same_v<O, Glob>) {
-      if (GlobMatch* glob = cast.glob()) {
+      if (const GlobMatch* glob = cast.glob()) {
         return KeepGlobMatches(column, *glob, pool, r);
       }
     }
@@ -215,7 +230,9 @@ Rows Compare(const ColumnView& column,
                                             cast.text().c_str());
     }
   } else {
-    using M = StorageType::VariantTypeAtIndex<T, CastFilterValueResult::Value>;
+    using M =
+        StorageType::VariantTypeAtIndex<T,
+                                        filter::CastFilterValueResult::Value>;
     const auto* data = static_cast<const M*>(column.data()) + column.start();
     M value = base::unchecked_get<M>(cast.value);
     kept =
@@ -234,7 +251,8 @@ Rows KeepIn(const ColumnView& column,
             const StringPool&,
             Rows r) {
   using M =
-      StorageType::VariantTypeAtIndex<T, CastFilterValueListResult::Value>;
+      StorageType::VariantTypeAtIndex<T,
+                                      filter::CastFilterValueListResult::Value>;
   const auto* data = static_cast<const M*>(column.data()) + column.start();
   r = MaybeMaterialize(r);
   base::Span<uint32_t> rows(r.rows, r.rows + r.count);
@@ -277,55 +295,20 @@ constexpr CompareTable MakeCompareTable() {
 constexpr CompareTable kCompareTable = MakeCompareTable();
 
 // Keeps the rows of a string `column` whose value `glob`'s pattern matches.
-// Rows are matched one at a time until as many have been as a quarter of the
-// pool's strings; then, as the interpreter does for a large input, every
-// string in the pool is matched in one pass, and each row after is a bit test.
 PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
-                                        GlobMatch& glob,
+                                        const GlobMatch& glob,
                                         const StringPool& pool,
                                         Rows r) {
-  const util::GlobMatcher& matcher = glob.matcher;
   r = MaybeMaterialize(r);
   const auto* data =
       static_cast<const StringPool::Id*>(column.data()) + column.start();
-  uint32_t kept = 0;
-  if (!glob.matched_below && glob.rows >= pool.size() / 4) {
-    uint32_t ids = pool.MaxSmallStringId().raw_id() + 1;
-    glob.matches = BitVector::CreateWithSize(ids);
-    for (auto it = pool.CreateSmallStringIterator(); it; ++it) {
-      uint32_t raw = it.StringId().raw_id();
-      if (raw >= ids) {
-        break;
-      }
-      if (matcher.Matches(it.StringView())) {
-        glob.matches.set(raw);
-      }
-      glob.matched_below = raw + 1;
-    }
-  }
   uint32_t* rows = r.rows;
   uint32_t count = r.count;
-  uint32_t matched_below = glob.matched_below;
-  if (!matched_below) {
-    glob.rows += count;
-    for (uint32_t i = 0; i < count; ++i) {
-      uint32_t row = rows[i];
-      rows[kept] = row;
-      kept += matcher.Matches(pool.Get(data[row]));
-    }
-    r.count = kept;
-    return r;
-  }
-  const BitVector& matches = glob.matches;
+  uint32_t kept = 0;
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t row = rows[i];
-    StringPool::Id id = data[row];
-    uint32_t raw = id.raw_id();
-    bool match = id.is_large_string() || raw >= matched_below
-                     ? matcher.Matches(pool.Get(id))
-                     : matches.is_set(raw);
     rows[kept] = row;
-    kept += match;
+    kept += glob.Matches(data[row], pool);
   }
   r.count = kept;
   return r;
@@ -395,14 +378,14 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
                                   const StringPool& pool,
                                   uint64_t* sparse_values,
                                   Rows r) {
-  if (cast.validity == CastFilterValueResult::kNoneMatch) {
+  if (cast.validity == filter::CastFilterValueResult::kNoneMatch) {
     r.count = 0;
     return r;
   }
   if (lent.kind() == ColumnView::Kind::kVariant || lent.validity() != nullptr) {
     r = KeepNulls(lent, /*nulls=*/false, r);
   }
-  if (cast.validity != CastFilterValueResult::kValid || r.count == 0) {
+  if (cast.validity != filter::CastFilterValueResult::kValid || r.count == 0) {
     return r;
   }
   ColumnView column = lent;
@@ -424,39 +407,64 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
 
 }  // namespace
 
-Filter::Filter(std::vector<Condition> conditions, const StringPool* pool)
-    : conditions_(std::move(conditions)), pool_(pool) {
+Filter::Filter(FlexVector<Condition> conditions,
+               const StringPool* pool,
+               std::vector<ExprProgram> programs)
+    : conditions_(std::move(conditions)),
+      programs_(std::move(programs)),
+      pool_(pool) {
   for (const Condition& c : conditions_) {
     PERFETTO_CHECK(c.op.IsAnyOf<NonStringOp>() || c.op.IsAnyOf<NullOp>() ||
                    c.op.Is<In>() || c.op.IsAnyOf<OnlyStringOp>());
   }
 }
 
-Filter::~Filter() = default;
-Filter::State::~State() = default;
+void Filter::DescribeColumns(StepColumns* out) const {
+  DescribeReads(programs_, out);
+  // A column a program reads too is expanded for it.
+  size_t expanded = out->reads.size();
+  for (const Condition& condition : conditions_) {
+    out->reads.push_back(condition.column);
+    if (std::find(out->reads.begin(), out->reads.begin() + expanded,
+                  condition.column) == out->reads.begin() + expanded) {
+      out->reads_sparse.push_back(condition.column);
+    }
+  }
+}
 
-std::unique_ptr<OperatorState> Filter::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* Filter::MakeState(Context& context) const {
+  auto* state = context.NewState<State>();
+  for (const ExprProgram& program : programs_) {
+    state->evaluators.push_back(
+        &NewExprEvaluator(*state, program, context, pool_));
+  }
+  return state;
 }
 
 bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   State& s = state.Cast<State>();
+  KeepConditions(batch, s);
+  return PERFETTO_LIKELY(programs_.empty()) || KeepPrograms(batch, s);
+}
+
+PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
+                                                   State& s) const {
   const Selection& selection = batch.selection();
   Rows r{s.rows.data(), selection.size(), selection.prefix()};
   if (PERFETTO_UNLIKELY(r.count == 0 || conditions_.empty())) {
-    return true;
+    return;
   }
   if (PERFETTO_UNLIKELY(!r.contiguous)) {
     UnpackSelection(selection.indices(), r.count, r.rows);
   }
-  const ParamValue* values = s.context->params().b;
+  const ParamValue* values = s.context().params().b;
   for (const Condition& c : conditions_) {
     const ColumnView& column = batch.column(c.column);
     if (PERFETTO_UNLIKELY(c.op.IsAnyOf<NullOp>())) {
       r = KeepNulls(column, c.op.Is<IsNull>(), r);
     } else {
       PERFETTO_DCHECK(column.kind() != ColumnView::Kind::kVariant);
-      PERFETTO_DCHECK(c.param < s.context->params().size());
+      PERFETTO_DCHECK(c.param < s.context().params().size());
       const ParamValue& cast = values[c.param];
       // A dense nullable flat column's null slots hold values, so a number
       // or a string id is compared on every row, and the nulls are dropped
@@ -465,9 +473,9 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
       bool nulls_first = column.validity() != nullptr &&
                          column.type().Is<String>() && !c.op.Is<Eq>() &&
                          !c.op.Is<Ne>();
-      if (PERFETTO_UNLIKELY(cast.validity != CastFilterValueResult::kValid ||
-                            column.kind() != ColumnView::Kind::kFlat ||
-                            nulls_first)) {
+      if (PERFETTO_UNLIKELY(
+              cast.validity != filter::CastFilterValueResult::kValid ||
+              column.kind() != ColumnView::Kind::kFlat || nulls_first)) {
         r = ApplySlow(column, c.op, cast, *pool_, s.sparse_values.data(), r);
       } else {
         CompareFn fn = kCompareTable[c.op.index()][column.type().index()];
@@ -485,10 +493,21 @@ bool Filter::Process(RowBatch& batch, OperatorState& state) const {
   if (PERFETTO_UNLIKELY(r.contiguous)) {
     // Still contiguous, the rows kept are the first r.count.
     batch.mutable_selection().KeepRange(0, r.count);
-    return true;
+    return;
   }
   batch.mutable_selection().KeepRows(
       base::Span<const uint32_t>(r.rows, r.rows + r.count));
+}
+
+bool Filter::KeepPrograms(RowBatch& batch, State& s) const {
+  for (ExprEvaluator* evaluator : s.evaluators) {
+    if (batch.selection().size() == 0) {
+      break;
+    }
+    if (!KeepWhereTrue(*evaluator, &batch, &s)) {
+      return false;
+    }
+  }
   return true;
 }
 

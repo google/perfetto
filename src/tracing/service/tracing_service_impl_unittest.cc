@@ -412,7 +412,8 @@ TEST_F(TracingServiceImplTest, RingBufferNeedsProtocolAbiV2) {
     endpoint->AttachV2RingBuffer(
         std::make_shared<InProcessSharedMemory>(
             sizeof(tracing_v2::RingBufferHeader) + 4 * 256),
-        /*chunk_size_bytes=*/256, [&](bool result) { accepted = result; });
+        /*chunk_size_bytes=*/256, /*drain_occupancy_threshold=*/0,
+        [&](bool result) { accepted = result; });
     // The endpoint replies inline.
     EXPECT_TRUE(accepted.has_value());
     return accepted.value_or(false);
@@ -442,6 +443,7 @@ TEST_F(TracingServiceImplTest, RejectedRingBufferCanBeAttachedAgain) {
     std::optional<bool> accepted;
     endpoint->AttachV2RingBuffer(std::make_shared<InProcessSharedMemory>(size),
                                  /*chunk_size_bytes=*/256,
+                                 /*drain_occupancy_threshold=*/0,
                                  [&](bool result) { accepted = result; });
     // The endpoint replies inline.
     EXPECT_TRUE(accepted.has_value());
@@ -478,6 +480,7 @@ TEST_F(TracingServiceImplTest, RingBufferDrainRetry) {
               kChunkSize);
     bool attached = false;
     endpoint->AttachV2RingBuffer(memory, kChunkSize,
+                                 /*drain_occupancy_threshold=*/kNumChunks,
                                  [&](bool result) { attached = result; });
     ASSERT_TRUE(attached);
 
@@ -740,7 +743,8 @@ TEST_F(TracingServiceImplTest, TracingV2ProducerStatsFollowSession) {
     endpoint->AttachV2RingBuffer(
         std::make_shared<InProcessSharedMemory>(
             sizeof(tracing_v2::RingBufferHeader) + 4 * 256),
-        /*chunk_size_bytes=*/256, [](bool accepted) { EXPECT_TRUE(accepted); });
+        /*chunk_size_bytes=*/256, /*drain_occupancy_threshold=*/0,
+        [](bool accepted) { EXPECT_TRUE(accepted); });
     return endpoint;
   };
   auto endpoint = connect(&producer, "in_session");
@@ -10464,6 +10468,47 @@ TEST_F(TracingServiceImplTest, DuplicateBufferNames) {
 
   auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
   EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("Duplicate buffer name")))
+      .WillOnce(checkpoint);
+  task_runner.RunUntilCheckpoint("tracing_disabled");
+}
+
+// Test that the service rejects max_retention_ms with fill_policy DISCARD.
+TEST_F(TracingServiceImplTest, MaxRetentionRequiresRingBuffer) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(128);
+  buffer->set_fill_policy(TraceConfig::BufferConfig::DISCARD);
+  buffer->mutable_buffer_type()->mutable_v3()->set_max_retention_ms(30000);
+  trace_config.add_data_sources()->mutable_config()->set_name("data_source");
+
+  consumer->EnableTracing(trace_config);
+
+  auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
+  EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("max_retention_ms")))
+      .WillOnce(checkpoint);
+  task_runner.RunUntilCheckpoint("tracing_disabled");
+}
+
+// Test that the service rejects a ProtoVM on a buffer with max_retention_ms.
+TEST_F(TracingServiceImplTest, MaxRetentionRejectsProtoVm) {
+  std::unique_ptr<MockConsumer> consumer = CreateMockConsumer();
+  consumer->Connect(svc.get());
+
+  TraceConfig trace_config;
+  auto* buffer = trace_config.add_buffers();
+  buffer->set_size_kb(128);
+  buffer->mutable_buffer_type()->mutable_v3()->set_max_retention_ms(30000);
+  auto* ds_config = trace_config.add_data_sources()->mutable_config();
+  ds_config->set_name("data_source");
+  ds_config->mutable_protovm_config()->set_memory_limit_kb(1024);
+
+  consumer->EnableTracing(trace_config);
+
+  auto checkpoint = task_runner.CreateCheckpoint("tracing_disabled");
+  EXPECT_CALL(*consumer, OnTracingDisabled(HasSubstr("max_retention_ms")))
       .WillOnce(checkpoint);
   task_runner.RunUntilCheckpoint("tracing_disabled");
 }

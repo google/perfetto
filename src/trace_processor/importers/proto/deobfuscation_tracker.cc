@@ -328,13 +328,21 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
   auto* heap_graph_tracker = HeapGraphTracker::Get(context_);
 
   // A mapping without a package name (e.g. an auto-discovered Gradle
-  // mapping.txt) applies to classes in every package.
+  // mapping.txt) applies to classes and fields in every package.
   bool any_package = deobfuscation_mapping.package_name().size == 0;
   std::optional<StringId> package_name_id;
   if (!any_package) {
     package_name_id = context_->storage->string_pool().GetId(
         deobfuscation_mapping.package_name());
   }
+
+  // Rows without a package come from HPROF dumps, or from classes with no
+  // usable location in a process with no package. Match them against every
+  // mapping.
+  auto matches_package =
+      [any_package, package_name_id](std::optional<StringId> row_package) {
+        return any_package || !row_package || row_package == package_name_id;
+      };
 
   auto* reference_table =
       context_->storage->mutable_heap_graph_reference_table();
@@ -349,10 +357,7 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
             : nullptr;
     if (by_package) {
       for (const HeapGraphTracker::ClassRows& c : *by_package) {
-        // Classes without location information have no package. Deobfuscate
-        // them regardless of the mapping's package as a work-around for
-        // legacy traces. TODO(b/153552977): remove once no longer needed.
-        if (any_package || !c.package || c.package == package_name_id) {
+        if (matches_package(c.package)) {
           DeobfuscateHeapGraphClass(c.rows, cls);
         }
       }
@@ -367,9 +372,6 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
       std::string merged_obfuscated = cls.obfuscated_name().ToStdString() +
                                       "." +
                                       member.obfuscated_name().ToStdString();
-      std::string merged_deobfuscated =
-          FullyQualifiedDeobfuscatedName(cls, member);
-
       auto obfuscated_field_name_id = context_->storage->string_pool().GetId(
           base::StringView(merged_obfuscated));
       if (!obfuscated_field_name_id) {
@@ -377,17 +379,30 @@ void DeobfuscationTracker::DeobfuscateHeapGraph(
         continue;
       }
 
-      const std::vector<ReferenceTable::RowNumber>* field_references =
+      const std::vector<HeapGraphTracker::FieldRows>* field_by_package =
           heap_graph_tracker->RowsForField(*obfuscated_field_name_id);
-      if (field_references) {
-        auto interned_deobfuscated_name = context_->storage->InternString(
-            base::StringView(merged_deobfuscated));
-        for (ReferenceTable::RowNumber row_number : *field_references) {
-          auto row_ref = row_number.ToRowReference(reference_table);
-          row_ref.set_deobfuscated_field_name(interned_deobfuscated_name);
-        }
-      } else {
+      if (!field_by_package) {
         PERFETTO_DLOG("Field %s not found", merged_obfuscated.c_str());
+        continue;
+      }
+
+      std::optional<StringId> interned_deobfuscated_name;
+      for (const HeapGraphTracker::FieldRows& f : *field_by_package) {
+        if (!matches_package(f.package)) {
+          continue;
+        }
+        // Intern lazily so names that match no package stay out of the string
+        // pool.
+        if (!interned_deobfuscated_name) {
+          std::string merged_deobfuscated =
+              FullyQualifiedDeobfuscatedName(cls, member);
+          interned_deobfuscated_name = context_->storage->InternString(
+              base::StringView(merged_deobfuscated));
+        }
+        for (ReferenceTable::RowNumber row_number : f.rows) {
+          auto row_ref = row_number.ToRowReference(reference_table);
+          row_ref.set_deobfuscated_field_name(*interned_deobfuscated_name);
+        }
       }
     }
   }

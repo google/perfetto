@@ -15,12 +15,10 @@
 import './ratio.scss';
 import m from 'mithril';
 import {ProportionBar} from '../../../components/widgets/charts/proportion_bar';
+import {HelpTooltip} from '../../../widgets/help_tooltip';
 import {Inset} from './inset';
-import {
-  deltaColor,
-  formatBytes,
-  formatDelta,
-} from '../views/landing_page/mem_format';
+import {deltaColor, formatDelta} from '../views/landing_page/mem_format';
+import {formatBytesIec} from '../../../base/bytes_format';
 
 // A single ratio shown as a labelled block (recessed in an Inset): an uppercase
 // label, a big percentage headline, and a two-tone ProportionBar that splits a
@@ -59,7 +57,10 @@ export class Ratio implements m.ClassComponent<RatioAttrs> {
         ` (${formatDelta(d)})`,
       );
     return m(Inset, {className: 'pf-memscope-ratio'}, [
-      m('.pf-memscope-ratio__label', {title: attrs.tooltip}, attrs.label),
+      m('.pf-memscope-ratio__label-row', [
+        m('span.pf-memscope-ratio__label', attrs.label),
+        m(HelpTooltip, attrs.tooltip),
+      ]),
       m('.pf-memscope-ratio__headline', [
         m('span.pf-memscope-ratio__pct', `${Math.round(pct)}%`),
         m('span.pf-memscope-ratio__text', attrs.headline),
@@ -76,13 +77,13 @@ export class Ratio implements m.ClassComponent<RatioAttrs> {
             label: attrs.aLabel,
             weight: pct,
             color: attrs.color,
-            value: [formatBytes(attrs.aBytes), legDelta(attrs.aDelta)],
+            value: [formatBytesIec(attrs.aBytes), legDelta(attrs.aDelta)],
           },
           {
             label: attrs.bLabel,
             weight: 100 - pct,
             color: '#c3c7cc',
-            value: [formatBytes(attrs.bBytes), legDelta(attrs.bDelta)],
+            value: [formatBytesIec(attrs.bBytes), legDelta(attrs.bDelta)],
           },
         ],
       }),

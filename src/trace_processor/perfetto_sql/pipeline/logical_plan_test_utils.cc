@@ -16,16 +16,21 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 
+#include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/compute.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
@@ -33,7 +38,10 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
@@ -45,19 +53,11 @@ namespace {
 
 // An aggregate as the plan shows it, e.g. `SUM(#3)`.
 std::string AggregateString(const Aggregate& agg) {
-  switch (agg.function) {
-    case Aggregate::Function::kCountStar:
-      return "COUNT(*)";
-    case Aggregate::Function::kSum:
-      return "SUM(#" + std::to_string(agg.column) + ")";
-    case Aggregate::Function::kCount:
-      return "COUNT(#" + std::to_string(agg.column) + ")";
-    case Aggregate::Function::kMin:
-      return "MIN(#" + std::to_string(agg.column) + ")";
-    case Aggregate::Function::kMax:
-      return "MAX(#" + std::to_string(agg.column) + ")";
+  std::vector<std::string> columns;
+  for (ColumnId column : agg.columns) {
+    columns.push_back("#" + std::to_string(column));
   }
-  return "";
+  return agg.function->ToString(columns);
 }
 
 const char* TypeName(core::StorageType type) {
@@ -142,14 +142,20 @@ class LogicalPlanFormatter {
                                           const TreeAccumulate&);
   static std::string IntervalFlattenString(const LogicalPlan&,
                                            const IntervalFlatten&);
+  static std::string IntervalKeyOverlappingString(
+      const LogicalPlan&,
+      const IntervalKeyOverlapping&);
   static std::string IntervalIntersectString(const LogicalPlan&,
                                              const PlanNode&);
   static std::string GraphTreeString(const LogicalPlan&, const PlanNode&);
+  static std::string IntervalsFromEventsString(const LogicalPlan&,
+                                               const IntervalsFromEvents&);
   static std::string IntervalFillGapsString(const LogicalPlan&,
                                             const PlanNode&);
   static std::string OrderByString(const OrderBy&);
   static std::string DistinctString(const Distinct&);
   static std::string LimitString(const Limit&);
+  static std::string LimitPerString(const LimitPer&);
   static std::string WhereString(const Where&);
   static std::string AggregateStageString(const LogicalPlan&,
                                           const AggregateStage&);
@@ -205,19 +211,46 @@ std::string LogicalPlanFormatter::ExprString(const Expr& e, uint32_t i) {
     case Op::kGe:
       op = ">=";
       break;
-    case Op::kCoalesce:
-      return "coalesce(" + ExprString(e, node.a) + ", " +
-             ExprString(e, node.b) + ")";
-    case Op::kIif:
-      return "iif(" + ExprString(e, node.a) + ", " + ExprString(e, node.b) +
-             ", " + ExprString(e, node.c) + ")";
+    case Op::kWhen:
+      return (node.a == core::exec::ExprStep::kPresent
+                  ? "WHEN PRESENT"
+                  : "WHEN " + ExprString(e, node.a)) +
+             " THEN " + ExprString(e, node.b);
+    case Op::kCase: {
+      std::string text = "CASE";
+      for (uint32_t k = 0; k < node.b; ++k) {
+        text += " " + ExprString(e, node.a + k);
+      }
+      return text + " ELSE " + ExprString(e, node.c) + " END";
+    }
     case Op::kGlob:
-      return "(" + ExprString(e, node.a) + " GLOB '" + e.literals[node.b].text +
-             "')";
+    case Op::kRegexp:
+      return "(" + ExprString(e, node.a) +
+             (node.op == Op::kGlob ? " GLOB '" : " REGEXP '") +
+             e.literals[node.b].text + "')";
     case Op::kIsNull:
       return "(" + ExprString(e, node.a) + " IS NULL)";
     case Op::kIsNotNull:
       return "(" + ExprString(e, node.a) + " IS NOT NULL)";
+    case Op::kAnd:
+      op = "AND";
+      break;
+    case Op::kOr:
+      op = "OR";
+      break;
+    case Op::kNot:
+      return "(NOT " + ExprString(e, node.a) + ")";
+    case Op::kIn: {
+      std::string list = "(" + ExprString(e, node.a) + " IN (";
+      for (uint32_t k = 0; k < node.c; ++k) {
+        const Literal& l = e.literals[node.b + k];
+        list +=
+            (k ? ", " : "") + (l.is_string()   ? "'" + l.text + "'"
+                               : l.is_double() ? std::to_string(l.double_value)
+                                               : std::to_string(l.int_value));
+      }
+      return list + "))";
+    }
     case Op::kToDouble:
     case Op::kConstantWherePresent:
       PERFETTO_FATAL("Not a logical expression");
@@ -233,8 +266,8 @@ std::string LogicalPlanFormatter::ScanString(const LogicalPlan& plan,
     case base::variant_index<Scan::Source, Scan::Dataframe>():
       out += "table " + base::unchecked_get<Scan::Dataframe>(scan.source_).name;
       break;
-    case base::variant_index<Scan::Source, SqlSource>():
-      out += "sql " + base::unchecked_get<SqlSource>(scan.source_).sql();
+    case base::variant_index<Scan::Source, std::string>():
+      out += "sql " + base::unchecked_get<std::string>(scan.source_);
       break;
     case base::variant_index<Scan::Source, Scan::DataframeArg>():
       out += "argument " +
@@ -280,6 +313,17 @@ std::string LogicalPlanFormatter::TreeKeyPathsString(
   out += " -> " + ColumnString(plan, paths.path_) + ", " +
          ColumnString(plan, paths.parent_path_);
   return out + ")";
+}
+
+std::string LogicalPlanFormatter::IntervalKeyOverlappingString(
+    const LogicalPlan& plan,
+    const IntervalKeyOverlapping& stage) {
+  std::string out = "IntervalKeyOverlapping(ts=#" + std::to_string(stage.ts_) +
+                    ", dur=#" + std::to_string(stage.dur_);
+  for (ColumnId column : stage.keys_) {
+    out += ", per=#" + std::to_string(column);
+  }
+  return out + ") -> " + ColumnString(plan, stage.key_);
 }
 
 std::string LogicalPlanFormatter::IntervalFlattenString(
@@ -344,6 +388,18 @@ std::string LogicalPlanFormatter::GraphTreeString(const LogicalPlan& plan,
   return out;
 }
 
+std::string LogicalPlanFormatter::IntervalsFromEventsString(
+    const LogicalPlan& plan,
+    const IntervalsFromEvents& events) {
+  std::string out = "IntervalsFromEvents(ts=#" + std::to_string(events.ts_);
+  for (ColumnId key : events.keys_) {
+    out += ", key=#" + std::to_string(key);
+  }
+  out += events.close_ ? ", close=#" + std::to_string(*events.close_)
+                       : std::string(", open");
+  return out + ") -> " + ColumnString(plan, events.dur_);
+}
+
 std::string LogicalPlanFormatter::IntervalFillGapsString(
     const LogicalPlan& plan,
     const PlanNode& node) {
@@ -392,26 +448,40 @@ std::string LogicalPlanFormatter::LimitString(const Limit& limit) {
          std::to_string(limit.offset_) + ")";
 }
 
+std::string LogicalPlanFormatter::LimitPerString(const LimitPer& limit) {
+  std::string out = "LimitPer(" + std::to_string(limit.count_) + ", " +
+                    std::to_string(limit.offset_) + "; ";
+  for (size_t i = 0; i < limit.columns_.size(); ++i) {
+    out += (i ? ", #" : "#") + std::to_string(limit.columns_[i]);
+  }
+  return out + ")";
+}
+
 std::string LogicalPlanFormatter::WhereString(const Where& where) {
-  std::string out = "Where(";
-  for (size_t i = 0; i < where.predicates_.size(); ++i) {
-    const WherePredicate& p = where.predicates_[i];
-    out += (i ? ", #" : "#") + std::to_string(p.column) + " " + OpString(p.op);
+  std::vector<std::string> conjuncts;
+  for (const Expr& e : where.conjuncts_) {
+    std::optional<WherePredicate> p = MatchPredicate(e);
+    if (!p) {
+      conjuncts.push_back(
+          ExprString(e, static_cast<uint32_t>(e.nodes.size() - 1)));
+      continue;
+    }
+    std::string out = "#" + std::to_string(p->column) + " " + OpString(p->op);
     std::vector<std::string> literals;
-    for (uint32_t j = 0; j < p.literal_count; ++j) {
-      const Literal& l = where.literals_[p.first_literal + j];
+    for (const Literal& l : LiteralsOf(*p, e)) {
       literals.push_back(l.is_bound()    ? "?" + std::to_string(l.bound)
                          : l.is_string() ? "'" + l.text + "'"
                          : l.is_double() ? std::to_string(l.double_value)
                                          : std::to_string(l.int_value));
     }
-    if (p.op.Is<core::In>()) {
+    if (p->op.Is<core::In>()) {
       out += " (" + base::Join(literals, ", ") + ")";
     } else if (!literals.empty()) {
       out += " " + literals[0];
     }
+    conjuncts.push_back(out);
   }
-  return out + ")";
+  return "Where(" + base::Join(conjuncts, ", ") + ")";
 }
 
 std::string LogicalPlanFormatter::AggregateStageString(
@@ -457,6 +527,17 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
     return SubtreeString(plan, node.children()[0]) +
            IntervalFillGapsString(plan, node) + "\n";
   }
+  if (node.Is<IntervalKeyOverlapping>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           IntervalKeyOverlappingString(plan,
+                                        node.Cast<IntervalKeyOverlapping>()) +
+           "\n";
+  }
+  if (node.Is<IntervalsFromEvents>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           IntervalsFromEventsString(plan, node.Cast<IntervalsFromEvents>()) +
+           "\n";
+  }
   if (node.Is<IntervalFlatten>()) {
     return SubtreeString(plan, node.children()[0]) +
            IntervalFlattenString(plan, node.Cast<IntervalFlatten>()) + "\n";
@@ -494,6 +575,10 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
     return SubtreeString(plan, node.children()[0]) +
            LimitString(node.Cast<Limit>()) + "\n";
   }
+  if (node.Is<LimitPer>()) {
+    return SubtreeString(plan, node.children()[0]) +
+           LimitPerString(node.Cast<LimitPer>()) + "\n";
+  }
   PERFETTO_FATAL("Unknown plan operation");
 }
 
@@ -512,6 +597,10 @@ std::string LogicalPlanFormatter::Format(const LogicalPlan& plan) {
 
 std::string LogicalPlanToString(const LogicalPlan& plan) {
   return LogicalPlanFormatter::Format(plan);
+}
+
+std::string PreparedStatementToString(const PreparedStatement& stmt) {
+  return LogicalPlanFormatter::Format(*stmt.plan_);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

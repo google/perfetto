@@ -14,7 +14,7 @@
 
 import './panel.scss';
 import m from 'mithril';
-import {HelpTooltip} from './help_tooltip';
+import {HelpTooltip} from '../../../widgets/help_tooltip';
 
 // Panel — the workhorse "card" of the Memscope UI: a bordered, raised surface
 // that groups a titled header with a body of content (a chart, a table, a strip
@@ -55,7 +55,7 @@ export namespace Panel {
         m(
           '.pf-memscope-panel__title-row',
           m('h2.pf-memscope-panel__title', attrs.title),
-          attrs.help !== undefined && m(HelpTooltip, {content: attrs.help}),
+          attrs.help !== undefined && m(HelpTooltip, attrs.help),
           attrs.controls !== undefined &&
             m('.pf-memscope-panel__controls', attrs.controls),
         ),

@@ -38,8 +38,10 @@
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/third_party/simpleperf/record_file.pbzero.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/builtin_trace_importers.h"
 #include "src/trace_processor/importers/common/clock_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/metadata_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
@@ -65,6 +67,7 @@
 #include "src/trace_processor/sorter/trace_sorter.h"
 #include "src/trace_processor/storage/metadata.h"
 #include "src/trace_processor/storage/stats.h"
+#include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/variadic.h"
 #include "src/trace_processor/util/build_id.h"
 #include "src/trace_processor/util/clock_synchronizer.h"
@@ -196,7 +199,16 @@ base::Status PerfDataTokenizer::Parse(TraceBlobView blob) {
 
       case ParsingState::kDone:
         if (!buffer_.empty()) {
-          return base::ErrStatus("Unexpected data, %zu", buffer_.avail());
+          // Bytes after the last section aren't referenced by the header,
+          // and `simpleperf report` ignores them too.
+          StringId bytes_key = context_->storage->InternString("bytes");
+          uint64_t bytes = buffer_.avail();
+          context_->import_logs_tracker->RecordTokenizationLog(
+              stats::perf_trailing_bytes_ignored, buffer_.start_offset(),
+              [bytes_key, bytes](ArgsInserter& inserter) {
+                inserter.AddArg(bytes_key, Variadic::UnsignedInteger(bytes));
+              });
+          buffer_.PopFrontUntil(buffer_.end_offset());
         }
         return base::OkStatus();
     }
@@ -233,22 +245,30 @@ PerfDataTokenizer::ParseHeader() {
   return ParsingResult::kSuccess;
 }
 
-// Rejects a section whose attacker-controlled `offset + size` overflows. Such a
+// Rejects a section whose attacker-controlled `offset + size` overflows or
+// whose `offset` is in data which was already dropped from `buffer`. Such a
 // range can never be satisfied by more data, so it must reject the trace rather
 // than be treated as "more data needed" (an empty/absent slice).
-static base::Status CheckSectionInBounds(const PerfFile::Section& section,
-                                         const char* name) {
+static base::Status CheckSectionInBounds(
+    const PerfFile::Section& section,
+    const util::TraceBlobViewReader& buffer,
+    const char* name) {
   if (section.size > std::numeric_limits<uint64_t>::max() - section.offset) {
     return base::ErrStatus("Invalid %s section: offset (%" PRIu64
                            ") + size (%" PRIu64 ") exceeds uint64 max",
                            name, section.offset, section.size);
+  }
+  if (section.offset < buffer.start_offset()) {
+    return base::ErrStatus("Invalid %s section: offset (%" PRIu64
+                           ") is before the end of already parsed data (%zu)",
+                           name, section.offset, buffer.start_offset());
   }
   return base::OkStatus();
 }
 
 base::StatusOr<PerfDataTokenizer::ParsingResult>
 PerfDataTokenizer::ParseAttrs() {
-  RETURN_IF_ERROR(CheckSectionInBounds(header_.attrs, "attrs"));
+  RETURN_IF_ERROR(CheckSectionInBounds(header_.attrs, buffer_, "attrs"));
   std::optional<TraceBlobView> tbv =
       buffer_.SliceOff(header_.attrs.offset, header_.attrs.size);
   if (!tbv) {
@@ -268,7 +288,10 @@ PerfDataTokenizer::ParseAttrs() {
       return base::ErrStatus("Invalid id section size: %" PRIu64,
                              entry.ids.size);
     }
-    RETURN_IF_ERROR(CheckSectionInBounds(entry.ids, "id"));
+    // An event without ids can leave the offset unset.
+    if (entry.ids.size != 0) {
+      RETURN_IF_ERROR(CheckSectionInBounds(entry.ids, buffer_, "id"));
+    }
 
     tbv = buffer_.SliceOff(entry.ids.offset, entry.ids.size);
     if (!tbv) {
@@ -436,8 +459,8 @@ void PerfDataTokenizer::MaybePushRecord(Record record) {
 base::StatusOr<PerfDataTokenizer::ParsingResult>
 PerfDataTokenizer::ParseFeatureSections() {
   PERFETTO_CHECK(buffer_.start_offset() == header_.data.end());
-  RETURN_IF_ERROR(
-      CheckSectionInBounds(feature_headers_section_, "feature headers"));
+  RETURN_IF_ERROR(CheckSectionInBounds(feature_headers_section_, buffer_,
+                                       "feature headers"));
   auto tbv = buffer_.SliceOff(feature_headers_section_.offset,
                               feature_headers_section_.size);
   if (!tbv) {
@@ -476,7 +499,7 @@ PerfDataTokenizer::ParseFeatures() {
   while (!feature_sections_.empty()) {
     const auto feature_id = feature_sections_.back().first;
     const auto& section = feature_sections_.back().second;
-    RETURN_IF_ERROR(CheckSectionInBounds(section, "feature"));
+    RETURN_IF_ERROR(CheckSectionInBounds(section, buffer_, "feature"));
     auto tbv = buffer_.SliceOff(section.offset, section.size);
     if (!tbv) {
       return ParsingResult::kMoreDataNeeded;

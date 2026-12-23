@@ -1460,12 +1460,22 @@ bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
                                           bool other_patches_pending) {
   PERFETTO_CHECK(!read_only_);
 
+  // After a kDiscard buffer fills, it sets discard_writes_ and discards new
+  // chunks, but producers still send patches for them. So we count patches for
+  // missing chunks in patches_discarded to avoid reporting them as data loss.
+  auto reject = [&] {
+    if (discard_writes_) {
+      stats_.set_patches_discarded(stats_.patches_discarded() + patches_size);
+    } else {
+      stats_.set_patches_failed(stats_.patches_failed() + 1);
+    }
+    return false;
+  };
+
   ProducerAndWriterID seq_key = MkProducerAndWriterID(producer_id, writer_id);
   SequenceState* seq = sequence_states_.Find(seq_key);
-  if (!seq || seq->is_smb_v2) {
-    stats_.set_patches_failed(stats_.patches_failed() + 1);
-    return false;
-  }
+  if (!seq || seq->is_smb_v2)
+    return reject();
 
   // We have to do a linear search to find the chunk to patch. In the majority
   // of cases the chunk to patch is one of the last ones committed, so we walk
@@ -1485,7 +1495,7 @@ bool TraceBufferV2::TryPatchChunkContents(ProducerID producer_id,
     // missing chunks newer than the last consumed chunk, or with no history.
     if (!seq->last_chunk_consumed.has_value() ||
         ChunkIdCompare(chunk_id, seq->last_chunk_consumed->chunk_id) > 0) {
-      stats_.set_patches_failed(stats_.patches_failed() + 1);
+      return reject();
     }
     return false;
   }
@@ -1529,8 +1539,6 @@ void TraceBufferV2::StopAcceptingWrites() {
   discard_writes_ = true;
   TRACE_BUFFER_V2_DLOG("  stopping writes");
 }
-
-void TraceBufferV2::OnWriteCheckpoint() {}
 
 // We have to defer the deletion of SequenceState outside of
 // ReadNextTracePacket() calls, as that caches SequenceState* pointers in

@@ -234,3 +234,37 @@ test('loads the unified stdlib object catalog', async () => {
   expect(module.tableFunctions[0]!.returnCols[0]!.name).toBe('output');
   expect(module.macros[0]!.name).toBe('test_macro');
 });
+
+test('loads stdlib objects when metadata is unavailable', async () => {
+  const result = makeQueryResult([
+    ['test', 'test.module', 'test.module', 'MODULE', '', 1, '', '', '[]', '[]'],
+    [
+      'test',
+      'test.module',
+      'test_table',
+      'TABLE',
+      'A test table.',
+      1,
+      '',
+      '',
+      '[]',
+      JSON.stringify([{name: 'value', type: 'LONG', description: 'val'}]),
+    ],
+  ]);
+  const trace = {
+    engine: {
+      query: async () => result,
+      tryQuery: async () => ({ok: true, value: makeIncludesResult([])}),
+    },
+  } as unknown as Trace;
+
+  const sqlModules = await loadSqlModulesFromTp(trace, undefined);
+  await sqlModules.ensureInitialized();
+
+  const module = sqlModules.listModules()[0]!;
+  expect(module.includeKey).toBe('test.module');
+  expect(module.tags).toEqual([]);
+  expect(module.tables.map((table) => table.name)).toEqual(['test_table']);
+  expect(module.tables[0]!.importance).toBeUndefined();
+  expect(sqlModules.isModuleDisabled('test.module')).toBe(false);
+});

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <optional>
 #include <set>
+#include <string_view>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
@@ -48,14 +49,10 @@ constexpr std::string_view kMergedClassesId =
 constexpr std::string_view kMappingHeaderId = "com.android.tools.r8.mapping";
 constexpr std::string_view kIdKey = "id";
 constexpr std::string_view kVersionKey = "version";
-constexpr std::string_view kClassNameKey = "name";
-constexpr std::string_view kClassIdKey = "classId";
-constexpr std::string_view kClassIdFieldKey = "classIdField";
-constexpr std::string_view kMergedClassesKey = "mergedClasses";
 
 // Parses R8 `#
 // {"id":"com.android.tools.r8.mapping","version":"<major>.<minor>"}` header
-// comment and sets `supports_merged_classes` to true if version >= 2.3.
+// comment and sets `supports_merged_classes` to true if version >= 2.4.
 void ParseMappingHeaderComment(std::string_view json_str,
                                bool* supports_merged_classes) {
   if (json_str.find(kMappingHeaderId) == std::string_view::npos) {
@@ -70,15 +67,21 @@ void ParseMappingHeaderComment(std::string_view json_str,
   base::Status s =
       parser.ForEachField([&](std::string_view key) -> FieldResult {
         if (key == kIdKey) {
-          if (auto val = parser.GetString(); val && *val == kMappingHeaderId) {
+          auto val = parser.GetString();
+          if (!val) {
+            return FieldResult::Skip{};
+          }
+          if (*val == kMappingHeaderId) {
             is_mapping_header = true;
           }
           return FieldResult::Handled{};
         }
         if (key == kVersionKey) {
-          if (auto val = parser.GetString()) {
-            version = std::string(*val);
+          auto val = parser.GetString();
+          if (!val) {
+            return FieldResult::Skip{};
           }
+          version = std::string(*val);
           return FieldResult::Handled{};
         }
         return FieldResult::Skip{};
@@ -95,7 +98,7 @@ void ParseMappingHeaderComment(std::string_view json_str,
   auto minor =
       base::StringViewToInt32(std::string_view(version).substr(dot + 1));
   if (major.has_value() && minor.has_value()) {
-    if (*major > 2 || (*major == 2 && *minor >= 3)) {
+    if (*major > 2 || (*major == 2 && *minor >= 4)) {
       *supports_merged_classes = true;
     }
   }
@@ -144,77 +147,12 @@ std::optional<ProguardClass> ParseClass(std::string line) {
                        std::move(deobfuscated_name)};
 }
 
-// Forward declaration.
-base::Status ParseMergedClass(SimpleJsonParser& parser,
-                              ObfuscatedClass::MergedClass& out);
-
-// Parses common fields for MergedClasses (classIdField and mergedClasses).
-FieldResult ParseMergedClassesField(SimpleJsonParser& parser,
-                                    std::string_view key,
-                                    ObfuscatedClass::MergedClasses& mcs) {
-  if (key == kClassIdFieldKey) {
-    if (auto val = parser.GetString()) {
-      mcs.class_id_field_name = std::string(*val);
-    } else {
-      return base::Status("Expected class id field name.");
-    }
-    return FieldResult::Handled{};
-  }
-  if (key == kMergedClassesKey) {
-    if (!parser.IsArray()) {
-      return base::Status("Expected array for mergedClasses.");
-    }
-    base::Status array_status =
-        parser.ForEachArrayElement([&]() -> base::Status {
-          ObfuscatedClass::MergedClass mc;
-          RETURN_IF_ERROR(ParseMergedClass(parser, mc));
-          mcs.merged_classes.push_back(std::move(mc));
-          return base::OkStatus();
-        });
-    return FieldResult(array_status);
-  }
-  return FieldResult::Skip{};
-}
-
-// Parses a single MergedClass entry from R8 mergedClasses JSON.
-base::Status ParseMergedClass(SimpleJsonParser& parser,
-                              ObfuscatedClass::MergedClass& out) {
-  return parser.ForEachField([&](std::string_view key) -> FieldResult {
-    if (key == kClassNameKey) {
-      if (auto val = parser.GetString()) {
-        out.name = std::string(*val);
-      } else {
-        return base::Status("Expected class name.");
-      }
-      return FieldResult::Handled{};
-    }
-    if (key == kClassIdKey) {
-      if (auto val_str = parser.GetString()) {
-        if (auto parsed_val = base::StringViewToInt32(*val_str)) {
-          out.class_id = *parsed_val;
-        } else {
-          return base::Status("Invalid class id format in string.");
-        }
-      } else if (auto val_int = parser.GetInt64();
-                 val_int.has_value() &&
-                 val_int.value() >= std::numeric_limits<int32_t>::min() &&
-                 val_int.value() <= std::numeric_limits<int32_t>::max()) {
-        out.class_id = static_cast<int32_t>(*val_int);
-      } else {
-        return base::Status("Expected class id.");
-      }
-      return FieldResult::Handled{};
-    }
-    return ParseMergedClassesField(parser, key, out.nested_merged_classes);
-  });
-}
-
 // Parses R8 `com.android.tools.r8.mergedClasses` JSON comment string in
-// Proguard mapping.
+// Proguard mapping and marks the class as having unknown merged classes.
 base::Status ParseMergedClassesComment(std::string_view json_str,
-                                       ObfuscatedClass& target_class,
+                                       ObfuscatedClass* target_class,
                                        bool* supports_merged_classes) {
-  if (json_str.find(kMergedClassesKey) == std::string_view::npos) {
+  if (json_str.find(kMergedClassesId) == std::string_view::npos) {
     // Avoid full parsing if possible.
     return base::OkStatus();
   }
@@ -222,25 +160,25 @@ base::Status ParseMergedClassesComment(std::string_view json_str,
   RETURN_IF_ERROR(parser.Parse());
 
   bool is_merged_classes_id = false;
-  ObfuscatedClass::MergedClasses mcs;
-
   base::Status s =
       parser.ForEachField([&](std::string_view key) -> FieldResult {
         if (key == kIdKey) {
-          if (auto val = parser.GetString()) {
-            if (*val == kMergedClassesId) {
-              is_merged_classes_id = true;
-            }
+          auto val = parser.GetString();
+          if (!val) {
+            return FieldResult::Skip{};
+          }
+          if (*val == kMergedClassesId) {
+            is_merged_classes_id = true;
           }
           return FieldResult::Handled{};
         }
-        return ParseMergedClassesField(parser, key, mcs);
+        return FieldResult::Skip{};
       });
   RETURN_IF_ERROR(s);
 
   if (is_merged_classes_id) {
     *supports_merged_classes = true;
-    *target_class.mutable_merged_classes() = std::move(mcs);
+    target_class->set_unknown_merged_classes(true);
   }
   return base::OkStatus();
 }
@@ -512,7 +450,7 @@ base::Status ProguardParser::AddLine(std::string line) {
       ParseMappingHeaderComment(json_sv, &supports_merged_classes_);
       return base::Status();
     }
-    base::Status s = ParseMergedClassesComment(json_sv, *current_class_,
+    base::Status s = ParseMergedClassesComment(json_sv, current_class_,
                                                &supports_merged_classes_);
     if (!s.ok()) {
       PERFETTO_ELOG("Failed to parse merged classes comment: %s\non line %s",
@@ -522,6 +460,20 @@ base::Status ProguardParser::AddLine(std::string line) {
   }
 
   bool is_member = line[0] == ' ';
+  // Skip members that belong to a removed class. For example:
+  //
+  //   com.example.Kept -> a:
+  //       int field -> b
+  //   j$.util.DesugarA -> R8$$REMOVED$$CLASS$$0:
+  //       int x -> b
+  //
+  // The placeholder class line clears current_class_, so without this check
+  // `int x -> b` would fail with "Saw member before class". Keeping the
+  // previous class instead would attach it to com.example.Kept and report a
+  // false "Member redefinition" for obfuscated field `b`.
+  if (is_member && skipping_removed_class_) {
+    return base::Status();
+  }
   if (is_member && !current_class_) {
     return base::Status(
         "Failed to parse proguard map. Saw member before class.");
@@ -530,6 +482,18 @@ base::Status ProguardParser::AddLine(std::string line) {
     auto opt_cls = ParseClass(std::move(line));
     if (!opt_cls)
       return base::Status("Class not found.");
+    // R8 maps every class it removes to the same synthetic name
+    // (R8$$REMOVED$$CLASS$$<n>, or L8$$REMOVED$$CLASS$$<n> in the
+    // "# L8 Desugaring Mapping" section). The placeholder does not exist in
+    // the dex, so skip these classes and their members instead of reporting
+    // them as duplicates.
+    if (base::StartsWith(opt_cls->obfuscated_name, "R8$$REMOVED$$CLASS$$") ||
+        base::StartsWith(opt_cls->obfuscated_name, "L8$$REMOVED$$CLASS$$")) {
+      current_class_ = nullptr;
+      skipping_removed_class_ = true;
+      return base::Status();
+    }
+    skipping_removed_class_ = false;
     auto p = mapping_.emplace(std::move(opt_cls->obfuscated_name),
                               std::move(opt_cls->deobfuscated_name));
     if (!p.second) {
@@ -579,7 +543,11 @@ base::Status ProguardParser::AddLine(std::string line) {
 
 bool ProguardParser::AddLines(std::string contents) {
   size_t lineno = 1;
-  for (base::StringSplitter lines(std::move(contents), '\n'); lines.Next();) {
+  // Keep empty lines so that lineno matches the line numbers in the file.
+  for (base::StringSplitter lines(
+           std::move(contents), '\n',
+           base::StringSplitter::EmptyTokenMode::ALLOW_EMPTY_TOKENS);
+       lines.Next();) {
     auto status = AddLine(lines.cur_token());
     if (!status.ok()) {
       PERFETTO_ELOG("Failed to parse proguard map (line %zu): %s", lineno,
@@ -595,44 +563,11 @@ std::map<std::string, ObfuscatedClass> ProguardParser::ConsumeMapping() {
   if (!supports_merged_classes_) {
     for (auto& [obfuscated_name, cls] : mapping_) {
       if (obfuscated_name != cls.deobfuscated_name()) {
-        cls.mutable_merged_classes()->unknown_merged_classes = true;
+        cls.set_unknown_merged_classes(true);
       }
     }
   }
   return std::move(mapping_);
-}
-
-static void SerializeMergedClasses(
-    const profiling::ObfuscatedClass::MergedClasses& src,
-    perfetto::protos::pbzero::ObfuscatedClass::MergedClasses* dest) {
-  if (!src.class_id_field_name.empty()) {
-    dest->set_class_id_field_name(src.class_id_field_name);
-  }
-  if (src.unknown_merged_classes) {
-    dest->set_unknown_merged_classes(true);
-  }
-  for (const auto& mc : src.merged_classes) {
-    auto* dest_mc = dest->add_merged_classes();
-    if (!mc.name.empty()) {
-      dest_mc->set_name(mc.name);
-    }
-    if (mc.class_id.has_value()) {
-      dest_mc->set_class_id(*mc.class_id);
-    }
-    if (!mc.nested_merged_classes.merged_classes.empty() ||
-        mc.nested_merged_classes.unknown_merged_classes) {
-      SerializeMergedClasses(mc.nested_merged_classes,
-                             dest_mc->set_merged_classes());
-    }
-  }
-}
-
-static void SerializeTopLevelMergedClasses(
-    const profiling::ObfuscatedClass::MergedClasses& src,
-    perfetto::protos::pbzero::ObfuscatedClass* dest) {
-  if (!src.merged_classes.empty() || src.unknown_merged_classes) {
-    SerializeMergedClasses(src, dest->set_merged_classes());
-  }
 }
 
 void MakeDeobfuscationPackets(
@@ -677,7 +612,9 @@ void MakeDeobfuscationPackets(
         proto_member->set_source_line_end(*method.source_line_end);
       }
     }
-    SerializeTopLevelMergedClasses(cls.merged_classes(), proto_class);
+    if (cls.has_unknown_merged_classes()) {
+      proto_class->set_merged_classes()->set_unknown_merged_classes(true);
+    }
   }
   callback(trace.SerializeAsString());
 }

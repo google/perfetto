@@ -46,6 +46,7 @@ class MockProducerEndpoint : public TracingService::ProducerEndpoint {
               AttachV2RingBuffer,
               (const std::shared_ptr<SharedMemory>&,
                uint32_t,
+               uint32_t,
                std::function<void(bool)>),
               (override));
   MOCK_METHOD(void, DrainV2RingBuffer, (), (override));

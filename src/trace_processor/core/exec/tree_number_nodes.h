@@ -17,17 +17,17 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_NUMBER_NODES_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_NUMBER_NODES_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <utility>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
 #include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -57,15 +57,12 @@ class TreeNumberNodes final : public Transform {
     out->added = 2;
   }
 
-  TreeNumberNodes(uint32_t id_column, uint32_t parent_column);
-  ~TreeNumberNodes() override;
+  TreeNumberNodes(uint32_t id_column,
+                  uint32_t parent_column,
+                  const char* stage);
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   bool Process(RowBatch&, OperatorState&) const override;
-  base::Status status(const OperatorState&) const override;
-
-  // Whether every id seen so far was already its own node number.
-  bool IsDenseForTesting(const OperatorState&) const;
 
  private:
   friend class PipelineFormatter;
@@ -77,9 +74,11 @@ class TreeNumberNodes final : public Transform {
     bool operator==(const Key& other) const {
       return value == other.value && is_string == other.is_string;
     }
-    template <typename H>
-    friend H PerfettoHashValue(H h, const Key& key) {
-      return H::Combine(std::move(h), key.value, key.is_string);
+  };
+  struct KeyHash {
+    size_t operator()(const Key& key) const {
+      return static_cast<size_t>(
+          base::MurmurHashCombine(key.value, key.is_string));
     }
   };
   // Where the two columns appended to the batch are written.
@@ -88,26 +87,22 @@ class TreeNumberNodes final : public Transform {
     uint32_t* parent_nodes;
   };
   struct State : OperatorState {
-    explicit State(Context& c) : context(&c) {}
-    ~State() override;
-    // What the numbers are written in.
-    Context* context;
-
-    Held<base::Status> status{this};
+    explicit State(Context& context) : OperatorState(context) {}
 
     // The number of each id seen.
     // While the ids arriving are 0, 1, 2, ... they are already node numbers,
     // so the map stays empty.
-    RunValue<bool> dense{this, true};
-    RunValue<uint32_t> numbered{this};
-    Held<base::FlatHashMap<Key, uint32_t>> numbers{this};
+    bool& dense = NewValue<bool>(true);
+    uint32_t& numbered = NewValue<uint32_t>();
+    base::FlatHashMapV2<Key, uint32_t, KeyHash>& numbers =
+        NewForRun<base::FlatHashMapV2<Key, uint32_t, KeyHash>>();
     // Which nodes have had a row of their own, to catch an id used twice.
-    Held<BitVector> has_row{this};
+    BitVector& has_row = NewForRun<BitVector>();
 
     // Scratch for one call: the batch's ids and parent ids, whatever type
     // they arrived as.
-    CallScratch<FlexVector<Variant>> ids;
-    CallScratch<FlexVector<Variant>> parents;
+    FlexVector<Variant>& ids = NewScratch<FlexVector<Variant>>();
+    FlexVector<Variant>& parents = NewScratch<FlexVector<Variant>>();
   };
 
   // Numbers a batch of a table scanned in row order whose parents all point
@@ -118,6 +113,7 @@ class TreeNumberNodes final : public Transform {
 
   uint32_t id_column_;
   uint32_t parent_column_;
+  const char* stage_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

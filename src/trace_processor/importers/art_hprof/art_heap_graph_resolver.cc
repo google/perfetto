@@ -54,6 +54,8 @@ HeapGraphResolver::HeapGraphResolver(
           context->storage->InternString("java.lang.String.count")),
       cleaner_thunk_field_id_(
           context->storage->InternString("sun.misc.Cleaner.thunk")),
+      cleaner_next_field_id_(
+          context->storage->InternString("sun.misc.Cleaner.next")),
       cleaner_thunk_outer_field_id_(context->storage->InternString(
           "libcore.util.NativeAllocationRegistry$CleanerThunk.this$0")),
       native_registry_size_field_id_(context->storage->InternString(
@@ -100,24 +102,41 @@ void HeapGraphResolver::ExtractAllObjectData() {
           }
           obj.SetSelfSizeOverride(size);
         } else if (cls) {
-          obj.SetSelfSizeOverride(cls->GetInstanceSize());
+          uint64_t size = cls->GetInstanceSize();
+          if (obj.IsInlineString()) {
+            // mirror::String::SizeOf(): RoundUp(instance_size + payload, 8).
+            size = (size + obj.GetArrayDataBytes() + kArtObjectAlignment - 1) &
+                   ~uint64_t{kArtObjectAlignment - 1};
+          }
+          obj.SetSelfSizeOverride(size);
         }
-        // Collect string objects for DecodeJavaStrings().
-        if (string_class_id_ != 0 && obj.GetClassId() == string_class_id_) {
+        // Collect non-inline string instances for DecodeJavaStrings() (JVM /
+        // pre-M Android). Exclude Class<java.lang.String>, whose class_id
+        // equals string_class_id_.
+        if (obj.IsExactInstanceOf(string_class_id_) && !obj.IsInlineString()) {
           string_object_indices_.push_back(i);
         }
-        // Collect sun.misc.Cleaner objects for CalculateNativeSizes().
-        if (cleaner_class_id != 0 && obj.GetClassId() == cleaner_class_id) {
+        // Collect active sun.misc.Cleaner objects for CalculateNativeSizes().
+        // Skip cleaners whose `next` points to themselves: Cleaner.clean()
+        // unlinks the cleaner by setting next = this once the native allocation
+        // has been freed (matches HeapGraphTracker::PopulateNativeSize()).
+        if (obj.IsExactInstanceOf(cleaner_class_id)) {
           ObjectIndex referent = kInvalidObjectIndex;
           ObjectIndex thunk = kInvalidObjectIndex;
+          bool cleaned = false;
           for (const auto& ref : obj.GetReferences()) {
             if (ref.field_name == referent_field_id_) {
               referent = ref.target_index;
             } else if (ref.field_name == cleaner_thunk_field_id_) {
               thunk = ref.target_index;
+            } else if (ref.field_name == cleaner_next_field_id_ &&
+                       ref.target_index == i) {
+              cleaned = true;
+              break;
             }
           }
-          if (referent != kInvalidObjectIndex && thunk != kInvalidObjectIndex) {
+          if (!cleaned && referent != kInvalidObjectIndex &&
+              thunk != kInvalidObjectIndex) {
             cleaners_.emplace_back(referent, thunk);
           }
         }
@@ -244,6 +263,11 @@ bool HeapGraphResolver::ExtractObjectReferences(Object& obj,
     uint64_t target_id = ReadBigEndian<uint64_t>(context_, data, data_size,
                                                  field.offset, id_size);
     if (target_id != 0) {
+      // Skip ART's synthetic java.lang.String.value edge when the backing
+      // array was folded inline at parse time.
+      if (obj.IsInlineString() && field.name == string_value_field_id_) {
+        continue;
+      }
       obj.AddReference(field.name, objects_.FindIndex(target_id),
                        field.is_weak_referent);
       stats_.reference_count++;
@@ -298,19 +322,6 @@ std::optional<std::string> HeapGraphResolver::DecodeJavaString(
   std::string result;
   result.reserve(static_cast<size_t>(count));
 
-  auto append_utf8_from_utf16 = [&](uint16_t ch) {
-    if (ch < 0x80) {
-      result.push_back(static_cast<char>(ch));
-    } else if (ch < 0x800) {
-      result.push_back(static_cast<char>(0xC0 | (ch >> 6)));
-      result.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
-    } else {
-      result.push_back(static_cast<char>(0xE0 | (ch >> 12)));
-      result.push_back(static_cast<char>(0x80 | ((ch >> 6) & 0x3F)));
-      result.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
-    }
-  };
-
   const uint8_t* array_data = array->GetArrayData().data();
 
   if (array->GetArrayElementType() == FieldType::kByte) {
@@ -324,7 +335,7 @@ std::optional<std::string> HeapGraphResolver::DecodeJavaString(
       memcpy(&ch,
              array_data + static_cast<size_t>(offset + i) * sizeof(uint16_t),
              sizeof(ch));
-      append_utf8_from_utf16(ch);
+      AppendUtf8FromUtf16(ch, &result);
     }
     return result;
   }

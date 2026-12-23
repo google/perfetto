@@ -18,14 +18,11 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
-#include "perfetto/base/logging.h"
-#include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -34,13 +31,8 @@
 namespace perfetto::trace_processor::pipeline {
 namespace ex = core::exec;
 
-constexpr OperationRegistration Compute::kRegistration{
-    std::numeric_limits<uint32_t>::max(), &BuildPlan,
-    OperationRegistration::Encoding{10, &MakeOperation<Compute>}};
-
-base::Status Compute::BuildPlan(Compiler*, uint32_t) {
-  PERFETTO_FATAL("Compute has no syntax");
-}
+constexpr OperationRegistration Compute::kRegistration{10,
+                                                       &MakeOperation<Compute>};
 
 std::optional<uint32_t> Compute::Prune(std::vector<bool>* needed) {
   items_.erase(
@@ -54,6 +46,15 @@ std::optional<uint32_t> Compute::Prune(std::vector<bool>* needed) {
     MarkExprColumns(item.expr, needed);
   }
   return std::nullopt;
+}
+
+std::optional<uint32_t> Compute::MovesCondition(ColumnId column) const {
+  for (const Item& item : items_) {
+    if (item.output == column) {
+      return std::nullopt;
+    }
+  }
+  return 0;
 }
 
 OutputProperties Compute::Derive(DeriveContext& c) const {
@@ -78,15 +79,11 @@ OutputProperties Compute::Derive(DeriveContext& c) const {
 void Compute::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
   c->AddOperator(
-      std::make_unique<ex::Compute>(c->QueryPrograms(node), c->context().pool));
+      c->New<ex::Compute>(c->QueryPrograms(node), c->context().pool));
 }
 
 const OperationRegistration& Compute::registration() const {
   return kRegistration;
-}
-
-std::unique_ptr<PlanOperation> Compute::Clone() const {
-  return std::make_unique<Compute>(*this);
 }
 
 void Compute::Serialize(PlanCodec& c) {

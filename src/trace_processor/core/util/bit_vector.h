@@ -35,6 +35,11 @@
 
 namespace perfetto::trace_processor::core {
 
+// A word with its low `n` (0..=64) bits set.
+PERFETTO_ALWAYS_INLINE constexpr uint64_t LowBits(uint64_t n) {
+  return n == 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
+}
+
 // A space-efficient vector for storing and manipulating bit values.
 //
 // BitVector provides a memory-efficient alternative to vectors of boolean
@@ -110,6 +115,16 @@ struct BitVector {
     // Bits past `size` are unspecified in the source bitmap.
     if (size % kWordBits != 0u) {
       words.back() &= (Word{1} << (size % kWordBits)) - 1;
+    }
+    return BitVector(std::move(words), size);
+  }
+
+  // Takes |words|, holding bit i at bit i % 64 of word i / 64, as a BitVector
+  // of |size| bits.
+  static BitVector CreateFromWords(FlexVector<uint64_t> words, uint64_t size) {
+    PERFETTO_DCHECK(words.size() == (size + 63u) / 64u);
+    if (size % 64u != 0u) {
+      words.back() &= (1ull << (size % 64u)) - 1ull;
     }
     return BitVector(std::move(words), size);
   }
@@ -394,7 +409,7 @@ struct BitVector {
   PERFETTO_ALWAYS_INLINE void AndBits(uint64_t at, uint64_t word, uint64_t n) {
     PERFETTO_DCHECK(n <= 64 && at + n <= size_);
     PERFETTO_DCHECK(n == 64 || (word >> n) == 0);
-    uint64_t cleared = n == 64 ? ~word : ((uint64_t{1} << n) - 1) & ~word;
+    uint64_t cleared = LowBits(n) & ~word;
     uint64_t shift = at % 64;
     words_[at / 64] &= ~(cleared << shift);
     if (shift && shift + n > 64) {
@@ -448,6 +463,9 @@ struct BitVector {
   // Returns the number of bits in the vector.
   PERFETTO_ALWAYS_INLINE uint64_t size() const { return size_; }
 
+  // Returns the number of bits the vector can hold without allocating.
+  uint64_t capacity() const { return words_.capacity() * kWordBits; }
+
   // Reads `n` (1..=64) bits starting at `bit`, packed at the bottom of the
   // returned word.
   uint64_t ReadBits(uint64_t bit, uint64_t n) const {
@@ -456,7 +474,19 @@ struct BitVector {
     if (shift != 0 && shift + n > 64) {
       value |= words_[bit / 64 + 1] << (64 - shift);
     }
-    return n == 64 ? value : value & ((uint64_t{1} << n) - 1);
+    return value & LowBits(n);
+  }
+
+  // Whether the `count` bits starting at `bit` are all set.
+  bool AllSet(uint64_t bit, uint64_t count) const {
+    for (uint64_t done = 0; done < count; done += 64) {
+      uint64_t n = std::min<uint64_t>(count - done, 64);
+      uint64_t all_set = std::numeric_limits<uint64_t>::max() >> (64 - n);
+      if (ReadBits(bit + done, n) != all_set) {
+        return false;
+      }
+    }
+    return true;
   }
 
  private:

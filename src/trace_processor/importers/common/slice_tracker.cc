@@ -338,15 +338,23 @@ void SliceTracker::SetOnSliceBeginCallback(OnSliceBeginCallback callback) {
   on_slice_begin_callback_ = std::move(callback);
 }
 
-std::optional<SliceId> SliceTracker::GetTopmostSliceOnTrack(
-    TrackId track_id) const {
-  const auto* iter = stacks_.Find(track_id);
+std::optional<SliceId> SliceTracker::MaybeCloseStackAndGetTopmostSlice(
+    TrackId track_id,
+    int64_t timestamp) {
+  auto* iter = stacks_.Find(track_id);
   if (!iter)
     return std::nullopt;
   const auto& stack = iter->slice_stack;
+  const auto& slice = context_->storage->slice_table();
+  PERFETTO_DCHECK(stack.empty() ||
+                  timestamp >= stack.back().row.ToRowReference(slice).ts());
+  // Close any Scoped/instant slices that have ended by |timestamp| using the
+  // same rules as starting a zero-duration event at |timestamp|.
+  bool ok = MaybeCloseStack(*iter, timestamp, /*new_dur=*/0,
+                            /*overlap_out=*/nullptr);
+  PERFETTO_DCHECK(ok);
   if (stack.empty())
     return std::nullopt;
-  const auto& slice = context_->storage->slice_table();
   return stack.back().row.ToRowReference(slice).id();
 }
 

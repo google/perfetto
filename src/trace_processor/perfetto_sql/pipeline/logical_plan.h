@@ -27,7 +27,9 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -55,17 +57,10 @@ class PlanNode;
 // Operation interface
 // -----------------------------------------------------------------------------
 
-// One operation in a logical plan. Lowering builds the batch-processing
-// core::exec operators which execute it.
+// One operation in a logical plan, made in the plan's ObjectArena. Lowering
+// builds the batch-processing core::exec operators which execute it.
 class PlanOperation {
  public:
-  PlanOperation() = default;
-  virtual ~PlanOperation();
-
-  // Copies mutable payload state so pruning or binding a copied plan cannot
-  // modify its original. Immutable dataframe columns may remain shared.
-  virtual std::unique_ptr<PlanOperation> Clone() const = 0;
-
   // Updates this payload and marks required input ColumnIds in needed.
   // Returns a child slot to replace this node, or nullopt to keep it. The
   // pruning driver traverses children after this call; implementations do not.
@@ -79,15 +74,29 @@ class PlanOperation {
   virtual void MoveSqlSourcesToDataframeArgs(const NameTable&,
                                              std::vector<std::string>*);
 
+  // Which input a WHERE condition on `column` above this node can test
+  // instead, with the same rows coming out, if any.
+  virtual std::optional<uint32_t> MovesCondition(ColumnId column) const;
+
+  // Whether the node only drops rows by conditions on its input's columns.
+  virtual bool FiltersRows() const { return false; }
+  // The columns whose nulls this node drops every row of.
+  virtual std::vector<ColumnId> RejectedNulls() const;
+
+  // Told that a node above drops every row where `column` is null, so this
+  // node can change to one that makes the same rows.
+  virtual void RejectNulls(ColumnId column);
+
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
   //
   // Resolves named dataframes against the catalog. A plan read back is
   // checked against the stamp `key` gave each when it was written; a plan
-  // compiled in this process passes no key.
+  // compiled in this process passes no key. `catalog` may be null if the plan
+  // does not scan any catalog-named dataframes.
   virtual base::Status ResolveDataframes(const LogicalPlan&,
                                          PlanNodeId self,
-                                         const Catalog&,
+                                         const Catalog* catalog,
                                          const PlanKey* key,
                                          Bindings* bindings) const;
 
@@ -95,7 +104,7 @@ class PlanOperation {
   virtual base::Status BindDataframeArgs(
       const LogicalPlan&,
       PlanNodeId self,
-      const std::vector<const core::dataframe::Dataframe*>&,
+      base::Span<const core::dataframe::Dataframe* const>,
       StringPool*,
       Bindings* bindings) const;
 
@@ -129,17 +138,21 @@ class PlanOperation {
   virtual const OperationRegistration& registration() const = 0;
 
  protected:
-  // Concrete payloads are copied by Clone; the interface itself is not a value.
-  PlanOperation(const PlanOperation&) = default;
-  PlanOperation& operator=(const PlanOperation&) = default;
+  PlanOperation() = default;
+  // Concrete payloads are moved into the plan's arena; the interface itself
+  // is not a value.
+  PlanOperation(const PlanOperation&) = delete;
+  PlanOperation& operator=(const PlanOperation&) = delete;
   PlanOperation(PlanOperation&&) noexcept = default;
   PlanOperation& operator=(PlanOperation&&) noexcept = default;
+  // The arena destroys each operation as its concrete type.
+  ~PlanOperation() = default;
 };
 
-// An empty operation of kind T, for a registration to make.
+// An empty operation of kind T, made in `arena`, for a registration to make.
 template <typename T>
-std::unique_ptr<PlanOperation> MakeOperation() {
-  return std::make_unique<T>();
+PlanOperation* MakeOperation(core::ObjectArena* arena) {
+  return arena->New<T>();
 }
 
 // -----------------------------------------------------------------------------
@@ -150,15 +163,8 @@ std::unique_ptr<PlanOperation> MakeOperation() {
 // single-input stage reads one; an intersection reads one per operand.
 class PlanNode {
  public:
-  PlanNode(std::unique_ptr<PlanOperation> operation,
-           std::vector<PlanNodeId> children);
-
-  // Plans have value semantics: each copy owns independent mutable payloads.
-  PlanNode(const PlanNode&);
-  PlanNode& operator=(const PlanNode&);
-  PlanNode(PlanNode&&) noexcept;
-  PlanNode& operator=(PlanNode&&) noexcept;
-  ~PlanNode();
+  PlanNode(PlanOperation* operation, std::vector<PlanNodeId> children)
+      : children_(std::move(children)), operation_(operation) {}
 
   template <typename T>
   bool Is() const {
@@ -178,17 +184,22 @@ class PlanNode {
   }
 
   std::vector<PlanNodeId>& children() { return children_; }
-  const std::vector<PlanNodeId>& children() const { return children_; }
+  base::Span<const PlanNodeId> children() const { return children_; }
 
   PlanOperation& operation() { return *operation_; }
   const PlanOperation& operation() const { return *operation_; }
 
+  // `operation` must be made in the plan's arena.
+  void SetOperation(PlanOperation* operation) { operation_ = operation; }
+
   // Swaps the operations of this node and `other`, each keeping its children.
-  void SwapOperation(PlanNode* other) { operation_.swap(other->operation_); }
+  void SwapOperation(PlanNode* other) {
+    std::swap(operation_, other->operation_);
+  }
 
  private:
   std::vector<PlanNodeId> children_;
-  std::unique_ptr<PlanOperation> operation_;
+  PlanOperation* operation_;
 };
 
 // -----------------------------------------------------------------------------
@@ -199,8 +210,17 @@ class PlanNode {
 // name the values they consume and produce, independently of layout.
 //
 // The root is the last stage of the pipeline and the leaves are its sources.
+//
+// Its operations are made in its arena, which moves with the plan.
 class LogicalPlan {
  public:
+  LogicalPlan() = default;
+  // Moved, never copied: a plan is built, then consumed whole.
+  LogicalPlan(const LogicalPlan&) = delete;
+  LogicalPlan& operator=(const LogicalPlan&) = delete;
+  LogicalPlan(LogicalPlan&&) noexcept = default;
+  LogicalPlan& operator=(LogicalPlan&&) noexcept = default;
+
   ColumnId AddColumn(NameId name, PlanType type) {
     auto id = static_cast<ColumnId>(columns_.size());
     columns_.push_back({name, type});
@@ -209,41 +229,58 @@ class LogicalPlan {
 
   // Adds a node reading `children` and makes it the root, which holds while a
   // plan is built bottom up: each node added is the topmost one so far.
-  template <typename T>
+  template <typename T,
+            typename = std::enable_if_t<std::is_base_of_v<PlanOperation, T>>>
   PlanNodeId AddNode(T operation,
                      std::initializer_list<PlanNodeId> children = {}) {
-    std::unique_ptr<PlanOperation> op =
-        std::make_unique<T>(std::move(operation));
-    return AddNode(std::move(op), children);
+    return AddNode(arena_.New<T>(std::move(operation)), children);
   }
-  template <typename T>
+  template <typename T,
+            typename = std::enable_if_t<std::is_base_of_v<PlanOperation, T>>>
   PlanNodeId AddNode(T operation, std::vector<PlanNodeId> children) {
-    std::unique_ptr<PlanOperation> op =
-        std::make_unique<T>(std::move(operation));
-    return AddNode(std::move(op), std::move(children));
+    return AddNode(arena_.New<T>(std::move(operation)), std::move(children));
   }
   // Out of line because every operation's BuildPlan calls it; inlining would
   // copy it into each.
-  PlanNodeId AddNode(std::unique_ptr<PlanOperation> operation,
+  PlanNodeId AddNode(PlanOperation* operation,
                      std::initializer_list<PlanNodeId> children);
-  PlanNodeId AddNode(std::unique_ptr<PlanOperation> operation,
+  PlanNodeId AddNode(PlanOperation* operation,
                      std::vector<PlanNodeId> children);
 
+  core::ObjectArena& arena() { return arena_; }
+
   std::vector<PlanColumn>& columns() { return columns_; }
-  const std::vector<PlanColumn>& columns() const { return columns_; }
+  base::Span<const PlanColumn> columns() const { return columns_; }
 
   std::vector<PlanNode>& nodes() { return nodes_; }
-  const std::vector<PlanNode>& nodes() const { return nodes_; }
+  base::Span<const PlanNode> nodes() const { return nodes_; }
 
   PlanNodeId root() const { return root_; }
   void SetRoot(PlanNodeId root) { root_ = root; }
+
+  // By node, how many nodes read it.
+  std::vector<uint32_t> ParentCounts() const;
 
   // Drops `node` from the plan: whatever read it reads its first input
   // instead. The node stays in nodes(), unread, so IDs do not change.
   void Bypass(PlanNodeId node);
 
+  // Adds `operation` between `parent` and its input `input`.
+  template <typename T,
+            typename = std::enable_if_t<std::is_base_of_v<PlanOperation, T>>>
+  PlanNodeId InsertBelow(PlanNodeId parent, uint32_t input, T operation) {
+    return InsertBelow(parent, input, arena_.New<T>(std::move(operation)));
+  }
+  PlanNodeId InsertBelow(PlanNodeId parent,
+                         uint32_t input,
+                         PlanOperation* operation);
+
+  // Renumbers the nodes so each comes after its inputs, dropping those the root
+  // does not read. The plan must have a node.
+  void SortInputsFirst();
+
   std::vector<NamedColumn>& output() { return output_; }
-  const std::vector<NamedColumn>& output() const { return output_; }
+  base::Span<const NamedColumn> output() const { return output_; }
 
   NameTable& names() { return names_; }
   const NameTable& names() const { return names_; }
@@ -256,6 +293,8 @@ class LogicalPlan {
   }
 
  private:
+  // Declared first, so the operations outlive nothing that points at them.
+  core::ObjectArena arena_;
   // Defining SQL names are stable diagnostic labels, independent of aliases
   // in output bindings. Physical temporaries do not get SQL names or IDs.
   std::vector<PlanColumn> columns_;
@@ -274,6 +313,9 @@ struct Bindings {
   struct Dataframe {
     // By scan column, the dataframe column it reads.
     std::vector<std::shared_ptr<const core::dataframe::Column>> columns;
+    // By scan column, its index in the source dataframe (used to match
+    // dataframe indexes during search planning).
+    std::vector<uint32_t> column_indices;
     uint32_t row_count = 0;
     // The dataframe's indexes on columns the scan reads.
     std::vector<core::dataframe::Index> indexes;

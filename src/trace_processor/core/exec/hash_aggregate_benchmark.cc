@@ -32,6 +32,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 // GROUP BY one Int64 key with one to four aggregates. Most queries use one to
 // three. The aggregates are, in order:
@@ -46,12 +47,11 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using F = AggregateCall::Function;
-
 // The first `count` of the aggregates listed at the top.
-std::vector<AggregateCall> FirstCalls(uint32_t count) {
-  std::vector<AggregateCall> calls = {
-      {F::kCountStar, 0}, {F::kSum, 1}, {F::kSum, 2}, {F::kSum, 3}};
+FlexVector<AggregateCall> FirstCalls(uint32_t count) {
+  FlexVector<AggregateCall> calls = {
+      test::CountStar(), test::IntAggregate("SUM", 1),
+      test::IntAggregate("SUM", 2), test::IntAggregate("SUM", 3)};
   calls.resize(count);
   return calls;
 }
@@ -60,7 +60,8 @@ void Run(benchmark::State& state,
          bool keyed,
          uint32_t distinct,
          uint32_t batch_count,
-         std::vector<AggregateCall> calls) {
+         FlexVector<AggregateCall> calls) {
+  ObjectArena arena;
   uint32_t rows = batch_count * kMaxBatchRows;
   std::vector<uint32_t> order(rows);
   std::iota(order.begin(), order.end(), 0);
@@ -87,8 +88,8 @@ void Run(benchmark::State& state,
     batch.SetRowCount(kMaxBatchRows);
   }
   test::BreakerRun run(
-      batches, std::make_unique<HashAggregate>(HashAggregateSpec{
-                   keyed ? std::vector<uint32_t>{0} : std::vector<uint32_t>{},
+      batches, arena.New<HashAggregate>(HashAggregateSpec{
+                   keyed ? FlexVector<uint32_t>{0} : FlexVector<uint32_t>{},
                    std::move(calls)}));
   for (auto _ : state) {
     benchmark::DoNotOptimize(run.Run());
@@ -115,7 +116,8 @@ BENCHMARK(BM_HashAggregateNoKeys)->DenseRange(1, 4);
 // where a quarter of the rows are null.
 void BM_HashAggregateNoKeysMinMax(benchmark::State& state) {
   uint32_t column = state.range(0) ? 2 : 1;
-  Run(state, false, 1, 16, {{F::kMin, column}, {F::kMax, column}});
+  Run(state, false, 1, 16,
+      {test::IntAggregate("MIN", column), test::IntAggregate("MAX", column)});
 }
 BENCHMARK(BM_HashAggregateNoKeysMinMax)->DenseRange(0, 1);
 

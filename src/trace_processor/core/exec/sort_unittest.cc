@@ -42,8 +42,6 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-using testing::ElementsAre;
-
 std::vector<uint32_t> Ids(test::AfterBreaker& run, base::Status* status) {
   std::vector<uint32_t> ids;
   *status = run.Drain([&](const RowBatch& batch) {
@@ -70,15 +68,15 @@ std::vector<std::pair<uint32_t, std::optional<int64_t>>> CursorRows(
   return rows;
 }
 
-std::unique_ptr<Sort> SortInPlace(std::vector<SortSpec::Key> keys,
-                                  std::vector<bool> unread) {
+std::unique_ptr<Sort> SortInPlace(FlexVector<SortSpec::Key> keys,
+                                  BitVector unread = {}) {
   auto sort = std::make_unique<Sort>(SortSpec{std::move(keys)});
   sort->SetUnreadColumns(std::move(unread));
   sort->ServeInPlace();
   return sort;
 }
 
-std::unique_ptr<Sort> SortBy(std::vector<SortSpec::Key> keys,
+std::unique_ptr<Sort> SortBy(FlexVector<SortSpec::Key> keys,
                              const StringPool* pool = nullptr) {
   return std::make_unique<Sort>(SortSpec{std::move(keys), pool});
 }
@@ -129,7 +127,7 @@ TEST(SortTest, RunsAgainAfterInvalidKeys) {
     in.SetColumn(2, ColumnView::Reference(StorageType{Double{}}, second.data()),
                  ColumnBuffer());
     // Equal first keys are ordered by the descending second key.
-    EXPECT_THAT(ids(&status), ElementsAre(3, 1, 0, 2));
+    EXPECT_THAT(ids(&status), testing::ElementsAre(3, 1, 0, 2));
     EXPECT_TRUE(status.ok());
   }
 }
@@ -144,7 +142,8 @@ TEST(SortTest, ServesRowsWhereTheyAreHeld) {
   in.SetRowCount(3);
   SortOnce(SortBy({{0, false}}), in, [&values](const RowBatch& out) {
     EXPECT_EQ(out.column(0).data(), values.data());
-    EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), ElementsAre(1, 2, 3));
+    EXPECT_THAT(test::ReadColumn<int64_t>(out, 0),
+                testing::ElementsAre(1, 2, 3));
   });
 }
 
@@ -178,7 +177,7 @@ TEST(SortTest, IdsSortAsTheirValues) {
   test::ArraySource source({5, 4, 3});
   test::AfterBreaker sorted(source, {}, SortBy({{0, true}}));
   base::Status status;
-  EXPECT_THAT(Ids(sorted, &status), ElementsAre(2, 1, 0));
+  EXPECT_THAT(Ids(sorted, &status), testing::ElementsAre(2, 1, 0));
 }
 
 // Rows over several batches, served in place, read as they would be copied,
@@ -191,7 +190,7 @@ TEST(SortTest, ServesRowsInPlaceToACursor) {
   }
   test::ArraySource source(values);
   test::AfterBreaker copied(source, {}, SortBy({{1, true}}));
-  test::AfterBreaker in_place(source, {}, SortInPlace({{1, true}}, {}));
+  test::AfterBreaker in_place(source, {}, SortInPlace({{1, true}}));
   auto expected = CursorRows(copied);
   ASSERT_EQ(expected.size(), kRows);
   EXPECT_EQ(CursorRows(in_place), expected);
@@ -209,8 +208,8 @@ TEST(SortTest, ServesRowsInPlaceToACursor) {
 // A column no later step reads reads back as nulls, in place too.
 TEST(SortTest, ServesUnreadColumnsInPlaceAsNulls) {
   test::ArraySource source({3, 1, 2});
-  test::AfterBreaker in_place(source, {},
-                              SortInPlace({{0, true}}, {false, true}));
+  test::AfterBreaker in_place(
+      source, {}, SortInPlace({{0, true}}, test::Bits({false, true})));
   auto rows = CursorRows(in_place);
   ASSERT_EQ(rows.size(), 3u);
   EXPECT_EQ(rows[0], std::make_pair(2u, std::optional<int64_t>()));
@@ -231,8 +230,8 @@ class SparseSource final : public Source {
                    valid_.clear(4),
                    valid_.PrefixPopcountFlexVector())) {}
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override {
-    return std::make_unique<State>();
+  OperatorState* MakeState(Context& context) const override {
+    return context.NewState<State>();
   }
   void Rewind(OperatorState& state) const override {
     state.Cast<State>().emitted = 0;
@@ -266,6 +265,7 @@ class SparseSource final : public Source {
 
  private:
   struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
     uint32_t emitted = 0;
   };
 
@@ -278,7 +278,7 @@ class SparseSource final : public Source {
 // holds the column sparse, so it is read where the scan lent it.
 TEST(SortTest, ServesSparseColumnsInPlace) {
   SparseSource source;
-  test::AfterBreaker in_place(source, {}, SortInPlace({{1, false}}, {}));
+  test::AfterBreaker in_place(source, {}, SortInPlace({{1, false}}));
   RowCursor cursor(in_place.pipeline(), in_place.pipelines());
   std::vector<uint32_t> ids;
   std::vector<std::optional<int64_t>> values;
@@ -288,8 +288,9 @@ TEST(SortTest, ServesSparseColumnsInPlace) {
     values.push_back(SparseSource::Read(cursor));
   }
   ASSERT_TRUE(cursor.status().ok());
-  EXPECT_THAT(ids, ElementsAre(1, 4, 5, 2, 3, 0));
-  EXPECT_THAT(values, ElementsAre(std::nullopt, std::nullopt, 5, 10, 20, 30));
+  EXPECT_THAT(ids, testing::ElementsAre(1, 4, 5, 2, 3, 0));
+  EXPECT_THAT(values,
+              testing::ElementsAre(std::nullopt, std::nullopt, 5, 10, 20, 30));
 }
 
 }  // namespace

@@ -122,7 +122,7 @@ async function loadIncludes(trace: Trace): Promise<Map<string, string[]>> {
 
 export async function loadSqlModulesFromTp(
   trace: Trace,
-  metadata: StdlibMetadata,
+  metadata?: StdlibMetadata | Promise<StdlibMetadata | undefined>,
 ): Promise<SqlModules> {
   const result = await trace.engine.query(
     `SELECT package, module, name, object_type, description, exposed,
@@ -131,6 +131,7 @@ export async function loadSqlModulesFromTp(
   );
 
   const includes = await loadIncludes(trace);
+  const resolvedMetadata = await metadata;
   const packageMap = new Map<string, string[]>();
   const tablesByModule = new Map<string, DataObject[]>();
   const fnsByModule = new Map<string, FnObject[]>();
@@ -159,7 +160,7 @@ export async function loadSqlModulesFromTp(
     const desc = iter.description;
     const args = parseEntries(iter.args).map((entry) => toArgOrCol(entry));
     if (iter.object_type === 'TABLE' || iter.object_type === 'VIEW') {
-      const tableMeta = metadata.tables[iter.name];
+      const tableMeta = resolvedMetadata?.tables[iter.name];
       getOrCreate(tablesByModule, modKey, () => []).push({
         name: iter.name,
         desc,
@@ -203,7 +204,7 @@ export async function loadSqlModulesFromTp(
   for (const [pkgName, moduleKeys] of packageMap) {
     const pkgModules = [];
     for (const modKey of moduleKeys) {
-      const meta = metadata.modules[modKey];
+      const meta = resolvedMetadata?.modules[modKey];
       pkgModules.push({
         module_name: modKey,
         tags: meta?.tags ?? [],

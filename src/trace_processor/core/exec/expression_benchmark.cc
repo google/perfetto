@@ -305,6 +305,7 @@ void RunGlob(benchmark::State& state, const char* pattern, bool nulls) {
   uint32_t x = Read(&p, kStringA, ExprType::kString);
   Apply(&p, Op::kGlob, ExprType::kInt64, x, 0);
   p.patterns.push_back(pattern);
+  p.match_pool = true;
   RunProgram(state, std::move(p), nulls);
 }
 
@@ -318,7 +319,7 @@ void BM_ExprGlobSuffixNullable(benchmark::State& state) {
 }
 BENCHMARK(BM_ExprGlobSuffixNullable);
 
-// Every string new to the evaluator, so nothing it remembers helps.
+// Every string read once, matched a row at a time.
 void BM_ExprGlobNoRepeats(benchmark::State& state) {
   constexpr uint32_t kRuns = 32;
   StringPool pool;
@@ -335,8 +336,9 @@ void BM_ExprGlobNoRepeats(benchmark::State& state) {
   std::vector<ExprProgram> programs;
   programs.push_back(std::move(p));
   Compute compute(std::move(programs), &pool);
-  Context context;
   for (auto _ : state) {
+    // A state lives as long as its context, so each one gets its own.
+    Context context;
     auto op_state = compute.MakeState(context);
     for (uint32_t i = 0; i < kRuns; ++i) {
       RowBatch batch;
@@ -381,7 +383,8 @@ void RunCoalesce(benchmark::State& state,
   ExprProgram p;
   uint32_t x = Read(&p, a, type);
   uint32_t y = Read(&p, b, type);
-  Apply(&p, Op::kCoalesce, type, x, y);
+  uint32_t when = Apply(&p, Op::kWhen, type, ExprStep::kPresent, x);
+  Apply(&p, Op::kCase, type, when, 1, y);
   RunProgram(state, std::move(p), nulls);
 }
 
@@ -409,7 +412,8 @@ void RunIif(benchmark::State& state,
   uint32_t c = Read(&p, kIntA, ExprType::kInt64);
   uint32_t x = Read(&p, a, type);
   uint32_t y = Read(&p, b, type);
-  Apply(&p, Op::kIif, type, c, x, y);
+  uint32_t when = Apply(&p, Op::kWhen, type, c, x);
+  Apply(&p, Op::kCase, type, when, 1, y);
   RunProgram(state, std::move(p), nulls);
 }
 

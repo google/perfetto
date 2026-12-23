@@ -943,11 +943,13 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
     } else if (row.utid !== null) {
       trackUris = getScopedTrackUris(trace, row.source, {utid: row.utid});
     }
-    if (trackUris.length === 0) return;
+    const firstUri = trackUris[0];
+    if (firstUri === undefined) return;
     trace.selection.selectArea({
       start: trace.traceInfo.start,
       end: trace.traceInfo.end,
       trackUris,
     });
+    trace.scrollTo({track: {uri: firstUri, expandGroup: true}});
   }
 }

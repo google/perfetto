@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {sqlNameSafe} from '../../base/string_utils';
 import type {Trace} from '../../public/trace';
 import {TrackNode} from '../../public/workspace';
 import {SourceDataset} from '../../trace_processor/dataset';
@@ -29,6 +30,7 @@ import {
   DebugSliceTrackDetailsPanel,
 } from './debug_slice_track_details_panel';
 import {getColorForSlice} from '../colorizer';
+import {quoteIdentifier} from '../widgets/datagrid/sql_utils';
 import {CounterTrack} from './counter_track';
 
 export interface CounterColumnMapping {
@@ -57,6 +59,19 @@ let trackCounter = 0; // For reproducible ids.
 
 function getUniqueTrackCounter() {
   return trackCounter++;
+}
+
+// Column names aren't always plain identifiers: SQLite names an expression
+// without AS after its text (e.g. `dur / 1000`), so such names are quoted.
+function quoteIfNeeded(name: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : quoteIdentifier(name);
+}
+
+// Names that aren't columns of the query (e.g. the literal '0' as dur) are
+// left as is, so a missing column still fails with "no such column": SQLite
+// turns an unknown double-quoted name into a string literal.
+function quoteIfColumn(name: string, columns: ReadonlySet<string>): string {
+  return columns.has(name) ? quoteIfNeeded(name) : name;
 }
 
 export interface DebugSliceTrackArgs {
@@ -169,6 +184,7 @@ async function createTableForSliceTrack(
     rawColumns = result.columns();
   }
 
+  const knownColumns = new Set(data.columns ?? rawColumns);
   const {ts = 'ts', dur = 'dur', name = 'name'} = columns;
 
   // If the view has clashing names (e.g. "name" coming from joining two
@@ -176,16 +192,24 @@ async function createTableForSliceTrack(
   // won't be addressable from the SQL. So we explicitly name them through a
   // list of columns passed to CTE.
   const dataColumns =
-    data.columns !== undefined ? `(${data.columns.join(', ')})` : '';
+    data.columns !== undefined
+      ? `(${data.columns.map(quoteIfNeeded).join(', ')})`
+      : '';
 
+  // CREATE PERFETTO TABLE only accepts letters, digits and '_' in column
+  // names, so the raw copies are named after a cleaned-up column name.
   const cols = [
-    `${ts} as ts`,
-    `ifnull(cast(${dur} as int), -1) as dur`,
-    `printf('%s', ${name}) as name`,
-    rawColumns.map((c) => `${c} as ${RAW_PREFIX}${c}`),
-    pivotCol && `${pivotCol} as pivot`,
-    argSetIdColumn && `${argSetIdColumn} as arg_set_id`,
-    colorCol && `${colorCol} as color`,
+    `${quoteIfColumn(ts, knownColumns)} as ts`,
+    `ifnull(cast(${quoteIfColumn(dur, knownColumns)} as int), -1) as dur`,
+    `printf('%s', ${quoteIfColumn(name, knownColumns)}) as name`,
+    rawColumns.map(
+      (c) =>
+        `${quoteIfColumn(c, knownColumns)} as ${RAW_PREFIX}${sqlNameSafe(c)}`,
+    ),
+    pivotCol && `${quoteIfColumn(pivotCol, knownColumns)} as pivot`,
+    argSetIdColumn &&
+      `${quoteIfColumn(argSetIdColumn, knownColumns)} as arg_set_id`,
+    colorCol && `${quoteIfColumn(colorCol, knownColumns)} as color`,
   ]
     .flat() // Convert to flattened list
     .filter(Boolean) // Remove falsy values
@@ -201,6 +225,10 @@ async function createTableForSliceTrack(
     )
     select
       row_number() over (order by ts) as id,
+      internal_layout(ts, dur) over (
+        ${pivotCol ? 'partition by pivot' : ''} order by ts
+        rows between unbounded preceding and current row
+      ) as depth,
       *
     from prepared_data
     order by ts
@@ -233,6 +261,7 @@ async function addPivotedSliceTracks(
       id: NUM,
       ts: LONG,
       dur: LONG,
+      depth: NUM,
       name: STR,
       ...(colorCol && {color: UNKNOWN}),
     };
@@ -275,6 +304,7 @@ function addSingleSliceTrack(
     id: NUM,
     ts: LONG,
     dur: LONG,
+    depth: NUM,
     name: STR,
     ...(colorCol && {color: UNKNOWN}),
   };
@@ -371,11 +401,12 @@ async function createTableForCounterTrack(
   columnMapping: Partial<CounterColumnMapping> = {},
   pivotCol?: string,
 ) {
+  const knownColumns = new Set(data.columns ?? []);
   const {ts = 'ts', value = 'value'} = columnMapping;
   const cols = [
-    `${ts} as ts`,
-    `${value} as value`,
-    pivotCol && `${pivotCol} as pivot`,
+    `${quoteIfColumn(ts, knownColumns)} as ts`,
+    `${quoteIfColumn(value, knownColumns)} as value`,
+    pivotCol && `${quoteIfColumn(pivotCol, knownColumns)} as pivot`,
   ]
     .flat() // Convert to flattened list
     .filter(Boolean) // Remove falsy values

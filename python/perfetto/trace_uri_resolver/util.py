@@ -94,8 +94,8 @@ def to_list(cs: Any) -> Optional[list[Any]]:
   return [cs]
 
 
-def _cs_list(cs: list[Any], fn: Callable[[Any], str], empty_default: str,
-             condition_sep: str) -> str:
+def _cs_list(cs: Optional[list[Any]], fn: Callable[[Any], str],
+             empty_default: str, condition_sep: str) -> str:
   """Converts list of constraints into list of clauses.
 
   Applies function `fn` over each element in list `cs` and joins the list of
@@ -119,7 +119,7 @@ def _cs_list(cs: list[Any], fn: Callable[[Any], str], empty_default: str,
   return f'({condition_sep.join([fn(c) for c in cs])})'
 
 
-def and_list(cs: list[Any], fn: Callable[[Any], str],
+def and_list(cs: Optional[list[Any]], fn: Callable[[Any], str],
              empty_default: str) -> str:
   """Converts list of constraints into list of AND clauses.
 
@@ -139,7 +139,8 @@ def and_list(cs: list[Any], fn: Callable[[Any], str],
   return _cs_list(cs, fn, empty_default, ' AND ')
 
 
-def or_list(cs: list[Any], fn: Callable[[Any], str], empty_default: str) -> str:
+def or_list(cs: Optional[list[Any]], fn: Callable[[Any], str],
+            empty_default: str) -> str:
   """Converts list of constraints into list of OR clauses.
 
   Similar to and_list method, just the join string is ' OR ' instead of ' AND '.

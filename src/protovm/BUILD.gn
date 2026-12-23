@@ -76,6 +76,7 @@ perfetto_unittest_source_set("unittests") {
   ]
   sources = [
     "test/allocator_unittest.cc",
+    "test/executor_unittest.cc",
     "test/interpreter_unittest.cc",
     "test/mock_executor.h",
     "test/program_decoder_unittest.cc",

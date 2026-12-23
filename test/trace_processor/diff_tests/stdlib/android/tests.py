@@ -293,8 +293,8 @@ class AndroidStdlib(TestSuite):
       """,
         out=Csv("""
         "process_name","pid","upid","error_id","ts","subject","timer_delay","anr_type","anr_dur_ms","default_anr_dur_ms"
-        "com.google.android.videos",4464,1765,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
-        "com.google.android.gms.persistent",30647,112,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
+        "com.google.android.videos",4464,1767,"d55b1536-9c53-422a-af00-33daaf992b0d",184660962756627,"Process ProcessRecord{c098c64 4464:com.google.android.videos/u0a224} failed to complete startup","[NULL]","BIND_APPLICATION","[NULL]",15000
+        "com.google.android.gms.persistent",30647,116,"45210ec5-1525-49c3-816c-75afb1973d0b",184707199069963,"Broadcast of Intent { act=com.google.android.gms.tron.ALARM flg=0x10 xflg=0x4 pkg=com.google.android.gms cmp=com.google.android.gms/.tron.AlarmReceiver (has extras) }",22247029,"BROADCAST_OF_INTENT",60006,60000
       """))
 
   def test_binder_sync_binder_metrics(self):
@@ -457,6 +457,74 @@ class AndroidStdlib(TestSuite):
         out=Csv("""
           "blocking_method","blocked_method","short_blocking_method","short_blocked_method"
           "boolean com.android.server.am.ActivityManagerService.forceStopPackageLocked(java.lang.String, int, boolean, boolean, boolean, boolean, boolean, int, java.lang.String)","boolean com.android.server.am.ActivityManagerService.isUidActive(int, java.lang.String)","com.android.server.am.ActivityManagerService.forceStopPackageLocked","com.android.server.am.ActivityManagerService.isUidActive"
+        """))
+
+  def test_monitor_contention_lock_name(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            process_tree {
+              processes { pid: 1000 ppid: 1 cmdline: "system_server" }
+              threads { tid: 1000 tgid: 1000 name: "holder" }
+              threads { tid: 1001 tgid: 1000 name: "t_adjacent" }
+              threads { tid: 1002 tgid: 1000 name: "t_child" }
+              threads { tid: 1003 tgid: 1000 name: "t_uninstrumented" }
+              threads { tid: 1004 tgid: 1000 name: "t_acquire_only" }
+              threads { tid: 1005 tgid: 1000 name: "t_mismatch" }
+            }
+          }
+          packet {
+            ftrace_events {
+              cpu: 0
+              # Scenario A: immediate adjacency (ams_lock_acquire -> contention -> ams_lock_held).
+              event { timestamp: 1000 pid: 1001 print { buf: "B|1000|ams_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1001 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1001 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1001 print { buf: "B|1000|ams_lock_held\n" } }
+              event { timestamp: 2000 pid: 1001 print { buf: "E|1000\n" } }
+              # Scenario B: child 'Lock contention' slice before wms_lock_held.
+              event { timestamp: 1000 pid: 1002 print { buf: "B|1000|wms_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1002 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1150 pid: 1002 print { buf: "B|1000|Lock contention on a monitor lock\n" } }
+              event { timestamp: 1350 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1400 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1002 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1002 print { buf: "B|1000|wms_lock_held\n" } }
+              event { timestamp: 2000 pid: 1002 print { buf: "E|1000\n" } }
+              # Uninstrumented track (no lock slices).
+              event { timestamp: 1000 pid: 1003 print { buf: "B|1000|other_work\n" } }
+              event { timestamp: 1050 pid: 1003 print { buf: "E|1000\n" } }
+              event { timestamp: 1100 pid: 1003 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1003 print { buf: "E|1000\n" } }
+              # Partially instrumented track (_lock_acquire without _lock_held).
+              event { timestamp: 1000 pid: 1004 print { buf: "B|1000|pms_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1004 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1004 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1004 print { buf: "E|1000\n" } }
+              # Mismatched acquire/held lock names.
+              event { timestamp: 1000 pid: 1005 print { buf: "B|1000|ams_lock_acquire\n" } }
+              event { timestamp: 1100 pid: 1005 print { buf: "B|1000|monitor contention with owner holder (1000) at void Foo.hold()(Foo.java:10) waiters=0 blocking from void Foo.wait()(Foo.java:20)\n" } }
+              event { timestamp: 1400 pid: 1005 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1005 print { buf: "E|1000\n" } }
+              event { timestamp: 1500 pid: 1005 print { buf: "B|1000|wms_lock_held\n" } }
+              event { timestamp: 2000 pid: 1005 print { buf: "E|1000\n" } }
+            }
+          }
+        """),
+        query="""
+          INCLUDE PERFETTO MODULE android.monitor_contention;
+          SELECT blocked_thread_name, lock_name
+          FROM android_monitor_contention
+          ORDER BY blocked_thread_name;
+        """,
+        out=Csv("""
+          "blocked_thread_name","lock_name"
+          "t_acquire_only","[NULL]"
+          "t_adjacent","ams"
+          "t_child","wms"
+          "t_mismatch","[NULL]"
+          "t_uninstrumented","[NULL]"
         """))
 
   def test_monitor_contention_chain_blocked_functions(self):
@@ -3333,6 +3401,122 @@ class AndroidStdlib(TestSuite):
         out=Csv("""
         "ts","dur","power_state","machine_id"
         100000000000,8000000000,"awake",0
+        """))
+
+  def test_android_suspend_state_unclosed_minimal(self):
+    # An unclosed minimal suspend lasts until the trace end, unless a later
+    # suspend follows it.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 100000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 1
+              }
+            }
+            event {
+              timestamp: 103000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 1
+              }
+            }
+            event {
+              timestamp: 105000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 0
+              }
+            }
+            event {
+              timestamp: 108000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 1
+              }
+            }
+            event {
+              timestamp: 110000000000
+              pid: 1
+              print {
+                buf: "later event\n"
+              }
+            }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.suspend;
+        SELECT ts, dur, power_state, machine_id FROM android_suspend_state ORDER BY machine_id, ts;
+        """,
+        out=Csv("""
+        "ts","dur","power_state","machine_id"
+        100000000000,3000000000,"awake",0
+        103000000000,2000000000,"suspended",0
+        105000000000,3000000000,"awake",0
+        108000000000,2000000000,"suspended",0
+        """))
+
+  def test_android_suspend_state_unclosed_latency(self):
+    # Drop an unclosed latency suspend.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 100000000000
+              pid: 1
+              suspend_resume {
+                action: "syscore_resume"
+                val: 0
+                start: 1
+              }
+            }
+            event {
+              timestamp: 102000000000
+              pid: 1
+              suspend_resume {
+                action: "syscore_resume"
+                val: 0
+                start: 0
+              }
+            }
+            event {
+              timestamp: 104000000000
+              pid: 1
+              suspend_resume {
+                action: "syscore_resume"
+                val: 0
+                start: 1
+              }
+            }
+            event {
+              timestamp: 110000000000
+              pid: 1
+              print {
+                buf: "later event\n"
+              }
+            }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.suspend;
+        SELECT ts, dur, power_state, machine_id FROM android_suspend_state ORDER BY machine_id, ts;
+        """,
+        out=Csv("""
+        "ts","dur","power_state","machine_id"
+        100000000000,2000000000,"suspended",0
+        102000000000,8000000000,"awake",0
         """))
 
   def test_android_redacted_startup_has_cold_startup_data(self):

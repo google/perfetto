@@ -14,7 +14,7 @@
 
 import './billboard.scss';
 import m from 'mithril';
-import {HelpTooltip} from './help_tooltip';
+import {HelpTooltip} from '../../../widgets/help_tooltip';
 
 // Billboard — a single "stat card" that surfaces one headline number (value +
 // unit) with a label, an optional description, and an optional delta badge that
@@ -73,7 +73,7 @@ export class Billboard implements m.ClassComponent<BillboardAttrs> {
       ]),
       m('.pf-memscope-billboard__label-row', [
         m('.pf-memscope-billboard__label', label),
-        desc !== undefined && m(HelpTooltip, {content: desc}),
+        desc && m(HelpTooltip, desc),
       ]),
     ]);
   }
@@ -83,6 +83,8 @@ export namespace Billboard {
   export interface SectionAttrs {
     // Heading shown above the value (rendered uppercase).
     readonly label: m.Children;
+    // Optional help tooltip shown next to the label on hover.
+    readonly desc?: m.Children;
     // The headline figure for this segment.
     readonly value: m.Children;
     // Optional muted caption shown beneath the value.
@@ -96,7 +98,10 @@ export namespace Billboard {
   export class Section implements m.ClassComponent<SectionAttrs> {
     view({attrs}: m.Vnode<SectionAttrs>) {
       return m('.pf-memscope-billboard__section', [
-        m('.pf-memscope-billboard__label', attrs.label),
+        m('.pf-memscope-billboard__label-row', [
+          m('span.pf-memscope-billboard__label', attrs.label),
+          attrs.desc !== undefined && m(HelpTooltip, attrs.desc),
+        ]),
         m('.pf-memscope-billboard__value', attrs.value),
         attrs.sub !== undefined && m('.pf-memscope-billboard__sub', attrs.sub),
       ]);

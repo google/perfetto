@@ -43,7 +43,7 @@ base::Status SyntheticProcessValidator::Validate(const Context& context) const {
         "SyntheticProcessValidator: missing synthetic process.");
   }
 
-  if (context.synthetic_process->tids().empty()) {
+  if (context.synthetic_process->cpu_count() == 0) {
     return base::ErrStatus(
         "SyntheticProcessValidator: no synthetic threads in synthetic "
         "process.");
@@ -235,7 +235,7 @@ base::Status MergeSyntheticSched::OnCompSchedSwitch(
   PERFETTO_DCHECK(context.synthetic_process);
   int32_t synth_tid = 0;
   if (cpu >= 0 &&
-      static_cast<size_t>(cpu) < context.synthetic_process->tids().size()) {
+      static_cast<size_t>(cpu) < context.synthetic_process->cpu_count()) {
     synth_tid = context.synthetic_process->RunningOn(cpu);
   } else {
     return base::ErrStatus(

@@ -14,6 +14,17 @@
 
 import type {UserInput} from './types';
 
+// Returns the servers that are not https servers at one of |urls|.
+export function withoutServersAtUrls<T extends UserInput>(
+  servers: ReadonlyArray<T>,
+  urls: ReadonlyArray<string>,
+): T[] {
+  const removed = new Set(urls.map(normalizeHttpsUrl));
+  return servers.filter(
+    (s) => s.type !== 'https' || !removed.has(normalizeHttpsUrl(s.url)),
+  );
+}
+
 // Returns true if two servers point to the same location (ignoring auth,
 // enabledModules, and enabled state).
 export function sameServerLocation(a: UserInput, b: UserInput): boolean {

@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -32,7 +31,6 @@
 #include "src/trace_processor/core/exec/group_table.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -42,37 +40,26 @@ namespace {
 
 class KeyPathsState : public OperatorState {
  public:
-  explicit KeyPathsState(Context& c) : context(&c) {}
-  ~KeyPathsState() override;
-
-  Context* context;
-
-  Held<base::Status> status{this};
+  explicit KeyPathsState(Context& context) : OperatorState(context) {}
 
   // Numbers the distinct values of the key columns.
-  Held<GroupTable> values{this};
+  GroupTable& values = NewForRun<GroupTable>();
   // Numbers paths, by their parent's path and their number in `values`.
-  Held<base::FlatHashMap<uint64_t, uint32_t>> paths{this};
+  base::FlatHashMapV2<uint64_t, uint32_t>& paths =
+      NewForRun<base::FlatHashMapV2<uint64_t, uint32_t>>();
   // The path of every node seen.
-  Held<FlexVector<uint32_t>> node_paths{this};
+  FlexVector<uint32_t>& node_paths = NewForRun<FlexVector<uint32_t>>();
 
   // Each row's number in `values`.
-  CallScratch<FlexVector<uint32_t>> row_values;
+  FlexVector<uint32_t>& row_values = NewScratch<FlexVector<uint32_t>>();
 };
-
-KeyPathsState::~KeyPathsState() = default;
 
 }  // namespace
 
 TreeKeyPaths::TreeKeyPaths(TreeKeyPathsSpec spec) : spec_(std::move(spec)) {}
-TreeKeyPaths::~TreeKeyPaths() = default;
 
-std::unique_ptr<OperatorState> TreeKeyPaths::MakeState(Context& context) const {
-  return std::make_unique<KeyPathsState>(context);
-}
-
-base::Status TreeKeyPaths::status(const OperatorState& state) const {
-  return state.Cast<const KeyPathsState>().status;
+OperatorState* TreeKeyPaths::MakeState(Context& context) const {
+  return context.NewState<KeyPathsState>();
 }
 
 bool TreeKeyPaths::Process(RowBatch& batch, OperatorState& state) const {
@@ -83,14 +70,14 @@ bool TreeKeyPaths::Process(RowBatch& batch, OperatorState& state) const {
   s.row_values.resize(count);
   if (std::optional<uint32_t> bad = s.values.FindOrCreate(
           batch, spec_.key_columns, s.row_values.data())) {
-    s.status = base::ErrStatus(
-        "TREE KEY PATHS: key %u must be a column holding one type", *bad + 1);
+    s.Fail(base::ErrStatus(
+        "TREE KEY PATHS: key %u must be a column holding one type", *bad + 1));
     return false;
   }
 
-  ColumnBuffer path_buffer = s.context->TakeBuffer(sizeof(int64_t));
+  ColumnBuffer path_buffer = s.context().TakeBuffer(sizeof(int64_t));
   int64_t* path_values = path_buffer.chunk().Values<int64_t>();
-  ColumnBuffer parent_buffer = s.context->TakeBuffer(sizeof(int64_t));
+  ColumnBuffer parent_buffer = s.context().TakeBuffer(sizeof(int64_t));
   ColumnChunk& parent_chunk = parent_buffer.chunk();
   int64_t* parent_values = parent_chunk.Values<int64_t>();
   parent_chunk.SizeValidity();

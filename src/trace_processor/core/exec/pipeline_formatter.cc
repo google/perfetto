@@ -24,6 +24,7 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
@@ -42,9 +43,12 @@
 #include "src/trace_processor/core/exec/interval_fill_gaps.h"
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
+#include "src/trace_processor/core/exec/interval_key_overlapping.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
+#include "src/trace_processor/core/exec/intervals_from_events.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/exec/limit.h"
+#include "src/trace_processor/core/exec/limit_per.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/sort.h"
@@ -55,6 +59,10 @@
 #include "src/trace_processor/core/exec/tree_key_paths.h"
 #include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/exec/window.h"
+#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -99,10 +107,10 @@ std::string Columns(base::Span<const uint32_t> positions) {
 }
 
 // The columns a step holding rows does not hold, if any.
-std::string Unread(const std::vector<bool>& unread) {
-  std::vector<uint32_t> positions;
+std::string Unread(const BitVector& unread) {
+  FlexVector<uint32_t> positions;
   for (uint32_t c = 0; c < unread.size(); ++c) {
-    if (unread[c]) {
+    if (unread.is_set(c)) {
       positions.push_back(c);
     }
   }
@@ -130,26 +138,11 @@ std::string Keys(base::Span<const SortKey> keys) {
 std::string Aggregates(base::Span<const AggregateCall> calls) {
   std::string out;
   for (const AggregateCall& call : calls) {
-    std::string arg = Column(call.column);
-    std::string text;
-    switch (call.function) {
-      case AggregateCall::Function::kCountStar:
-        text = "COUNT(*)";
-        break;
-      case AggregateCall::Function::kCount:
-        text = "COUNT(" + arg + ")";
-        break;
-      case AggregateCall::Function::kSum:
-        text = "SUM(" + arg + ")";
-        break;
-      case AggregateCall::Function::kMin:
-        text = "MIN(" + arg + ")";
-        break;
-      case AggregateCall::Function::kMax:
-        text = "MAX(" + arg + ")";
-        break;
+    std::vector<std::string> columns;
+    for (uint32_t i = 0; i < call.function->columns().size(); ++i) {
+      columns.push_back(Column(call.columns[i]));
     }
-    out += (out.empty() ? "" : ", ") + text;
+    out += (out.empty() ? "" : ", ") + call.function->ToString(columns);
   }
   return out;
 }
@@ -213,20 +206,40 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
       return binary(">");
     case ExprOp::kGe:
       return binary(">=");
-    case ExprOp::kCoalesce:
-      return "coalesce(" + StepString(program, step.a) + ", " +
-             StepString(program, step.b) + ")";
-    case ExprOp::kIif:
-      return "iif(" + StepString(program, step.a) + ", " +
-             StepString(program, step.b) + ", " + StepString(program, step.c) +
-             ")";
+    case ExprOp::kWhen:
+      return (step.a == ExprStep::kPresent
+                  ? "WHEN PRESENT"
+                  : "WHEN " + StepString(program, step.a)) +
+             " THEN " + StepString(program, step.b);
+    case ExprOp::kCase: {
+      std::string text = "CASE";
+      for (uint32_t k = 0; k < step.b; ++k) {
+        text += " " + StepString(program, step.a + k);
+      }
+      return text + " ELSE " + StepString(program, step.c) + " END";
+    }
     case ExprOp::kGlob:
-      return "(" + StepString(program, step.a) + " GLOB '" +
+    case ExprOp::kRegexp:
+      return "(" + StepString(program, step.a) +
+             (step.op == ExprOp::kGlob ? " GLOB '" : " REGEXP '") +
              program.patterns[step.b] + "')";
     case ExprOp::kIsNull:
       return "(" + StepString(program, step.a) + " IS NULL)";
     case ExprOp::kIsNotNull:
       return "(" + StepString(program, step.a) + " IS NOT NULL)";
+    case ExprOp::kAnd:
+      return binary("AND");
+    case ExprOp::kOr:
+      return binary("OR");
+    case ExprOp::kNot:
+      return "(NOT " + StepString(program, step.a) + ")";
+    case ExprOp::kIn: {
+      std::string list = "(" + StepString(program, step.a) + " IN (";
+      for (uint32_t k = 0; k < step.c; ++k) {
+        list += (k ? ", " : "") + std::to_string(program.values[step.b + k]);
+      }
+      return list + "))";
+    }
     case ExprOp::kConstantWherePresent:
       return "if_present(" + StepString(program, step.a) + ", " +
              std::to_string(step.int_value) + ")";
@@ -251,11 +264,10 @@ std::string PipelineFormatter::Format(const Pipeline& pipeline,
   }
   for (const Pipeline::Step& step : pipeline.steps()) {
     out += " | ";
-    if (const auto* transform =
-            std::get_if<std::unique_ptr<Transform>>(&step)) {
+    if (const auto* transform = std::get_if<const Transform*>(&step)) {
       out += TransformString(**transform);
     } else {
-      out += OperatorString(*std::get<std::unique_ptr<Operator>>(step));
+      out += OperatorString(*std::get<const Operator*>(step));
     }
   }
   return out;
@@ -322,6 +334,15 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
     return "Distinct(" +
            Columns(static_cast<const Distinct&>(transform).columns_) + ")";
   }
+  if (transform.Is<LimitPer>()) {
+    const auto& limit = static_cast<const LimitPer&>(transform);
+    std::string out = "LimitPer(";
+    out += limit.limit_ ? std::to_string(*limit.limit_) : "none";
+    if (limit.offset_) {
+      out += " offset " + std::to_string(limit.offset_);
+    }
+    return out + "; " + Columns(limit.columns_) + ")";
+  }
   if (transform.Is<Compute>()) {
     const auto& compute = static_cast<const Compute&>(transform);
     std::string out;
@@ -340,6 +361,11 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
       if (!c.op.IsAnyOf<NullOp>()) {
         out += " ?" + std::to_string(c.param);
       }
+    }
+    for (const ExprProgram& program : filter.programs_) {
+      out +=
+          (out.empty() ? "" : ", ") +
+          StepString(program, static_cast<uint32_t>(program.steps.size() - 1));
     }
     return "Filter(" + out + ")";
   }
@@ -368,6 +394,11 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
     return "TreeAccumulateDown(" + Column(down.spec_.node_column) + ", " +
            Column(down.spec_.parent_column) + "; " +
            Aggregates(down.spec_.aggregates) + ")";
+  }
+  if (transform.Is<IntervalKeyOverlapping>()) {
+    return "IntervalKeyOverlapping(" +
+           Lanes(static_cast<const IntervalKeyOverlapping&>(transform).lanes_) +
+           ")";
   }
   if (transform.Is<TreeKeyPaths>()) {
     const auto& paths = static_cast<const TreeKeyPaths&>(transform);
@@ -400,11 +431,22 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     }
     return out + ")";
   }
+  if (op.Is<IntervalsFromEvents>()) {
+    const IntervalsFromEventsSpec& spec =
+        static_cast<const IntervalsFromEvents&>(op).spec_;
+    std::string out = "IntervalsFromEvents(" + Column(spec.ts_column);
+    if (spec.group_column) {
+      out += ", groups: " + Column(*spec.group_column);
+    }
+    out += "; close: ";
+    out += spec.close_column ? Column(*spec.close_column) : "open";
+    return out + ")";
+  }
   if (op.Is<Join>()) {
     const JoinSpec& spec = static_cast<const Join&>(op).spec_;
     return std::string("Join(") +
            (spec.kind == JoinSpec::Kind::kLeft ? "left" : "inner") + "; " +
-           Column(spec.probe_key) + " = build " + std::to_string(spec.build) +
+           Columns(spec.probe_keys) + " = build " + std::to_string(spec.build) +
            ")";
   }
   if (op.Is<Limit>()) {
@@ -420,6 +462,33 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const auto& order = static_cast<const TreeParentFirst&>(op);
     return "TreeParentFirst(" + Column(order.node_column_) + ", " +
            Column(order.parent_column_) + Unread(order.unread_) + ")";
+  }
+  if (op.Is<Window>()) {
+    const auto& window = static_cast<const Window&>(op);
+    std::string out = "Window(";
+    for (const WindowCall& call : window.spec_.calls) {
+      const WindowFunction& function = *call.function;
+      out += base::ToLower(std::string(function.name())) + " " +
+             Column(call.column);
+      for (WindowArgument argument : function.arguments()) {
+        switch (argument) {
+          case WindowArgument::kOffset:
+            out += " by " + std::to_string(call.offset);
+            break;
+          case WindowArgument::kDefault:
+            if (call.default_column) {
+              out += " else " + Column(*call.default_column);
+            }
+            break;
+        }
+      }
+      out += ", ";
+    }
+    out.resize(out.size() - 2);
+    if (window.spec_.group_column) {
+      out += "; groups: " + Column(*window.spec_.group_column);
+    }
+    return out + Unread(window.unread_) + ")";
   }
   return "Operator";
 }

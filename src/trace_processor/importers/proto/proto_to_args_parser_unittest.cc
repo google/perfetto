@@ -1152,6 +1152,18 @@ TEST_F(DebugAnnotationParserTest, DeeplyNestedDictsAndArrays) {
   EXPECT_THAT(args(), testing::ElementsAre("root.k1.k2 root.k1[0].k2[0] 42"));
 }
 
+TEST_F(DebugAnnotationParserTest, EmptyLegacyJsonValue) {
+  protozero::HeapBuffered<protos::pbzero::DebugAnnotation> msg;
+  msg->set_name("empty");
+  msg->set_legacy_json_value("");
+
+  DescriptorPool pool;
+  ProtoToArgsParser args_parser(pool, string_pool_);
+
+  ASSERT_OK(ParseDebugAnnotation(args_parser, msg, env(), *this));
+  EXPECT_THAT(args(), testing::IsEmpty());
+}
+
 // This test checks that array indexes are correctly merged across messages.
 TEST_F(DebugAnnotationParserTest, MergeArrays) {
   protozero::HeapBuffered<protos::pbzero::DebugAnnotation> msg1;

@@ -102,7 +102,7 @@ class TraceListSection implements m.ClassComponent<TraceListSectionAttrs> {
       return undefined;
     }
 
-    const traceTables = data.map((row) => {
+    const traceTables = data.map((row, index) => {
       const gridRows = [];
       for (const key of Object.keys(traceRowSpec)) {
         const value = row[key as keyof TraceRow];
@@ -111,12 +111,14 @@ class TraceListSection implements m.ClassComponent<TraceListSectionAttrs> {
         }
       }
 
+      const suffix = row.uniqueSessionName
+        ? `: ${row.uniqueSessionName}`
+        : row.traceType
+          ? `: ${row.traceType}`
+          : '';
       return m(
         '',
-        m(
-          'h3',
-          `Trace ${row.traceId}${row.uniqueSessionName ? ': ' + row.uniqueSessionName : row.traceType ? ': ' + row.traceType : ''}`,
-        ),
+        m('h3', `Trace ${index + 1}${suffix}`),
         m(Grid, {
           columns: [
             {
