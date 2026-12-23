@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -23,6 +24,7 @@
 
 #include "src/trace_processor/core/exec/window.h"
 #include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -32,12 +34,18 @@ constexpr OperationRegistration Window::kRegistration{15,
                                                       &MakeOperation<Window>};
 
 std::optional<uint32_t> Window::Prune(std::vector<bool>* needed) {
-  if (!(*needed)[value_]) {
+  calls_.erase(std::remove_if(calls_.begin(), calls_.end(),
+                              [&](const Call& c) { return !(*needed)[c.output]; }),
+               calls_.end());
+  PruneAggregates(&aggregates_, needed);
+  if (calls_.empty() && aggregates_.empty()) {
     return 0;
   }
-  (*needed)[call_.column] = true;
-  if (call_.default_column) {
-    (*needed)[*call_.default_column] = true;
+  for (const Call& c : calls_) {
+    (*needed)[c.call.column] = true;
+    if (c.call.default_column) {
+      (*needed)[*c.call.default_column] = true;
+    }
   }
   for (ColumnId key : partition_) {
     (*needed)[key] = true;
@@ -52,21 +60,34 @@ InputNeeds Window::Needs(uint32_t) const {
   InputNeeds needs;
   needs.arranged = OutputProperties::Arrangement{partition_, order_};
   needs.group_numbers = true;
+  if (!aggregates_.empty()) {
+    needs.stage = "OVER";
+    AddAggregateNeeds(aggregates_, &needs);
+  }
   return needs;
 }
 
 std::vector<std::vector<InputColumn>> Window::CommonTypes() const {
-  if (!call_.default_column) {
-    return {};
+  std::vector<std::vector<InputColumn>> groups;
+  for (const Call& c : calls_) {
+    if (c.call.default_column) {
+      groups.push_back({{0, c.call.column}, {0, *c.call.default_column}});
+    }
   }
-  return {{{0, call_.column}, {0, *call_.default_column}}};
+  return groups;
 }
 
 OutputProperties Window::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
-  OutputProperties::Column value = out.columns[*out.PositionOf(call_.column)];
-  value.id = value_;
-  out.columns.push_back(value);
+  for (const Call& call : calls_) {
+    OutputProperties::Column value =
+        out.columns[*out.PositionOf(call.call.column)];
+    value.id = call.output;
+    out.columns.push_back(value);
+  }
+  for (const Aggregate& agg : aggregates_) {
+    out.columns.push_back(c.ColumnOf(agg.output));
+  }
   // Its order has been read, so it can no longer be undone.
   out.open_sort.reset();
   out.full_batches = false;
@@ -77,12 +98,22 @@ void Window::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
   core::exec::WindowSpec spec;
   spec.group_column = c->QueryGroupNumbers(partition_);
-  core::exec::WindowCall call = call_;
-  call.column = c->QueryPosition(call_.column);
-  if (call_.default_column) {
-    call.default_column = c->QueryPosition(*call_.default_column);
+  if (!aggregates_.empty()) {
+    for (const SortKey& key : order_) {
+      spec.order_columns.push_back(c->QueryPosition(key.column));
+    }
   }
-  spec.calls.push_back(call);
+  for (const Call& item : calls_) {
+    core::exec::WindowCall call = item.call;
+    call.column = c->QueryPosition(item.call.column);
+    if (item.call.default_column) {
+      call.default_column = c->QueryPosition(*item.call.default_column);
+    }
+    spec.calls.push_back(call);
+  }
+  for (const Aggregate& agg : aggregates_) {
+    spec.aggregates.push_back(LowerAggregate(c, agg));
+  }
   c->AddOperator(c->New<core::exec::Window>(std::move(spec)));
 }
 
@@ -93,11 +124,15 @@ const OperationRegistration& Window::registration() const {
 void Window::Serialize(PlanCodec& c) {
   c.Vec(&partition_);
   c.Vec(&order_);
-  c.OneOf(core::exec::WindowFunctions(), &call_.function);
-  c.Pod(&call_.column);
-  c.Pod(&call_.offset);
-  c.Opt(&call_.default_column);
-  c.Pod(&value_);
+  calls_.resize(c.Count(calls_.size()));
+  for (Call& item : calls_) {
+    c.OneOf(core::exec::WindowFunctions(), &item.call.function);
+    c.Pod(&item.call.column);
+    c.Pod(&item.call.offset);
+    c.Opt(&item.call.default_column);
+    c.Pod(&item.output);
+  }
+  SerializeAggregates(c, &aggregates_);
 }
 
 }  // namespace perfetto::trace_processor::pipeline

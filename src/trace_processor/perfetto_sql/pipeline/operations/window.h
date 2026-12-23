@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -30,9 +31,17 @@ namespace perfetto::trace_processor::pipeline {
 class Lowering;
 class PlanNode;
 
-// Each row with a value read from the rows of its partition, sorted by order_.
+// Each row with window function calls and/or aggregates over its partition,
+// sorted by order_.
 class Window final : public PlanOperation {
  public:
+  struct Call {
+    // Its columns are the plan's. The default is read on the row itself where
+    // the row read is outside the partition.
+    core::exec::WindowCall call;
+    ColumnId output = 0;
+  };
+
   static const OperationRegistration kRegistration;
 
  private:
@@ -48,10 +57,8 @@ class Window final : public PlanOperation {
 
   std::vector<ColumnId> partition_;
   std::vector<SortKey> order_;
-  // Its columns are the plan's. The default is read on the row itself where the
-  // row read is outside the partition.
-  core::exec::WindowCall call_;
-  ColumnId value_ = 0;
+  std::vector<Call> calls_;
+  std::vector<Aggregate> aggregates_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline
