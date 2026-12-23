@@ -402,9 +402,10 @@ base::Status TranslateWindowCall(Translator* t,
     ASSIGN_OR_RETURN(pipeline::Builder::AggregateItem item,
                      t->TranslateAggregateCall(at, n, value));
     ASSIGN_OR_RETURN(WindowRows rows, TranslateWindowRows(t, over));
-    ASSIGN_OR_RETURN(auto window,
-                     t->builder().WindowAggregate(t->root(), rows.partition,
-                                                  rows.order, item));
+    ASSIGN_OR_RETURN(
+        auto window,
+        t->builder().WindowAggregate(t->root(), rows.partition, rows.order,
+                                     {&item, &item + 1}));
     PushWindow(t, window, e);
     return base::OkStatus();
   }
