@@ -27,9 +27,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
-#include "src/trace_processor/importers/common/clock_tracker.h"
-#include "src/trace_processor/importers/common/import_logs_tracker.h"
-#include "src/trace_processor/importers/common/process_tracker.h"
+#include "src/trace_processor/plugins/android_process_state/android_process_state_utils.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
@@ -44,41 +42,6 @@
 namespace perfetto::trace_processor::android_process_state {
 namespace {
 namespace fb = com::android::internal::pbzero;
-
-// Records the android_process_state_invalid_start_ts stat and an import log
-// with details of a dropped negative or post-event start time.
-void RecordInvalidStartTs(TraceProcessorContext* context,
-                          int64_t event_ts,
-                          const char* reason,
-                          const char* source,
-                          const char* field,
-                          UniquePid upid,
-                          int64_t start_ns,
-                          std::optional<int64_t> start_ts) {
-  TraceStorage* storage = context->storage.get();
-  int64_t pid = storage->process_table()[upid].pid();
-  context->import_logs_tracker->RecordParserLog(
-      stats::android_process_state_invalid_start_ts, event_ts,
-      [&](ArgsInserter& inserter) {
-        inserter.AddArg(storage->InternString("reason"),
-                        Variadic::String(storage->InternString(reason)));
-        inserter.AddArg(storage->InternString("source"),
-                        Variadic::String(storage->InternString(source)));
-        inserter.AddArg(storage->InternString("field"),
-                        Variadic::String(storage->InternString(field)));
-        inserter.AddArg(storage->InternString("pid"), Variadic::Integer(pid));
-        inserter.AddArg(storage->InternString("upid"),
-                        Variadic::Integer(static_cast<int64_t>(upid)));
-        inserter.AddArg(storage->InternString("event_ts"),
-                        Variadic::Integer(event_ts));
-        inserter.AddArg(storage->InternString("start_ns"),
-                        Variadic::Integer(start_ns));
-        if (start_ts.has_value()) {
-          inserter.AddArg(storage->InternString("start_ts"),
-                          Variadic::Integer(*start_ts));
-        }
-      });
-}
 }  // namespace
 
 StringId InternEnum(TraceProcessorContext* context,
@@ -116,16 +79,9 @@ std::optional<UniquePid> AndroidProcessStateTracker::ResolveLiveProcess(
     int64_t pid,
     protozero::ConstChars process_name,
     std::optional<int64_t> start_seq_id) {
-  // A missing pid decodes as 0. pids <= 0 don't identify a target process.
-  if (pid <= 0) {
-    return std::nullopt;
-  }
-  std::optional<UniquePid> upid =
-      context_->process_tracker->GetProcessOrNull(static_cast<uint32_t>(pid));
-  if (!upid) {
-    unknown_process_logger_.Record(ts, source, pid, process_name, start_seq_id);
-  }
-  return upid;
+  return android_process_state::ResolveLiveProcess(
+      context_, unknown_process_logger_, ts, source, pid, process_name,
+      start_seq_id);
 }
 
 std::optional<int64_t> AndroidProcessStateTracker::StartNsToTraceTime(
@@ -134,23 +90,8 @@ std::optional<int64_t> AndroidProcessStateTracker::StartNsToTraceTime(
     const char* field,
     UniquePid upid,
     int64_t boottime_ns) {
-  if (boottime_ns == 0) {
-    return std::nullopt;
-  }
-  if (boottime_ns < 0) {
-    RecordInvalidStartTs(context_, event_ts, "negative", source, field, upid,
-                         boottime_ns, /*start_ts=*/std::nullopt);
-    return std::nullopt;
-  }
-  std::optional<int64_t> start_ts = context_->clock_tracker->ToTraceTime(
-      ClockTracker::ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_BOOTTIME),
-      boottime_ns);
-  if (start_ts && *start_ts > event_ts) {
-    RecordInvalidStartTs(context_, event_ts, "after_event", source, field, upid,
-                         boottime_ns, start_ts);
-    return std::nullopt;
-  }
-  return start_ts;
+  return android_process_state::StartNsToTraceTime(
+      context_, event_ts, source, field, upid, /*raw_pid=*/0, boottime_ns);
 }
 
 template <typename Decoder>
