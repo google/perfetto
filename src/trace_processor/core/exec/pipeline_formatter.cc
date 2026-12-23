@@ -269,8 +269,7 @@ std::string PipelineFormatter::Format(const Pipeline& pipeline,
 
 std::string PipelineFormatter::SourceString(const Source& source) {
   if (source.Is<DataframeScan>()) {
-    return static_cast<const DataframeScan&>(source).direction_ ==
-                   ReadDirection::kBackwards
+    return static_cast<const DataframeScan&>(source).direction_.Is<Backwards>()
                ? "DataframeScan(backwards)"
                : "DataframeScan";
   }
@@ -279,9 +278,9 @@ std::string PipelineFormatter::SourceString(const Source& source) {
   }
   if (source.Is<GraphTree>()) {
     const GraphTreeSpec& spec = static_cast<const GraphTree&>(source).spec_;
-    const char* kind = spec.kind == GraphTreeSpec::Kind::kBfs   ? "BFS"
-                       : spec.kind == GraphTreeSpec::Kind::kDfs ? "DFS"
-                                                                : "DOMINATOR";
+    const char* kind = spec.kind.Is<GraphTreeSpec::Bfs>()   ? "BFS"
+                       : spec.kind.Is<GraphTreeSpec::Dfs>() ? "DFS"
+                                                            : "DOMINATOR";
     return std::string("GraphTree(") + kind +
            "; nodes: " + Column(spec.node_column) + " keeping " +
            Columns(spec.retained_columns) +
@@ -305,8 +304,7 @@ std::string PipelineFormatter::SourceString(const Source& source) {
            " / Served";
   }
   if (source.Is<SortedScan>()) {
-    return static_cast<const SortedScan&>(source).direction_ ==
-                   ReadDirection::kBackwards
+    return static_cast<const SortedScan&>(source).direction_.Is<Backwards>()
                ? "SortedScan(backwards)"
                : "SortedScan";
   }
@@ -439,7 +437,7 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
   if (op.Is<Join>()) {
     const JoinSpec& spec = static_cast<const Join&>(op).spec_;
     return std::string("Join(") +
-           (spec.kind == JoinSpec::Kind::kLeft ? "left" : "inner") + "; " +
+           (spec.kind.Is<JoinSpec::Left>() ? "left" : "inner") + "; " +
            Columns(spec.probe_keys) + " = build " + std::to_string(spec.build) +
            ")";
   }

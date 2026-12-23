@@ -68,11 +68,11 @@ ParamBindingLayout DescribeParams(const PhysicalPlan& plan) {
   layout.initial_params.resize(plan.param_sources_.size());
   for (uint32_t i = 0; i < plan.param_sources_.size(); ++i) {
     const PhysicalPlan::ParamSource& s = plan.param_sources_[i];
-    if (s.state == PlannedParam::State::kBound ||
-        s.state == PlannedParam::State::kExternal) {
+    if (s.state.Is<PlannedParam::BoundParam>() ||
+        s.state.Is<PlannedParam::ExternalParam>()) {
       layout.specs.push_back(BoundParamSpec{
           s.type, s.op, s.literals[0].bound, i,
-          s.state == PlannedParam::State::kExternal, s.match_pool});
+          s.state.Is<PlannedParam::ExternalParam>(), s.match_pool});
     } else if (!s.literals.empty()) {
       layout.initial_params[i] = CastLiterals(
           s.op, s.literals.data(), static_cast<uint32_t>(s.literals.size()),

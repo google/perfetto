@@ -77,7 +77,7 @@ void RunTreeNumberNodes(benchmark::State& state,
   // Before every batch and state, which hold its buffers.
   Context context;
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   OperatorState* scan_state = scan.MakeState(context);
   TreeNumberNodes op(0, 1, "TREE");
   OperatorState* op_state = op.MakeState(context);
@@ -118,7 +118,7 @@ void BM_TreeNumberNodesScanOnly(benchmark::State& state) {
   dataframe::Dataframe df =
       BuildIdColumn(static_cast<uint32_t>(state.range(0)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   OperatorState* scan_state = scan.MakeState(context);
   RowBatch in;
   for (auto _ : state) {
@@ -237,7 +237,7 @@ void BM_TreeOrderNumberOnly(benchmark::State& state) {
   dataframe::Dataframe df =
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
@@ -252,7 +252,7 @@ void BM_TreeParentFirst(benchmark::State& state) {
   dataframe::Dataframe df =
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
@@ -268,7 +268,7 @@ void BM_TreeChildFirst(benchmark::State& state) {
   dataframe::Dataframe df =
       BuildTree(rows, static_cast<Arrival>(state.range(1)), &pool);
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   FlexVector<Pipeline::Step> ops;
   ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));

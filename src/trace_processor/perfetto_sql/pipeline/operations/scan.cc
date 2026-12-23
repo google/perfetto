@@ -62,7 +62,7 @@ using core::StorageType;
 
 namespace {
 
-// The columns of `data` a scan lends sparse (see ColumnView::Kind::kSparse).
+// The columns of `data` a scan lends sparse (see ColumnView::SparseColumn{}).
 std::vector<uint32_t> SparseColumns(const Bindings::Dataframe& data) {
   std::vector<uint32_t> sparse;
   for (uint32_t i = 0; i < data.columns.size(); ++i) {
@@ -114,7 +114,7 @@ class TableStamp {
   }
 
   uint64_t Stamp(const PlanKey& key) const {
-    return key.Stamp(PlanKey::Use::kTable, data_);
+    return key.Stamp(PlanKey::Use(PlanKey::TableStamp{}), data_);
   }
 
  private:
@@ -227,7 +227,7 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
   if (data) {
     out.estimate = core::RowModel(static_cast<double>(data->row_count));
   }
-  if (search_ && search_->kind == ScanSearch::Kind::kEmpty) {
+  if (search_ && search_->kind.Is<ScanSearch::EmptySearch>()) {
     if (out.estimate) {
       out.estimate->ApplyZeroRows();
     }
@@ -242,7 +242,7 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
     }
   }
   // An index is read in its own order, not the table's.
-  if (search_ && search_->kind == ScanSearch::Kind::kIndex) {
+  if (search_ && search_->kind.Is<ScanSearch::IndexSearch>()) {
     return out;
   }
   // A dataframe is read in order, so a column it keeps sorted ascends.
@@ -275,7 +275,7 @@ void Scan::Lower(Lowering* c, const PlanNode& node) const {
 void Scan::LowerSearch(Lowering* c,
                        const PlanNode& node,
                        const Bindings::Dataframe& data) const {
-  if (search_->kind == ScanSearch::Kind::kEmpty) {
+  if (search_->kind.Is<ScanSearch::EmptySearch>()) {
     c->SetSource(c->New<ex::EmptySource>());
     return;
   }
@@ -289,8 +289,8 @@ void Scan::LowerSearch(Lowering* c,
     columns.push_back(kept[Position(search_->predicates[i].column)]);
     values.push_back(*c->TakeParam(node, i));
   }
-  // The searches of sorted columns come first: all of them for kSorted.
-  uint32_t sorted = search_->kind == ScanSearch::Kind::kIndex
+  // The searches of sorted columns come first: all of them for SortedSearch.
+  uint32_t sorted = search_->kind.Is<ScanSearch::IndexSearch>()
                         ? search_->sorted
                         : static_cast<uint32_t>(columns.size());
   core::FlexVector<ex::SortedScan::Search> searches;
@@ -303,22 +303,21 @@ void Scan::LowerSearch(Lowering* c,
     PERFETTO_CHECK(strategy);
     if (std::holds_alternative<dataframe::logical::SetIdSortedSearch>(
             *strategy)) {
-      search.kind = ex::SortedScan::Search::Kind::kSetIdEq;
+      search.kind = ex::SortedScan::Search::SetIdEq{};
     } else if (std::holds_alternative<dataframe::logical::SmallValueLookup>(
                    *strategy)) {
-      search.kind = ex::SortedScan::Search::Kind::kSmallValueEq;
+      search.kind = ex::SortedScan::Search::SmallValueEq{};
     } else {
       PERFETTO_DCHECK(
           std::holds_alternative<dataframe::logical::BinarySearch>(*strategy));
-      search.kind = ex::SortedScan::Search::Kind::kBinarySearch;
+      search.kind = ex::SortedScan::Search::BinarySearch{};
     }
     search.param = values[i];
     searches.push_back(std::move(search));
   }
-  if (search_->kind == ScanSearch::Kind::kIndex) {
+  if (search_->kind.Is<ScanSearch::IndexSearch>()) {
     // Rows are read in index order, so the table's order is lost.
-    PERFETTO_DCHECK(c->QueryScanDirection(node) ==
-                    ex::ReadDirection::kForwards);
+    PERFETTO_DCHECK(c->QueryScanDirection(node).Is<ex::Forwards>());
     core::FlexVector<ex::IndexScan::Equality> equalities;
     for (uint32_t i = sorted; i < columns.size(); ++i) {
       equalities.push_back({columns[i], values[i]});
@@ -357,7 +356,7 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
     if (condition.value &&
         condition.value->validity ==
             core::filter::CastFilterValueResult::kNoneMatch) {
-      plan.kind = ScanSearch::Kind::kEmpty;
+      plan.kind = ScanSearch::EmptySearch{};
       for (uint32_t i = 0; i < conditions.size(); ++i) {
         plan.answered.push_back(i);
       }
@@ -398,7 +397,7 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
     if (std::optional<dataframe::BestIndex> best =
             dataframe::GetBestIndexForFilterSpecs(rows.rows().max, specs,
                                                   unsearchable, data.indexes)) {
-      plan.kind = ScanSearch::Kind::kIndex;
+      plan.kind = ScanSearch::IndexSearch{};
       plan.index = best->best_index_idx;
       plan.sorted = sorted;
       plan.answered.insert(plan.answered.end(), best->best_index_specs.begin(),
@@ -409,7 +408,7 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
   if (sorted == 0) {
     return std::nullopt;
   }
-  plan.kind = ScanSearch::Kind::kSorted;
+  plan.kind = ScanSearch::SortedSearch{};
   return plan;
 }
 

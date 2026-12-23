@@ -348,8 +348,8 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     std::vector<ColumnId> right_outs = {rcols[1].id};
     std::vector<ColumnId> probe_keys = {lcols[0].id};
     std::vector<ColumnId> build_keys = {rcols[0].id};
-    auto joined = b.Join(left, right, core::exec::JoinSpec::Kind::kLeft,
-                         probe_keys, build_keys, right_outs);
+    auto joined = b.Join(left, right, core::exec::JoinSpec::Left{}, probe_keys,
+                         build_keys, right_outs);
     ASSERT_TRUE(joined.ok());
     std::vector<ColumnId> out_cols = {lcols[0].id, lcols[1].id, rcols[1].id};
     PreparedStatement stmt = b.Finish(*joined, out_cols);

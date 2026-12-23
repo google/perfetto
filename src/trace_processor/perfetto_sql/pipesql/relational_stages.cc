@@ -236,11 +236,11 @@ base::Status TranslateJoin(Translator* t, uint32_t stage) {
     RETURN_IF_ERROR(ResolveUsingKey(t, relation, using_nodes[i], using_names[i],
                                     &left_keys, &right_keys));
   }
-  base::StatusOr<Builder::Relation> joined =
-      t->builder().Join(input, relation.relation,
-                        left ? core::exec::JoinSpec::Kind::kLeft
-                             : core::exec::JoinSpec::Kind::kInner,
-                        left_keys, right_keys, outputs);
+  base::StatusOr<Builder::Relation> joined = t->builder().Join(
+      input, relation.relation,
+      left ? core::exec::JoinSpec::Kind(core::exec::JoinSpec::Left{})
+           : core::exec::JoinSpec::Kind(core::exec::JoinSpec::Inner{}),
+      left_keys, right_keys, outputs);
   if (!joined.ok()) {
     return t->Unsupported(has_on ? n.on_expr : n.using_columns,
                           joined.status().message());

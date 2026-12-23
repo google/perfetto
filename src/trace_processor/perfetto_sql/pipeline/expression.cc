@@ -28,6 +28,7 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
+#include "perfetto/ext/base/type_set.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
@@ -110,25 +111,27 @@ Op StepOfOp(core::Op op) {
 
 // What a node computes. A bare NULL has no type of its own: it takes the type
 // of whatever it meets.
-enum class Kind : uint8_t { kInt64, kDouble, kString, kNull, kUnknown };
+struct UnknownKind {};
+using Kind = base::
+    TypeSet<core::Null, core::Int64, core::Double, core::String, UnknownKind>;
 
 Kind KindOf(core::StorageType type) {
-  return type.Is<core::Double>()   ? Kind::kDouble
-         : type.Is<core::String>() ? Kind::kString
-                                   : Kind::kInt64;
+  return type.Is<core::Double>()   ? Kind(core::Double{})
+         : type.Is<core::String>() ? Kind(core::String{})
+                                   : Kind(core::Int64{});
 }
 
 Kind KindOf(const PlanType& type) {
   if (type.is_null()) {
-    return Kind::kNull;
+    return Kind(core::Null{});
   }
-  return type.storage() ? KindOf(*type.storage()) : Kind::kUnknown;
+  return type.storage() ? KindOf(*type.storage()) : Kind(UnknownKind{});
 }
 
 core::StorageType StorageOf(Kind kind) {
-  return kind == Kind::kDouble   ? core::StorageType(core::Double{})
-         : kind == Kind::kString ? core::StorageType(core::String{})
-                                 : core::StorageType(core::Int64{});
+  return kind.Is<core::Double>()   ? core::StorageType(core::Double{})
+         : kind.Is<core::String>() ? core::StorageType(core::String{})
+                                   : core::StorageType(core::Int64{});
 }
 
 // Types an expression's nodes in order and, given the rows it reads, appends
@@ -179,12 +182,12 @@ class Typer {
   // NULL, an integer widened for a double.
   uint32_t Materialize(uint32_t i, Kind kind) {
     ex::ExprStep step;
-    if (kinds_[i] == Kind::kNull) {
+    if (kinds_[i].Is<core::Null>()) {
       step.op = Op::kNull;
       step.type = StorageOf(kind);
       return Add(step);
     }
-    if (kinds_[i] == Kind::kInt64 && kind == Kind::kDouble) {
+    if (kinds_[i].Is<core::Int64>() && kind.Is<core::Double>()) {
       step.op = Op::kToDouble;
       step.type = core::Double{};
       step.a = regs_[i];
@@ -204,10 +207,10 @@ class Typer {
       ColumnId column = node.a;
       Kind kind =
           KindOf(rows_ ? rows_->TypeOf(column) : plan_->columns()[column].type);
-      if (!rows_ || kind == Kind::kNull) {
+      if (!rows_ || kind.Is<core::Null>()) {
         return kind;
       }
-      if (kind == Kind::kUnknown) {
+      if (kind.Is<UnknownKind>()) {
         return base::ErrStatus("columns of a known type");
       }
       ex::ExprStep step = ex::MakeStep(Op::kColumn, 0, 0);
@@ -232,12 +235,12 @@ class Typer {
         }
         *reg = Add(step);
       }
-      return literal.is_string()   ? Kind::kString
-             : literal.is_double() ? Kind::kDouble
-                                   : Kind::kInt64;
+      return literal.is_string()   ? Kind(core::String{})
+             : literal.is_double() ? Kind(core::Double{})
+                                   : Kind(core::Int64{});
     }
     if (node.op == Op::kNull) {
-      return Kind::kNull;
+      return Kind(core::Null{});
     }
     if (IsComparison(node.op)) {
       return TypeComparison(node, reg);
@@ -253,7 +256,7 @@ class Typer {
     }
     if (node.op == Op::kWhen) {
       // Its kCase types it.
-      return Kind::kNull;
+      return Kind(core::Null{});
     }
     if (node.op == Op::kCase) {
       return TypeCase(node, reg);
@@ -269,31 +272,32 @@ class Typer {
       if (rows_) {
         ex::ExprStep step = node;
         step.type = core::Int64{};
-        step.a =
-            Materialize(node.a, kinds_[node.a] == Kind::kNull ? Kind::kInt64
-                                                              : kinds_[node.a]);
+        step.a = Materialize(node.a, kinds_[node.a].Is<core::Null>()
+                                         ? Kind(core::Int64{})
+                                         : kinds_[node.a]);
         *reg = Add(step);
       }
-      return Kind::kInt64;
+      return Kind(core::Int64{});
     }
     PERFETTO_DCHECK(IsArithmetic(node.op));
     Kind a = kinds_[node.a];
     Kind b = kinds_[node.b];
-    if (a == Kind::kString || b == Kind::kString) {
+    if (a.Is<core::String>() || b.Is<core::String>()) {
       return base::ErrStatus("numbers, not strings, in arithmetic");
     }
-    if (node.op == Op::kMod && (a == Kind::kDouble || b == Kind::kDouble)) {
+    if (node.op == Op::kMod && (a.Is<core::Double>() || b.Is<core::Double>())) {
       return base::ErrStatus("integers on both sides of %%");
     }
-    if (a == Kind::kUnknown || b == Kind::kUnknown) {
-      return Kind::kUnknown;
+    if (a.Is<UnknownKind>() || b.Is<UnknownKind>()) {
+      return Kind(UnknownKind{});
     }
     // Any arithmetic with NULL is NULL.
-    if (a == Kind::kNull || b == Kind::kNull) {
-      return Kind::kNull;
+    if (a.Is<core::Null>() || b.Is<core::Null>()) {
+      return Kind(core::Null{});
     }
-    Kind kind =
-        a == Kind::kDouble || b == Kind::kDouble ? Kind::kDouble : Kind::kInt64;
+    Kind kind = a.Is<core::Double>() || b.Is<core::Double>()
+                    ? Kind(core::Double{})
+                    : Kind(core::Int64{});
     if (rows_) {
       ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
                                        Materialize(node.b, kind));
@@ -308,31 +312,32 @@ class Typer {
     Kind b = kinds_[node.b];
     RETURN_IF_ERROR(CheckOneKind(a, b, "compare"));
     // A comparison with NULL is NULL.
-    if (a == Kind::kNull || b == Kind::kNull) {
-      return Kind::kNull;
+    if (a.Is<core::Null>() || b.Is<core::Null>()) {
+      return Kind(core::Null{});
     }
-    if (a == Kind::kUnknown || b == Kind::kUnknown) {
-      return Kind::kInt64;
+    if (a.Is<UnknownKind>() || b.Is<UnknownKind>()) {
+      return Kind(core::Int64{});
     }
     const ex::ExprStep* left = &expr_->nodes[node.a];
     const ex::ExprStep* right = &expr_->nodes[node.b];
-    if (a != b && (left->op == Op::kConstant || right->op == Op::kConstant)) {
+    if (!(a == b) &&
+        (left->op == Op::kConstant || right->op == Op::kConstant)) {
       if (rows_) {
         *reg = right->op == Op::kConstant
                    ? AddLiteralComparison(node.op, node.a, *right)
                    : AddLiteralComparison(Flipped(node.op), node.b, *left);
       }
-      return Kind::kInt64;
+      return Kind(core::Int64{});
     }
     // An integer compared with a double is widened, as arithmetic does.
     if (rows_) {
-      Kind kind = a == b ? a : Kind::kDouble;
+      Kind kind = a == b ? a : Kind(core::Double{});
       ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
                                        Materialize(node.b, kind));
       step.type = core::Int64{};
       *reg = Add(step);
     }
-    return Kind::kInt64;
+    return Kind(core::Int64{});
   }
 
   // Adds the steps comparing node `value` with a number literal of the other
@@ -340,13 +345,13 @@ class Typer {
   uint32_t AddLiteralComparison(Op op,
                                 uint32_t value,
                                 const ex::ExprStep& constant) {
-    bool double_value = kinds_[value] == Kind::kDouble;
+    bool double_value = kinds_[value].Is<core::Double>();
     ResolvedComparison resolved = ResolveLiteralComparison(
         *OpOfStep(op), expr_->literals[constant.a], double_value);
-    if (resolved.kind != ResolvedComparison::Kind::kCompare) {
+    if (!resolved.kind.Is<ResolvedComparison::Compare>()) {
       ex::ExprStep step =
           ex::MakeStep(Op::kConstantWherePresent, regs_[value], 0);
-      step.int_value = resolved.kind == ResolvedComparison::Kind::kAlwaysTrue;
+      step.int_value = resolved.kind.Is<ResolvedComparison::AlwaysTrue>();
       return Add(step);
     }
     ex::ExprStep literal = ex::MakeStep(Op::kConstant, 0, 0);
@@ -366,25 +371,25 @@ class Typer {
         RETURN_IF_ERROR(CheckIsCondition(whens[k].a));
       }
     }
-    Kind kind = Kind::kNull;
+    Kind kind = core::Null{};
     bool unknown = false;
     for (uint32_t k = 0; k <= node.b; ++k) {
       Kind value = kinds_[k < node.b ? whens[k].b : node.c];
-      if (value == Kind::kUnknown) {
+      if (value.Is<UnknownKind>()) {
         unknown = true;
         continue;
       }
       RETURN_IF_ERROR(CheckOneKind(kind, value, "choose from"));
-      if (kind == Kind::kNull) {
+      if (kind.Is<core::Null>()) {
         kind = value;
-      } else if (value != Kind::kNull && value != kind) {
-        kind = Kind::kDouble;
+      } else if (!value.Is<core::Null>() && !(value == kind)) {
+        kind = core::Double{};
       }
     }
-    if (unknown && kind == Kind::kNull) {
-      kind = Kind::kUnknown;
+    if (unknown && kind.Is<core::Null>()) {
+      kind = UnknownKind{};
     }
-    if (!rows_ || kind == Kind::kNull) {
+    if (!rows_ || kind.Is<core::Null>()) {
       return kind;
     }
     std::vector<ex::ExprStep> branches;
@@ -417,8 +422,8 @@ class Typer {
     for (uint32_t k = 0; k < node.b; ++k) {
       Kind want = KindOf(function.argument(k));
       Kind got = kinds_[node.a + k];
-      if (got != want && got != Kind::kNull && got != Kind::kUnknown &&
-          !(got == Kind::kInt64 && want == Kind::kDouble)) {
+      if (!(got == want) && !got.Is<core::Null>() && !got.Is<UnknownKind>() &&
+          !(got.Is<core::Int64>() && want.Is<core::Double>())) {
         return false;
       }
     }
@@ -441,12 +446,12 @@ class Typer {
     }
     const Kind* first = kinds_.data() + node.a;
     const Kind* last = first + node.b;
-    if (std::find(first, last, Kind::kUnknown) != last) {
-      return Kind::kUnknown;
+    if (std::find(first, last, Kind(UnknownKind{})) != last) {
+      return Kind(UnknownKind{});
     }
     // A call with a NULL is NULL.
-    if (std::find(first, last, Kind::kNull) != last) {
-      return Kind::kNull;
+    if (std::find(first, last, Kind(core::Null{})) != last) {
+      return Kind(core::Null{});
     }
     if (rows_) {
       std::vector<ex::ExprStep> arguments;
@@ -471,8 +476,8 @@ class Typer {
   // The register holding node `i` as an integer condition. A double is true
   // unless it is zero.
   uint32_t AddCondition(uint32_t i) {
-    if (kinds_[i] != Kind::kDouble) {
-      return Materialize(i, Kind::kInt64);
+    if (!kinds_[i].Is<core::Double>()) {
+      return Materialize(i, Kind(core::Int64{}));
     }
     ex::ExprStep zero = ex::MakeStep(Op::kConstant, 0, 0);
     zero.type = core::Double{};
@@ -495,7 +500,7 @@ class Typer {
       step.type = core::Int64{};
       *reg = Add(step);
     }
-    return Kind::kInt64;
+    return Kind(core::Int64{});
   }
 
   // A number not of `a`'s type, such as 2.5 for an integer, is not listed.
@@ -503,29 +508,29 @@ class Typer {
     Kind a = kinds_[node.a];
     for (uint32_t i = 0; i < node.c; ++i) {
       bool string = expr_->literals[node.b + i].is_string();
-      RETURN_IF_ERROR(
-          CheckOneKind(a, string ? Kind::kString : Kind::kInt64, "compare"));
+      RETURN_IF_ERROR(CheckOneKind(
+          a, string ? Kind(core::String{}) : Kind(core::Int64{}), "compare"));
     }
     // `NULL IN (...)` is NULL.
-    if (a == Kind::kNull) {
-      return Kind::kNull;
+    if (a.Is<core::Null>()) {
+      return Kind(core::Null{});
     }
     if (!rows_) {
-      return Kind::kInt64;
+      return Kind(core::Int64{});
     }
     ex::ExprStep step = ex::MakeStep(Op::kIn, regs_[node.a], 0);
     step.b = static_cast<uint32_t>(program_->values.size());
     for (uint32_t i = 0; i < node.c; ++i) {
       const Literal& literal = expr_->literals[node.b + i];
-      if (a == Kind::kString) {
+      if (a.Is<core::String>()) {
         program_->values.push_back(
             pool_->InternString(base::StringView(literal.text)).raw_id());
         continue;
       }
-      bool doubles = a == Kind::kDouble;
+      bool doubles = a.Is<core::Double>();
       ResolvedComparison resolved =
           ResolveLiteralComparison(core::Eq{}, literal, doubles);
-      if (resolved.kind != ResolvedComparison::Kind::kCompare) {
+      if (!resolved.kind.Is<ResolvedComparison::Compare>()) {
         continue;
       }
       program_->values.push_back(
@@ -535,7 +540,7 @@ class Typer {
     }
     step.c = static_cast<uint32_t>(program_->values.size()) - step.b;
     *reg = Add(step);
-    return Kind::kInt64;
+    return Kind(core::Int64{});
   }
 
   // GLOB or REGEXP.
@@ -546,8 +551,8 @@ class Typer {
                              node.op == Op::kGlob ? "GLOB" : "REGEXP");
     }
     // Matching NULL is NULL.
-    if (a == Kind::kNull) {
-      return Kind::kNull;
+    if (a.Is<core::Null>()) {
+      return Kind(core::Null{});
     }
     if (rows_) {
       ex::ExprStep step = node;
@@ -558,15 +563,15 @@ class Typer {
       program_->match_pool = rows_->ShouldMatchPool(*pool_);
       *reg = Add(step);
     }
-    return Kind::kInt64;
+    return Kind(core::Int64{});
   }
 
   static bool IsNumber(Kind kind) {
-    return kind == Kind::kInt64 || kind == Kind::kDouble;
+    return kind.Is<core::Int64>() || kind.Is<core::Double>();
   }
 
   base::Status CheckIsCondition(uint32_t i) const {
-    return kinds_[i] == Kind::kString
+    return kinds_[i].Is<core::String>()
                ? base::ErrStatus("numbers, not strings, as conditions")
                : base::OkStatus();
   }
@@ -574,8 +579,8 @@ class Typer {
   // Fails if one of `a` and `b`, values to `use` together, is a number and
   // the other a string.
   static base::Status CheckOneKind(Kind a, Kind b, const char* use) {
-    if ((a == Kind::kString && IsNumber(b)) ||
-        (b == Kind::kString && IsNumber(a))) {
+    if ((a.Is<core::String>() && IsNumber(b)) ||
+        (b.Is<core::String>() && IsNumber(a))) {
       return base::ErrStatus(
           "values of one kind to %s, but got a number and a string", use);
     }
@@ -596,7 +601,7 @@ class Typer {
 
 base::StatusOr<PlanType> CheckExprType(const LogicalPlan& plan, const Expr& e) {
   ASSIGN_OR_RETURN(Kind kind, Typer(plan).Run(e));
-  if (kind == Kind::kUnknown) {
+  if (kind.Is<UnknownKind>()) {
     return PlanType::Unknown();
   }
   return PlanType(StorageOf(kind));
@@ -642,7 +647,7 @@ base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
     return base::ErrStatus("expected %s", kind.status().c_message());
   }
   // A result which is only ever NULL is a column of Int64 nulls.
-  Kind result = *kind == Kind::kNull ? Kind::kInt64 : *kind;
+  Kind result = kind->Is<core::Null>() ? Kind(core::Int64{}) : *kind;
   typer.EndWith(
       typer.Materialize(static_cast<uint32_t>(e.nodes.size() - 1), result));
   typed.type = StorageOf(result);

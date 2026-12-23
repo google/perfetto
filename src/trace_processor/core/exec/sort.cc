@@ -52,7 +52,7 @@ void AppendStrings(const ColumnView& column,
                    FlexVector<StringPool::Id>* ids,
                    BitVector* present,
                    StringRanks* ranks) {
-  bool sparse = column.kind() == ColumnView::Kind::kSparse;
+  bool sparse = column.kind().Is<ColumnView::SparseColumn>();
   const auto* data = static_cast<const StringPool::Id*>(
       sparse ? column.sparse_data() : column.data());
   const BitVector* validity = column.validity();
@@ -80,11 +80,11 @@ void AppendStrings(const ColumnView& column,
 std::optional<SortedRows::KeyType> SortedRows::GetKeyType(
     const ColumnView& column,
     bool strings) {
-  switch (column.kind()) {
-    case ColumnView::Kind::kSequence:
+  switch (column.kind().index()) {
+    case ColumnView::Kind::GetTypeIndex<ColumnView::SequenceColumn>():
       return KeyType{RowLayout::Type::kUint32, false};
-    case ColumnView::Kind::kFlat:
-    case ColumnView::Kind::kSparse:
+    case ColumnView::Kind::GetTypeIndex<ColumnView::FlatColumn>():
+    case ColumnView::Kind::GetTypeIndex<ColumnView::SparseColumn>():
       switch (column.type().index()) {
         case StorageType::GetTypeIndex<Id>():
           // Only a sparse column stores ids: as their positions in storage.
@@ -105,8 +105,10 @@ std::optional<SortedRows::KeyType> SortedRows::GetKeyType(
         default:
           return std::nullopt;
       }
-    case ColumnView::Kind::kVariant:
+    case ColumnView::Kind::GetTypeIndex<ColumnView::VariantColumn>():
       return std::nullopt;
+    default:
+      PERFETTO_FATAL("Unreachable");
   }
   PERFETTO_FATAL("Unknown column kind");
 }
@@ -188,8 +190,8 @@ void SortedRows::LayOutKeys(const RowBatch& in,
   for (uint32_t k = 0; k < keys.size(); ++k) {
     const ColumnView& column = in.column(keys[k].column);
     const RowLayout::Slot& slot = layout_.slot(k);
-    bool sparse = column.kind() == ColumnView::Kind::kSparse;
-    if (column.kind() == ColumnView::Kind::kSequence ||
+    bool sparse = column.kind().Is<ColumnView::SparseColumn>();
+    if (column.kind().Is<ColumnView::SequenceColumn>() ||
         (sparse && column.type().Is<Id>())) {
       WriteLayoutColumn<uint32_t>(column, in.selection(), slot, rows,
                                   [](uint32_t index) { return index; });

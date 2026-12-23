@@ -269,17 +269,17 @@ class SearchScansDiffTest : public ::testing::Test {
         switch (f->strategy.index()) {
           case base::variant_index<dataframe::logical::FilterStrategy,
                                    dataframe::logical::BinarySearch>():
-            kind = K::kBinarySearch;
+            kind = K(SortedScan::Search::BinarySearch{});
             ++binary_searches_;
             break;
           case base::variant_index<dataframe::logical::FilterStrategy,
                                    dataframe::logical::SetIdSortedSearch>():
-            kind = K::kSetIdEq;
+            kind = K(SortedScan::Search::SetIdEq{});
             ++setid_searches_;
             break;
           case base::variant_index<dataframe::logical::FilterStrategy,
                                    dataframe::logical::SmallValueLookup>():
-            kind = K::kSmallValueEq;
+            kind = K(SortedScan::Search::SmallValueEq{});
             ++small_value_searches_;
             break;
           default:
@@ -314,7 +314,7 @@ class SearchScansDiffTest : public ::testing::Test {
       // Provably empty, whatever else the plan does.
       out.scan = arena_.New<DataframeScan>(std::move(columns), 0u, direction);
     } else if (index) {
-      if (direction == ReadDirection::kBackwards) {
+      if (direction.Is<Backwards>()) {
         return std::nullopt;
       }
       // Searches of sorted columns cut the index's rows to their range.
@@ -402,15 +402,14 @@ TEST_F(SearchScansDiffTest, FindsWhatTheInterpreterFinds) {
       std::vector<dataframe::FilterSpec> planned = specs;
       auto logical = PlanLogical(&planned);
       ASSERT_TRUE(logical.ok());
-      std::optional<ExecPlan> exec = Lower(*logical, ReadDirection::kForwards);
+      std::optional<ExecPlan> exec = Lower(*logical, Forwards{});
       if (!exec) {
         continue;
       }
       // Reuse one cursor across runs, as a query does.
       RowCursor cursor(*exec->pipeline);
       // Read backwards, the same rows come out in reverse.
-      std::optional<ExecPlan> backwards =
-          Lower(*logical, ReadDirection::kBackwards);
+      std::optional<ExecPlan> backwards = Lower(*logical, Backwards{});
       std::unique_ptr<RowCursor> backwards_cursor;
       if (backwards) {
         backwards_cursor = std::make_unique<RowCursor>(*backwards->pipeline);
@@ -503,7 +502,7 @@ TEST_F(SearchScansDiffTest, IndexScanBatchesOutliveItsRun) {
   IndexScan scan(
       FlexVector<const dataframe::Column*>::CopyOf(columns), index,
       {{&df_->column(kTag), 0}},
-      {{&df_->column(kTs), SortedScan::Search::Kind::kBinarySearch, Ge{}, 1}},
+      {{&df_->column(kTs), SortedScan::Search::BinarySearch{}, Ge{}, 1}},
       &pool_);
   test::AfterBreaker run(scan, {}, arena.New<Sort>(SortSpec{{{kId, true}}}));
 

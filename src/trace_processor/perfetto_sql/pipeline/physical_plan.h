@@ -27,6 +27,7 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
@@ -123,27 +124,25 @@ class PhysicalPlan {
 // every run of the plan.
 struct LoweringContext {
   // How the caller reads the plan's output columns which a scan lends sparse
-  // (see core::exec::ColumnView::Kind::kSparse).
-  enum class SparseOutputs : uint8_t {
-    // Expanded before the output, so the caller reads only flat columns.
-    kExpand,
-    // Left as lent, as the caller reads sparse columns.
-    kLend,
-  };
+  // (see core::exec::ColumnView::SparseColumn{}).
+  // Expanded before the output, so the caller reads only flat columns.
+  struct ExpandSparse {};
+  // Left as lent, as the caller reads sparse columns.
+  struct LendSparse {};
+  using SparseOutputs = base::TypeSet<ExpandSparse, LendSparse>;
 
   // How the caller reads the rows of a plan ending in a sort.
-  enum class SortedOutputs : uint8_t {
-    // Copied into batches in sorted order.
-    kCopied,
-    // Read where the sort holds them (see core::exec::Source::InPlace).
-    kInPlace,
-  };
+  // Copied into batches in sorted order.
+  struct CopySorted {};
+  // Read where the sort holds them (see core::exec::Source::InPlace).
+  struct SortedInPlace {};
+  using SortedOutputs = base::TypeSet<CopySorted, SortedInPlace>;
 
   // Holds the strings of the columns read, and takes the strings of literals
   // which expressions output.
   StringPool* pool = nullptr;
-  SparseOutputs sparse_outputs = SparseOutputs::kExpand;
-  SortedOutputs sorted_outputs = SortedOutputs::kCopied;
+  SparseOutputs sparse_outputs{ExpandSparse{}};
+  SortedOutputs sorted_outputs{CopySorted{}};
 };
 
 // Builds executor nodes from a bound plan. Establishes tree numbering, row
@@ -212,7 +211,7 @@ class Lowering {
 
   // Sets the pipeline's input. It must not already be set.
   void SetSource(core::exec::Source* source);
-  // The columns the source lends sparse (see ColumnView::Kind::kSparse),
+  // The columns the source lends sparse (see ColumnView::SparseColumn{}),
   // which Build() expands where they are first needed laid out.
   void SetSparseColumns(std::vector<uint32_t> columns);
 

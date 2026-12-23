@@ -74,7 +74,7 @@ void RowStore::SetShape(const RowBatch& in, Context& context) {
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = in.column(c);
     if (unread_ && c < unread_->size() && unread_->is_set(c) &&
-        column.kind() != ColumnView::Kind::kVariant) {
+        !column.kind().Is<ColumnView::VariantColumn>()) {
       // Read back as nulls.
       shape_.SetNullColumn(c, column.type(), context);
       continue;
@@ -112,7 +112,7 @@ bool RowStore::Shares(const RowBatch& in) {
   bool buffers = false;
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     // A sparse column cannot be packed, and borrows its storage.
-    if (in.column(c).kind() == ColumnView::Kind::kSparse) {
+    if (in.column(c).kind().Is<ColumnView::SparseColumn>()) {
       return true;
     }
     buffers |= static_cast<bool>(in.buffer(c));
@@ -136,7 +136,7 @@ void RowStore::Hold(const RowBatch& in) {
   held.CopyFrom(in);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = held.column(c);
-    if (column.kind() == ColumnView::Kind::kSparse) {
+    if (column.kind().Is<ColumnView::SparseColumn>()) {
       // Read only in place (see Place()): never gathered.
       holds_sparse_ = true;
       sources_[c].push_back({nullptr, nullptr, 0});
@@ -146,7 +146,7 @@ void RowStore::Hold(const RowBatch& in) {
     if (column.validity()) {
       nullable_[c] = true;
     }
-    if (column.kind() == ColumnView::Kind::kSequence) {
+    if (column.kind().Is<ColumnView::SequenceColumn>()) {
       sequence_[c] = true;
     }
   }

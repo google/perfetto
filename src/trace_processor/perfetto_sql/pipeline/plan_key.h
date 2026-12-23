@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "perfetto/ext/base/type_set.h"
+
 namespace perfetto::trace_processor::pipeline {
 
 // A secret which stamps the plans a connection writes into SQL, so that when
@@ -29,10 +31,9 @@ class PlanKey {
  public:
   // What a stamp is of. Each is stamped differently, so that a stamp of one
   // can never pass as a stamp of another.
-  enum class Use : uint8_t {
-    kPlan,
-    kTable,
-  };
+  struct PlanStamp {};
+  struct TableStamp {};
+  using Use = base::TypeSet<PlanStamp, TableStamp>;
 
   PlanKey(uint64_t k0, uint64_t k1) : k0_(k0), k1_(k1) {}
 

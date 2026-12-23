@@ -153,9 +153,12 @@ class TypeSet {
     return idx;
   }
 
-  // Equality operator for TypeSet.
+  // Equality operators for TypeSet.
   constexpr bool operator==(const TypeSet<Ts...>& other) const {
     return type_idx_ == other.type_idx_;
+  }
+  constexpr bool operator!=(const TypeSet<Ts...>& other) const {
+    return type_idx_ != other.type_idx_;
   }
 
   // Returns a string representation of the TypeSet.

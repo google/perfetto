@@ -67,9 +67,9 @@ using testing::Pair;
 // Reads an integer cell from a flat or variant column.
 std::optional<int64_t> IntAt(const RowCursor& cursor, uint32_t column) {
   const ColumnView& view = cursor.batch().column(column);
-  if (view.kind() == ColumnView::Kind::kVariant) {
+  if (view.kind().Is<ColumnView::VariantColumn>()) {
     Variant cell = cursor.Value<Variant>(column);
-    if (cell.type == Variant::Type::kNull) {
+    if (cell.type.Is<core::Null>()) {
       return std::nullopt;
     }
     return cell.AsInt64();
@@ -1066,7 +1066,8 @@ TEST_F(PhysicalPlanTest, SparseOutputsAreExpandedOnlyForACallerWhichNeedsIt) {
   catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, std::nullopt}});
   const dataframe::Dataframe& df = *catalog_.FindDataframe("t");
   using Sparse = LoweringContext::SparseOutputs;
-  for (Sparse sparse : {Sparse::kExpand, Sparse::kLend}) {
+  for (Sparse sparse : {Sparse(LoweringContext::ExpandSparse{}),
+                        Sparse(LoweringContext::LendSparse{})}) {
     LogicalPlan plan;
     PlanNodeId scan = Scan::AddToPlan(&plan, df, "t", {0, 1});
     plan.output() = plan.nodes()[scan].Cast<Scan>().columns();
@@ -1077,8 +1078,9 @@ TEST_F(PhysicalPlanTest, SparseOutputsAreExpandedOnlyForACallerWhichNeedsIt) {
     std::unique_ptr<PhysicalPlan> physical = Lower(&bound, context);
     ASSERT_TRUE(bound.status.ok()) << bound.status.message();
     EXPECT_EQ(PhysicalPlanToString(*physical),
-              sparse == Sparse::kExpand ? "main: DataframeScan | Expand(#1)"
-                                        : "main: DataframeScan");
+              sparse.Is<LoweringContext::ExpandSparse>()
+                  ? "main: DataframeScan | Expand(#1)"
+                  : "main: DataframeScan");
   }
 }
 
@@ -1088,7 +1090,8 @@ TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
   catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, std::nullopt}});
   const dataframe::Dataframe& df = *catalog_.FindDataframe("t");
   using Sorted = LoweringContext::SortedOutputs;
-  for (Sorted sorted : {Sorted::kCopied, Sorted::kInPlace}) {
+  for (Sorted sorted : {Sorted(LoweringContext::CopySorted{}),
+                        Sorted(LoweringContext::SortedInPlace{})}) {
     LogicalPlan plan;
     PlanNodeId scan = Scan::AddToPlan(&plan, df, "t", {0, 1});
     std::vector<NamedColumn> columns =
@@ -1097,13 +1100,12 @@ TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
     plan.output() = columns;
     BoundPlan bound(std::move(plan));
     Scan::Bind(&bound, scan, df);
-    LoweringContext context{&pool_, LoweringContext::SparseOutputs::kLend,
-                            sorted};
+    LoweringContext context{&pool_, LoweringContext::LendSparse{}, sorted};
     ASSERT_TRUE(RunBoundPasses(&bound, context).ok());
     std::unique_ptr<PhysicalPlan> physical = Lower(&bound, context);
     ASSERT_TRUE(bound.status.ok()) << bound.status.message();
     EXPECT_EQ(PhysicalPlanToString(*physical),
-              sorted == Sorted::kCopied
+              sorted.Is<LoweringContext::CopySorted>()
                   ? "main: DataframeScan | Expand(#1) | Sort(#1) / Served"
                   : "main: DataframeScan | Sort(#1) / Served");
   }

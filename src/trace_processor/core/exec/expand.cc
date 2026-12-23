@@ -107,7 +107,7 @@ bool Expand::Process(RowBatch& batch, OperatorState& state) const {
   Context& context = state.context();
   for (uint32_t column : columns_) {
     ColumnView view = batch.column(column);
-    PERFETTO_DCHECK(view.kind() == ColumnView::Kind::kSparse);
+    PERFETTO_DCHECK(view.kind().Is<ColumnView::SparseColumn>());
     if (batch.size() == 0) {
       batch.SetNullColumn(column, view.type(), context);
       continue;

@@ -27,6 +27,7 @@
 
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/exec/filter.h"
@@ -83,21 +84,20 @@ struct ScanDataframeArg {
 // searching its dataframe instead of testing every row. Made by Where::Rewrite
 // on a bound plan, so never serialized.
 struct ScanSearch {
-  enum class Kind : uint8_t {
-    // A condition no row can match, so nothing is read.
-    kEmpty,
-    // Searches of sorted columns, which narrow the rows to a range kept in
-    // table order.
-    kSorted,
-    // Equalities on an index's leading columns, read in index order, cut to
-    // the range of any searches of sorted columns.
-    kIndex,
-  };
-  Kind kind = Kind::kEmpty;
-  // For kIndex, which of the dataframe's indexes.
+  // A condition no row can match, so nothing is read.
+  struct EmptySearch {};
+  // Searches of sorted columns, which narrow the rows to a range kept in table
+  // order.
+  struct SortedSearch {};
+  // Equalities on an index's leading columns, read in index order, cut to the
+  // range of any searches of sorted columns.
+  struct IndexSearch {};
+  using Kind = base::TypeSet<EmptySearch, SortedSearch, IndexSearch>;
+  Kind kind{EmptySearch{}};
+  // For an index search, which of the dataframe's indexes.
   uint32_t index = 0;
-  // For kIndex, how many of `predicates`, from the first, are searches of
-  // sorted columns rather than equalities on the index.
+  // For an index search, how many of `predicates`, from the first, are searches
+  // of sorted columns rather than equalities on the index.
   uint32_t sorted = 0;
   // The conditions searched, in the order they are searched.
   std::vector<WherePredicate> predicates;
@@ -132,11 +132,11 @@ class Scan final : public PlanOperation {
   };
   // How searching the dataframe would answer some of a WHERE's conditions.
   struct SearchPlan {
-    ScanSearch::Kind kind = ScanSearch::Kind::kEmpty;
-    // For kIndex, which of the dataframe's indexes.
+    ScanSearch::Kind kind = ScanSearch::EmptySearch{};
+    // For an index search, which of the dataframe's indexes.
     uint32_t index = 0;
-    // For kIndex, how many of `answered`, from the first, search sorted
-    // columns.
+    // For an index search, how many of `answered`, from the first, search
+    // sorted columns.
     uint32_t sorted = 0;
     // The conditions answered, in the order they are searched.
     std::vector<uint32_t> answered;

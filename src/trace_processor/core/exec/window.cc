@@ -68,7 +68,7 @@ Window::Window(WindowSpec spec)
     : spec_(std::move(spec)), aggregates_(spec_.aggregates) {}
 
 void Window::DescribeColumns(StepColumns* out) const {
-  out->keeps = StepColumns::Keeps::kAll;
+  out->keeps = StepColumns::KeepAll{};
   out->added =
       static_cast<uint32_t>(spec_.calls.size() + spec_.aggregates.size());
   for (const WindowCall& call : spec_.calls) {

@@ -57,11 +57,11 @@ const BitVector* GatherColumn(const ColumnView& view,
                               ColumnChunk& chunk) {
   uint8_t* values = chunk.Values<uint8_t>();
   const BitVector* validity = view.validity();
-  bool sparse = view.kind() == ColumnView::Kind::kSparse;
+  bool sparse = view.kind().Is<ColumnView::SparseColumn>();
   const auto* data = static_cast<const uint8_t*>(
       sparse ? view.sparse_data()
-             : (view.kind() == ColumnView::Kind::kSequence ? nullptr
-                                                           : view.data()));
+             : (view.kind().Is<ColumnView::SequenceColumn>() ? nullptr
+                                                             : view.data()));
   if (validity) {
     chunk.SizeValidity();
     chunk.validity.ClearAllBits();
@@ -156,7 +156,7 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
   gathered_buffers_.resize(lent_.size());
   for (uint32_t i = 0; i < lent_.size(); ++i) {
     const ColumnView& view = lent_[i];
-    if (rows_outlive_run && view.kind() == ColumnView::Kind::kSequence &&
+    if (rows_outlive_run && view.kind().Is<ColumnView::SequenceColumn>() &&
         !view.validity()) {
       // A non-null id's values are the rows themselves, so they are lent.
       gathered_[i] = ColumnView::Reference(StorageType{Uint32{}}, rows.b);
@@ -240,7 +240,7 @@ SortedSearches::SortedSearches(FlexVector<Search> searches,
     std::optional<RangeOp> op = s.op.TryDowncast<RangeOp>();
     PERFETTO_CHECK(op);
     PERFETTO_CHECK(s.column->null_storage.nullability().Is<NonNull>());
-    PERFETTO_CHECK(s.kind == Search::Kind::kBinarySearch || s.op.Is<Eq>());
+    PERFETTO_CHECK(s.kind.Is<Search::BinarySearch>() || s.op.Is<Eq>());
     StorageType type = s.column->storage.type();
     sorted_.push_back({{type, s.column->storage.untyped_data(), pool_},
                        *op,
@@ -291,8 +291,8 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
     if (cast.validity == filter::CastFilterValueResult::kAllMatch) {
       continue;
     }
-    switch (s.kind) {
-      case Search::Kind::kBinarySearch: {
+    switch (s.kind.index()) {
+      case Search::Kind::GetTypeIndex<Search::BinarySearch>(): {
         const Sorted& sorted = sorted_[i];
         if (sorted.string_eq) {
           // String = values are cast to an interned id.
@@ -308,12 +308,12 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
         }
         break;
       }
-      case Search::Kind::kSetIdEq:
+      case Search::Kind::GetTypeIndex<Search::SetIdEq>():
         filter::SetIdSortedEqualRange(
             static_cast<const uint32_t*>(sorted_[i].column.data),
             base::unchecked_get<uint32_t>(cast.value), range);
         break;
-      case Search::Kind::kSmallValueEq: {
+      case Search::Kind::GetTypeIndex<Search::SmallValueEq>(): {
         const auto& small =
             s.column->specialized_storage
                 .unchecked_get<dataframe::SpecializedStorage::SmallValueEq>();
@@ -322,6 +322,8 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
             base::unchecked_get<uint32_t>(cast.value), range);
         break;
       }
+      default:
+        PERFETTO_FATAL("Unreachable");
     }
   }
   return range;

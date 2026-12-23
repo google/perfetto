@@ -299,7 +299,7 @@ std::string LogicalPlanFormatter::TreeAccumulateString(
     const LogicalPlan& plan,
     const TreeAccumulate& acc) {
   std::string out = "TreeAccumulate(";
-  out += acc.direction_ == TreeDirection::kUp ? "up" : "down";
+  out += acc.direction_.Is<TreeUp>() ? "up" : "down";
   out += ", node=#" + std::to_string(acc.node_column_);
   out += ", parent=#" + std::to_string(acc.parent_column_);
   for (const auto& agg : acc.aggregates_) {
@@ -376,8 +376,8 @@ std::string LogicalPlanFormatter::IntervalIntersectString(
 std::string LogicalPlanFormatter::GraphTreeString(const LogicalPlan& plan,
                                                   const PlanNode& node) {
   const auto& tree = node.Cast<GraphTree>();
-  const char* kind = tree.kind_ == core::exec::GraphTreeSpec::Kind::kBfs ? "BFS"
-                     : tree.kind_ == core::exec::GraphTreeSpec::Kind::kDfs
+  const char* kind = tree.kind_.Is<core::exec::GraphTreeSpec::Bfs>() ? "BFS"
+                     : tree.kind_.Is<core::exec::GraphTreeSpec::Dfs>()
                          ? "DFS"
                          : "DOMINATOR";
   std::string out = std::string("GraphTree(") + kind + ", id=#" +
