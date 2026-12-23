@@ -19,6 +19,10 @@ import type {Embedder} from './embedder';
 const DEFAULT_SIDEBAR_LOGO = 'assets/brand.png';
 const DEFAULT_HOME_PAGE_LOGO = 'assets/logo-3d.png';
 const DEFAULT_FAVICON = 'assets/favicon.png';
+const DEFAULT_DOCUMENTATION_URL = 'https://perfetto.dev/docs';
+const DEFAULT_INTERNAL_BUG_URL = 'https://goto.google.com/perfetto-ui-bug';
+const DEFAULT_EXTERNAL_BUG_URL =
+  'https://github.com/google/perfetto/issues/new';
 
 function resolveBrandingAsset(value: string): string {
   if (value.startsWith('data:')) {
@@ -32,6 +36,7 @@ function resolveBrandingAsset(value: string): string {
   );
   return assetSrc(value);
 }
+
 /**
  * Resolves an {@link Embedder} implementation once at boot so UI callers read
  * defaults and resolved asset URLs from one place instead of duplicating
@@ -43,6 +48,14 @@ export function resolveEmbedder(raw: Embedder) {
     analyticsId: raw.analyticsId,
     extensionServer: raw.extensionServer,
     defaultPlugins: raw.defaultPlugins,
+    documentationUrl: raw.documentationUrl ?? DEFAULT_DOCUMENTATION_URL,
+    defaultTheme: raw.defaultTheme ?? ('light' as const),
+    bugReportUrl(isInternalUser: boolean): string {
+      return (
+        raw.reportBugUrl ??
+        (isInternalUser ? DEFAULT_INTERNAL_BUG_URL : DEFAULT_EXTERNAL_BUG_URL)
+      );
+    },
     branding: {
       badge: b?.badge,
       sidebarLogoUrl: resolveBrandingAsset(
@@ -52,6 +65,7 @@ export function resolveEmbedder(raw: Embedder) {
         b?.homePageLogo ?? DEFAULT_HOME_PAGE_LOGO,
       ),
       faviconUrl: resolveBrandingAsset(b?.favicon ?? DEFAULT_FAVICON),
+      appTitle: b?.appTitle,
     },
   } as const;
 }

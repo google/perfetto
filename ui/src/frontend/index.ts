@@ -407,8 +407,8 @@ function onCssLoaded(app: AppImpl) {
     name: 'UI Theme',
     description: 'Changes the color palette used throughout the UI.',
     schema: z.enum(['dark', 'light']),
-    defaultValue: 'light',
-  } as const);
+    defaultValue: app.embedder.defaultTheme,
+  });
 
   // Add command to toggle the theme.
   app.commands.registerCommand({
