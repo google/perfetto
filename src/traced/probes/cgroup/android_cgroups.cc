@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "protos/perfetto/config/linux/cgroup_config.pbzero.h"
@@ -173,7 +174,9 @@ bool AndroidCgroupScope::MatchesPid(uint32_t pid,
 void VisitSelectedCgroups(const std::string& root,
                           const std::vector<AndroidCgroupScope>& scopes,
                           const ReadCmdlineFn& read_cmdline,
-                          const AndroidCgroupVisitor& visit) {
+                          const AndroidCgroupVisitor& visit,
+                          const AndroidCgroupVisitor& visit_dir,
+                          const AndroidCgroup* only_uid) {
   std::string group_path;
   std::string uid_path;
   std::string pid_path;
@@ -181,6 +184,8 @@ void VisitSelectedCgroups(const std::string& root,
 
   for (const auto& entry : kGroups) {
     Group group = entry.group;
+    if (only_uid && only_uid->group != group)
+      continue;
     // Path should exist unless we're sideloading.
     group_path.assign(root).append("/").append(entry.dir);
     bool list_uids = false;
@@ -242,6 +247,8 @@ void VisitSelectedCgroups(const std::string& root,
       };  // walk_pid
 
       if (list_pids) {
+        if (visit_dir)
+          visit_dir(AndroidCgroup{Level::LEVEL_UID, group, uid}, uid_path);
         ForEachSubdirId(uid_path, kPidPrefix, walk_pid);
       }
       if (uid_selected) {
@@ -249,13 +256,24 @@ void VisitSelectedCgroups(const std::string& root,
       }
     };  // walk_uid
 
-    if (list_uids) {
+    if (list_uids && only_uid) {
+      // It might not exist anymore.
+      std::string uid_dir = kUidPrefix + std::to_string(only_uid->uid);
+      if (base::FileExists(group_path + "/" + uid_dir))
+        walk_uid(only_uid->uid, uid_dir);
+    } else if (list_uids) {
+      if (visit_dir)
+        visit_dir(AndroidCgroup{Level::LEVEL_TOP, group}, group_path);
       ForEachSubdirId(group_path, kUidPrefix, walk_uid);
     }
     if (group_selected) {
       visit(AndroidCgroup{Level::LEVEL_TOP, group}, group_path);
     }
   }
+}
+
+std::optional<uint32_t> ParseUidCgroupDirName(std::string_view name) {
+  return ParsePrefixedId(name, kUidPrefix);
 }
 
 }  // namespace perfetto

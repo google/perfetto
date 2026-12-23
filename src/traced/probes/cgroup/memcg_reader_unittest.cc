@@ -84,11 +84,14 @@ class MemcgReaderTest : public ::testing::Test {
     return MemcgReader(std::move(config), tree_.path());
   }
 
-  // Reads once (either all cgroups, or those with events), and returns the
-  // decoded message. |had_events| is what ReadEvents() returned.
+  enum class What { kAll, kWithEvents, kNew };
+
+  // Reads once (all cgroups, those with events, or the new ones), and returns
+  // the decoded message. |result| is what ReadEvents() or ReadNewCgroups()
+  // returned.
   MemcgStats Read(MemcgReader* reader,
-                  bool events_only = false,
-                  bool* had_events = nullptr) {
+                  What what = What::kAll,
+                  bool* result = nullptr) {
     protozero::HeapBuffered<protos::pbzero::MemcgStats> msg;
     bool asked_for_out = false;
     auto lazy_out = [&] {
@@ -96,14 +99,15 @@ class MemcgReaderTest : public ::testing::Test {
       asked_for_out = true;
       return msg.get();
     };
-    if (events_only) {
-      bool res = reader->ReadEvents(lazy_out);
-      // Nothing is recorded without events.
-      EXPECT_TRUE(res || !asked_for_out);
-      if (had_events)
-        *had_events = res;
-    } else {
+    if (what == What::kAll) {
       reader->Read(lazy_out);
+    } else {
+      bool res = what == What::kWithEvents ? reader->ReadEvents(lazy_out)
+                                           : reader->ReadNewCgroups(lazy_out);
+      // Nothing is recorded if there was nothing to look at.
+      EXPECT_TRUE(res || !asked_for_out);
+      if (result)
+        *result = res;
     }
     MemcgStats stats;
     EXPECT_TRUE(stats.ParseFromString(msg.SerializeAsString()));
@@ -113,7 +117,28 @@ class MemcgReaderTest : public ::testing::Test {
   }
 
   MemcgStats ReadEvents(MemcgReader* reader, bool* had_events = nullptr) {
-    return Read(reader, /*events_only=*/true, had_events);
+    return Read(reader, What::kWithEvents, had_events);
+  }
+
+  MemcgStats ReadNewCgroups(MemcgReader* reader, bool* looked = nullptr) {
+    return Read(reader, What::kNew, looked);
+  }
+
+  // Creates a cgroup that isn't tracked by |tree_|, for the tests that remove
+  // or move it. To be removed with RemoveCgroup().
+  void CreateCgroup(const std::string& relative_path,
+                    const std::string& current) {
+    const std::string dir = tree_.AbsolutePath(relative_path);
+    ASSERT_TRUE(base::Mkdir(dir));
+    WriteFile(dir + "/memory.current", current);
+    WriteFile(dir + "/memory.events.local", "high 0\n");
+  }
+
+  void RemoveCgroup(const std::string& relative_path) {
+    const std::string dir = tree_.AbsolutePath(relative_path);
+    ASSERT_EQ(unlink((dir + "/memory.current").c_str()), 0);
+    ASSERT_EQ(unlink((dir + "/memory.events.local").c_str()), 0);
+    ASSERT_TRUE(base::Rmdir(dir));
   }
 
   base::TmpDirTree tree_;
@@ -540,6 +565,213 @@ TEST_F(MemcgReaderTest, RecordOnEventsNewAndRemovedCgroups) {
   EXPECT_EQ(stats.cgroup()[0].uid(), 1001u);
   EXPECT_EQ(stats.cgroup()[0].current(), 8u);
   remove_cgroup();
+}
+
+TEST_F(MemcgReaderTest, NewCgroups) {
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  ASSERT_GE(reader.hierarchy_fd(), 0);
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+
+  // Nothing was created.
+  bool looked = true;
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_FALSE(looked);
+
+  // A new cgroup is recorded on its own, without having to Read().
+  CreateCgroup("system/uid_1001", "7\n");
+  MemcgStats stats = ReadNewCgroups(&reader, &looked);
+  EXPECT_TRUE(looked);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 1001u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 7u);
+
+  // And only once.
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_FALSE(looked);
+
+  // It's watched for events from then on.
+  WriteFile(tree_.AbsolutePath("system/uid_1001/memory.events.local"),
+            "high 1\n");
+  stats = ReadEvents(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 1001u);
+
+  // A removed cgroup is something to look at, but nothing to record.
+  RemoveCgroup("system/uid_1001");
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_TRUE(looked);
+  // Which includes the watches that this removes.
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_FALSE(looked);
+}
+
+TEST_F(MemcgReaderTest, NewProcessCgroups) {
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  config_pb.add_android_scope()->add_level(MC::AndroidScope::LEVEL_PID);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+
+  // A process of a uid that was there from the start.
+  CreateCgroup("apps/uid_10001/pid_42", "7\n");
+  MemcgStats stats = ReadNewCgroups(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].pid(), 42u);
+
+  // A new uid that already has a process when we look.
+  ASSERT_TRUE(base::Mkdir(tree_.AbsolutePath("apps/uid_10002")));
+  CreateCgroup("apps/uid_10002/pid_43", "8\n");
+  stats = ReadNewCgroups(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 10002u);
+  EXPECT_EQ(stats.cgroup()[0].pid(), 43u);
+
+  // Another process of that uid: its directory is watched by now.
+  CreateCgroup("apps/uid_10002/pid_44", "9\n");
+  stats = ReadNewCgroups(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].pid(), 44u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 9u);
+
+  RemoveCgroup("apps/uid_10001/pid_42");
+  RemoveCgroup("apps/uid_10002/pid_43");
+  RemoveCgroup("apps/uid_10002/pid_44");
+  ASSERT_TRUE(base::Rmdir(tree_.AbsolutePath("apps/uid_10002")));
+}
+
+TEST_F(MemcgReaderTest, NewCgroupsAreNotPolls) {
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_poll_period_ms(1000);
+  config_pb.set_cache_ttl_ms(2000);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+
+  // Looking for new cgroups doesn't count towards the caching period, nor
+  // does it record the cgroups that were already there.
+  CreateCgroup("system/uid_1001", "7\n");
+  EXPECT_EQ(ReadNewCgroups(&reader).cgroup().size(), 1u);
+  CreateCgroup("system/uid_1002", "8\n");
+  EXPECT_EQ(ReadNewCgroups(&reader).cgroup().size(), 1u);
+
+  // So this is the second poll of the period: nothing changed.
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+  // And this is the first of the next: all values.
+  EXPECT_EQ(Read(&reader).cgroup().size(), 4u);
+
+  RemoveCgroup("system/uid_1001");
+  RemoveCgroup("system/uid_1002");
+}
+
+TEST_F(MemcgReaderTest, RecreatedCgroupIsRecordedInFull) {
+  CreateCgroup("apps/uid_10001/pid_7", "7\n");
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.add_android_scope()->add_level(MC::AndroidScope::LEVEL_PID);
+  config_pb.set_poll_period_ms(1000);
+  config_pb.set_cache_ttl_ms(10000);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 1u);
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+
+  // The pid is reused between two polls, by a process with the same value.
+  // That's another cgroup (and another process in the trace), so the value
+  // isn't skipped as unchanged.
+  RemoveCgroup("apps/uid_10001/pid_7");
+  CreateCgroup("apps/uid_10001/pid_7", "7\n");
+  MemcgStats stats = Read(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].pid(), 7u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 7u);
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+
+  // Likewise when it's found as a new cgroup.
+  RemoveCgroup("apps/uid_10001/pid_7");
+  CreateCgroup("apps/uid_10001/pid_7", "7\n");
+  stats = ReadNewCgroups(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 7u);
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+
+  RemoveCgroup("apps/uid_10001/pid_7");
+}
+
+TEST_F(MemcgReaderTest, NewCgroupsStopsWatchingRemovedProcessCgroups) {
+  ASSERT_TRUE(base::Mkdir(tree_.AbsolutePath("apps/uid_10002")));
+  CreateCgroup("apps/uid_10002/pid_42", "7\n");
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  config_pb.add_android_scope()->add_level(MC::AndroidScope::LEVEL_PID);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 1u);
+
+  // Mimic a kernel that keeps the watches of a removed cgroup: move the
+  // watched cgroup away, which isn't noticed by itself, and have a directory
+  // of its name removed.
+  const std::string uid_dir = tree_.AbsolutePath("apps/uid_10002");
+  ASSERT_EQ(rename((uid_dir + "/pid_42").c_str(), (uid_dir + "/moved").c_str()),
+            0);
+  ASSERT_TRUE(base::Mkdir(uid_dir + "/pid_42"));
+  ASSERT_TRUE(base::Rmdir(uid_dir + "/pid_42"));
+  bool looked = false;
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_TRUE(looked);
+  WriteFile(uid_dir + "/moved/memory.events.local", "high 1\n");
+  bool had_events = true;
+  EXPECT_TRUE(ReadEvents(&reader, &had_events).cgroup().empty());
+  EXPECT_FALSE(had_events);
+
+  // And for the directory of a uid, which was watched for its processes.
+  const std::string moved_uid_dir = tree_.AbsolutePath("apps/moved");
+  ASSERT_EQ(rename(uid_dir.c_str(), moved_uid_dir.c_str()), 0);
+  ASSERT_TRUE(base::Mkdir(uid_dir));
+  ASSERT_TRUE(base::Rmdir(uid_dir));
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_TRUE(looked);
+  // A cgroup that's created in it isn't noticed anymore.
+  ASSERT_TRUE(base::Mkdir(moved_uid_dir + "/pid_43"));
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_FALSE(looked);
+
+  ASSERT_TRUE(base::Rmdir(moved_uid_dir + "/pid_43"));
+  RemoveCgroup("apps/moved/moved");
+  ASSERT_TRUE(base::Rmdir(moved_uid_dir));
+}
+
+TEST_F(MemcgReaderTest, NewCgroupsWithTopLevelSelectedByUid) {
+  tree_.AddFile("system/memory.current", "1000\n");
+  tree_.AddFile("system/memory.events.local", "high 0\n");
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  auto* scope = config_pb.add_android_scope();
+  scope->add_uid(1001);
+  scope->add_level(MC::AndroidScope::LEVEL_TOP);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+
+  // The top-level cgroup isn't selected by a uid that came and went.
+  CreateCgroup("system/uid_1001", "7\n");
+  RemoveCgroup("system/uid_1001");
+  bool looked = false;
+  EXPECT_TRUE(ReadNewCgroups(&reader, &looked).cgroup().empty());
+  EXPECT_TRUE(looked);
+
+  // But it is by one that's there.
+  CreateCgroup("system/uid_1001", "7\n");
+  MemcgStats stats = ReadNewCgroups(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_FALSE(stats.cgroup()[0].has_uid());
+  EXPECT_EQ(stats.cgroup()[0].current(), 1000u);
+
+  RemoveCgroup("system/uid_1001");
 }
 
 #endif  // PERFETTO_OS_LINUX_BUT_NOT_QNX || PERFETTO_OS_ANDROID

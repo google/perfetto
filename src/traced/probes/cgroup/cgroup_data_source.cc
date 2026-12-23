@@ -69,16 +69,29 @@ CgroupDataSource::CgroupDataSource(const DataSourceConfig& ds_config,
 CgroupDataSource::~CgroupDataSource() {
   if (watching_events_)
     task_runner_->RemoveFileDescriptorWatch(memcg_reader_->events_fd());
+  if (watching_hierarchy_)
+    task_runner_->RemoveFileDescriptorWatch(memcg_reader_->hierarchy_fd());
 }
 
 void CgroupDataSource::Start() {
-  if (memcg_reader_.has_value()) {
-    Tick();
-    WatchEvents();
+  if (!memcg_reader_.has_value())
+    return;
+  Tick();
+  WatchEvents();
+
+  // Unlike for the events, new cgroups are looked for without a rate limit:
+  // a new cgroup isn't watched for events until then.
+  if (int fd = memcg_reader_->hierarchy_fd(); fd >= 0) {
+    task_runner_->AddFileDescriptorWatch(
+        fd, [weak_this = weak_factory_.GetWeakPtr()] {
+          if (weak_this)
+            weak_this->WriteStats(What::kNewCgroups);
+        });
+    watching_hierarchy_ = true;
   }
 }
 
-bool CgroupDataSource::WriteStats(bool events_only) {
+bool CgroupDataSource::WriteStats(What what) {
   // Use a single timestamp per packet for simplicity.
   auto start_ts = static_cast<uint64_t>(base::GetBootTimeNs().count());
 
@@ -89,14 +102,20 @@ bool CgroupDataSource::WriteStats(bool events_only) {
     packet->set_timestamp(start_ts);
     return packet->set_memcg_stats();
   };
-  if (events_only)
-    return memcg_reader_->ReadEvents(lazy_out);
+  switch (what) {
+    case What::kCgroupsWithEvents:
+      return memcg_reader_->ReadEvents(lazy_out);
+    case What::kNewCgroups:
+      return memcg_reader_->ReadNewCgroups(lazy_out);
+    case What::kAllCgroups:
+      break;
+  }
   memcg_reader_->Read(lazy_out);
   return true;
 }
 
 void CgroupDataSource::Tick() {
-  WriteStats(/*events_only=*/false);
+  WriteStats(What::kAllCgroups);
 
   // Repost if periodic.
   uint32_t period_ms = memcg_reader_->config().poll_period_ms;
@@ -126,7 +145,7 @@ void CgroupDataSource::WatchEvents() {
 
 void CgroupDataSource::OnEvents() {
   // The fd also wakes us up without events, when a watch is removed.
-  if (!WriteStats(/*events_only=*/true))
+  if (!WriteStats(What::kCgroupsWithEvents))
     return;
 
   // Rate limit: stop watching the fd for a while. The events that happen in
@@ -144,8 +163,10 @@ void CgroupDataSource::OnEvents() {
 void CgroupDataSource::Flush(FlushRequestID, std::function<void()> callback) {
   // Record the events that are still queued (e.g. while rate limited), so that
   // the last ones before the trace is stopped or saved aren't lost.
-  if (memcg_reader_.has_value())
-    WriteStats(/*events_only=*/true);
+  if (memcg_reader_.has_value()) {
+    WriteStats(What::kNewCgroups);
+    WriteStats(What::kCgroupsWithEvents);
+  }
   writer_->Flush(std::move(callback));
 }
 
