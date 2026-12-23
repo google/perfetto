@@ -12998,6 +12998,7 @@ message WorkqueueQueueWorkFtraceEvent {
 
 message FtraceEvent {
   // Timestamp in nanoseconds using .../tracing/trace_clock.
+  // Not set in TracePacket.ftrace_event, which uses TracePacket.timestamp.
   optional uint64 timestamp = 1;
 
   // Kernel pid (do not confuse with userspace pid aka tgid).
@@ -13008,6 +13009,11 @@ message FtraceEvent {
   // existence of this common field. If this becomes needed for all events:
   // consider merging with common_preempt_count to avoid extra proto tags.
   optional uint32 common_flags = 5;
+
+  // The cpu that recorded the event. Omitted when 0. Set only in
+  // TracePacket.ftrace_event. In a bundle, see FtraceEventBundle.cpu.
+  // Introduced in: perfetto v61.
+  optional uint32 cpu = 6;
 
   // Range reserved for self-describing messages.
   reserved 65536 to 131072;
@@ -13826,6 +13832,8 @@ enum FtraceParseStatus {
 // The result of tracing one or more ftrace data pages from a single per-cpu
 // kernel ring buffer. If collating multiple pages' worth of events, all of
 // them come from contiguous pages, with no kernel data loss in between.
+// When events are written in TracePacket.ftrace_event, a bundle has no events
+// and carries only per-cpu data.
 message FtraceEventBundle {
   optional uint32 cpu = 1;
   repeated FtraceEvent event = 2;
@@ -13882,7 +13890,9 @@ message FtraceEventBundle {
   //
   // Some clocks (local/global) are technically per-cpu, but we make a
   // simplifying assumption that they are global, as their inter-cpu skew
-  // should be reasonably bounded on modern systems.
+  // should be reasonably bounded on modern systems. TracePacket.ftrace_event
+  // uses the sequence-scoped clock id 64 in |timestamp_clock_id| for
+  // FTRACE_CLOCK_GLOBAL and FTRACE_CLOCK_LOCAL.
   //
   // Added in: perfetto v19. Android T (13).
   optional FtraceClock ftrace_clock = 5;
@@ -19698,7 +19708,7 @@ message UiState {
 //
 // See the [Buffers and Dataflow](/docs/concepts/buffers.md) doc for details.
 //
-// Next reserved id: 14 (up to 15).
+// Next reserved id: 15 (up to 15).
 // Next id: 142.
 message TracePacket {
   // Encapsulates the state and configuration of the ProtoVM instances running
@@ -19834,6 +19844,12 @@ message TracePacket {
 
     // Events from the Linux kernel ftrace infrastructure.
     FtraceEventBundle ftrace_events = 1;
+
+    // A single ftrace event in its own packet. |timestamp| holds its time and
+    // FtraceEvent.cpu its cpu. Per-cpu data such as |lost_events| is still in
+    // |ftrace_events|.
+    // Introduced in: perfetto v61.
+    FtraceEvent ftrace_event = 14;
 
     // This field is emitted at periodic intervals (~10s) and
     // contains always the binary representation of the UUID

@@ -70,6 +70,14 @@ using protos::pbzero::FtraceEventBundle;
 namespace {
 
 constexpr uint32_t kSequenceScopedClockId = 64;
+constexpr uint32_t kMaxCpuCount = 1024;
+
+base::Status CpuTooLargeError(uint32_t cpu) {
+  return base::ErrStatus(
+      "CPU %u is greater than maximum allowed of %u. This is likely because "
+      "of trace corruption (ERR:tp-corrupt)",
+      cpu, kMaxCpuCount);
+}
 
 // Fast path for parsing the event id of an ftrace event.
 // Speculate on the fact that, if the timestamp was found, the common pid
@@ -126,12 +134,8 @@ base::Status FtraceTokenizer::TokenizeFtraceBundle(
   }
 
   uint32_t cpu = decoder.cpu();
-  static constexpr uint32_t kMaxCpuCount = 1024;
   if (PERFETTO_UNLIKELY(cpu >= kMaxCpuCount)) {
-    return base::ErrStatus(
-        "CPU %u is greater than maximum allowed of %u. This is likely because "
-        "of trace corruption (ERR:tp-corrupt)",
-        cpu, kMaxCpuCount);
+    return CpuTooLargeError(cpu);
   }
 
   if (PERFETTO_UNLIKELY(decoder.lost_events())) {
@@ -175,12 +179,7 @@ base::Status FtraceTokenizer::TokenizeFtraceBundle(
   // which this cpu's data stream is valid. This is important for parsing ring
   // buffer traces, as not all per-cpu data streams will be valid from the same
   // timestamp.
-  if (cpu >= per_cpu_seen_first_bundle_.size()) {
-    per_cpu_seen_first_bundle_.resize(cpu + 1);
-  }
-  if (!per_cpu_seen_first_bundle_[cpu]) {
-    per_cpu_seen_first_bundle_[cpu] = true;
-
+  if (MarkCpuSeen(cpu)) {
     // If this cpu's timestamp is the new max, update the metadata table entry.
     // previous_bundle_end_timestamp is the replacement for
     // last_read_event_timestamp on perfetto v47+, at most one will be set.
@@ -195,21 +194,71 @@ base::Status FtraceTokenizer::TokenizeFtraceBundle(
       if (!timestamp_opt.has_value()) {
         return base::ErrStatus("Failed to convert timestamp to trace time");
       }
-      int64_t timestamp = *timestamp_opt;
-
-      std::optional<SqlValue> curr_latest_timestamp =
-          context_->metadata_tracker->GetMetadata(
-              metadata::ftrace_latest_data_start_ns);
-
-      if (!curr_latest_timestamp.has_value() ||
-          timestamp > curr_latest_timestamp->AsLong()) {
-        context_->metadata_tracker->SetMetadata(
-            metadata::ftrace_latest_data_start_ns,
-            Variadic::Integer(timestamp));
-      }
+      UpdateLatestDataStart(*timestamp_opt);
     }
   }
   return base::OkStatus();
+}
+
+base::Status FtraceTokenizer::TokenizeFtraceEventPacket(
+    TraceBlobView event,
+    const TokenizePacketArgs& args) {
+  if (PERFETTO_UNLIKELY(!args.decoder.has_timestamp())) {
+    context_->stats_tracker->IncrementStats(
+        stats::ftrace_bundle_tokenizer_errors);
+    return base::OkStatus();
+  }
+
+  uint32_t cpu = 0;
+  uint32_t event_id = 0;
+  ProtoDecoder decoder(event.data(), event.length());
+  for (auto f = decoder.ReadField(); f.valid(); f = decoder.ReadField()) {
+    if (f.id() == protos::pbzero::FtraceEvent::kCpuFieldNumber) {
+      cpu = f.as_uint32();
+    } else if (event_id == 0 &&
+               f.type() ==
+                   protozero::proto_utils::ProtoWireType::kLengthDelimited) {
+      event_id = f.id();
+    }
+  }
+  if (PERFETTO_UNLIKELY(cpu >= kMaxCpuCount)) {
+    return CpuTooLargeError(cpu);
+  }
+  if (PERFETTO_UNLIKELY(event_id == 0)) {
+    context_->stats_tracker->IncrementStats(stats::ftrace_missing_event_id);
+    return base::OkStatus();
+  }
+
+  // A ring buffer can overwrite the bundle that says where the data of this cpu
+  // starts. The data then starts at this event.
+  if (PERFETTO_UNLIKELY(args.decoder.previous_packet_dropped()) &&
+      MarkCpuSeen(cpu)) {
+    UpdateLatestDataStart(args.ts);
+  }
+  DispatchFtraceEvent(cpu, event_id, args.ts, std::move(event), args.state);
+  return base::OkStatus();
+}
+
+bool FtraceTokenizer::MarkCpuSeen(uint32_t cpu) {
+  if (cpu >= seen_cpus_.size()) {
+    seen_cpus_.resize(cpu + 1);
+  }
+  if (seen_cpus_[cpu]) {
+    return false;
+  }
+  seen_cpus_[cpu] = true;
+  return true;
+}
+
+void FtraceTokenizer::UpdateLatestDataStart(int64_t ts) {
+  std::optional<SqlValue> curr_latest_timestamp =
+      context_->metadata_tracker->GetMetadata(
+          metadata::ftrace_latest_data_start_ns);
+  if (!curr_latest_timestamp.has_value() ||
+      ts > curr_latest_timestamp->AsLong()) {
+    context_->metadata_tracker->SetMetadata(
+        metadata::ftrace_latest_data_start_ns, Variadic::Integer(ts));
+  }
 }
 
 PERFETTO_ALWAYS_INLINE
@@ -285,8 +334,17 @@ void FtraceTokenizer::TokenizeFtraceEvent(
   if (!raw_ts_opt.has_value()) {
     return;
   }
-  int64_t raw_ts = *raw_ts_opt;
+  DispatchFtraceEvent(cpu, static_cast<uint32_t>(event_id), *raw_ts_opt,
+                      std::move(event), std::move(state));
+}
 
+PERFETTO_ALWAYS_INLINE
+void FtraceTokenizer::DispatchFtraceEvent(
+    uint32_t cpu,
+    uint32_t event_id,
+    int64_t raw_ts,
+    TraceBlobView event,
+    RefPtr<PacketSequenceStateGeneration> state) {
   if (PERFETTO_UNLIKELY(
           event_id == protos::pbzero::FtraceEvent::kGpuWorkPeriodFieldNumber)) {
     TokenizeFtraceGpuWorkPeriod(cpu, raw_ts, std::move(event),

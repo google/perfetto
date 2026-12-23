@@ -24,6 +24,8 @@ package perfetto.protos;
 // The result of tracing one or more ftrace data pages from a single per-cpu
 // kernel ring buffer. If collating multiple pages' worth of events, all of
 // them come from contiguous pages, with no kernel data loss in between.
+// When events are written in TracePacket.ftrace_event, a bundle has no events
+// and carries only per-cpu data.
 message FtraceEventBundle {
   optional uint32 cpu = 1;
   repeated FtraceEvent event = 2;
@@ -80,7 +82,9 @@ message FtraceEventBundle {
   //
   // Some clocks (local/global) are technically per-cpu, but we make a
   // simplifying assumption that they are global, as their inter-cpu skew
-  // should be reasonably bounded on modern systems.
+  // should be reasonably bounded on modern systems. TracePacket.ftrace_event
+  // uses the sequence-scoped clock id 64 in |timestamp_clock_id| for
+  // FTRACE_CLOCK_GLOBAL and FTRACE_CLOCK_LOCAL.
   //
   // Added in: perfetto v19. Android T (13).
   optional FtraceClock ftrace_clock = 5;

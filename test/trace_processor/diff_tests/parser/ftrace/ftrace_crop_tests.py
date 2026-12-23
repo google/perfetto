@@ -177,3 +177,114 @@ class FtraceCrop(TestSuite):
         6,1100,100,42,"two:6"
         6,1200,-1,43,"three:6"
         """))
+
+  # Single-event version of test_crop_atrace_slice. CPU 0 omits
+  # FtraceEvent.cpu.
+  def test_crop_single_event_atrace_slice(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { ftrace_events {
+          cpu: 1
+          previous_bundle_end_timestamp: 1000
+        }}
+        packet {
+          timestamp: 1500
+          ftrace_event {
+            cpu: 1
+            pid: 42
+            print { buf: "B|42|FilteredOut\n" }
+          }
+        }
+        packet {
+          timestamp: 2700
+          ftrace_event {
+            cpu: 1
+            pid: 42
+            print { buf: "E|42\n" }
+          }
+        }
+        packet { ftrace_events {
+          cpu: 0
+          previous_bundle_end_timestamp: 2000
+        }}
+        packet {
+          timestamp: 2200
+          ftrace_event {
+            pid: 42
+            print { buf: "B|42|Kept\n" }
+          }
+        }
+        """),
+        query="""
+        select
+          ts,
+          cpu,
+          rtrim(extract_arg(raw.arg_set_id, "buf"), char(0x0a)) as raw_print,
+          slice.dur as slice_dur,
+          slice.name as slice_name
+        from raw left join slice using (ts)
+        order by ts asc
+        """,
+        out=Csv("""
+        "ts","cpu","raw_print","slice_dur","slice_name"
+        1500,1,"B|42|FilteredOut","[NULL]","[NULL]"
+        2200,0,"B|42|Kept",500,"Kept"
+        2700,1,"E|42","[NULL]","[NULL]"
+        """))
+
+  # If the leading FtraceEventBundle for CPU 0 was overwritten, the first
+  # surviving event carries previous_packet_dropped and sets the crop start.
+  def test_crop_single_event_dropped_header(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          ftrace_events {
+            cpu: 1
+            previous_bundle_end_timestamp: 1000
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 1500
+          ftrace_event {
+            cpu: 1
+            pid: 42
+            print { buf: "B|42|FilteredOut\n" }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          previous_packet_dropped: 1
+          timestamp: 2200
+          ftrace_event {
+            pid: 42
+            print { buf: "B|42|Kept\n" }
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 2700
+          ftrace_event {
+            cpu: 1
+            pid: 42
+            print { buf: "E|42\n" }
+          }
+        }
+        """),
+        query="""
+        select
+          ts,
+          cpu,
+          rtrim(extract_arg(raw.arg_set_id, "buf"), char(0x0a)) as raw_print,
+          slice.dur as slice_dur,
+          slice.name as slice_name
+        from raw left join slice using (ts)
+        order by ts asc
+        """,
+        out=Csv("""
+        "ts","cpu","raw_print","slice_dur","slice_name"
+        1500,1,"B|42|FilteredOut","[NULL]","[NULL]"
+        2200,0,"B|42|Kept",500,"Kept"
+        2700,1,"E|42","[NULL]","[NULL]"
+        """))

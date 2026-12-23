@@ -4,6 +4,8 @@ Unreleased:
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
   Trace Processor:
+   * Added support for ftrace events in their own packets
+     (`TracePacket.ftrace_event`, cpu in `FtraceEvent.cpu`).
    * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
      out Vulkan memory events that change no `vulkan.mem.*` counter, such as
      buffer and image metadata, unmatched destroys and zero-size allocations.

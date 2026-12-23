@@ -118,6 +118,7 @@ void GenerateFtraceEventProto(const std::vector<FtraceEventName>& raw_eventlist,
   *fout << "package perfetto.protos;\n\n";
   *fout << R"(message FtraceEvent {
   // Timestamp in nanoseconds using .../tracing/trace_clock.
+  // Not set in TracePacket.ftrace_event, which uses TracePacket.timestamp.
   optional uint64 timestamp = 1;
 
   // Kernel pid (do not confuse with userspace pid aka tgid).
@@ -128,6 +129,11 @@ void GenerateFtraceEventProto(const std::vector<FtraceEventName>& raw_eventlist,
   // existence of this common field. If this becomes needed for all events:
   // consider merging with common_preempt_count to avoid extra proto tags.
   optional uint32 common_flags = 5;
+
+  // The cpu that recorded the event. Omitted when 0. Set only in
+  // TracePacket.ftrace_event. In a bundle, see FtraceEventBundle.cpu.
+  // Introduced in: perfetto v61.
+  optional uint32 cpu = 6;
 
   // Range reserved for self-describing messages.
   reserved 65536 to 131072;

@@ -45,6 +45,7 @@ import "protos/perfetto/trace/linux/journald_event.proto";
 import "protos/perfetto/trace/linux/memcg_stats.proto";
 import "protos/perfetto/trace/etw/etw_event_bundle.proto";
 import "protos/perfetto/trace/filesystem/inode_file_map.proto";
+import "protos/perfetto/trace/ftrace/ftrace_event.proto";
 import "protos/perfetto/trace/ftrace/ftrace_event_bundle.proto";
 import "protos/perfetto/trace/ftrace/ftrace_stats.proto";
 import "protos/perfetto/trace/generic_kernel/generic_gpu_frequency.proto";
@@ -113,7 +114,7 @@ package perfetto.protos;
 //
 // See the [Buffers and Dataflow](/docs/concepts/buffers.md) doc for details.
 //
-// Next reserved id: 14 (up to 15).
+// Next reserved id: 15 (up to 15).
 // Next id: 142.
 message TracePacket {
   // Encapsulates the state and configuration of the ProtoVM instances running
@@ -249,6 +250,12 @@ message TracePacket {
 
     // Events from the Linux kernel ftrace infrastructure.
     FtraceEventBundle ftrace_events = 1;
+
+    // A single ftrace event in its own packet. |timestamp| holds its time and
+    // FtraceEvent.cpu its cpu. Per-cpu data such as |lost_events| is still in
+    // |ftrace_events|.
+    // Introduced in: perfetto v61.
+    FtraceEvent ftrace_event = 14;
 
     // This field is emitted at periodic intervals (~10s) and
     // contains always the binary representation of the UUID

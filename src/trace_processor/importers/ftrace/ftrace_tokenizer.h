@@ -40,6 +40,8 @@
 
 namespace perfetto::trace_processor {
 
+struct TokenizePacketArgs;
+
 class FtraceTokenizer {
  public:
   explicit FtraceTokenizer(TraceProcessorContext* context,
@@ -54,8 +56,19 @@ class FtraceTokenizer {
   base::Status TokenizeFtraceBundle(TraceBlobView bundle,
                                     RefPtr<PacketSequenceStateGeneration>,
                                     uint32_t packet_sequence_id);
+  base::Status TokenizeFtraceEventPacket(TraceBlobView event,
+                                         const TokenizePacketArgs& args);
 
  private:
+  // Marks |cpu| as seen and returns true the first time.
+  bool MarkCpuSeen(uint32_t cpu);
+  // Moves the time from which the data of all cpus is valid.
+  void UpdateLatestDataStart(int64_t ts);
+  void DispatchFtraceEvent(uint32_t cpu,
+                           uint32_t event_id,
+                           int64_t raw_ts,
+                           TraceBlobView event,
+                           RefPtr<PacketSequenceStateGeneration> state);
   void TokenizeFtraceEvent(uint32_t cpu,
                            ClockTracker::ClockId,
                            TraceBlobView event,
@@ -147,7 +160,7 @@ class FtraceTokenizer {
       pending_adreno_cmdbatch_retired_;
 
   int64_t latest_ftrace_clock_snapshot_ts_ = 0;
-  std::vector<bool> per_cpu_seen_first_bundle_;
+  std::vector<bool> seen_cpus_;
 };
 
 }  // namespace perfetto::trace_processor

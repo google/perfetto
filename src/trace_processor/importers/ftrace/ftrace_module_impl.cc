@@ -40,6 +40,7 @@ FtraceModuleImpl::FtraceModuleImpl(ProtoImporterModuleContext* module_context,
       tokenizer_(context, module_context, &generic_tracker_),
       parser_(context, &generic_tracker_) {
   RegisterForField(TracePacket::kFtraceEventsFieldNumber);
+  RegisterForField(TracePacket::kFtraceEventFieldNumber);
   RegisterForField(TracePacket::kFtraceStatsFieldNumber);
 }
 
@@ -50,6 +51,11 @@ ModuleResult FtraceModuleImpl::TokenizePacket(const TokenizePacketArgs& args) {
       return tokenizer_.TokenizeFtraceBundle(
           args.packet->slice(ftrace_field.data, ftrace_field.size), args.state,
           args.decoder.trusted_packet_sequence_id());
+    }
+    case TracePacket::kFtraceEventFieldNumber: {
+      auto ftrace_field = args.field.Cast<TracePacket::kFtraceEvent>();
+      return tokenizer_.TokenizeFtraceEventPacket(
+          args.packet->slice(ftrace_field.data, ftrace_field.size), args);
     }
     case TracePacket::kFtraceStatsFieldNumber: {
       return parser_.ParseFtraceStats(

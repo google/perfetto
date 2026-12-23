@@ -881,9 +881,9 @@ base::Status FtraceParser::ParseFtraceEvent(uint32_t cpu,
   uint32_t pid = static_cast<uint32_t>(raw_pid);
 
   for (auto fld = decoder.ReadField(); fld.valid(); fld = decoder.ReadField()) {
-    bool is_metadata_field = fld.id() == FtraceEvent::kPidFieldNumber ||
-                             fld.id() == FtraceEvent::kTimestampFieldNumber;
-    if (is_metadata_field)
+    // Only the event payload is a nested message. Skip metadata fields such as
+    // timestamp, pid, common_flags and cpu.
+    if (fld.type() != protozero::proto_utils::ProtoWireType::kLengthDelimited)
       continue;
 
     // pKVM hypervisor events are recorded as ftrace events, however they are
