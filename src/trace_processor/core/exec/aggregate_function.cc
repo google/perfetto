@@ -103,17 +103,14 @@ AggregateInput::Column AggregateInputLoader::LoadColumn(
       valid[row / 64] = validity->ReadBits(column.Index(row), n);
     }
     if (column.type().Is<Int64>()) {
-      out.values = static_cast<const int64_t*>(column.data()) + column.start();
+      out.values = column.Values<int64_t>();
       return out;
     }
     values.resize(count);
     if (column.type().Is<Double>()) {
-      memcpy(values.data(),
-             static_cast<const double*>(column.data()) + column.start(),
-             count * sizeof(double));
+      memcpy(values.data(), column.Values<double>(), count * sizeof(double));
     } else {
-      const auto* ids =
-          static_cast<const StringPool::Id*>(column.data()) + column.start();
+      const auto* ids = column.Values<StringPool::Id>();
       for (uint32_t row = 0; row < count; ++row) {
         values[row] = ids[row].raw_id();
       }

@@ -37,6 +37,11 @@
 
 namespace perfetto::trace_processor::core::exec {
 
+// The prefix popcount of `nulls`, or null if they store a value for every row:
+// their own if they keep one, else one built into `built`.
+const uint32_t* PrefixPopcountOf(const dataframe::NullStorage& nulls,
+                                 Slab<uint32_t>* built);
+
 // The views of the windows a DataframeWindows lends, kept inline by a reader so
 // that filling a window reads nothing else. Points into the DataframeWindows.
 struct LentWindows {
@@ -90,10 +95,6 @@ class DataframeWindows {
               RowBatch& out);
 
  private:
-  // The prefix popcount of a sparse `column`'s null bits: its own if it keeps
-  // one, else one built here and kept as long as the windows.
-  const uint32_t* PopcountOf(const dataframe::Column& column);
-
   // By column, the view of the window last filled. The buffers are all empty,
   // as every view is onto the dataframe's storage.
   FlexVector<ColumnView> lent_;
@@ -101,6 +102,7 @@ class DataframeWindows {
   // By column, the view and buffer of the values last gathered.
   FlexVector<ColumnView> gathered_;
   std::vector<ColumnBuffer> gathered_buffers_;
+  // By column, its prefix popcount if one was built.
   std::vector<Slab<uint32_t>> popcounts_;
 };
 

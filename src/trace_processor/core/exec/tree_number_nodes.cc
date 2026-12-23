@@ -51,7 +51,7 @@ template <typename T>
 void KeysOf(const ColumnView& column,
             const Selection& selection,
             Variant* keys) {
-  const T* data = static_cast<const T*>(column.data()) + column.start();
+  const T* data = column.Values<T>();
   uint32_t count = selection.size();
   if (selection.prefix()) {
     for (uint32_t i = 0; i < count; ++i) {
@@ -70,9 +70,9 @@ void SequenceKeys(const ColumnView& column,
                   Variant* keys) {
   uint32_t start = column.start();
   uint32_t count = selection.size();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  Selection::Local rows = selection.local();
   for (uint32_t i = 0; i < count; ++i) {
-    keys[i] = Variant::Int64(start + (indices ? indices[i] : i));
+    keys[i] = Variant::Int64(start + rows[i]);
   }
 }
 
@@ -87,11 +87,11 @@ base::Status ReadKeys(const ColumnView& column,
   Variant* keys = out->data();
   // Locals: the keys written could otherwise alias them.
   uint32_t start = column.start();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  Selection::Local rows = selection.local();
   if (column.kind() == ColumnView::Kind::kVariant) {
-    const auto* cells = static_cast<const Variant*>(column.data()) + start;
+    const auto* cells = column.Values<Variant>();
     for (uint32_t i = 0; i < count; ++i) {
-      const Variant& cell = cells[indices ? indices[i] : i];
+      const Variant& cell = cells[rows[i]];
       if (cell.type == Variant::Type::kDouble) {
         return base::ErrStatus("an id cannot be a float");
       }
@@ -124,7 +124,7 @@ base::Status ReadKeys(const ColumnView& column,
   // A column can carry a validity bitvector without any row being null, so
   // check whether a row is actually null rather than whether it could be.
   for (uint32_t i = 0; i < count; ++i) {
-    if (validity->is_set(start + (indices ? indices[i] : i))) {
+    if (validity->is_set(start + rows[i])) {
       continue;
     }
     if (!nullable) {
@@ -249,7 +249,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
     return false;
   }
   // Locals: Number() and the numbers written could otherwise change them.
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  Selection::Local rows = selection.local();
   const Variant* ids = s.ids.data();
   const Variant* parents = s.parents.data();
   uint32_t* nodes = output.nodes;
@@ -268,7 +268,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
     }
     s.has_row.set(node);
     // Written at the batch's rows, as every column of it is.
-    uint32_t row = indices ? indices[i] : i;
+    uint32_t row = rows[i];
     nodes[row] = node;
     if (parents[i].type == Variant::Type::kNull) {
       parent_nodes[row] = kNoNode;

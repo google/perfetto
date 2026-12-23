@@ -136,7 +136,7 @@ template <typename From>
 PERFETTO_NO_INLINE void WidenPrefix(const ColumnView& column,
                                     uint32_t count,
                                     int64_t* out) {
-  const From* in = static_cast<const From*>(column.data()) + column.start();
+  const From* in = column.Values<From>();
   PERFETTO_VECTORIZE_LOOP_ONCE
   for (uint32_t i = 0; i < count; ++i) {
     out[i] = in[i];
@@ -152,13 +152,12 @@ bool Fill(const ColumnView& column,
           BitVector* out_validity) {
   out_validity->ClearAllBits();
   // Locals: the values written could otherwise alias them.
-  const Variant* cells =
-      static_cast<const Variant*>(column.data()) + column.start();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  const Variant* cells = column.Values<Variant>();
+  Selection::Local rows = selection.local();
   uint32_t n = selection.size();
   PERFETTO_NO_VECTORIZE_LOOP
   for (uint32_t i = 0; i < n; ++i) {
-    uint32_t row = indices ? indices[i] : i;
+    uint32_t row = rows[i];
     Variant cell = cells[row];
     if (cell.type == Variant::Type::kNull) {
       out[row] = To{};

@@ -16,8 +16,11 @@
 
 #include "src/trace_processor/core/exec/operator.h"
 
+#include <cstdint>
+#include <string_view>
 #include <utility>
 
+#include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/context.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -52,6 +55,16 @@ void Restart(const Source& source, OperatorState& state) {
 // Defined out of line so that Source's vtable is emitted in one object file.
 bool Source::HasInPlace() const {
   return false;
+}
+
+base::Status KeyTypeError(std::string_view stage, uint32_t key) {
+  return base::ErrStatus("%.*s: key %u must be a column holding one type",
+                         static_cast<int>(stage.size()), stage.data(), key + 1);
+}
+
+base::Status OverflowError(std::string_view stage) {
+  return base::ErrStatus("%.*s: integer overflow",
+                         static_cast<int>(stage.size()), stage.data());
 }
 
 }  // namespace perfetto::trace_processor::core::exec

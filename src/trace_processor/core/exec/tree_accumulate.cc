@@ -59,8 +59,7 @@ class AccumulateState : public OperatorState {
 const uint32_t* Flatten(const ColumnView& column,
                         const Selection& selection,
                         FlexVector<uint32_t>* scratch) {
-  const auto* data =
-      static_cast<const uint32_t*>(column.data()) + column.start();
+  const auto* data = column.Values<uint32_t>();
   if (selection.prefix()) {
     return data;
   }
@@ -117,7 +116,7 @@ bool Accumulate(const TreeAccumulateSpec& spec,
   s.aggregates.Combine(s.merges.span(), words, &overflow);
   s.aggregates.AddResults(nodes, words, /*no_rows=*/false, s.context(), &batch);
   if (overflow) {
-    s.Fail(base::ErrStatus("TREE ACCUMULATE: integer overflow"));
+    s.Fail(OverflowError("TREE ACCUMULATE"));
     return false;
   }
   return true;

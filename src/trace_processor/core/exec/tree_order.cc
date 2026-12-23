@@ -36,9 +36,19 @@
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-// Where a flat Uint32 column's batch rows start.
-const uint32_t* FlatData(const ColumnView& column) {
-  return static_cast<const uint32_t*>(column.data()) + column.start();
+base::Status OwnParentError(const char* stage) {
+  return base::ErrStatus("%s: a node is its own parent", stage);
+}
+
+base::Status MissingParentError(const char* stage) {
+  return base::ErrStatus(
+      "%s: a row names a parent which is not itself a row in the input", stage);
+}
+
+base::Status CycleError(const char* stage, uint32_t rows) {
+  return base::ErrStatus(
+      "%s: the rows are not a tree, because %u of them are in a cycle", stage,
+      rows);
 }
 
 }  // namespace
@@ -69,21 +79,21 @@ bool TreeChildFirst::Consume(const RowBatch& in, Breaker::State& state) const {
   s.parents.resize(base + count);
   // Locals: the values written could otherwise alias them.
   const Selection& selection = in.selection();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
-  const uint32_t* node_data = FlatData(in.column(node_column_));
-  const uint32_t* parent_data = FlatData(in.column(parent_column_));
+  Selection::Local selected = selection.local();
+  const uint32_t* node_data = in.column(node_column_).Values<uint32_t>();
+  const uint32_t* parent_data = in.column(parent_column_).Values<uint32_t>();
   uint32_t* nodes = s.nodes.data() + base;
   uint32_t* parents = s.parents.data() + base;
   uint32_t nodes_seen = s.nodes_seen;
   for (uint32_t i = 0; i < count; ++i) {
-    uint32_t row = indices ? indices[i] : i;
+    uint32_t row = selected[i];
     uint32_t node = node_data[row];
     uint32_t parent = parent_data[row];
     nodes[i] = node;
     parents[i] = parent;
     if (node == parent) {
       s.nodes_seen = nodes_seen;
-      s.Fail(base::ErrStatus("%s: a node is its own parent", stage_));
+      s.Fail(OwnParentError(stage_));
       return false;
     }
     nodes_seen = std::max(nodes_seen, node + 1);
@@ -167,9 +177,7 @@ bool TreeChildFirst::Sort(State& s) const {
     }
   }
   if (s.order.size() != rows) {
-    s.Fail(base::ErrStatus(
-        "%s: the rows are not a tree, because %u of them are in a cycle",
-        stage_, rows - static_cast<uint32_t>(s.order.size())));
+    s.Fail(CycleError(stage_, rows - static_cast<uint32_t>(s.order.size())));
     s.order.clear();
     return false;
   }
@@ -180,9 +188,7 @@ bool TreeChildFirst::Sort(State& s) const {
 bool TreeChildFirst::Finalize(Breaker::State& state) const {
   State& s = state.Cast<State>();
   if (s.has_row.CountSetBits() != s.nodes_seen) {
-    s.Fail(base::ErrStatus(
-        "%s: a row names a parent which is not itself a row in the input",
-        stage_));
+    s.Fail(MissingParentError(stage_));
     return false;
   }
   if (s.child_first) {
@@ -304,15 +310,15 @@ OpResult TreeParentFirst::Execute(const RowBatch& in,
   s.passing.clear();
   s.holding.clear();
   const Selection& selection = in.selection();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
-  const uint32_t* node_data = FlatData(in.column(node_column_));
-  const uint32_t* parent_data = FlatData(in.column(parent_column_));
+  Selection::Local selected = selection.local();
+  const uint32_t* node_data = in.column(node_column_).Values<uint32_t>();
+  const uint32_t* parent_data = in.column(parent_column_).Values<uint32_t>();
   for (uint32_t i = 0; i < count; ++i) {
-    uint32_t index = indices ? indices[i] : i;
+    uint32_t index = selected[i];
     uint32_t node = node_data[index];
     uint32_t parent = parent_data[index];
     if (node == parent) {
-      s.Fail(base::ErrStatus("%s: a node is its own parent", stage_));
+      s.Fail(OwnParentError(stage_));
       return OpResult::kError;
     }
     uint32_t needed = std::max(node, parent == kNoNode ? 0 : parent) + 1;
@@ -378,15 +384,11 @@ OpResult TreeParentFirst::Finish(RowBatch& out, OperatorState& state) const {
   }
   for (uint32_t node = 0; node < s.nodes.first_waiting.size(); ++node) {
     if (s.nodes.first_waiting[node] != kNoNode) {
-      s.Fail(base::ErrStatus(
-          "%s: a row names a parent which is not itself a row in the input",
-          stage_));
+      s.Fail(MissingParentError(stage_));
       return OpResult::kError;
     }
   }
-  s.Fail(base::ErrStatus(
-      "%s: the rows are not a tree, because %u of them are in a cycle", stage_,
-      stuck));
+  s.Fail(CycleError(stage_, stuck));
   return OpResult::kError;
 }
 

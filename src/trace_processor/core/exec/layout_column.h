@@ -42,14 +42,14 @@ PERFETTO_ALWAYS_INLINE void WriteLayoutColumn(const ColumnView& column,
                                               Value value) {
   uint32_t start = column.start();
   const BitVector* validity = column.validity();
-  const uint16_t* indices = selection.prefix() ? nullptr : selection.indices();
+  Selection::Local kept = selection.local();
   if (column.kind() == ColumnView::Kind::kSparse) {
     const uint32_t* popcount = column.popcount();
     RowLayout::Write<T>(
         slot, selection.size(),
-        [start, validity, popcount, indices, &value](uint32_t row, T* out) {
+        [start, validity, popcount, kept, &value](uint32_t row, T* out) {
           uint32_t at = filter::IndexToStorageIndex<SparseNull>(
-              start + (indices ? indices[row] : row), validity, popcount);
+              start + kept[row], validity, popcount);
           if (at == std::numeric_limits<uint32_t>::max()) {
             return false;
           }
@@ -61,8 +61,8 @@ PERFETTO_ALWAYS_INLINE void WriteLayoutColumn(const ColumnView& column,
   }
   RowLayout::Write<T>(
       slot, selection.size(),
-      [start, validity, indices, &value](uint32_t row, T* out) {
-        uint32_t index = start + (indices ? indices[row] : row);
+      [start, validity, kept, &value](uint32_t row, T* out) {
+        uint32_t index = start + kept[row];
         if (validity && !validity->is_set(index)) {
           return false;
         }

@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 #include "perfetto/base/status.h"
@@ -299,6 +300,12 @@ class Operator {
   Operator() = default;
   ~Operator() = default;
 };
+
+// The errors several stages fail with, each naming the `stage` as in SQL.
+
+// Key `key`, counted from 0, is one GroupTable cannot take.
+base::Status KeyTypeError(std::string_view stage, uint32_t key);
+base::Status OverflowError(std::string_view stage);
 
 }  // namespace perfetto::trace_processor::core::exec
 

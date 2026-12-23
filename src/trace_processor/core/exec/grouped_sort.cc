@@ -26,6 +26,7 @@
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/sorted_rows.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -50,8 +51,7 @@ bool GroupedSort::Consume(const RowBatch& in, Breaker::State& state) const {
   if (std::optional<uint32_t> bad =
           s.group_table.FindOrCreate(in, spec_.groups, s.groups.data() + at)) {
     s.groups.resize(at);
-    s.Fail(base::ErrStatus("%s: group %u must be a column holding one type",
-                           spec_.stage, *bad + 1));
+    s.Fail(KeyTypeError(spec_.stage, *bad));
     return false;
   }
   base::Status status = s.rows.Append(in, spec_.keys, nullptr, s.context());

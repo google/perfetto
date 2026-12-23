@@ -70,8 +70,7 @@ bool TreeKeyPaths::Process(RowBatch& batch, OperatorState& state) const {
   s.row_values.resize(count);
   if (std::optional<uint32_t> bad = s.values.FindOrCreate(
           batch, spec_.key_columns, s.row_values.data())) {
-    s.Fail(base::ErrStatus(
-        "TREE KEY PATHS: key %u must be a column holding one type", *bad + 1));
+    s.Fail(KeyTypeError("TREE KEY PATHS", *bad));
     return false;
   }
 
