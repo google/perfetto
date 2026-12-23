@@ -24,6 +24,7 @@ import type {TrackNode, Workspace} from '../../public/workspace';
 import type {App} from '../../public/app';
 import type {Setting} from '../../public/settings';
 import {Time} from '../../base/time';
+import {DrawerPanelVisibility} from '../../widgets/drawer_panel';
 
 export default class TrackUtilsPlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.TrackUtils';
@@ -171,6 +172,50 @@ export default class TrackUtilsPlugin implements PerfettoPlugin {
 
         const matchingTracks = await resolveTracksFromSliceQuery(ctx, query);
         matchingTracks.forEach((track) => track.pin());
+      },
+    });
+
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.SelectSliceById',
+      name: 'Select slice by ID',
+      callback: async (
+        sliceIdArg: unknown,
+        pinArg?: unknown,
+        showTabArg?: unknown,
+      ) => {
+        const sliceId = Number(sliceIdArg);
+        if (!Number.isFinite(sliceId)) return;
+        const resolved = await ctx.selection.resolveSqlEvents('slice', [
+          sliceId,
+        ]);
+        const ev = resolved[0];
+        if (!ev) return;
+        if (pinArg !== false) {
+          const track = ctx.currentWorkspace.getTrackByUri(ev.trackUri);
+          track?.pin();
+        }
+        ctx.selection.selectTrackEvent(ev.trackUri, ev.eventId);
+        if (showTabArg === true) {
+          ctx.tabs.showTab('current_selection');
+        }
+      },
+    });
+
+    ctx.commands.registerCommand({
+      id: 'dev.perfetto.SetTabPanelVisibility',
+      name: 'Set bottom tab panel visibility',
+      callback: (visArg: unknown) => {
+        const visStr = String(visArg ?? '').toUpperCase();
+        const vis =
+          visStr === 'FULLSCREEN'
+            ? DrawerPanelVisibility.FULLSCREEN
+            : visStr === 'VISIBLE'
+              ? DrawerPanelVisibility.VISIBLE
+              : DrawerPanelVisibility.COLLAPSED;
+        const tabsImpl = ctx.tabs as unknown as {
+          setTabPanelVisibility?: (v: DrawerPanelVisibility) => void;
+        };
+        tabsImpl.setTabPanelVisibility?.(vis);
       },
     });
 

@@ -112,6 +112,22 @@ interface PostedScrollToRange {
   viewPercentage?: number;
 }
 
+interface PostedCommand {
+  id: string;
+  args?: unknown[];
+}
+
+interface PostedCommands {
+  commands: PostedCommand[];
+  timeStart?: number;
+  timeEnd?: number;
+  viewPercentage?: number;
+}
+
+interface PostedCommandsWrapped {
+  perfetto: PostedCommands;
+}
+
 // Returns whether incoming traces should be opened automatically or should
 // instead require a user interaction.
 export function isTrustedOrigin(origin: string): boolean {
@@ -259,6 +275,21 @@ export function postMessageHandler(messageEvent: MessageEvent) {
 
   if (messageEvent.data === 'RELOAD-CSS-CONSTANTS') {
     initCssConstants();
+    return;
+  }
+
+  if (isPostedCommands(messageEvent.data)) {
+    if (!isTrustedOrigin(messageEvent.origin)) {
+      console.warn(
+        'Ignoring postMessage commands from untrusted origin:',
+        messageEvent.origin,
+      );
+      return;
+    }
+    void runPostedCommands(
+      messageEvent.data.perfetto,
+      messageEvent.source as Window | null,
+    );
     return;
   }
 
@@ -467,6 +498,55 @@ async function scrollToTimeRange(
       return;
     }
     setTimeout(scrollToTimeRange, 200, postedScrollToRange, maxAttempts + 1);
+  }
+}
+
+function isPostedCommands(obj: unknown): obj is PostedCommandsWrapped {
+  const wrapped = obj as PostedCommandsWrapped | null | undefined;
+  return (
+    wrapped?.perfetto !== undefined &&
+    typeof wrapped.perfetto === 'object' &&
+    wrapped.perfetto !== null &&
+    Array.isArray(wrapped.perfetto.commands)
+  );
+}
+
+async function runPostedCommands(
+  payload: PostedCommands,
+  replyTo: Window | null,
+  attempt = 0,
+): Promise<void> {
+  const app = AppImpl.instance;
+  const trace = app.trace;
+  if (!trace || app.isLoadingTrace) {
+    if (attempt < 40) {
+      setTimeout(
+        () => void runPostedCommands(payload, replyTo, attempt + 1),
+        250,
+      );
+    }
+    return;
+  }
+
+  try {
+    for (const cmd of payload.commands) {
+      await app.commands.runCommand(cmd.id, ...(cmd.args ?? []));
+    }
+    if (payload.timeStart !== undefined && payload.timeEnd !== undefined) {
+      await scrollToTimeRange({
+        timeStart: payload.timeStart,
+        timeEnd: payload.timeEnd,
+        viewPercentage: payload.viewPercentage,
+      });
+    }
+    m.redraw();
+    replyTo?.postMessage({perfetto: {commandsDone: true}}, '*');
+  } catch (e) {
+    console.error('runPostedCommands failed:', e);
+    replyTo?.postMessage(
+      {perfetto: {commandsDone: false, error: String(e)}},
+      '*',
+    );
   }
 }
 

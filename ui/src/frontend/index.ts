@@ -504,15 +504,15 @@ function onCssLoaded(app: AppImpl) {
       installFileDropHandler();
     }
 
-    // Don't allow postMessage or opening trace from route when the user says
-    // that they want to reuse the already loaded trace in trace processor.
+    // Always allow postMessage() from parent/opener (including HTTP_RPC tabs
+    // embedded in tools like Folio) so live view navigation works without reload.
+    window.addEventListener('message', postMessageHandler, {passive: true});
+
+    // Don't auto-open trace from route when reusing an already loaded HTTP_RPC trace.
     const traceSource = app.trace?.traceInfo.source;
     if (traceSource && traceSource.type === 'HTTP_RPC') {
       return;
     }
-
-    // Add support for opening traces from postMessage().
-    window.addEventListener('message', postMessageHandler, {passive: true});
 
     // Handles the initial ?local_cache_key=123 or ?s=permalink or ?url=...
     // cases.

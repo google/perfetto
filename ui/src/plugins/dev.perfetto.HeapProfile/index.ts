@@ -26,7 +26,11 @@ import {
 } from '../../trace_processor/sql_utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import type {Track} from '../../public/track';
-import {TREE_EXPLORER_STATE_SCHEMA} from '../../widgets/tree_explorer';
+import {
+  TREE_EXPLORER_STATE_SCHEMA,
+  type TreeExplorerState,
+} from '../../widgets/tree_explorer';
+import {DrawerPanelVisibility} from '../../widgets/drawer_panel';
 import type {Storage} from '../../public/trace';
 import {z} from 'zod';
 import {Memo} from '../../base/memo';
@@ -92,6 +96,7 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
   }
 
   private readonly trackMap = new Map<string, Track>();
+  private flamegraphGeneration = 0;
 
   private readonly nodeSelectedEvt = new EvtSource<{
     pathHashes: string;
@@ -159,6 +164,104 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
 
     trace.onTraceReady.addListener(async () => {
       await this.selectHeapProfile(trace, storage, deeplinkArgs);
+    });
+
+    trace.commands.registerCommand({
+      id: 'dev.perfetto.HeapProfile#focusFlamegraph',
+      name: 'Focus heap profile flamegraph',
+      callback: async (rawArgs?: unknown) => {
+        const args = (
+          typeof rawArgs === 'string' ? JSON.parse(rawArgs) : (rawArgs ?? {})
+        ) as {
+          process?: string;
+          type?: string;
+          metric?: string;
+          displayMode?: 'flamegraph' | 'tree' | 'flat';
+          view?: TreeExplorerState['view'];
+          filters?: TreeExplorerState['filters'];
+          fullscreen?: boolean;
+        };
+        const whereClauses: string[] = [];
+        if (args.process) {
+          const procExpr = sqliteString(args.process);
+          whereClauses.push(
+            `(p.name = ${procExpr} OR p.cmdline = ${procExpr} OR p.name LIKE '%' || ${procExpr} || '%')`,
+          );
+        }
+        if (args.type) {
+          whereClauses.push(
+            `e.type = ${sqliteString(args.type.startsWith('heap_profile:') || args.type === 'java_heap_graph' ? args.type : `heap_profile:${args.type}`)}`,
+          );
+        }
+        const whereSql =
+          whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+        const res = await trace.engine.query(`
+          SELECT e.id AS id, e.upid AS upid, e.type AS type
+          FROM ${EVENT_TABLE_NAME} e
+          LEFT JOIN process p USING (upid)
+          ${whereSql}
+          ORDER BY e.priority, e.ts
+          LIMIT 1
+        `);
+        const row = res.maybeFirstRow({id: NUM, upid: NUM, type: STR});
+        if (!row) return;
+        const uri = trackUri(row.upid, row.type);
+        const profileType = profileDescriptor(row.type).type;
+        const current = storage.get();
+        const prev =
+          current[profileType]?.areaSelectionFlamegraphState ??
+          current[profileType]?.trackFlamegraphState;
+        const nextState: TreeExplorerState = {
+          selectedMetricId:
+            args.metric ?? prev?.selectedMetricId ?? 'Unreleased Malloc Size',
+          addedMetricIds: prev?.addedMetricIds ?? [],
+          displayMode: args.displayMode ?? 'flamegraph',
+          filters: args.filters ?? [],
+          view: args.view ?? {kind: 'TOP_DOWN'},
+        };
+        this.flamegraphGeneration++;
+        storage.set({
+          ...current,
+          [profileType]: {
+            trackFlamegraphState: nextState,
+            areaSelectionFlamegraphState: nextState,
+          },
+        });
+        trace.navigate('#!/viewer');
+        const trackNode = trace.currentWorkspace.getTrackByUri(uri);
+        if (trackNode) {
+          let p = trackNode.parent;
+          while (p) {
+            p.expand();
+            p = p.parent;
+          }
+          if (!trace.currentWorkspace.hasPinnedTrack(trackNode)) {
+            trace.currentWorkspace.pinTrack(trackNode);
+          }
+        }
+        if (
+          profileType === ProfileType.JAVA_HEAP_GRAPH ||
+          profileType === ProfileType.OOME_CALLSTACK
+        ) {
+          trace.selection.selectTrackEvent(uri, row.id);
+        } else {
+          trace.selection.selectArea({
+            start: trace.traceInfo.start,
+            end: trace.traceInfo.end,
+            trackUris: [uri],
+          });
+        }
+        trace.tabs.showTab('current_selection');
+        const tabsImpl = trace.tabs as unknown as {
+          setTabPanelVisibility?: (v: DrawerPanelVisibility) => void;
+        };
+        tabsImpl.setTabPanelVisibility?.(
+          args.fullscreen === false
+            ? DrawerPanelVisibility.VISIBLE
+            : DrawerPanelVisibility.FULLSCREEN,
+        );
+        m.redraw();
+      },
     });
   }
 
@@ -486,7 +589,7 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
       priority: -priority,
       render: (selection: AreaSelection) => {
         const panel = panelMemo.use({
-          key: areaSelectionKey(selection),
+          key: `${areaSelectionKey(selection)}:${this.flamegraphGeneration}`,
           compute: () => {
             const upids = matchingTracks(selection, descriptor.type).map(
               (track) => track.tags!.upid,

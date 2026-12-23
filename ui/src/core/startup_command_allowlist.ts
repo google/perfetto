@@ -20,8 +20,16 @@
 export const STARTUP_COMMAND_ALLOWLIST: string[] = [
   // Track manipulation commands
   'dev.perfetto.PinTracksByRegex',
+  'dev.perfetto.PinSliceTracksFromSqlQuery',
+  'dev.perfetto.UnpinAllTracks',
   'dev.perfetto.ExpandTracksByRegex',
   'dev.perfetto.CollapseTracksByRegex',
+  'dev.perfetto.SelectSliceById',
+  'dev.perfetto.SetTabPanelVisibility',
+
+  // Memory / heap profile commands
+  'dev.perfetto.HeapProfile#focusFlamegraph',
+  'dev.perfetto.Memscope#focusHeapDump',
 
   // Debug track commands
   'dev.perfetto.AddDebugSliceTrack',

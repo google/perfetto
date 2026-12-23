@@ -30,6 +30,8 @@ import {
   DEFAULT_HDE_STATE,
   HDE_STATE_SCHEMA,
 } from './heap_dump_explorer/persisted_state';
+import type {TreeExplorerState} from '../../widgets/tree_explorer';
+import {METRIC_DOMINATED_OBJECT_SIZE} from './heap_dump_explorer/views/flamegraph_view';
 import {HeapDumpExplorerSession} from './heap_dump_explorer/session';
 import {LiveSession} from './sessions/live_session';
 import {ConnectionPage} from './views/connection';
@@ -145,6 +147,7 @@ export default class MemscopePlugin implements PerfettoPlugin {
       defaultFlamegraph,
       hdeStorage,
     );
+
     if (availability.hasHeapDumps) {
       await hdeSession.loadDumps();
     }
@@ -157,6 +160,49 @@ export default class MemscopePlugin implements PerfettoPlugin {
       hasNative: procs.some(
         (p) => p.nativeDumps > 0 && p.smapsSnapshots === 0 && p.heapDumps === 0,
       ),
+    });
+
+    trace.commands.registerCommand({
+      id: 'dev.perfetto.Memscope#focusHeapDump',
+      name: 'Focus Memory Explorer heap dump view',
+      callback: (rawArgs?: unknown) => {
+        const args = (
+          typeof rawArgs === 'string' ? JSON.parse(rawArgs) : (rawArgs ?? {})
+        ) as {
+          process?: string;
+          view?: 'overview' | 'flamegraph';
+          metric?: string;
+          displayMode?: 'flamegraph' | 'tree' | 'flat';
+          flamegraphView?: TreeExplorerState['view'];
+          filters?: TreeExplorerState['filters'];
+        };
+        let targetUpid = bestUpid;
+        if (args.process) {
+          const matchProc = procs.find(
+            (p) =>
+              p.procName === args.process ||
+              (p.procName !== undefined && p.procName.includes(args.process!)),
+          );
+          if (matchProc) {
+            targetUpid = matchProc.upid;
+          }
+        }
+        if (targetUpid === undefined) return;
+        const snap = clusters.defaultSelectionForUpid(targetUpid);
+        if (snap === undefined) return;
+        const targetView = args.view ?? 'flamegraph';
+        if (targetView === 'flamegraph') {
+          hdeSession.setFlamegraphPanelState({
+            selectedMetricId: args.metric ?? METRIC_DOMINATED_OBJECT_SIZE,
+            addedMetricIds: [],
+            displayMode: args.displayMode ?? 'flamegraph',
+            filters: args.filters ?? [],
+            view: args.flamegraphView ?? {kind: 'TOP_DOWN'},
+          });
+        }
+        hdeSession.navigate(targetUpid, snap, targetView);
+        m.redraw();
+      },
     });
 
     if (availability.hasHeapDumps) {
