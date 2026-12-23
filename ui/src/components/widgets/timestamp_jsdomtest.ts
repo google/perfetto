@@ -13,12 +13,16 @@
 // limitations under the License.
 
 import m from 'mithril';
-import {describe, expect, test} from 'vitest';
+import {describe, expect, test, vi} from 'vitest';
+import {ensureExists} from '../../base/assert';
 import {Time, type time} from '../../base/time';
 import {createFakeTraceImpl} from '../../core/fake_trace_impl';
 import {TimestampFormat} from '../../public/timeline';
 import type {Trace} from '../../public/trace';
+import {OverlayContainer} from '../../widgets/overlay_container';
+import {DurationPrecisionMenuItem} from './duration_precision_menu_items';
 import {Timestamp} from './timestamp';
+import {TimestampFormatMenuItem} from './timestamp_format_menu';
 
 const OCT_1_00_00_00_NS = 1_790_812_800_000_000_000n;
 const OCT_1_14_23_05_NS = 1_790_864_585_123_456_789n;
@@ -110,5 +114,87 @@ describe('Timestamp widget', () => {
       trace.timeline.timestampFormat = fmt;
       expect(renderTimestamp(trace, ts)).toBe(expected);
     }
+  });
+});
+
+function findMenuItem(
+  root: ParentNode,
+  label: string,
+): HTMLButtonElement | undefined {
+  return Array.from(
+    root.querySelectorAll<HTMLButtonElement>('.pf-menu-item'),
+  ).find(
+    (el) =>
+      el.querySelector('.pf-menu-item__label')?.textContent?.trim() === label,
+  );
+}
+
+describe('Local timezone format menu & widget', () => {
+  test('renders Local ISO-8601 with per-timestamp DST offset', () => {
+    const decTs = Time.fromRaw(
+      BigInt(Date.UTC(2026, 11, 15, 14, 23, 5)) * 1_000_000n + 123_456_789n,
+    );
+    const spy = vi
+      .spyOn(Date.prototype, 'getTimezoneOffset')
+      .mockImplementation(function (this: Date) {
+        // Simulate PDT (-07:00) in October, PST (-08:00) in December.
+        return this.getUTCMonth() === 9 ? 420 : 480;
+      });
+    try {
+      const trace = createTestTrace({
+        start: Time.fromRaw(OCT_1_00_00_00_NS),
+        unixOffset: Time.ZERO,
+        tzOffMin: 60, // Trace TZ ignored in Local mode.
+        timestampFormat: TimestampFormat.Local,
+      });
+
+      expect(renderTimestamp(trace, Time.fromRaw(OCT_1_14_23_05_NS))).toBe(
+        '2026-10-01T07:23:05.123456789-07:00',
+      );
+      expect(renderTimestamp(trace, decTs)).toBe(
+        '2026-12-15T06:23:05.123456789-08:00',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('TimestampFormatMenuItem lists and selects Realtime (Local)', () => {
+    const spy = vi
+      .spyOn(Date.prototype, 'getTimezoneOffset')
+      .mockReturnValue(480); // UTC-08:00
+    const container = document.createElement('div');
+    try {
+      const trace = createTestTrace({
+        timestampFormat: TimestampFormat.Timecode,
+      });
+      const rerender = () =>
+        m.render(
+          container,
+          m(OverlayContainer, m(TimestampFormatMenuItem, {trace})),
+        );
+      rerender();
+
+      ensureExists(findMenuItem(container, 'Time format')).click();
+      rerender();
+
+      ensureExists(
+        findMenuItem(container, 'Realtime (Local - UTC-08:00)'),
+      ).click();
+      expect(trace.timeline.timestampFormat).toBe(TimestampFormat.Local);
+    } finally {
+      m.render(container, null);
+      spy.mockRestore();
+    }
+  });
+
+  test('DurationPrecisionMenuItem is enabled in Local mode', () => {
+    const container = document.createElement('div');
+    const trace = createTestTrace({timestampFormat: TimestampFormat.Local});
+    m.render(container, m(DurationPrecisionMenuItem, {trace}));
+
+    expect(
+      ensureExists(findMenuItem(container, 'Duration precision')).disabled,
+    ).toBe(false);
   });
 });

@@ -37,6 +37,7 @@ export class DurationPrecisionMenuItem implements m.ClassComponent<DurationPreci
       switch (attrs.trace.timeline.timestampFormat) {
         case TimestampFormat.Timecode:
         case TimestampFormat.UTC:
+        case TimestampFormat.Local:
         case TimestampFormat.TraceTz:
           return true;
         default:

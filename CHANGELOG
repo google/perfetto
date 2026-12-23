@@ -81,6 +81,7 @@ Unreleased:
    * Added the memory cgroup (memcg) counters recorded by the `linux.cgroup`
      data source: by cgroup under "Memory cgroup" in the memory group, and
      for the cgroups of processes also in the process's track group.
+   * Added a `Realtime (Local)` timestamp format for the browser timezone.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and

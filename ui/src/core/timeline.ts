@@ -15,7 +15,12 @@
 import {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
 import {HighPrecisionTime} from '../base/high_precision_time';
 import {assertUnreachable} from '../base/assert';
-import {Time, type time, timezoneOffsetMap} from '../base/time';
+import {
+  getLocalTimezoneOffsetMins,
+  Time,
+  type time,
+  timezoneOffsetMap,
+} from '../base/time';
 import type {Setting} from '../public/settings';
 import {
   type DurationPrecision,
@@ -393,6 +398,14 @@ export class TimelineImpl implements Timeline {
           this.traceInfo.start,
           this.traceInfo.unixOffset,
           0, // UTC
+        );
+      case TimestampFormat.Local:
+        return getTraceMidnightInTimezone(
+          this.traceInfo.start,
+          this.traceInfo.unixOffset,
+          getLocalTimezoneOffsetMins(
+            Time.toDate(this.traceInfo.start, this.traceInfo.unixOffset),
+          ),
         );
       case TimestampFormat.CustomTimezone:
         return getTraceMidnightInTimezone(

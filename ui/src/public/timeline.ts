@@ -24,6 +24,7 @@ export enum TimestampFormat {
   Milliseconds = 'milliseconds',
   Microseconds = 'microseconds',
   UTC = 'utc',
+  Local = 'local',
   CustomTimezone = 'customTimezone',
   TraceTz = 'traceTz',
 }

@@ -17,6 +17,7 @@ import {z} from 'zod';
 import {copyToClipboard} from '../../base/clipboard';
 import {
   formatTimezone,
+  getLocalTimezoneOffsetMins,
   Time,
   type time,
   timezoneOffsetMap,
@@ -644,12 +645,16 @@ export default class CoreCommands implements PerfettoPlugin {
       name: 'Set timestamp and duration format',
       callback: async () => {
         const TF = TimestampFormat;
-        const timeZone = formatTimezone(ctx.traceInfo.tzOffMin);
+        const {start, unixOffset, tzOffMin} = ctx.traceInfo;
+        const localTimeZone = formatTimezone(
+          getLocalTimezoneOffsetMins(Time.toDate(start, unixOffset)),
+        );
+        const timeZone = formatTimezone(tzOffMin);
         const result = await ctx.omnibox.prompt('Select format...', {
           values: [
             {format: TF.Timecode, name: 'Timecode'},
             {format: TF.UTC, name: 'Realtime (UTC)'},
-
+            {format: TF.Local, name: `Realtime (Local - ${localTimeZone})`},
             {format: TF.TraceTz, name: `Realtime (Trace TZ - ${timeZone})`},
             {format: TF.Seconds, name: 'Seconds'},
             {format: TF.Milliseconds, name: 'Milliseconds'},

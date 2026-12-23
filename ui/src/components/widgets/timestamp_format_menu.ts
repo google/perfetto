@@ -16,7 +16,12 @@ import m from 'mithril';
 import {MenuItem} from '../../widgets/menu';
 import type {Trace} from '../../public/trace';
 import {TimestampFormat} from '../../public/timeline';
-import {formatTimezone, timezoneOffsetMap} from '../../base/time';
+import {
+  formatTimezone,
+  getLocalTimezoneOffsetMins,
+  Time,
+  timezoneOffsetMap,
+} from '../../base/time';
 
 interface TimestampFormatMenuItemAttrs {
   trace: Trace;
@@ -35,7 +40,11 @@ export class TimestampFormatMenuItem implements m.ClassComponent<TimestampFormat
       });
     }
 
-    const timeZone = formatTimezone(attrs.trace.traceInfo.tzOffMin);
+    const {start, unixOffset, tzOffMin} = attrs.trace.traceInfo;
+    const localTimeZone = formatTimezone(
+      getLocalTimezoneOffsetMins(Time.toDate(start, unixOffset)),
+    );
+    const timeZone = formatTimezone(tzOffMin);
     const TF = TimestampFormat;
 
     return m(
@@ -45,6 +54,7 @@ export class TimestampFormatMenuItem implements m.ClassComponent<TimestampFormat
       },
       renderMenuItem(TF.Timecode, 'Timecode'),
       renderMenuItem(TF.UTC, 'Realtime (UTC)'),
+      renderMenuItem(TF.Local, `Realtime (Local - ${localTimeZone})`),
       renderMenuItem(TF.TraceTz, `Realtime (Trace TZ - ${timeZone})`),
       renderMenuItem(TF.Seconds, 'Seconds'),
       renderMenuItem(TF.Milliseconds, 'Milliseconds'),

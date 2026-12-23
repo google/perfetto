@@ -21,6 +21,7 @@ import {
   formatDate,
   formatTimezone,
   formatTimezoneOffset,
+  getLocalTimezoneOffsetMins,
 } from '../base/time';
 
 const t = Time.fromRaw;
@@ -233,6 +234,22 @@ test('absTimeStrToIso8601', () => {
     '2026-10-01T14:23:05.123456789Z',
   );
   expect(absTimeStrToIso8601('')).toBe('');
+});
+
+test('getLocalTimezoneOffsetMins', () => {
+  const spy = vi.spyOn(Date.prototype, 'getTimezoneOffset');
+  try {
+    spy.mockReturnValue(420); // UTC-07:00 (JS returns positive west of UTC)
+    expect(getLocalTimezoneOffsetMins(new Date(0))).toBe(-420);
+
+    spy.mockReturnValue(-330); // UTC+05:30
+    expect(getLocalTimezoneOffsetMins(new Date(0))).toBe(330);
+
+    spy.mockReturnValue(0); // UTC (+0, not -0)
+    expect(Object.is(getLocalTimezoneOffsetMins(new Date(0)), 0)).toBe(true);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test('formatDate', () => {
