@@ -65,8 +65,8 @@ class MemcgReader {
 
   // Finds the cgroups in scope, reads the values, and serialises
   // MemcgStats.Cgroup messages into the message returned by |lazy_out|.
-  // |lazy_out| must return the same message every time. It's only called if
-  // there are values to record, so it can create the message on first use.
+  // |lazy_out| is called at most once, and only if there are values to
+  // record, so it can create the message.
   void Read(const std::function<protos::pbzero::MemcgStats*()>& lazy_out);
 
   const Config& config() const { return config_; }

@@ -86,12 +86,13 @@ class MemcgReaderTest : public ::testing::Test {
     protozero::HeapBuffered<protos::pbzero::MemcgStats> msg;
     bool asked_for_out = false;
     reader->Read([&] {
+      EXPECT_FALSE(asked_for_out);
       asked_for_out = true;
       return msg.get();
     });
     MemcgStats stats;
     EXPECT_TRUE(stats.ParseFromString(msg.SerializeAsString()));
-    // The message is only asked for if there's a cgroup to record.
+    // The message is asked for once, and only if there's a cgroup to record.
     EXPECT_EQ(asked_for_out, !stats.cgroup().empty());
     return stats;
   }

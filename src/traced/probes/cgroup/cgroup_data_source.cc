@@ -74,14 +74,10 @@ void CgroupDataSource::Tick() {
 
   // Only write a packet if there are values to record.
   TraceWriter::TracePacketHandle packet;
-  protos::pbzero::MemcgStats* stats = nullptr;
   memcg_reader_->Read([&] {
-    if (!stats) {
-      packet = writer_->NewTracePacket();
-      packet->set_timestamp(start_ts);
-      stats = packet->set_memcg_stats();
-    }
-    return stats;
+    packet = writer_->NewTracePacket();
+    packet->set_timestamp(start_ts);
+    return packet->set_memcg_stats();
   });
 
   // Repost if periodic.

@@ -157,6 +157,7 @@ void MemcgReader::Read(
   // Reused across the cgroups of this read, to avoid allocations.
   std::string path_buf;
   std::string file_buf;
+  protos::pbzero::MemcgStats* out = nullptr;
   VisitSelectedCgroups(
       cgroup_root_, config_.scopes, read_cmdline,
       [&](const AndroidCgroup& cgroup, const std::string& path) {
@@ -165,7 +166,9 @@ void MemcgReader::Read(
           values = CacheAndDropUnchanged(cgroup, values);
         if (values.present().none())
           return;
-        auto* cgroup_pb = lazy_out()->add_cgroup();
+        if (!out)
+          out = lazy_out();
+        auto* cgroup_pb = out->add_cgroup();
         cgroup_pb->set_android_group(ToProtoGroup(cgroup.group));
         if (cgroup.level != AndroidCgroup::Level::LEVEL_TOP)
           cgroup_pb->set_uid(cgroup.uid);
