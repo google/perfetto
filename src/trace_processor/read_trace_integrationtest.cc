@@ -22,6 +22,7 @@
 #include "perfetto/trace_processor/read_trace.h"
 
 #include "src/base/test/utils.h"
+#include "src/trace_processor/read_trace_internal.h"
 #include "test/gtest_and_gmock.h"
 
 #include "protos/perfetto/trace/trace.pbzero.h"
@@ -192,6 +193,43 @@ TEST_F(ReadTraceIntegrationTest, ZstdCorruptCompressedPacketsFails) {
   ASSERT_FALSE(status.ok());
 }
 #endif  // PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
+
+TEST(ReadTracePermalinkTest, IsAllowedPermalinkTraceUrl) {
+  EXPECT_TRUE(IsAllowedPermalinkTraceUrl(
+      "https://storage.googleapis.com/perfetto-ui-data/abc123"));
+  EXPECT_TRUE(IsAllowedPermalinkTraceUrl(
+      "https://storage.googleapis.com/perfetto-misc/example_trace"));
+
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl(""));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl("-K/tmp/curlrc"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl("--config=/tmp/curlrc"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl("file:///etc/passwd"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl("gopher://127.0.0.1:80/_hello"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl(
+      "http://storage.googleapis.com/perfetto-ui-data/abc123"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl(
+      "https://storage.googleapis.com/perfetto-ui-data-evil/abc123"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl(
+      "https://storage.googleapis.com/other-bucket/abc123"));
+  EXPECT_FALSE(IsAllowedPermalinkTraceUrl("https://example.com/trace.pftrace"));
+}
+
+TEST(ReadTracePermalinkTest, BuildCurlArgsHardening) {
+  EXPECT_THAT(
+      BuildCurlArgs("-K/tmp/curlrc", std::nullopt),
+      testing::ElementsAre("curl", "--disable", "--globoff", "-L", "-f", "-sS",
+                           "--proto", "=http,https", "--proto-redir",
+                           "=http,https", "--url", "-K/tmp/curlrc"));
+
+  EXPECT_THAT(
+      BuildCurlArgs("https://storage.googleapis.com/perfetto-ui-data/abc",
+                    "/tmp/cache"),
+      testing::ElementsAre("curl", "--disable", "--globoff", "-L", "-f", "-sS",
+                           "--proto", "=http,https", "--proto-redir",
+                           "=http,https", "-z", "/tmp/cache", "--url",
+                           "https://storage.googleapis.com/perfetto-ui-data/"
+                           "abc"));
+}
 
 }  // namespace
 }  // namespace trace_processor
