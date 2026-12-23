@@ -641,7 +641,6 @@ export function BitmapGalleryView(): m.Component<BitmapGalleryViewAttrs> {
                 icon: 'close',
                 label: 'Clear',
                 variant: ButtonVariant.Minimal,
-                compact: true,
                 onclick: clearAll,
               }),
           ]),

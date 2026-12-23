@@ -290,7 +290,6 @@ export function ClassesView(): m.Component<ClassesViewAttrs> {
                 icon: 'close',
                 label: 'Clear',
                 variant: ButtonVariant.Minimal,
-                compact: true,
                 onclick: () => {
                   replaceMatrixParam('q', undefined);
                   replaceMatrixParam('root', undefined);

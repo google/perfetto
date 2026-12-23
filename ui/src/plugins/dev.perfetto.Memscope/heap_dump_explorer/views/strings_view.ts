@@ -307,7 +307,6 @@ export function StringsView(): m.Component<StringsViewAttrs> {
                 icon: 'close',
                 label: 'Clear',
                 variant: ButtonVariant.Minimal,
-                compact: true,
                 onclick: () => setQuery(undefined),
               }),
           ]),

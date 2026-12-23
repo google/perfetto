@@ -597,7 +597,6 @@ export const ClassFilterBar: m.Component<ClassFilterBarAttrs> = {
             icon: 'close',
             label: 'Clear',
             variant: ButtonVariant.Minimal,
-            compact: true,
             onclick: () => {
               onValueChange(undefined);
               onClearAll?.();
