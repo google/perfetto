@@ -22,7 +22,10 @@
 #include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
+#include "src/trace_processor/importers/common/cpu_tracker.h"
 #include "src/trace_processor/importers/common/event_tracker.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/slice_tracker.h"
 #include "src/trace_processor/importers/common/thread_state_tracker.h"
@@ -33,14 +36,17 @@
 #include "src/trace_processor/importers/ftrace/ftrace_sched_event_tracker.h"
 #include "src/trace_processor/importers/systrace/systrace_line.h"
 #include "src/trace_processor/importers/systrace/systrace_parser.h"
+#include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/task_state.h"
+#include "src/trace_processor/types/variadic.h"
 
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace perfetto::trace_processor {
@@ -55,7 +61,8 @@ SystraceLineParser::SystraceLineParser(TraceProcessorContext* ctx)
           ctx->storage->InternString("sched_blocked_reason")),
       io_wait_id_(ctx->storage->InternString("io_wait")),
       waker_utid_id_(ctx->storage->InternString("waker_utid")),
-      unknown_thread_name_id_(ctx->storage->InternString("<...>")) {}
+      unknown_thread_name_id_(ctx->storage->InternString("<...>")),
+      cpu_id_(ctx->storage->InternString("cpu")) {}
 
 base::Status SystraceLineParser::ParseLine(const SystraceLine& line) {
   const StringId line_task_id{
@@ -98,6 +105,17 @@ base::Status SystraceLineParser::ParseLine(const SystraceLine& line) {
     args.Insert(std::move(key), std::move(value));
   }
   if (line.event_name == "sched_switch") {
+    // The cpu indexes per-cpu vectors downstream. CpuTracker CHECKs the same
+    // limit.
+    if (PERFETTO_UNLIKELY(line.cpu >= CpuTracker::kMaxCpusPerMachine)) {
+      context_->import_logs_tracker->RecordParserLog(
+          stats::systrace_sched_switch_invalid_cpu, line.ts,
+          [&](ArgsInserter& inserter) {
+            inserter.AddArg(cpu_id_, Variadic::Integer(line.cpu));
+          });
+      return base::OkStatus();
+    }
+
     auto prev_state_str = args["prev_state"];
     int64_t prev_state =
         ftrace_utils::TaskState::FromSystrace(prev_state_str.c_str())
@@ -276,9 +294,14 @@ base::Status SystraceLineParser::ParseLine(const SystraceLine& line) {
         tracks::Dimensions(base::StringView(args["name"])));
     context_->event_tracker->PushCounter(line.ts, rate.value(), track);
   } else if (line.event_name == "workqueue_execute_start") {
-    auto split = base::SplitString(line.args_str, "function ");
-    StringId name_id =
-        context_->storage->InternString(base::StringView(split[1]));
+    static constexpr std::string_view kFunction = "function ";
+    size_t pos = line.args_str.find(kFunction);
+    if (pos == std::string::npos) {
+      return base::Status("Could not find function in workqueue_execute_start");
+    }
+    pos += kFunction.size();
+    StringId name_id = context_->storage->InternString(base::StringView(
+        line.args_str.data() + pos, line.args_str.size() - pos));
     TrackId track = context_->track_tracker->InternThreadTrack(utid);
     context_->slice_tracker->Begin(line.ts, track, workqueue_name_id_, name_id);
   } else if (line.event_name == "workqueue_execute_end") {

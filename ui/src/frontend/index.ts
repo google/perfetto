@@ -248,7 +248,7 @@ function main() {
     name: 'Timezone Override',
     description:
       "When 'Timestamp Format' is set to 'CustomTimezone', this setting controls which timezone is used.",
-    schema: z.enum(Object.keys(timezoneOffsetMap) as [string, ...string[]]),
+    schema: z.enum(Object.keys(timezoneOffsetMap)),
     defaultValue: '(UTC+00:00) London, Dublin, Lisbon, Casablanca', // UTC by default.
   });
 
@@ -342,9 +342,7 @@ function main() {
   css.onerror = (err) => cssLoadPromise.reject(err);
   const favicon = document.head.querySelector('#favicon');
   if (favicon instanceof HTMLLinkElement) {
-    favicon.href = assetSrc(
-      AppImpl.instance.embedder.branding?.favicon ?? 'assets/favicon.png',
-    );
+    favicon.href = AppImpl.instance.embedder.branding.faviconUrl;
   }
   document.body.classList.add('pf-fonts-loading');
   document.head.append(css);
@@ -409,8 +407,8 @@ function onCssLoaded(app: AppImpl) {
     name: 'UI Theme',
     description: 'Changes the color palette used throughout the UI.',
     schema: z.enum(['dark', 'light']),
-    defaultValue: 'light',
-  } as const);
+    defaultValue: app.embedder.defaultTheme,
+  });
 
   // Add command to toggle the theme.
   app.commands.registerCommand({

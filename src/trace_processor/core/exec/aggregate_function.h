@@ -236,14 +236,14 @@ class AggregateFunction {
 // Every function.
 base::Span<const AggregateFunction* const> AggregateFunctions();
 
-// The first function called `name`, in upper case, which reads columns, or
+// The first function called `name` (case-insensitive) which reads columns, or
 // which reads none if not `reads_columns`. Null if there is none. The others
 // like it differ only in the types they read.
 const AggregateFunction* FindAggregateFunction(std::string_view name,
                                                bool reads_columns);
 
-// The function called `name`, in upper case, which reads exactly `columns`, or
-// null if there is none.
+// The function called `name` (case-insensitive) which reads exactly `columns`,
+// or null if there is none.
 const AggregateFunction* FindAggregateOverload(
     std::string_view name,
     base::Span<const StorageType> columns);

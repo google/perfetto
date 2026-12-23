@@ -72,3 +72,80 @@ test('popup hides while its trigger has display:none', async ({page}) => {
   await expect(popup).toBeVisible();
   expect(await arrowVisibility(popup)).toBe('visible');
 });
+
+for (const fixture of [
+  'widgets/popup/tall_overflow',
+  'widgets/popup/tall_overflow_top',
+  'widgets/popup/tall_overflow_horizontal',
+]) {
+  test(`${fixture} stays within viewport and scrolls`, async ({page}) => {
+    await mountFixture(page, fixture);
+    const popup = page.locator('.pf-popup');
+    const content = popup.locator('> .pf-popup-content');
+    await expect(popup).toBeVisible();
+
+    // Wait for Popper's maxSize modifier to settle.
+    await expect
+      .poll(async () => {
+        const box = await popup.boundingBox();
+        const viewport = page.viewportSize()!;
+        return (
+          box !== null &&
+          box.y >= 0 &&
+          box.y + box.height <= viewport.height &&
+          box.x >= 0 &&
+          box.x + box.width <= viewport.width
+        );
+      })
+      .toBe(true);
+
+    if (fixture === 'widgets/popup/tall_overflow_top') {
+      await expect(popup).toHaveAttribute('data-popper-placement', /^top/);
+    }
+
+    const {scrollHeight, clientHeight} = await content.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(scrollHeight).toBeGreaterThan(clientHeight);
+  });
+}
+
+for (const fixture of [
+  'widgets/popup/overlay_container_overflow',
+  'widgets/popup/overlay_container_overflow_horizontal',
+]) {
+  test(`${fixture} stays within overlay container and viewport`, async ({
+    page,
+  }) => {
+    const root = await mountFixture(page, fixture);
+    const container = root.locator('.pf-overlay-container');
+    const popup = container.locator('.pf-popup');
+    const content = popup.locator('> .pf-popup-content');
+    await expect(popup).toBeVisible();
+
+    await expect
+      .poll(async () => {
+        const box = await popup.boundingBox();
+        const containerBox = await container.boundingBox();
+        const viewport = page.viewportSize()!;
+        return (
+          box !== null &&
+          containerBox !== null &&
+          box.y >= Math.max(0, containerBox.y) &&
+          box.y + box.height <=
+            Math.min(viewport.height, containerBox.y + containerBox.height) &&
+          box.x >= Math.max(0, containerBox.x) &&
+          box.x + box.width <=
+            Math.min(viewport.width, containerBox.x + containerBox.width)
+        );
+      })
+      .toBe(true);
+
+    const {scrollHeight, clientHeight} = await content.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(scrollHeight).toBeGreaterThan(clientHeight);
+  });
+}
