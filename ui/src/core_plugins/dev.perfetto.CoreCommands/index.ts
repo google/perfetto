@@ -363,7 +363,7 @@ export default class CoreCommands implements PerfettoPlugin {
       section: 'support',
       sortOrder: 2,
       text: 'Documentation',
-      href: 'https://perfetto.dev/docs',
+      href: ctx.embedder.documentationUrl,
       icon: 'find_in_page',
     });
     ctx.sidebar.addMenuItem({

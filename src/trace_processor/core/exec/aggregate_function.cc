@@ -31,6 +31,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -699,15 +700,18 @@ class StringExtreme final : public AggregateFunction {
 
 // ARG_MAX(arg, value): the arg of the row with a group's largest value, null
 // if no row holds a value. Rows whose value is null are skipped, and of rows
-// tied for the largest, the first to be added wins. The state is whether a
-// value was seen, the largest value, and its arg and whether that is null. A
-// double value is kept as its DoubleKey, so all values compare as integers.
+// tied for the largest, the first to be added wins. The state is a 3-state
+// tag (empty, seen with null arg, or seen with valid arg), the largest value,
+// and its arg. A double value is kept as its DoubleKey, so all values compare
+// as integers.
+template <bool kDoubles>
 class ArgMax final : public AggregateFunction {
  public:
   ArgMax(StorageType arg, StorageType value)
-      : AggregateFunction("ARG_MAX", {arg, value}, arg),
-        doubles_(value.Is<Double>()) {}
-  uint32_t state_words() const override { return 4; }
+      : AggregateFunction("ARG_MAX", {arg, value}, arg) {
+    PERFETTO_DCHECK(value.Is<Double>() == kDoubles);
+  }
+  uint32_t state_words() const override { return 3; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
@@ -733,8 +737,9 @@ class ArgMax final : public AggregateFunction {
     for (uint32_t i = 0; i < count; ++i) {
       int64_t* into = states.words + merges[i].into * states.stride;
       const int64_t* from = states.words + merges[i].from * states.stride;
-      if (from[kHas] && (!into[kHas] || from[kValue] > into[kValue])) {
-        std::copy(from, from + 4, into);
+      if (from[kState] != kEmpty &&
+          (into[kState] == kEmpty || from[kValue] > into[kValue])) {
+        std::copy(from, from + 3, into);
       }
     }
   }
@@ -746,29 +751,27 @@ class ArgMax final : public AggregateFunction {
     for (uint32_t i = 0; i < count; ++i) {
       const int64_t* state = states.words + groups[i] * states.stride;
       values[i] = state[kArg];
-      valid->change(i, state[kHas] && state[kArgValid]);
+      valid->change(i, state[kState] == kValidArg);
     }
   }
 
  private:
-  enum Word : uint32_t { kHas, kValue, kArg, kArgValid };
+  enum Word : uint32_t { kState, kValue, kArg };
+  enum State : int64_t { kEmpty = 0, kNullArg = 1, kValidArg = 2 };
 
   void Add(const AggregateInput& in, uint32_t row, int64_t* state) const {
     if (!IsValid(in.columns[1].valid, row)) {
       return;
     }
-    int64_t value = doubles_ ? DoubleKey(in.columns[1].values[row])
+    int64_t value = kDoubles ? DoubleKey(in.columns[1].values[row])
                              : in.columns[1].values[row];
-    if (state[kHas] && value <= state[kValue]) {
+    if (state[kState] != kEmpty && value <= state[kValue]) {
       return;
     }
-    state[kHas] = 1;
+    state[kState] = IsValid(in.columns[0].valid, row) ? kValidArg : kNullArg;
     state[kValue] = value;
     state[kArg] = in.columns[0].values[row];
-    state[kArgValid] = IsValid(in.columns[0].valid, row);
   }
-
-  const bool doubles_;
 };
 
 // PERCENTILE_DISC(value, fraction): the value that fraction of the way through
@@ -918,9 +921,15 @@ base::Span<const AggregateFunction* const> AggregateFunctions() {
   static const Extreme</*kDoubles=*/false> kMax("MAX", kMaxMask);
   static const Extreme</*kDoubles=*/true> kDoubleMax("MAX", kMaxMask);
   static const StringExtreme kStringMax("MAX", /*max=*/true);
-  static const ArgMax kArgMax[] = {
-      {Int64{}, Int64{}},  {Double{}, Int64{}},  {String{}, Int64{}},
-      {Int64{}, Double{}}, {Double{}, Double{}}, {String{}, Double{}},
+  static const ArgMax</*kDoubles=*/false> kArgMaxInt[] = {
+      {Int64{}, Int64{}},
+      {Double{}, Int64{}},
+      {String{}, Int64{}},
+  };
+  static const ArgMax</*kDoubles=*/true> kArgMaxDouble[] = {
+      {Int64{}, Double{}},
+      {Double{}, Double{}},
+      {String{}, Double{}},
   };
   static const PercentileDisc kPercentileDisc(Int64{}, std::nullopt);
   static const PercentileDisc kDoublePercentileDisc(Double{}, std::nullopt);
@@ -937,12 +946,12 @@ base::Span<const AggregateFunction* const> AggregateFunctions() {
       &kMax,
       &kDoubleMax,
       &kStringMax,
-      &kArgMax[0],
-      &kArgMax[1],
-      &kArgMax[2],
-      &kArgMax[3],
-      &kArgMax[4],
-      &kArgMax[5],
+      &kArgMaxInt[0],
+      &kArgMaxInt[1],
+      &kArgMaxInt[2],
+      &kArgMaxDouble[0],
+      &kArgMaxDouble[1],
+      &kArgMaxDouble[2],
       &kPercentileDisc,
       &kDoublePercentileDisc,
   };
@@ -952,7 +961,7 @@ base::Span<const AggregateFunction* const> AggregateFunctions() {
 const AggregateFunction* FindAggregateFunction(std::string_view name,
                                                bool reads_columns) {
   for (const AggregateFunction* function : AggregateFunctions()) {
-    if (function->name() == name &&
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
         function->columns().empty() != reads_columns) {
       return function;
     }
@@ -964,7 +973,7 @@ const AggregateFunction* FindAggregateOverload(
     std::string_view name,
     base::Span<const StorageType> columns) {
   for (const AggregateFunction* function : AggregateFunctions()) {
-    if (function->name() == name &&
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
         std::equal(columns.begin(), columns.end(), function->columns().begin(),
                    function->columns().end())) {
       return function;

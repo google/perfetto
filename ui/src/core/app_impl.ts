@@ -50,8 +50,11 @@ import type {SerializedAppState} from './state_serialization_schema';
 import type {TraceImpl} from './trace_impl';
 import type {TraceArrayBufferSource, TraceSource} from './trace_source';
 import {TaskTrackerImpl} from '../frontend/task_tracker/task_tracker';
-import type {Embedder} from './embedder/embedder';
 import {createEmbedder} from './embedder/create_embedder';
+import {
+  resolveEmbedder,
+  type ResolvedEmbedder,
+} from './embedder/resolved_embedder';
 import {createBuiltinSkillSource, SkillManagerImpl} from './skill_manager';
 
 // localStorage key for the internal-user answer saved on the previous visit.
@@ -59,13 +62,11 @@ const IS_INTERNAL_USER_KEY = 'isInternalUser';
 
 // Until a policy server exists, every internal-only feature is on for internal
 // users and off for everyone else.
-function derivePolicy(isInternalUser: boolean): Policy {
+function derivePolicy(isInternalUser: boolean, bugReportUrl: string): Policy {
   return {
     enableTraceSharing: isInternalUser,
     enableTraceUploadForBugReports: isInternalUser,
-    bugReportUrl: isInternalUser
-      ? 'https://goto.google.com/perfetto-ui-bug'
-      : 'https://github.com/google/perfetto/issues/new',
+    bugReportUrl,
     googlerOnlyFeatures: isInternalUser,
     defaultPlugins: isInternalUser ? ['dev.perfetto.GoogleDrive'] : [],
     useAdvancedAnalytics: isInternalUser,
@@ -121,7 +122,7 @@ export class AppImpl implements App {
   readonly testingMode: boolean;
   readonly openTraceAsyncLimiter = new AsyncLimiter();
   readonly settings: SettingsManagerImpl;
-  readonly embedder: Embedder;
+  readonly embedder: ResolvedEmbedder;
 
   // The current active trace (if any).
   private _activeTrace: TraceImpl | undefined;
@@ -182,7 +183,7 @@ export class AppImpl implements App {
       disabled: this.embeddedMode,
       hidden: this.initialRouteArgs.hideSidebar,
     });
-    this.embedder = createEmbedder(this.testingMode);
+    this.embedder = resolveEmbedder(createEmbedder(this.testingMode));
     this.plugins = new PluginManagerImpl([
       ...this.embedder.defaultPlugins,
       ...this.policy.defaultPlugins,
@@ -230,8 +231,10 @@ export class AppImpl implements App {
     // Until setIsInternalUser() gets this visit's answer, use the one saved on
     // the previous visit.
     if (this._policy === undefined) {
+      const isInternal = localStorage.getItem(IS_INTERNAL_USER_KEY) === '1';
       this._policy = derivePolicy(
-        localStorage.getItem(IS_INTERNAL_USER_KEY) === '1',
+        isInternal,
+        this.embedder.bugReportUrl(isInternal),
       );
     }
     return this._policy;
@@ -243,7 +246,7 @@ export class AppImpl implements App {
     // Analytics gets the answer once the policy has been updated with it, so
     // it can switch usage measuring on or off.
     const policyUpdated = promise.then((value) => {
-      this._policy = derivePolicy(value);
+      this._policy = derivePolicy(value, this.embedder.bugReportUrl(value));
       localStorage.setItem(IS_INTERNAL_USER_KEY, value ? '1' : '0');
       raf.scheduleFullRedraw();
       return value;
