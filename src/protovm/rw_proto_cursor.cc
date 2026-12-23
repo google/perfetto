@@ -16,6 +16,9 @@
 
 #include "src/protovm/rw_proto_cursor.h"
 
+#include <cinttypes>
+
+#include "perfetto/ext/base/utils.h"
 #include "perfetto/protozero/proto_decoder.h"
 #include "perfetto/protozero/proto_utils.h"
 #include "src/protovm/error_handling.h"
@@ -521,21 +524,42 @@ StatusOr<void> RwProtoCursor::ConvertToMappedRepeatedFieldIfNeeded(
   //    Node::MappedRepeatedField)
   if (auto* indexed = node->GetIf<Node::IndexedRepeatedField>()) {
     Node::MappedRepeatedField mapped_repeated_field;
+    bool committed = false;
+    auto cleanup_on_error = base::OnScopeExit([&] {
+      if (committed) {
+        return;
+      }
+      for (auto it = mapped_repeated_field.key_to_node.begin(); it;) {
+        auto& map_node = *it;
+        it = mapped_repeated_field.key_to_node.Remove(it);
+        allocator_->Delete(&map_node);
+      }
+      allocator_->DeleteReferencedData(node);
+    });
 
     for (auto it = indexed->index_to_node.begin(); it;) {
       auto& map_entry = *it;
       auto& value_node = *it->value;
 
-      it = indexed->index_to_node.Remove(it);
-
       auto status_or_key = ReadScalarField(value_node, map_key_field_id);
       PROTOVM_RETURN_IF_NOT_OK(status_or_key);
 
+      it = indexed->index_to_node.Remove(it);
+
       map_entry.key = *status_or_key;
-      mapped_repeated_field.key_to_node.Insert(map_entry);
+      if (auto [_, inserted] =
+              mapped_repeated_field.key_to_node.Insert(map_entry);
+          !inserted) {
+        allocator_->Delete(&map_entry);
+        PROTOVM_ABORT(
+            "Failed to convert indexed repeated field to mapped repeated "
+            "field (duplicated key = %" PRIu64 ")",
+            *status_or_key);
+      }
     }
 
     node->value = mapped_repeated_field;
+    committed = true;
 
     return StatusOr<void>::Ok();
   }
