@@ -62,6 +62,9 @@ class Join final : public PlanOperation {
   void Serialize(PlanCodec&) override;
   const OperationRegistration& registration() const override;
 
+  bool TryPullFilterAbove(BoundPlan*,
+                          PlanNodeId self,
+                          const LoweringContext&) const;
   void ChooseBuildInput(BoundPlan*, PlanNodeId self) const;
   bool IsRightColumn(ColumnId column) const;
   // The columns of input `side` the join outputs, which building it stores.

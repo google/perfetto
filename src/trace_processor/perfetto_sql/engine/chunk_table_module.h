@@ -1,0 +1,129 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_CHUNK_TABLE_MODULE_H_
+#define SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_CHUNK_TABLE_MODULE_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "src/trace_processor/containers/null_term_string_view.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_module.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_result.h"
+#include "src/trace_processor/sqlite/module_state_manager.h"
+
+namespace perfetto::trace_processor {
+
+// Read-only SQLite virtual table adapter over a materialized ChunkTable.
+struct ChunkTableModule : sqlite::Module<ChunkTableModule> {
+  static constexpr auto kType = kCreateOnly;
+  static constexpr bool kSupportsWrites = false;
+  static constexpr bool kDoesOverloadFunctions = false;
+  static constexpr bool kDoesSupportTransactions = true;
+
+  struct State {
+    explicit State(std::shared_ptr<const core::exec::ChunkTable> _table)
+        : table(std::move(_table)) {}
+    std::shared_ptr<const core::exec::ChunkTable> table;
+  };
+  struct Context : sqlite::ModuleStateManager<ChunkTableModule> {
+    explicit Context(sqlite::CommittedStateManager& store)
+        : sqlite::ModuleStateManager<ChunkTableModule>(store) {}
+    std::unique_ptr<State> temporary_create_state;
+  };
+  struct SqliteResultCallback {
+    void OnCell(int64_t v) const { sqlite::result::Long(ctx, v); }
+    void OnCell(double v) const { sqlite::result::Double(ctx, v); }
+    void OnCell(NullTermStringView v) const {
+      sqlite::result::StaticTerminatedString(ctx, v.data(), v.size());
+    }
+    void OnCell(std::nullptr_t) const { sqlite::result::Null(ctx); }
+    void OnCell(uint32_t v) const { sqlite::result::Long(ctx, v); }
+    void OnCell(int32_t v) const { sqlite::result::Long(ctx, v); }
+    sqlite3_context* ctx;
+  };
+  struct Vtab : sqlite::Module<ChunkTableModule>::Vtab {
+    sqlite::ModuleStateManager<ChunkTableModule>::PerVtabState* state;
+    std::string name;
+  };
+  struct Cursor : sqlite::Module<ChunkTableModule>::Cursor {
+    const core::exec::ChunkTable* table = nullptr;
+    uint32_t chunk_idx = 0;
+    uint32_t row_in_chunk = 0;
+    int64_t rowid = 0;
+  };
+
+  static int Create(sqlite3*,
+                    void*,
+                    int,
+                    const char* const*,
+                    sqlite3_vtab**,
+                    char**);
+  static int Destroy(sqlite3_vtab*);
+
+  static int Connect(sqlite3*,
+                     void*,
+                     int,
+                     const char* const*,
+                     sqlite3_vtab**,
+                     char**);
+  static int Disconnect(sqlite3_vtab*);
+
+  static int BestIndex(sqlite3_vtab*, sqlite3_index_info*);
+
+  static int Open(sqlite3_vtab*, sqlite3_vtab_cursor**);
+  static int Close(sqlite3_vtab_cursor*);
+
+  static int Filter(sqlite3_vtab_cursor*,
+                    int,
+                    const char*,
+                    int,
+                    sqlite3_value**);
+  static int Next(sqlite3_vtab_cursor*);
+  static int Eof(sqlite3_vtab_cursor*);
+  static int Column(sqlite3_vtab_cursor*, sqlite3_context*, int);
+  static int Rowid(sqlite3_vtab_cursor*, sqlite_int64*);
+
+  static int Begin(sqlite3_vtab*) { return SQLITE_OK; }
+  static int Sync(sqlite3_vtab*) { return SQLITE_OK; }
+  static int Commit(sqlite3_vtab*) { return SQLITE_OK; }
+  static int Rollback(sqlite3_vtab*) { return SQLITE_OK; }
+  static int Savepoint(sqlite3_vtab* t, int r) {
+    Vtab* vtab = GetVtab(t);
+    sqlite::ModuleStateManager<ChunkTableModule>::OnSavepoint(vtab->state, r);
+    return SQLITE_OK;
+  }
+  static int Release(sqlite3_vtab* t, int r) {
+    Vtab* vtab = GetVtab(t);
+    sqlite::ModuleStateManager<ChunkTableModule>::OnRelease(vtab->state, r);
+    return SQLITE_OK;
+  }
+  static int RollbackTo(sqlite3_vtab* t, int r) {
+    Vtab* vtab = GetVtab(t);
+    sqlite::ModuleStateManager<ChunkTableModule>::OnRollbackTo(vtab->state, r);
+    return SQLITE_OK;
+  }
+
+  static constexpr sqlite3_module kModule = CreateModule();
+};
+
+}  // namespace perfetto::trace_processor
+
+#endif  // SRC_TRACE_PROCESSOR_PERFETTO_SQL_ENGINE_CHUNK_TABLE_MODULE_H_

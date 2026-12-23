@@ -27,6 +27,8 @@
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/hash_aggregate.h"
@@ -198,6 +200,8 @@ struct JoinBuild::Built : OperatorState {
   explicit Built(Context& context) : OperatorState(context) {}
 
   RowStore& rows = NewForRun<RowStore>();
+  JoinKeyOrder key_order = JoinKeyOrder::kGeneral;
+  uint32_t key_col = 0;
   // Until hashed, each key is one more than the one before, from `first`.
   bool& hashed = NewValue<bool>(false);
   int64_t& first = NewValue<int64_t>(0);
@@ -211,15 +215,24 @@ struct JoinBuild::Built : OperatorState {
   RowBatch& replay = NewScratch<RowBatch>();
 };
 
-JoinBuild::JoinBuild(FlexVector<uint32_t> keys, BitVector unread)
-    : keys_(std::move(keys)), unread_(std::move(unread)) {
+JoinBuild::JoinBuild(FlexVector<uint32_t> keys,
+                     BitVector unread,
+                     JoinKeyOrder key_order)
+    : keys_(std::move(keys)),
+      unread_(std::move(unread)),
+      key_order_(key_order) {
   PERFETTO_CHECK(!keys_.empty() && keys_.size() <= GroupTable::kMaxKeys);
+  PERFETTO_CHECK(key_order_ == JoinKeyOrder::kGeneral || keys_.size() == 1);
+  PERFETTO_CHECK(key_order_ != JoinKeyOrder::kSetId ||
+                 keys_[0] >= unread_.size() || !unread_.is_set(keys_[0]));
 }
 
 OperatorState* JoinBuild::MakeSinkState(Context& context) const {
   auto* built = context.NewState<Built>();
   built->rows.SetUnread(&unread_);
   built->table.set_payload_words(1);
+  built->key_order = key_order_;
+  built->key_col = keys_[0];
   return built;
 }
 
@@ -275,6 +288,10 @@ base::Status JoinBuild::HashSequence(Built& b) const {
 base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
                                      OperatorState& state) const {
   Built& b = state.Cast<Built>();
+  if (key_order_ == JoinKeyOrder::kSequence ||
+      key_order_ == JoinKeyOrder::kSetId) {
+    return b.rows.Append(in, b.context());
+  }
   if (in.size() && (b.hashed || !Continues(in, b))) {
     if (!b.hashed) {
       RETURN_IF_ERROR(HashSequence(b));
@@ -302,6 +319,14 @@ struct Join::State : OperatorState {
   uint32_t next_of[kMaxBatchRows];
   // The group of each row kept, in the order they are read.
   uint32_t groups[kMaxBatchRows];
+  // State for SetIdSorted direct range probing.
+  uint32_t& probe_idx = NewValue<uint32_t>(0);
+  uint32_t& range_cur = NewValue<uint32_t>(0);
+  uint32_t& range_end = NewValue<uint32_t>(0);
+  uint32_t& unmatched_count = NewValue<uint32_t>(0);
+  uint16_t probe_rows[kMaxBatchRows];
+  uint32_t build_rows[kMaxBatchRows];
+  uint32_t unmatched_rows[kMaxBatchRows];
 };
 
 Join::Join(JoinSpec spec) : spec_(std::move(spec)) {
@@ -330,6 +355,9 @@ OpResult Join::Execute(const RowBatch& in,
     return OpResult::kError;
   }
   auto& b = (*built)->Cast<JoinBuild::Built>();
+  if (b.key_order == JoinKeyOrder::kSetId) {
+    return ExecuteSetId(in, b, s, out);
+  }
   if (!s.started && !Start(in, b, s)) {
     return OpResult::kError;
   }
@@ -442,6 +470,181 @@ void Join::FinishInput(const JoinBuild::Built& b,
     out.mutable_selection().KeepRange(0, 0);
   }
   AddNullColumns(spec_, b.rows, s.context(), out);
+}
+
+namespace {
+
+StorageType ViewOutputType(const ColumnView& view) {
+  return view.kind().Is<ColumnView::SequenceColumn>() ? StorageType{Uint32{}}
+                                                      : view.type();
+}
+
+template <uint32_t kWidth>
+const BitVector* GatherProbeColumn(const ColumnView& view,
+                                   const uint16_t* probe_rows,
+                                   uint32_t count,
+                                   ColumnChunk* chunk) {
+  uint8_t* dst = chunk->Values<uint8_t>();
+  const BitVector* validity = view.validity();
+  bool sequence = view.kind().Is<ColumnView::SequenceColumn>();
+  bool sparse = view.kind().Is<ColumnView::SparseColumn>();
+  const auto* src = static_cast<const uint8_t*>(
+      sparse ? view.sparse_data() : (sequence ? nullptr : view.data()));
+  const uint32_t* popcount = view.popcount();
+  uint32_t start = view.start();
+  if (!validity && !sequence && !sparse) {
+    for (uint32_t i = 0; i < count; ++i) {
+      uint32_t src_idx = start + probe_rows[i];
+      memcpy(dst + uint64_t{i} * kWidth, src + uint64_t{src_idx} * kWidth,
+             kWidth);
+    }
+    return nullptr;
+  }
+  if (validity) {
+    chunk->SizeValidity();
+    chunk->validity.ClearAllBits();
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t src_idx = start + probe_rows[i];
+    uint8_t* out_ptr = dst + uint64_t{i} * kWidth;
+    if (validity) {
+      if (!validity->is_set(src_idx)) {
+        memset(out_ptr, 0, kWidth);
+        continue;
+      }
+      chunk->validity.set(i);
+    }
+    uint32_t at = sparse ? filter::IndexToStorageIndex<SparseNull>(
+                               src_idx, validity, popcount)
+                         : src_idx;
+    if (src) {
+      memcpy(out_ptr, src + uint64_t{at} * kWidth, kWidth);
+    } else {
+      memcpy(out_ptr, &at, sizeof(at));
+    }
+  }
+  return validity ? &chunk->validity : nullptr;
+}
+
+void AddGatheredProbeColumn(const ColumnView& view,
+                            const uint16_t* probe_rows,
+                            uint32_t count,
+                            Context& context,
+                            RowBatch* out) {
+  uint32_t width = ValueWidth(view);
+  ColumnBuffer buffer = context.TakeBuffer(width);
+  ColumnChunk& chunk = buffer.chunk();
+  const BitVector* kept = nullptr;
+  if (width == sizeof(uint32_t)) {
+    kept = GatherProbeColumn<sizeof(uint32_t)>(view, probe_rows, count, &chunk);
+  } else if (width == sizeof(int64_t)) {
+    kept = GatherProbeColumn<sizeof(int64_t)>(view, probe_rows, count, &chunk);
+  } else {
+    PERFETTO_DCHECK(width == sizeof(Variant));
+    kept = GatherProbeColumn<sizeof(Variant)>(view, probe_rows, count, &chunk);
+  }
+  ColumnView out_view =
+      view.kind().Is<ColumnView::VariantColumn>()
+          ? ColumnView::Variants(chunk.Values<Variant>(), 0)
+          : ColumnView::Reference(ViewOutputType(view), chunk.Values<uint8_t>(),
+                                  kept, 0);
+  out->AddColumn(out_view, std::move(buffer));
+}
+
+}  // namespace
+
+OpResult Join::ExecuteSetId(const RowBatch& in,
+                            JoinBuild::Built& b,
+                            State& s,
+                            RowBatch& out) const {
+  const ColumnView& key_col = in.column(spec_.probe_keys[0]);
+  if (!IsInteger(key_col)) {
+    s.Fail(base::ErrStatus("JOIN: the key is not an integer"));
+    return OpResult::kError;
+  }
+  const Selection& sel = in.selection();
+  uint32_t in_size = sel.size();
+  bool is_left = spec_.kind.Is<JoinSpec::Left>();
+  uint32_t emitted = 0;
+
+  if (s.probe_idx < in_size || s.range_cur < s.range_end) {
+    WithIntegerReader(key_col, [&](auto at) {
+      while (emitted < kMaxBatchRows && s.probe_idx < in_size) {
+        uint32_t probe_row = sel[s.probe_idx];
+        if (s.range_cur == s.range_end) {
+          bool valid = key_col.IsValid(probe_row);
+          int64_t k = valid ? at(probe_row) : -1;
+          uint32_t begin = 0;
+          uint32_t end = 0;
+          if (valid && k >= 0 && k <= UINT32_MAX &&
+              b.rows.SetIdRange(b.key_col, static_cast<uint32_t>(k), &begin,
+                                &end)) {
+            s.range_cur = begin;
+            s.range_end = end;
+          } else {
+            if (is_left) {
+              s.unmatched_rows[s.unmatched_count++] = probe_row;
+            }
+            ++s.probe_idx;
+            continue;
+          }
+        }
+        uint32_t take =
+            std::min(s.range_end - s.range_cur, kMaxBatchRows - emitted);
+        uint32_t cur = s.range_cur;
+        for (uint32_t i = 0; i < take; ++i) {
+          s.probe_rows[emitted + i] = static_cast<uint16_t>(probe_row);
+          s.build_rows[emitted + i] = cur + i;
+        }
+        s.range_cur = cur + take;
+        emitted += take;
+        if (s.range_cur == s.range_end) {
+          ++s.probe_idx;
+        }
+      }
+    });
+  }
+
+  if (emitted == 0) {
+    out.CopyFrom(in);
+    if (is_left && s.unmatched_count > 0) {
+      out.mutable_selection().KeepRows(
+          {s.unmatched_rows, s.unmatched_rows + s.unmatched_count});
+    } else {
+      out.mutable_selection().KeepRange(0, 0);
+    }
+    AddNullColumns(spec_, b.rows, s.context(), out);
+    s.probe_idx = 0;
+    s.range_cur = 0;
+    s.range_end = 0;
+    s.unmatched_count = 0;
+    return OpResult::kNeedMoreInput;
+  }
+
+  out.Reset();
+  for (uint32_t c = 0; c < in.column_count(); ++c) {
+    AddGatheredProbeColumn(in.column(c), s.probe_rows, emitted, s.context(),
+                           &out);
+  }
+  if (!spec_.outputs.empty()) {
+    b.rows.Gather(&s.gathered, {s.build_rows, s.build_rows + emitted},
+                  s.context());
+    for (const JoinSpec::Output& output : spec_.outputs) {
+      out.AddColumn(s.gathered.column(output.column),
+                    s.gathered.buffer(output.column));
+    }
+  }
+  out.SetRowCount(emitted);
+
+  if (s.probe_idx < in_size || s.range_cur < s.range_end ||
+      s.unmatched_count > 0) {
+    return OpResult::kHaveMoreOutput;
+  }
+  s.probe_idx = 0;
+  s.range_cur = 0;
+  s.range_end = 0;
+  s.unmatched_count = 0;
+  return OpResult::kNeedMoreInput;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

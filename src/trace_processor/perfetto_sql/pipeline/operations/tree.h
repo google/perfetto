@@ -120,6 +120,9 @@ class GraphTree final : public PlanOperation {
 
   // PlanOperation implementation. Dispatch goes through the base interface.
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
+  void Rewrite(BoundPlan*,
+               PlanNodeId self,
+               const LoweringContext&) const override;
   InputNeeds Needs(uint32_t input) const override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
@@ -135,6 +138,11 @@ class GraphTree final : public PlanOperation {
   ColumnId seed_ = 0;
   // The parent's id, which no input owns.
   ColumnId parent_ = 0;
+  // Set by Rewrite when an ORDER BY on EDGES can be satisfied without a global
+  // sort that scrambles `source_`.
+  core::exec::GraphTreeSpec::TargetOrder target_order_ =
+      core::exec::GraphTreeSpec::TargetOrder::kNone;
+  std::vector<SortKey> edge_order_;
 };
 
 }  // namespace perfetto::trace_processor::pipeline

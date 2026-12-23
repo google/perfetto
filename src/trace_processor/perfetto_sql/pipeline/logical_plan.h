@@ -39,6 +39,9 @@ class StringPool;
 namespace core::dataframe {
 class Dataframe;
 }  // namespace core::dataframe
+namespace core::exec {
+class ChunkTable;
+}  // namespace core::exec
 }  // namespace perfetto::trace_processor
 
 namespace perfetto::trace_processor::pipeline {
@@ -325,6 +328,9 @@ struct Bindings {
 
   // By node, the dataframe a scan reads. Unset for any other node.
   std::vector<std::optional<Dataframe>> dataframes;
+
+  // By node, the chunk table a scan reads. Unset for any other node.
+  std::vector<std::shared_ptr<const core::exec::ChunkTable>> chunk_tables;
 
   // By column, its type: the one it was written with, unless a dataframe
   // passed to the plan decides it.

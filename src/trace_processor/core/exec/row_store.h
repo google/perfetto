@@ -111,6 +111,14 @@ class RowStore {
   }
   uint32_t RowPlace(uint32_t row) const { return PlaceOf(row); }
 
+  // Finds the contiguous range [out_begin, out_end) of rows equal to `val` in
+  // a non-null Uint32 SetIdSorted column held by this store. Returns false if
+  // `val` is out of bounds or not present at row `val`.
+  bool SetIdRange(uint32_t column,
+                  uint32_t val,
+                  uint32_t* out_begin,
+                  uint32_t* out_end);
+
   // Lets go of every row held.
   void Clear();
 
@@ -196,6 +204,7 @@ class RowStore {
   // it as a sequence (an id column with no stored values).
   FlexVector<bool> nullable_;
   FlexVector<bool> sequence_;
+  FlexVector<bool> sparse_;
   // The rows being packed, until there are a batch's worth or a batch is
   // shared after them.
   BatchBuffer packing_;

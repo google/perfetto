@@ -36,14 +36,17 @@
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_value_cast.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
+#include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -93,6 +96,17 @@ PlanType ColumnType(const dataframe::Dataframe& dataframe, uint32_t i) {
   return PlanType(type.Is<core::Id>() ? StorageType{core::Uint32{}} : type);
 }
 
+PlanType ChunkColumnType(const core::exec::ChunkTable& table, uint32_t i) {
+  const core::exec::ChunkTableColumnSpec& spec = table.columns()[i];
+  if (spec.is_null_only) {
+    return PlanType::Null();
+  }
+  if (spec.kind.Is<core::exec::ColumnView::VariantColumn>()) {
+    return PlanType::Unknown();
+  }
+  return PlanType(spec.type);
+}
+
 bool SameType(const PlanType& a, const PlanType& b) {
   std::optional<StorageType> x = a.storage();
   std::optional<StorageType> y = b.storage();
@@ -124,6 +138,11 @@ PlanType Scan::ColumnTypeFor(const dataframe::Dataframe& dataframe,
   return ColumnType(dataframe, index);
 }
 
+PlanType Scan::ColumnTypeFor(const core::exec::ChunkTable& table,
+                             uint32_t index) {
+  return ChunkColumnType(table, index);
+}
+
 PlanNodeId Scan::AddToPlan(LogicalPlan* plan,
                            const dataframe::Dataframe& dataframe,
                            std::string name,
@@ -151,6 +170,7 @@ void Scan::Bind(BoundPlan* bound,
 
 std::optional<uint32_t> Scan::Prune(std::vector<bool>* needed) {
   auto* dataframe = std::get_if<Scan::Dataframe>(&source_);
+  auto* chunk_table = std::get_if<Scan::ChunkTable>(&source_);
   auto* arg = std::get_if<Scan::DataframeArg>(&source_);
   bool has_arg_read = arg && !arg->read.empty();
   uint32_t kept = 0;
@@ -159,6 +179,8 @@ std::optional<uint32_t> Scan::Prune(std::vector<bool>* needed) {
       columns_[kept] = columns_[i];
       if (dataframe) {
         dataframe->read[kept] = dataframe->read[i];
+      } else if (chunk_table) {
+        chunk_table->read[kept] = chunk_table->read[i];
       } else if (has_arg_read) {
         arg->read[kept] = arg->read[i];
       }
@@ -172,6 +194,8 @@ std::optional<uint32_t> Scan::Prune(std::vector<bool>* needed) {
   columns_.resize(kept);
   if (dataframe) {
     dataframe->read.resize(kept);
+  } else if (chunk_table) {
+    chunk_table->read.resize(kept);
   } else if (has_arg_read) {
     arg->read.resize(kept);
   }
@@ -185,6 +209,14 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
   }
   const std::optional<Bindings::Dataframe>& data =
       c.bound().bindings.dataframes[c.self()];
+  if (!data) {
+    const std::shared_ptr<const core::exec::ChunkTable>& table =
+        c.bound().bindings.chunk_tables[c.self()];
+    if (table) {
+      out.estimate = core::RowModel(static_cast<double>(table->row_count()));
+    }
+    return out;
+  }
   for (uint32_t i = 0; data && i < columns_.size(); ++i) {
     const dataframe::Column& column = *data->columns[i];
     bool unique = column.duplicate_state.Is<core::NoDuplicates>();
@@ -195,7 +227,10 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
     out.stats.push_back(
         {columns_[i].id,
          unique ? rows : static_cast<double>(column.estimated_distinct),
-         !search_ && column.storage.type().Is<core::Id>()});
+         !search_ && column.storage.type().Is<core::Id>(),
+         !search_ && column.storage.type().Is<core::Uint32>() &&
+             column.null_storage.nullability().Is<core::NonNull>() &&
+             column.sort_state.Is<core::SetIdSorted>()});
   }
   if (data) {
     out.estimate = core::RowModel(static_cast<double>(data->row_count));
@@ -232,6 +267,19 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
 
 void Scan::Lower(Lowering* c, const PlanNode& node) const {
   PERFETTO_DCHECK(!c->has_source());
+  if (auto* chunk = std::get_if<Scan::ChunkTable>(&source_)) {
+    std::shared_ptr<const core::exec::ChunkTable> table =
+        c->QueryChunkTable(node);
+    PERFETTO_CHECK(table);
+    std::vector<uint32_t> indices;
+    indices.reserve(chunk->read.size());
+    for (const ScanDataframeColumn& col : chunk->read) {
+      indices.push_back(col.index);
+    }
+    c->SetSource(
+        c->New<ex::ChunkTableScan>(std::move(table), std::move(indices)));
+    return;
+  }
   // SQL is moved out into dataframe arguments, and every scan is bound to a
   // dataframe, before a plan is run.
   const Bindings::Dataframe& data = c->QueryDataframe(node);
@@ -393,6 +441,35 @@ base::Status Scan::ResolveDataframes(const LogicalPlan& plan,
                                      PlanNodeId self,
                                      const Catalog* catalog,
                                      Bindings* bindings) const {
+  if (auto* chunk = std::get_if<Scan::ChunkTable>(&source_)) {
+    if (!catalog) {
+      return base::ErrStatus(
+          "Pipeline: cannot resolve table '%s' without a catalog",
+          chunk->name.c_str());
+    }
+    std::shared_ptr<const core::exec::ChunkTable> table =
+        catalog->FindChunkTable(chunk->name);
+    if (!table) {
+      return base::ErrStatus("Pipeline: table '%.*s' no longer exists",
+                             static_cast<int>(chunk->name.size()),
+                             chunk->name.data());
+    }
+    base::Span<const core::exec::ChunkTableColumnSpec> cols = table->columns();
+    for (uint32_t i = 0; i < chunk->read.size(); ++i) {
+      uint32_t index = chunk->read[i].index;
+      if (index >= cols.size() ||
+          cols[index].name != plan.names().text(chunk->read[i].name) ||
+          !SameType(ChunkColumnType(*table, index),
+                    plan.columns()[columns_[i].id].type)) {
+        return base::ErrStatus(
+            "Pipeline: table '%.*s' has changed since the pipeline was "
+            "compiled",
+            static_cast<int>(chunk->name.size()), chunk->name.data());
+      }
+    }
+    bindings->chunk_tables[self] = std::move(table);
+    return base::OkStatus();
+  }
   auto* data = std::get_if<Scan::Dataframe>(&source_);
   if (!data) {
     return base::OkStatus();
@@ -548,8 +625,10 @@ void Scan::Serialize(PlanCodec& c) {
       source_ = Dataframe();
     } else if (kind == base::variant_index<Source, std::string>()) {
       source_ = std::string();
-    } else {
+    } else if (kind == base::variant_index<Source, DataframeArg>()) {
       source_ = DataframeArg();
+    } else {
+      source_ = ChunkTable();
     }
   }
   c.Vec(&columns_);
@@ -560,6 +639,11 @@ void Scan::Serialize(PlanCodec& c) {
   if (auto* arg = std::get_if<DataframeArg>(&source_)) {
     c.Pod(&arg->index);
     c.Vec(&arg->read);
+    return;
+  }
+  if (auto* chunk = std::get_if<ChunkTable>(&source_)) {
+    c.Str(&chunk->name);
+    c.Vec(&chunk->read);
     return;
   }
   auto& data = std::get<Dataframe>(source_);

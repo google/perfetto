@@ -407,11 +407,11 @@ Columns Aggregate(const HashAggregateSpec& spec,
                   base::Status* status = nullptr) {
   ObjectArena arena;
   test::BatchesSource source(std::move(batches));
-  test::AfterBreaker run(
-      source, {},
-      arena.New<HashAggregate>(HashAggregateSpec{
-          FlexVector<uint32_t>::CopyOf(spec.key_columns),
-          FlexVector<AggregateCall>::CopyOf(spec.aggregates)}));
+  test::AfterBreaker run(source, {},
+                         arena.New<HashAggregate>(HashAggregateSpec{
+                             FlexVector<uint32_t>::CopyOf(spec.key_columns),
+                             FlexVector<AggregateCall>::CopyOf(spec.aggregates),
+                             spec.dense_key_index}));
   Columns out;
   base::Status ended = run.Drain([&](const RowBatch& batch) {
     EXPECT_TRUE(out.empty());
@@ -615,6 +615,34 @@ TEST(HashAggregateTest, FindAggregateCaseInsensitive) {
   ASSERT_NE(sum_i64, nullptr);
   EXPECT_EQ(FindAggregateOverload("sum", kInt64), sum_i64);
   EXPECT_EQ(FindAggregateOverload("SuM", kInt64), sum_i64);
+}
+
+TEST(HashAggregateTest, DenseKeyIndexMultiColumnNullsAndEmpty) {
+  std::vector<int64_t> dense = {0, 1, 0, 2, 1};
+  std::vector<int64_t> extra = {10, 20, 10, 0, 20};
+  std::vector<int64_t> values = {1, 2, 3, 4, 5};
+  BitVector extra_valid = BitVector::CreateWithSize(5, true);
+  extra_valid.clear(3);
+
+  RowBatch in;
+  in.AddBorrowedColumn(
+      ColumnView::Reference(StorageType{Int64{}}, dense.data()));
+  in.AddBorrowedColumn(
+      ColumnView::Reference(StorageType{Int64{}}, extra.data(), &extra_valid));
+  in.AddBorrowedColumn(
+      ColumnView::Reference(StorageType{Int64{}}, values.data()));
+  in.SetRowCount(5);
+
+  HashAggregateSpec spec{{0, 1}, {test::IntAggregate("SUM", 2)}, 0};
+  Columns out = Aggregate(spec, {&in});
+  ASSERT_EQ(out.size(), 3u);
+  EXPECT_THAT(out[0], testing::ElementsAre(0, 1, 2));
+  EXPECT_THAT(out[1], testing::ElementsAre(10, 20, std::nullopt));
+  EXPECT_THAT(out[2], testing::ElementsAre(4, 7, 4));
+
+  // Empty input produces no groups.
+  Columns empty_out = Aggregate(spec, {});
+  EXPECT_TRUE(empty_out.empty());
 }
 
 }  // namespace

@@ -45,7 +45,10 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/chunk_table_module.h"
 #include "src/trace_processor/perfetto_sql/engine/connection_catalog.h"
 #include "src/trace_processor/perfetto_sql/engine/created_function.h"
 #include "src/trace_processor/perfetto_sql/engine/dataframe_module.h"
@@ -299,52 +302,6 @@ base::StatusOr<std::vector<std::string>> GetColumnNamesFromSelectStatement(
   return column_names;
 }
 
-// Reads the cells of a pipeline's current row into a dataframe builder.
-struct PipelineRowFetcher : public dataframe::ValueFetcher {
-  enum class Type { kInt64, kDouble, kString, kNull, kBytes };
-  static constexpr Type kInt64 = Type::kInt64;
-  static constexpr Type kDouble = Type::kDouble;
-  static constexpr Type kString = Type::kString;
-  static constexpr Type kNull = Type::kNull;
-  static constexpr Type kBytes = Type::kBytes;
-
-  Type GetValueType(uint32_t column) {
-    rows->Cell(column, *this);
-    return type;
-  }
-  int64_t GetInt64Value(uint32_t) const { return int_value; }
-  double GetDoubleValue(uint32_t) const { return double_value; }
-  const char* GetStringValue(uint32_t) const { return string_value; }
-
-  void OnCell(int64_t v) {
-    type = kInt64;
-    int_value = v;
-  }
-  void OnCell(uint32_t v) {
-    type = kInt64;
-    int_value = v;
-  }
-  void OnCell(int32_t v) {
-    type = kInt64;
-    int_value = v;
-  }
-  void OnCell(double v) {
-    type = kDouble;
-    double_value = v;
-  }
-  void OnCell(NullTermStringView v) {
-    type = kString;
-    string_value = v.data();
-  }
-  void OnCell(std::nullptr_t) { type = kNull; }
-
-  const pipeline::RowIterator* rows = nullptr;
-  Type type = kNull;
-  int64_t int_value = 0;
-  double double_value = 0;
-  const char* string_value = nullptr;
-};
-
 constexpr std::array<std::string_view, 8> kTokensAllowedInMacro{
     "ColumnNameList", "_ProjectionFragment", "_TableNameList",  "ColumnName",
     "Expr",           "TableOrSubquery",     "UnparenExprList", "ExprList",
@@ -409,6 +366,58 @@ GetTypesFromSelectStatement(
     types.push_back(*type_or);
   }
   return types;
+}
+
+base::Status ValidateChunkTableTypes(
+    const core::exec::ChunkTable& table,
+    const std::vector<dataframe::AdhocDataframeBuilder::ColumnType>& types,
+    const std::string& table_name) {
+  if (types.empty()) {
+    return base::OkStatus();
+  }
+  using ColumnType = dataframe::AdhocDataframeBuilder::ColumnType;
+  base::Span<const core::exec::ChunkTableColumnSpec> cols = table.columns();
+  PERFETTO_DCHECK(cols.size() == types.size());
+  for (uint32_t c = 0; c < cols.size(); ++c) {
+    if (cols[c].is_null_only) {
+      continue;
+    }
+    if (cols[c].kind.Is<core::exec::ColumnView::VariantColumn>()) {
+      for (uint32_t ch = 0; ch < table.chunk_count(); ++ch) {
+        const core::exec::Chunk& chunk = table.chunk(ch);
+        const auto* vals = reinterpret_cast<const core::exec::Variant*>(
+            chunk.columns[c].data.data());
+        for (uint32_t r = 0; r < chunk.row_count; ++r) {
+          const core::ValueType& vt = vals[r].type;
+          if (vt.Is<core::Null>()) {
+            continue;
+          }
+          bool ok =
+              (types[c] == ColumnType::kInt64 && vt.Is<core::Int64>()) ||
+              (types[c] == ColumnType::kDouble && vt.Is<core::Double>()) ||
+              (types[c] == ColumnType::kString && vt.Is<core::String>());
+          if (!ok) {
+            return base::ErrStatus(
+                "CREATE PERFETTO TABLE(%s): column '%s' has unexpected type",
+                table_name.c_str(), cols[c].name.c_str());
+          }
+        }
+      }
+      continue;
+    }
+    const core::StorageType& st = cols[c].type;
+    bool is_int = st.Is<core::Id>() || st.Is<core::Uint32>() ||
+                  st.Is<core::Int32>() || st.Is<core::Int64>();
+    bool ok = (types[c] == ColumnType::kInt64 && is_int) ||
+              (types[c] == ColumnType::kDouble && st.Is<core::Double>()) ||
+              (types[c] == ColumnType::kString && st.Is<core::String>());
+    if (!ok) {
+      return base::ErrStatus(
+          "CREATE PERFETTO TABLE(%s): column '%s' has unexpected type",
+          table_name.c_str(), cols[c].name.c_str());
+    }
+  }
+  return base::OkStatus();
 }
 
 }  // namespace
@@ -510,6 +519,13 @@ PerfettoSqlConnection::PerfettoSqlConnection(
     dataframe_context_ = ctx.get();
     RegisterVirtualTableModule<DataframeModule>("__intrinsic_dataframe",
                                                 std::move(ctx));
+  }
+  {
+    auto ctx = std::make_unique<ChunkTableModule::Context>(
+        database_->committed_chunk_tables());
+    chunk_table_context_ = ctx.get();
+    RegisterVirtualTableModule<ChunkTableModule>("__intrinsic_chunk_table",
+                                                 std::move(ctx));
   }
 }
 
@@ -1080,6 +1096,12 @@ const dataframe::Dataframe* PerfettoSqlConnection::GetDataframeOrNull(
   return state ? state->dataframe : nullptr;
 }
 
+std::shared_ptr<const core::exec::ChunkTable>
+PerfettoSqlConnection::GetChunkTableOrNull(std::string_view name) const {
+  auto* state = chunk_table_context_->GetStateByName(name);
+  return state ? state->table : nullptr;
+}
+
 void PerfettoSqlConnection::Interrupt() {
   // Without progress handlers nothing could stop a running statement, so
   // interrupts are not supported there (see TraceProcessor::InterruptQuery()).
@@ -1148,24 +1170,81 @@ base::Status PerfettoSqlConnection::ExecuteCreateTable(
                     [&create_table](metatrace::Record* record) {
                       record->AddArg("table_name", create_table.name);
                     });
-  // A body which is a pipeline is read without SQLite.
-  std::optional<SqliteConnection::PreparedStatement> stmt;
-  std::optional<pipeline::RowIterator> rows;
-  std::vector<std::string> column_names;
-  if (auto* sql = std::get_if<SqlSource>(&create_table.body)) {
-    stmt = connection_->PrepareStatement(std::move(*sql));
-    RETURN_IF_ERROR(stmt->status());
-    ASSIGN_OR_RETURN(column_names, GetColumnNamesFromSelectStatement(
-                                       *stmt, "CREATE PERFETTO TABLE"));
-  } else {
-    ASSIGN_OR_RETURN(
-        rows, RunPipeline(std::move(
-                  std::get<pipeline::PreparedStatement>(create_table.body))));
-    for (uint32_t i = 0; i < rows->column_count(); ++i) {
-      column_names.push_back(rows->column_name(i));
+  // A body which is a pipeline is materialized directly into a ChunkTable
+  // without SQLite or row-by-row dataframe building.
+  if (auto* pipe_stmt =
+          std::get_if<pipeline::PreparedStatement>(&create_table.body)) {
+    ASSIGN_OR_RETURN(pipeline::BatchIterator batches,
+                     RunPipelineBatches(std::move(*pipe_stmt)));
+    std::vector<std::string> column_names;
+    column_names.reserve(batches.column_count());
+    for (uint32_t i = 0; i < batches.column_count(); ++i) {
+      column_names.push_back(batches.column_name(i));
     }
     RETURN_IF_ERROR(CheckColumnNames(column_names, "CREATE PERFETTO TABLE"));
+    ASSIGN_OR_RETURN(auto schema, ValidateAndGetEffectiveSchema(
+                                      column_names, create_table.schema,
+                                      "CREATE PERFETTO TABLE"));
+    ASSIGN_OR_RETURN(auto types,
+                     GetTypesFromSelectStatement(false, schema, column_names,
+                                                 create_table.name,
+                                                 "CREATE PERFETTO TABLE"));
+
+    core::exec::ChunkTableBuilder chunk_builder(std::move(column_names), pool_);
+    std::vector<core::exec::ColumnView> views(batches.column_count());
+    while (std::optional<pipeline::Batch> batch = batches.Next()) {
+      for (uint32_t i = 0; i < views.size(); ++i) {
+        views[i] = batch->column(i);
+      }
+      chunk_builder.Append(views, batch->selection());
+    }
+    RETURN_IF_ERROR(batches.status());
+    std::shared_ptr<const core::exec::ChunkTable> chunk_table =
+        chunk_builder.Build();
+    RETURN_IF_ERROR(
+        ValidateChunkTableTypes(*chunk_table, types, create_table.name));
+
+    base::StackString<1024> drop("DROP TABLE IF EXISTS %s;",
+                                 create_table.name.c_str());
+    base::StackString<1024> sql_str(
+        R"(
+        SAVEPOINT create_table_using_chunk_table;
+        %s
+        CREATE VIRTUAL TABLE %s USING __intrinsic_chunk_table;
+        RELEASE SAVEPOINT create_table_using_chunk_table;
+        )",
+        create_table.replace ? drop.c_str() : "", create_table.name.c_str());
+
+    PERFETTO_CHECK(!chunk_table_context_->temporary_create_state);
+    chunk_table_context_->temporary_create_state =
+        std::make_unique<ChunkTableModule::State>(std::move(chunk_table));
+
+    auto exec_res = Execute(
+        SqlSource::FromTraceProcessorImplementation(sql_str.ToStdString()));
+    if (exec_res.ok()) {
+      PERFETTO_CHECK(!chunk_table_context_->temporary_create_state);
+    } else {
+      chunk_table_context_->temporary_create_state.reset();
+      auto rollback_res = Execute(SqlSource::FromTraceProcessorImplementation(
+          "ROLLBACK TO create_table_using_chunk_table; "
+          "RELEASE create_table_using_chunk_table;"));
+      if (!rollback_res.ok()) {
+        PERFETTO_LOG(
+            "Failed to rollback after CREATE PERFETTO TABLE(%s): %s. Original "
+            "error: %s",
+            create_table.name.c_str(), rollback_res.status().c_message(),
+            exec_res.status().c_message());
+      }
+    }
+    return exec_res.status();
   }
+
+  SqliteConnection::PreparedStatement stmt = connection_->PrepareStatement(
+      std::move(std::get<SqlSource>(create_table.body)));
+  RETURN_IF_ERROR(stmt.status());
+  ASSIGN_OR_RETURN(
+      std::vector<std::string> column_names,
+      GetColumnNamesFromSelectStatement(stmt, "CREATE PERFETTO TABLE"));
   ASSIGN_OR_RETURN(auto schema, ValidateAndGetEffectiveSchema(
                                     column_names, create_table.schema,
                                     "CREATE PERFETTO TABLE"));
@@ -1174,31 +1253,15 @@ base::Status PerfettoSqlConnection::ExecuteCreateTable(
                                    create_table.name, "CREATE PERFETTO TABLE"));
   const std::string error_context =
       "CREATE PERFETTO TABLE(" + create_table.name + ")";
-  std::optional<dataframe::RuntimeDataframeBuilder> builder;
-  if (stmt) {
-    stmt->Step();
-    RETURN_IF_ERROR(stmt->status());
-    SqliteDataframeBuilderOptions options;
-    options.column_types = std::move(types);
-    ASSIGN_OR_RETURN(builder, BuildRuntimeDataframeFromSqliteStatement(
-                                  pool_, std::move(column_names), &*stmt,
-                                  error_context, std::move(options)));
-  } else {
-    builder.emplace(
-        std::move(column_names), pool_,
-        dataframe::RuntimeDataframeBuilder::Options{
-            std::move(types), dataframe::NullabilityType::kSparseNull});
-    PipelineRowFetcher fetcher;
-    fetcher.rows = &*rows;
-    for (bool has_row = rows->Open(); has_row; has_row = rows->Next()) {
-      if (!builder->AddRow(&fetcher)) {
-        return base::ErrStatus("%s: %s", error_context.c_str(),
-                               builder->status().c_message());
-      }
-    }
-    RETURN_IF_ERROR(rows->status());
-  }
-  ASSIGN_OR_RETURN(auto dataframe, std::move(*builder).Build());
+  stmt.Step();
+  RETURN_IF_ERROR(stmt.status());
+  SqliteDataframeBuilderOptions options;
+  options.column_types = std::move(types);
+  ASSIGN_OR_RETURN(dataframe::RuntimeDataframeBuilder builder,
+                   BuildRuntimeDataframeFromSqliteStatement(
+                       pool_, std::move(column_names), &stmt, error_context,
+                       std::move(options)));
+  ASSIGN_OR_RETURN(auto dataframe, std::move(builder).Build());
 
   base::StackString<1024> drop("DROP TABLE IF EXISTS %s;",
                                create_table.name.c_str());
@@ -1332,6 +1395,26 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::RunPipeline(
   CompiledPipeline compiled{std::move(statement), {}};
   compiled.sql_args = compiled.statement.MoveSqlSourcesToArgs(0);
   return RunPipeline(compiled, {});
+}
+
+base::StatusOr<pipeline::BatchIterator>
+PerfettoSqlConnection::RunPipelineBatches(
+    pipeline::PreparedStatement statement) {
+  CompiledPipeline compiled{std::move(statement), {}};
+  compiled.sql_args = compiled.statement.MoveSqlSourcesToArgs(0);
+  std::vector<const dataframe::Dataframe*> inputs;
+  std::vector<std::shared_ptr<const dataframe::Dataframe>> read;
+  for (const std::string& arg : compiled.sql_args) {
+    auto stmt = connection_->PrepareStatement(
+        SqlSource::FromTraceProcessorImplementation(arg));
+    RETURN_IF_ERROR(stmt.status());
+    stmt.Step();
+    RETURN_IF_ERROR(stmt.status());
+    read.push_back(DataframeOfArg(stmt.sqlite_stmt()));
+    inputs.push_back(read.back().get());
+  }
+  return compiled.statement.Execute(
+      pipeline::ExecutionContext{pool_, catalog_.get(), inputs});
 }
 
 std::optional<std::string> PerfettoSqlConnection::FindPipelineView(

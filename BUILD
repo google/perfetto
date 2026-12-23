@@ -2746,6 +2746,8 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/aggregate_function.h",
         "src/trace_processor/core/exec/assert_type.cc",
         "src/trace_processor/core/exec/assert_type.h",
+        "src/trace_processor/core/exec/chunk_table.cc",
+        "src/trace_processor/core/exec/chunk_table.h",
         "src/trace_processor/core/exec/column_chunk.cc",
         "src/trace_processor/core/exec/column_chunk.h",
         "src/trace_processor/core/exec/dataframe_scan.cc",
@@ -4008,6 +4010,8 @@ perfetto_filegroup(
 perfetto_filegroup(
     name = "src_trace_processor_perfetto_sql_engine_engine",
     srcs = [
+        "src/trace_processor/perfetto_sql/engine/chunk_table_module.cc",
+        "src/trace_processor/perfetto_sql/engine/chunk_table_module.h",
         "src/trace_processor/perfetto_sql/engine/connection_catalog.cc",
         "src/trace_processor/perfetto_sql/engine/connection_catalog.h",
         "src/trace_processor/perfetto_sql/engine/created_function.cc",

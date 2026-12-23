@@ -23,7 +23,6 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/ext/base/circular_queue.h"
 
 namespace perfetto::trace_processor::util {
 
@@ -41,38 +40,45 @@ Digraph Digraph::FromEdges(uint32_t node_count,
     graph.offsets[n + 1] += graph.offsets[n];
   }
   graph.targets.resize(targets.size());
-  std::vector<uint32_t> next(graph.offsets.begin(), graph.offsets.end() - 1);
   for (size_t i = 0; i < sources.size(); ++i) {
     PERFETTO_DCHECK(targets[i] < node_count);
-    graph.targets[next[sources[i]]++] = targets[i];
+    graph.targets[graph.offsets[sources[i]]++] = targets[i];
   }
+  for (uint32_t n = node_count; n > 0; --n) {
+    graph.offsets[n] = graph.offsets[n - 1];
+  }
+  graph.offsets[0] = 0;
   return graph;
 }
 
 GraphTree BreadthFirstSearch(const Digraph& graph,
                              const std::vector<uint32_t>& seeds) {
+  constexpr uint32_t kRootParent = GraphTree::kNoParent - 1;
+  uint32_t node_count = graph.node_count();
+  PERFETTO_DCHECK(node_count < kRootParent);
   GraphTree tree;
-  tree.parent.assign(graph.node_count(), GraphTree::kNoParent);
-  std::vector<bool> reached(graph.node_count());
-  base::CircularQueue<uint32_t> queue;
+  tree.parent.assign(node_count, GraphTree::kNoParent);
+  tree.order.reserve(node_count);
   for (uint32_t seed : seeds) {
-    if (!reached[seed]) {
-      reached[seed] = true;
-      queue.emplace_back(seed);
+    if (tree.parent[seed] == GraphTree::kNoParent) {
+      tree.parent[seed] = kRootParent;
+      tree.order.push_back(seed);
     }
   }
-  while (!queue.empty()) {
-    uint32_t node = queue.front();
-    queue.pop_front();
-    tree.order.push_back(node);
-    for (uint32_t i = graph.offsets[node]; i < graph.offsets[node + 1]; ++i) {
+  uint32_t seed_count = static_cast<uint32_t>(tree.order.size());
+  for (size_t head = 0; head < tree.order.size(); ++head) {
+    uint32_t node = tree.order[head];
+    uint32_t end = graph.offsets[node + 1];
+    for (uint32_t i = graph.offsets[node]; i < end; ++i) {
       uint32_t next = graph.targets[i];
-      if (!reached[next]) {
-        reached[next] = true;
+      if (tree.parent[next] == GraphTree::kNoParent) {
         tree.parent[next] = node;
-        queue.emplace_back(next);
+        tree.order.push_back(next);
       }
     }
+  }
+  for (uint32_t i = 0; i < seed_count; ++i) {
+    tree.parent[tree.order[i]] = GraphTree::kNoParent;
   }
   return tree;
 }

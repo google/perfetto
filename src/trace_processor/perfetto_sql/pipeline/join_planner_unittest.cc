@@ -72,6 +72,23 @@ TEST(JoinPlannerTest, BuildsTheCheaperSide) {
   EXPECT_EQ(ChooseBuildSide(big, big), 1u);
 }
 
+TEST(JoinPlannerTest, SetIdBuildCostAndPullFilterAboveJoin) {
+  JoinSide hash_side{1000, 2, false, false, false};
+  JoinSide set_id_side{1000, 2, false, false, true};
+  EXPECT_LT(BuildCost(set_id_side), BuildCost(hash_side));
+  EXPECT_EQ(ChooseBuildSide(set_id_side, hash_side), 0u);
+
+  // Pulling a filter above an inner join is cheaper when the unfiltered side
+  // is set_id-sorted and the filtered side would otherwise have to be hashed.
+  JoinSide other{100'000, 2, false, false, false};
+  JoinSide filtered{500'000, 2, false, false, false};
+  JoinSide unfiltered{1'000'000, 2, false, false, true};
+  EXPECT_TRUE(ShouldPullFilterAboveJoin(1'000'000, other, filtered, unfiltered,
+                                        100'000, 200'000));
+  EXPECT_FALSE(ShouldPullFilterAboveJoin(1'000'000, other, filtered, hash_side,
+                                         100'000, 200'000));
+}
+
 // Relations of `rows`, each after the first joined to an earlier one by an
 // equality of a set of its own, of domain the larger side's rows.
 Graph Chain(const std::vector<double>& rows,

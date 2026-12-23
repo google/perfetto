@@ -366,7 +366,13 @@ Lowering& Lowering::AddSidePipeline() {
 }
 
 uint32_t Lowering::FinishSide(const ex::Sink* sink) {
-  return plan_->out_->pipelines_.Add(Build(nullptr), sink);
+  if (sink && sink->KeepsSparse()) {
+    std::vector<uint32_t> no_expand;
+    return plan_->out_->pipelines_.Add(
+        Build(&no_expand, LoweringContext::LendSparse{}), sink);
+  }
+  return plan_->out_->pipelines_.Add(Build(nullptr, context().sparse_outputs),
+                                     sink);
 }
 
 std::optional<uint32_t> Lowering::TakeParam(const PlanNode& node,
@@ -413,7 +419,14 @@ const Bindings::Dataframe& Lowering::QueryDataframe(
   return *dataframe;
 }
 
-const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {
+std::shared_ptr<const core::exec::ChunkTable> Lowering::QueryChunkTable(
+    const PlanNode& node) const {
+  return plan_->bound_.bindings.chunk_tables[plan().IdOf(node)];
+}
+
+const ex::Pipeline* Lowering::Build(
+    const std::vector<uint32_t>* outputs,
+    LoweringContext::SparseOutputs sparse_mode) {
   // Chosen first: a sort serving in place keeps sparse columns unexpanded.
   if (outputs && !operators_.empty() &&
       context().sorted_outputs.Is<LoweringContext::SortedInPlace>()) {
@@ -423,8 +436,8 @@ const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {
     }
   }
   core::ObjectArena& arena = plan_->out_->arena_;
-  PlaceExpands(arena, std::move(sparse_columns_), outputs,
-               context().sparse_outputs, &operators_);
+  PlaceExpands(arena, std::move(sparse_columns_), outputs, sparse_mode,
+               &operators_);
   SetUnreadColumns(*source_columns_, outputs, &operators_);
   // Cut at each breaker, which the pipeline so far ends in.
   ex::Pipelines& pipelines = plan_->out_->pipelines_;
@@ -468,7 +481,7 @@ std::unique_ptr<PhysicalPlan> PlanLowering::Finish() {
     out_->columns_.push_back(
         {plan().names().text(column.name), outputs.back()});
   }
-  out_->pipeline_ = lowering.Build(&outputs);
+  out_->pipeline_ = lowering.Build(&outputs, context_.sparse_outputs);
   return std::move(out_);
 }
 

@@ -147,6 +147,11 @@ struct GraphTreeSpec {
   uint32_t source_column = 0;
   uint32_t target_column = 0;
 
+  // If set, sorts each node's outgoing edges by target node id after
+  // building the adjacency list, avoiding a global sort that scrambles src.
+  enum class TargetOrder : uint8_t { kNone, kAscending, kDescending };
+  TargetOrder target_order = TargetOrder::kNone;
+
   // The nodes the tree grows from, by Int64 id.
   uint32_t seeds = 0;
   uint32_t seed_column = 0;

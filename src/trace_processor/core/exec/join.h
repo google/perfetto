@@ -32,8 +32,15 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-// A join's build side: keys counting up by one are found by subtraction, others
-// by hash.
+// What the planner guarantees about a join build side's key column.
+enum class JoinKeyOrder {
+  kGeneral,
+  kSequence,
+  kSetId,
+};
+
+// A join's build side: keys counting up by one are found by subtraction,
+// SetIdSorted keys by direct range lookup, and others by hash.
 class JoinBuild final : public Sink {
  public:
   static constexpr char kType = 0;
@@ -41,11 +48,16 @@ class JoinBuild final : public Sink {
 
   // `keys` are the columns holding the join keys. `unread[c]` is true for
   // each column the join doesn't output; those columns aren't stored.
-  JoinBuild(FlexVector<uint32_t> keys, BitVector unread);
+  JoinBuild(FlexVector<uint32_t> keys,
+            BitVector unread,
+            JoinKeyOrder key_order);
 
   OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
                             OperatorState& state) const override;
+  bool KeepsSparse() const override {
+    return key_order_ != JoinKeyOrder::kGeneral;
+  }
 
   // The rows built and how to find them by key, which Join reads.
   struct Built;
@@ -60,6 +72,7 @@ class JoinBuild final : public Sink {
 
   FlexVector<uint32_t> keys_;
   BitVector unread_;
+  JoinKeyOrder key_order_;
 };
 
 struct JoinSpec {
@@ -112,6 +125,10 @@ class Join final : public Operator {
                    State& s,
                    const RowBatch& in,
                    RowBatch& out) const;
+  OpResult ExecuteSetId(const RowBatch& in,
+                        JoinBuild::Built& b,
+                        State& s,
+                        RowBatch& out) const;
 
   JoinSpec spec_;
 };

@@ -67,7 +67,8 @@ struct Result {
 // Outputs each probe row's value and the build row's value.
 Result RunJoin(JoinSpec::Kind kind,
                std::vector<const RowBatch*> build,
-               std::vector<const RowBatch*> probe) {
+               std::vector<const RowBatch*> probe,
+               JoinKeyOrder key_order = JoinKeyOrder::kGeneral) {
   ObjectArena arena;
   Pipelines pipelines;
   test::BatchesSource build_source(std::move(build));
@@ -75,7 +76,11 @@ Result RunJoin(JoinSpec::Kind kind,
   keys.push_back(0);
   BitVector unread = BitVector::CreateWithSize(2, true);
   unread.clear(1);
-  JoinBuild sink(FlexVector<uint32_t>::CopyOf(keys), std::move(unread));
+  if (key_order == JoinKeyOrder::kSetId) {
+    unread.clear(0);
+  }
+  JoinBuild sink(FlexVector<uint32_t>::CopyOf(keys), std::move(unread),
+                 key_order);
   uint32_t id = pipelines.Add(
       arena.New<Pipeline>(build_source, FlexVector<Pipeline::Step>()), &sink);
   JoinSpec spec;
@@ -111,8 +116,9 @@ Result RunJoin(JoinSpec::Kind kind,
 
 std::vector<Row> Rows(JoinSpec::Kind kind,
                       std::vector<const RowBatch*> build,
-                      std::vector<const RowBatch*> probe) {
-  Result result = RunJoin(kind, std::move(build), std::move(probe));
+                      std::vector<const RowBatch*> probe,
+                      JoinKeyOrder key_order = JoinKeyOrder::kGeneral) {
+  Result result = RunJoin(kind, std::move(build), std::move(probe), key_order);
   EXPECT_TRUE(result.status.ok()) << result.status.message();
   return result.rows;
 }
@@ -186,6 +192,46 @@ TEST(JoinTest, EmptyBuildSide) {
   RowBatch empty = Batch({Ints(keys), Ints(values)}, 0);
   EXPECT_THAT(Rows(kLeft, {&empty}, {&probe}),
               testing::ElementsAre(Row{0, std::nullopt}, Row{1, std::nullopt}));
+}
+
+TEST(JoinTest, SequenceAndSetIdKeyOrders) {
+  // Sequence build side: keys 0..3 -> values 10..40.
+  std::vector<int64_t> seq_keys = {0, 1, 2, 3};
+  std::vector<int64_t> seq_vals = {10, 20, 30, 40};
+  RowBatch seq_build = Batch({Ints(seq_keys), Ints(seq_vals)}, 4);
+  std::vector<int64_t> probe_keys = {3, 0, 5};
+  std::vector<int64_t> probe_vals = {100, 101, 102};
+  RowBatch seq_probe = Batch({Ints(probe_keys), Ints(probe_vals)}, 3);
+  EXPECT_THAT(Rows(kInner, {&seq_build}, {&seq_probe}, JoinKeyOrder::kSequence),
+              testing::ElementsAre(Row{100, 40}, Row{101, 10}));
+  EXPECT_THAT(
+      Rows(kLeft, {&seq_build}, {&seq_probe}, JoinKeyOrder::kSequence),
+      testing::ElementsAre(Row{100, 40}, Row{101, 10}, Row{102, std::nullopt}));
+
+  // SetId build side: contiguous runs keyed by first-appearance row index.
+  // set_id 0 at [0, 2), set_id 2 at [2, 3), set_id 3 at [3, 6).
+  std::vector<uint32_t> set_ids = {0, 0, 2, 3, 3, 3};
+  BitVector sparse_valid = BitVector::CreateWithSize(6, false);
+  sparse_valid.set(0);
+  sparse_valid.set(2);
+  sparse_valid.set(4);
+  std::vector<uint32_t> popcount = {0};
+  std::vector<int64_t> sparse_vals = {1000, 2000, 3000};
+  RowBatch set_build =
+      Batch({ColumnView::Reference(StorageType{Uint32{}}, set_ids.data()),
+             ColumnView::Sparse(StorageType{Int64{}}, sparse_vals.data(),
+                                &sparse_valid, popcount.data())},
+            6);
+  std::vector<int64_t> sp_keys = {2, 1, 3, 9};
+  std::vector<int64_t> sp_vals = {0, 1, 2, 3};
+  RowBatch set_probe = Batch({Ints(sp_keys), Ints(sp_vals)}, 4);
+  EXPECT_THAT(Rows(kInner, {&set_build}, {&set_probe}, JoinKeyOrder::kSetId),
+              testing::ElementsAre(Row{0, 2000}, Row{2, std::nullopt},
+                                   Row{2, std::nullopt}, Row{2, 3000}));
+  EXPECT_THAT(Rows(kLeft, {&set_build}, {&set_probe}, JoinKeyOrder::kSetId),
+              testing::ElementsAre(Row{0, 2000}, Row{1, std::nullopt},
+                                   Row{2, std::nullopt}, Row{2, std::nullopt},
+                                   Row{2, 3000}, Row{3, std::nullopt}));
 }
 
 }  // namespace

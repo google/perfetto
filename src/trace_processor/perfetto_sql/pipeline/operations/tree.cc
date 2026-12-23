@@ -26,6 +26,7 @@
 #include "perfetto/base/logging.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/tree_accumulate.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -164,6 +165,13 @@ OutputProperties TreeKeyPaths::Derive(DeriveContext& c) const {
   out.open_sort.reset();
   out.columns.push_back(c.ColumnOf(path_));
   out.columns.push_back(c.ColumnOf(parent_path_));
+  std::vector<ColumnId> determined;
+  determined.reserve(1 + keys_.size());
+  determined.push_back(parent_path_);
+  for (ColumnId key : keys_) {
+    determined.push_back(key);
+  }
+  out.dense_keys.push_back({path_, std::move(determined)});
   return out;
 }
 
@@ -207,6 +215,30 @@ std::optional<uint32_t> GraphTree::Prune(std::vector<bool>* needed) {
   return std::nullopt;
 }
 
+void GraphTree::Rewrite(BoundPlan* bound,
+                        PlanNodeId self,
+                        const LoweringContext&) const {
+  std::vector<PlanNode>& nodes = bound->plan.nodes();
+  PlanNode& node = nodes[self];
+  PlanNodeId edge_id = node.children()[1];
+  if (!nodes[edge_id].Is<OrderBy>()) {
+    return;
+  }
+  const std::vector<SortKey>& keys = nodes[edge_id].Cast<OrderBy>().keys();
+  if (keys.empty() || keys[0].column == source_) {
+    return;
+  }
+  auto& gt = node.Cast<GraphTree>();
+  if (keys.size() == 1 && keys[0].column == target_) {
+    gt.target_order_ = keys[0].descending
+                           ? ex::GraphTreeSpec::TargetOrder::kDescending
+                           : ex::GraphTreeSpec::TargetOrder::kAscending;
+  } else {
+    gt.edge_order_ = keys;
+  }
+  node.children()[1] = nodes[edge_id].children()[0];
+}
+
 InputNeeds GraphTree::Needs(uint32_t input) const {
   // Ids are compared across the inputs as integers.
   InputNeeds needs;
@@ -215,6 +247,9 @@ InputNeeds GraphTree::Needs(uint32_t input) const {
   } else if (input == 1) {
     needs.types_first.push_back({source_, core::Int64{}, false});
     needs.types_first.push_back({target_, core::Int64{}, false});
+    if (!edge_order_.empty()) {
+      needs.arranged = OutputProperties::Arrangement{{source_}, edge_order_};
+    }
   } else {
     needs.types_first.push_back({seed_, core::Int64{}, false});
   }
@@ -260,6 +295,7 @@ void GraphTree::Lower(Lowering* c, const PlanNode& node) const {
   spec.source_column = edges.QueryPosition(source_);
   spec.target_column = edges.QueryPosition(target_);
   spec.edges = edges.FinishSide();
+  spec.target_order = target_order_;
   spec.seed_column = seeds.QueryPosition(seed_);
   spec.seeds = seeds.FinishSide();
 

@@ -40,6 +40,9 @@
 namespace perfetto::trace_processor::core::dataframe {
 class Dataframe;
 }  // namespace perfetto::trace_processor::core::dataframe
+namespace perfetto::trace_processor::core::exec {
+class ChunkTable;
+}  // namespace perfetto::trace_processor::core::exec
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -147,6 +150,10 @@ class Builder {
   ScanResult ScanTable(const core::dataframe::Dataframe& schema,
                        std::string_view table_name,
                        base::Span<const TableColumn> columns);
+  // Scans `columns` of a ChunkTable resolved from `ExecutionContext::catalog`.
+  ScanResult ScanChunkTable(const core::exec::ChunkTable& schema,
+                            std::string_view table_name,
+                            base::Span<const TableColumn> columns);
 
   // Scans a SQL relation hoisted into an argument by `MoveSqlSourcesToArgs()`.
   ScanResult ScanSql(std::string_view sql, base::Span<const SqlColumn> columns);

@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,11 +29,13 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/analysis/relation.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/schema/type_mapping.h"
@@ -68,6 +71,17 @@ const dataframe::Dataframe* FindDirectDataframe(
       t->catalog().FindDataframe(SpanText(t->parser(), n.table_name));
   // Columns can only be shared out of a finalized dataframe.
   return dataframe && dataframe->finalized() ? dataframe : nullptr;
+}
+
+std::shared_ptr<const core::exec::ChunkTable> FindDirectChunkTable(
+    Translator* t,
+    const SyntaqlitePerfettoPipeSource& n) {
+  bool table_name =
+      !syntaqlite_node_is_present(n.select) && !IsSpanPresent(n.schema);
+  if (!table_name) {
+    return nullptr;
+  }
+  return t->catalog().FindChunkTable(SpanText(t->parser(), n.table_name));
 }
 
 base::StatusOr<analysis::RelationLineage> AnalyzeSource(Translator* t,
@@ -116,6 +130,40 @@ const dataframe::Dataframe* FindRenamedDataframe(
     columns->push_back({t->Name(column.output_name), *i});
   }
   return dataframe;
+}
+
+std::shared_ptr<const core::exec::ChunkTable> FindRenamedChunkTable(
+    Translator* t,
+    const analysis::RelationLineage& lineage,
+    std::vector<Builder::TableColumn>* columns) {
+  std::optional<std::string_view> origin = lineage.row_origin();
+  if (!origin) {
+    return nullptr;
+  }
+  std::shared_ptr<const core::exec::ChunkTable> table =
+      t->catalog().FindChunkTable(*origin);
+  if (!table) {
+    return nullptr;
+  }
+  base::Span<const core::exec::ChunkTableColumnSpec> specs = table->columns();
+  for (const analysis::ColumnLineage& column : lineage.columns()) {
+    if (column.origins.size() != 1) {
+      return nullptr;
+    }
+    std::optional<uint32_t> found;
+    for (uint32_t i = 0; i < specs.size(); ++i) {
+      if (base::CaseInsensitiveEqual(specs[i].name,
+                                     column.origins[0].column_name)) {
+        found = i;
+        break;
+      }
+    }
+    if (!found) {
+      return nullptr;
+    }
+    columns->push_back({t->Name(column.output_name), *found});
+  }
+  return table;
 }
 
 base::Status CheckSourceNames(Translator* t,
@@ -209,7 +257,18 @@ base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
     }
   }
   Builder::ScanResult out;
-  if (const dataframe::Dataframe* dataframe = FindDirectDataframe(t, *n)) {
+  if (std::shared_ptr<const core::exec::ChunkTable> chunk =
+          FindDirectChunkTable(t, *n)) {
+    std::vector<Builder::TableColumn> columns;
+    base::Span<const core::exec::ChunkTableColumnSpec> specs = chunk->columns();
+    columns.reserve(specs.size());
+    for (uint32_t i = 0; i < specs.size(); ++i) {
+      columns.push_back({t->Name(specs[i].name), i});
+    }
+    out = t->builder().ScanChunkTable(
+        *chunk, SpanText(t->parser(), n->table_name), columns);
+  } else if (const dataframe::Dataframe* dataframe =
+                 FindDirectDataframe(t, *n)) {
     // Hidden from SELECT * in SQLite, so hidden here too.
     std::vector<Builder::TableColumn> columns;
     const std::vector<std::string>& names = dataframe->column_names();
@@ -224,8 +283,12 @@ base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
     ASSIGN_OR_RETURN(analysis::RelationLineage lineage,
                      AnalyzeSource(t, source));
     std::vector<Builder::TableColumn> columns;
-    if (const dataframe::Dataframe* renamed =
-            FindRenamedDataframe(t, lineage, &columns)) {
+    if (std::shared_ptr<const core::exec::ChunkTable> renamed_chunk =
+            FindRenamedChunkTable(t, lineage, &columns)) {
+      out = t->builder().ScanChunkTable(*renamed_chunk, *lineage.row_origin(),
+                                        columns);
+    } else if (const dataframe::Dataframe* renamed =
+                   FindRenamedDataframe(t, lineage, &columns)) {
       out = t->builder().ScanTable(*renamed, *lineage.row_origin(), columns);
     } else {
       std::vector<Builder::SqlColumn> sql_cols;

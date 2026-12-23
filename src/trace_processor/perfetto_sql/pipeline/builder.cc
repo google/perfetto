@@ -32,6 +32,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/hash_aggregate.h"
@@ -212,6 +213,35 @@ Builder::ScanResult Builder::ScanTable(const core::dataframe::Dataframe& schema,
     NamedColumn named{col.name, col_id};
     scan.columns_[i] = named;
     source.read[i] = {col.index, df_name};
+    out_cols.push_back(named);
+  }
+  scan.source_ = source;
+  PlanNodeId node = plan_->AddNode(std::move(scan));
+  return {Relation{node}, std::move(out_cols)};
+}
+
+Builder::ScanResult Builder::ScanChunkTable(
+    const core::exec::ChunkTable& schema,
+    std::string_view table_name,
+    base::Span<const TableColumn> columns) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  auto count = static_cast<uint32_t>(columns.size());
+  pipeline::Scan scan;
+  scan.columns_ = std::vector<NamedColumn>(count);
+  pipeline::ScanChunkTable source;
+  source.name = std::string(table_name);
+  source.read = std::vector<ScanDataframeColumn>(count);
+  std::vector<NamedColumn> out_cols;
+  out_cols.reserve(count);
+  base::Span<const core::exec::ChunkTableColumnSpec> specs = schema.columns();
+  for (uint32_t i = 0; i < count; ++i) {
+    const TableColumn& col = columns[i];
+    NameId col_name = plan_->names().Intern(specs[col.index].name);
+    ColumnId col_id =
+        plan_->AddColumn(col.name, Scan::ColumnTypeFor(schema, col.index));
+    NamedColumn named{col.name, col_id};
+    scan.columns_[i] = named;
+    source.read[i] = {col.index, col_name};
     out_cols.push_back(named);
   }
   scan.source_ = source;

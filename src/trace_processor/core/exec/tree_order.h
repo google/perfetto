@@ -92,9 +92,14 @@ class TreeNumberNodes final : public Transform {
 
     // The number of each id seen.
     // While the ids arriving are 0, 1, 2, ... they are already node numbers,
-    // so the map stays empty.
+    // so both `id_to_node` and `numbers` stay empty. Once non-sequential
+    // non-negative integer ids within kMaxDenseId arrive, `id_to_node` maps
+    // each id to its first-sighting node number. Otherwise we fall back to
+    // `numbers`.
     bool& dense = NewValue<bool>(true);
+    bool& use_array = NewValue<bool>(true);
     uint32_t& numbered = NewValue<uint32_t>();
+    FlexVector<uint32_t>& id_to_node = NewForRun<FlexVector<uint32_t>>();
     base::FlatHashMapV2<Key, uint32_t, KeyHash>& numbers =
         NewForRun<base::FlatHashMapV2<Key, uint32_t, KeyHash>>();
     // Which nodes have had a row of their own, to catch an id used twice.
@@ -109,7 +114,20 @@ class TreeNumberNodes final : public Transform {
   // Numbers a batch of a table scanned in row order whose parents all point
   // back, or returns false having changed nothing.
   bool NumberInOrder(const RowBatch&, uint32_t count, Numbers&, State&) const;
-  bool NumberByKey(const RowBatch&, uint32_t count, Numbers&, State&) const;
+  // Fast path for flat integer ids/parents within kMaxDenseId, preserving
+  // exact order of first sighting. Sets `*handled = true` if the batch was
+  // processed (or failed).
+  void NumberByIntArray(const RowBatch&,
+                        uint32_t count,
+                        Numbers&,
+                        State&,
+                        bool* handled) const;
+  bool NumberByKey(const RowBatch&,
+                   uint32_t count,
+                   uint32_t first,
+                   Numbers&,
+                   State&) const;
+  void MigrateToMap(State&) const;
   uint32_t Number(State&, const Variant& id) const;
 
   uint32_t id_column_;

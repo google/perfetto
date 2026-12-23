@@ -690,7 +690,9 @@ class GraphTreeTest : public ::testing::Test {
     const GraphTree& operator*() const { return *tree; }
   };
 
-  Planned Make(Kind kind) const {
+  Planned Make(Kind kind,
+               GraphTreeSpec::TargetOrder target_order =
+                   GraphTreeSpec::TargetOrder::kNone) const {
     Planned planned;
     planned.pipelines = std::make_unique<Pipelines>();
     GraphTreeSpec spec;
@@ -701,6 +703,7 @@ class GraphTreeTest : public ::testing::Test {
     spec.edges = test::AddStream(arena_, *planned.pipelines, *edges_);
     spec.source_column = 0;
     spec.target_column = 1;
+    spec.target_order = target_order;
     spec.seeds = test::AddStream(arena_, *planned.pipelines, *seeds_);
     spec.seed_column = 0;
     planned.context = std::make_unique<Context>();
@@ -737,8 +740,11 @@ class GraphTreeTest : public ::testing::Test {
     return rows;
   }
 
-  std::vector<Row> Run(Kind kind, base::Status* status = nullptr) const {
-    auto tree = Make(kind);
+  std::vector<Row> Run(Kind kind,
+                       base::Status* status = nullptr,
+                       GraphTreeSpec::TargetOrder target_order =
+                           GraphTreeSpec::TargetOrder::kNone) const {
+    auto tree = Make(kind, target_order);
     auto state = tree->MakeState(*tree.context);
     return Drain(*tree, *state, status);
   }
@@ -818,6 +824,34 @@ TEST_F(GraphTreeTest, ManyBatchesAndRewind) {
     }
     Restart(*tree, *state);
   }
+}
+
+TEST_F(GraphTreeTest, TargetOrderSortsOutgoingEdgesForContiguousAndSparseIds) {
+  // Non-contiguous IDs: 1 -> 5 arrives before 1 -> 3.
+  SetExample({1});
+  EXPECT_THAT(Run(GraphTreeSpec::Bfs{}, nullptr,
+                  GraphTreeSpec::TargetOrder::kAscending),
+              ::testing::ElementsAre(Row{1, 10, std::nullopt, 0, kNoNode},
+                                     Row{3, 30, 1, 1, 0}, Row{5, 50, 1, 2, 0},
+                                     Row{7, 70, 3, 3, 1}));
+  EXPECT_THAT(Run(GraphTreeSpec::Bfs{}, nullptr,
+                  GraphTreeSpec::TargetOrder::kDescending),
+              ::testing::ElementsAre(Row{1, 10, std::nullopt, 0, kNoNode},
+                                     Row{5, 50, 1, 1, 0}, Row{3, 30, 1, 2, 0},
+                                     Row{7, 70, 5, 3, 1}));
+
+  // Contiguous IDs: 0 -> 2 arrives before 0 -> 1.
+  SetGraph({0, 1, 2, 3}, {0, 10, 20, 30}, {0, 0, 1, 2}, {2, 1, 3, 3}, {0});
+  EXPECT_THAT(Run(GraphTreeSpec::Bfs{}, nullptr,
+                  GraphTreeSpec::TargetOrder::kAscending),
+              ::testing::ElementsAre(Row{0, 0, std::nullopt, 0, kNoNode},
+                                     Row{1, 10, 0, 1, 0}, Row{2, 20, 0, 2, 0},
+                                     Row{3, 30, 1, 3, 1}));
+  EXPECT_THAT(Run(GraphTreeSpec::Bfs{}, nullptr,
+                  GraphTreeSpec::TargetOrder::kDescending),
+              ::testing::ElementsAre(Row{0, 0, std::nullopt, 0, kNoNode},
+                                     Row{2, 20, 0, 1, 0}, Row{1, 10, 0, 2, 0},
+                                     Row{3, 30, 2, 3, 1}));
 }
 
 }  // namespace

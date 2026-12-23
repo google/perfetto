@@ -270,9 +270,19 @@ void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
   uint64_t mask = slots_.size() - 1;
   const int64_t* stored_base = group_rows_.data();
   uint32_t stride = stride_;
+  uint64_t hashes[kMaxBatchRows];
   for (uint32_t row = 0; row < count; ++row) {
+    hashes[row] = base::MurmurHashValue(keys[row]);
+  }
+  constexpr uint32_t kPrefetch = 16;
+  for (uint32_t row = 0; row < count; ++row) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (row + kPrefetch < count) {
+      __builtin_prefetch(&slots_[hashes[row + kPrefetch] & mask], 0, 1);
+    }
+#endif
     int64_t key = keys[row];
-    uint64_t hash = base::MurmurHashValue(key);
+    uint64_t hash = hashes[row];
     uint64_t salt = Salt(hash);
     uint32_t group;
     for (uint64_t at = hash & mask;; at = (at + 1) & mask) {
@@ -439,20 +449,21 @@ bool Distinct::Process(RowBatch& batch, OperatorState& state) const {
 namespace {
 
 template <typename T>
-void WriteValues(const GroupTable& groups,
+void WriteValues(const int64_t* group_rows,
+                 uint32_t stride,
                  uint32_t k,
                  uint32_t first,
                  uint32_t count,
                  T* out) {
-  const int64_t* key = groups.group_row(first) + 1 + k;
-  uint64_t stride = groups.row_stride();
+  const int64_t* key = group_rows + uint64_t{first} * stride + 1 + k;
   for (uint32_t i = 0; i < count; ++i) {
-    out[i] = static_cast<T>(key[i * stride]);
+    out[i] = static_cast<T>(key[uint64_t{i} * stride]);
   }
 }
 
 // Writes key `k` of groups [first, first + count) into `buffer` as `type`.
-ColumnView WriteKeys(const GroupTable& groups,
+ColumnView WriteKeys(const int64_t* group_rows,
+                     uint32_t stride,
                      uint32_t k,
                      uint32_t first,
                      uint32_t count,
@@ -461,26 +472,68 @@ ColumnView WriteKeys(const GroupTable& groups,
   ColumnChunk& chunk = buffer.chunk();
   if (type.Is<Uint32>() || type.Is<String>()) {
     // Strings are stored as their interned id.
-    WriteValues(groups, k, first, count, chunk.Values<uint32_t>());
+    WriteValues(group_rows, stride, k, first, count, chunk.Values<uint32_t>());
   } else if (type.Is<Int32>()) {
-    WriteValues(groups, k, first, count, chunk.Values<int32_t>());
+    WriteValues(group_rows, stride, k, first, count, chunk.Values<int32_t>());
   } else {
     // Int64 values are stored as is and doubles as their bits.
-    WriteValues(groups, k, first, count, chunk.Values<int64_t>());
+    WriteValues(group_rows, stride, k, first, count, chunk.Values<int64_t>());
   }
   void* data = chunk.Values<uint8_t>();
   bool nulls = false;
   for (uint32_t i = 0; i < count && !nulls; ++i) {
-    nulls = groups.IsNull(first + i, k);
+    auto bits = static_cast<uint64_t>(group_rows[uint64_t{first + i} * stride]);
+    nulls = ((bits >> k) & 1) != 0;
   }
   if (!nulls) {
     return ColumnView::Reference(type, data);
   }
   chunk.SizeValidity();
   for (uint32_t i = 0; i < count; ++i) {
-    chunk.validity.change(i, !groups.IsNull(first + i, k));
+    auto bits = static_cast<uint64_t>(group_rows[uint64_t{first + i} * stride]);
+    chunk.validity.change(i, ((bits >> k) & 1) == 0);
   }
   return ColumnView::Reference(type, data, &chunk.validity);
+}
+
+bool WriteKeyCell(const ColumnView& col,
+                  uint32_t raw_row,
+                  uint32_t k,
+                  int64_t* dst_row) {
+  if (const BitVector* validity = col.validity();
+      validity && !validity->is_set(col.Index(raw_row))) {
+    dst_row[0] |= static_cast<int64_t>(uint64_t{1} << k);
+    dst_row[1 + k] = 0;
+    return true;
+  }
+  if (col.kind().Is<ColumnView::SequenceColumn>()) {
+    dst_row[1 + k] = col.Index(raw_row);
+    return true;
+  }
+  if (!col.kind().Is<ColumnView::FlatColumn>()) {
+    return false;
+  }
+  StorageType t = col.type();
+  if (t.Is<Uint32>()) {
+    dst_row[1 + k] = col.Values<uint32_t>()[raw_row];
+  } else if (t.Is<Int32>()) {
+    dst_row[1 + k] = col.Values<int32_t>()[raw_row];
+  } else if (t.Is<Int64>()) {
+    dst_row[1 + k] = col.Values<int64_t>()[raw_row];
+  } else if (t.Is<Double>()) {
+    const auto* data = static_cast<const double*>(col.data());
+    dst_row[1 + k] = static_cast<int64_t>(
+        base::CanonicalFloatBits(data[col.Index(raw_row)]));
+  } else if (t.Is<String>()) {
+    uint32_t id = col.Values<uint32_t>()[raw_row];
+    dst_row[1 + k] = id;
+    if (id == 0) {
+      dst_row[0] |= static_cast<int64_t>(uint64_t{1} << k);
+    }
+  } else {
+    return false;
+  }
+  return true;
 }
 
 }  // namespace
@@ -499,6 +552,13 @@ GroupWords HashAggregate::Groups(State& s) const {
   if (spec_.key_columns.empty()) {
     return {s.total.data(), aggregates_.state_words(), 1};
   }
+  if (spec_.dense_key_index) {
+    uint32_t groups = s.dense_group_count;
+    uint32_t payload_offset =
+        1 + static_cast<uint32_t>(spec_.key_columns.size());
+    return {groups ? s.dense_rows.data() + payload_offset : nullptr,
+            DenseStride(), groups};
+  }
   uint32_t groups = s.groups.size();
   return {groups ? s.groups.payload(0) : nullptr, s.groups.row_stride(),
           groups};
@@ -515,7 +575,76 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
   // keys, every row is in the one group.
   s.consumed = true;
   uint32_t* row_groups = nullptr;
-  if (!spec_.key_columns.empty()) {
+  if (spec_.dense_key_index) {
+    const ColumnView& dense_col =
+        in.column(spec_.key_columns[*spec_.dense_key_index]);
+    PERFETTO_DCHECK(dense_col.kind().Is<ColumnView::FlatColumn>() &&
+                    !dense_col.validity());
+    const Selection& selection = in.selection();
+    s.row_groups.resize(rows);
+    row_groups = s.row_groups.data();
+    uint32_t max_group = s.dense_group_count ? s.dense_group_count - 1 : 0;
+    bool has_group = s.dense_group_count > 0;
+    if (dense_col.type().Is<Int64>()) {
+      const auto* vals = dense_col.Values<int64_t>();
+      for (uint32_t i = 0; i < rows; ++i) {
+        int64_t v = vals[selection[i]];
+        PERFETTO_DCHECK(v >= 0 && static_cast<uint64_t>(v) < UINT32_MAX);
+        auto g = static_cast<uint32_t>(v);
+        row_groups[i] = g;
+        if (!has_group || g > max_group) {
+          max_group = g;
+          has_group = true;
+        }
+      }
+    } else if (dense_col.type().Is<Uint32>()) {
+      const auto* vals = dense_col.Values<uint32_t>();
+      for (uint32_t i = 0; i < rows; ++i) {
+        uint32_t g = vals[selection[i]];
+        row_groups[i] = g;
+        if (!has_group || g > max_group) {
+          max_group = g;
+          has_group = true;
+        }
+      }
+    } else {
+      s.Fail(KeyTypeError("AGGREGATE", *spec_.dense_key_index));
+      return false;
+    }
+
+    uint32_t stride = DenseStride();
+    if (has_group && max_group >= s.dense_group_count) {
+      uint32_t new_count = max_group + 1;
+      s.dense_rows.push_back_multiple(
+          0, uint64_t{new_count - s.dense_group_count} * stride);
+      s.dense_seen.resize(new_count);
+      s.dense_group_count = new_count;
+    }
+
+    auto key_count = static_cast<uint32_t>(spec_.key_columns.size());
+    int64_t* base = s.dense_rows.data();
+    for (uint32_t i = 0; i < rows; ++i) {
+      uint32_t g = row_groups[i];
+      if (s.dense_seen.is_set(g)) {
+        continue;
+      }
+      s.dense_seen.set(g);
+      uint32_t raw_row = selection[i];
+      int64_t* dst_row = base + uint64_t{g} * stride;
+      for (uint32_t k = 0; k < key_count; ++k) {
+        if (!WriteKeyCell(in.column(spec_.key_columns[k]), raw_row, k,
+                          dst_row)) {
+          s.Fail(KeyTypeError("AGGREGATE", k));
+          return false;
+        }
+      }
+    }
+    if (s.key_types.empty()) {
+      for (uint32_t column : spec_.key_columns) {
+        s.key_types.push_back(in.column(column).type());
+      }
+    }
+  } else if (!spec_.key_columns.empty()) {
     s.row_groups.resize(rows);
     row_groups = s.row_groups.data();
     if (std::optional<uint32_t> bad =
@@ -556,11 +685,17 @@ bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
   s.served_rows.resize(count);
   std::iota(s.served_rows.begin(), s.served_rows.end(), s.emitted);
   out.SetRowCount(count);
-  for (uint32_t k = 0; k < spec_.key_columns.size(); ++k) {
-    ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(s.key_types[k]));
-    ColumnView view =
-        WriteKeys(s.groups, k, s.emitted, count, s.key_types[k], buffer);
-    out.AddColumn(view, std::move(buffer));
+  if (!spec_.key_columns.empty()) {
+    const int64_t* group_rows =
+        spec_.dense_key_index ? s.dense_rows.data() : s.groups.group_row(0);
+    uint32_t stride =
+        spec_.dense_key_index ? DenseStride() : s.groups.row_stride();
+    for (uint32_t k = 0; k < spec_.key_columns.size(); ++k) {
+      ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(s.key_types[k]));
+      ColumnView view = WriteKeys(group_rows, stride, k, s.emitted, count,
+                                  s.key_types[k], buffer);
+      out.AddColumn(view, std::move(buffer));
+    }
   }
   // Without keys there is always one group, even with no rows.
   s.aggregates.AddResults(s.served_rows.data(), groups,

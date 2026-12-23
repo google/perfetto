@@ -27,6 +27,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -127,6 +128,8 @@ void RowStore::Hold(const RowBatch& in) {
     nullable_.push_back_multiple(false, in.column_count());
     sequence_.clear();
     sequence_.push_back_multiple(false, in.column_count());
+    sparse_.clear();
+    sparse_.push_back_multiple(false, in.column_count());
     sources_.resize(in.column_count());
   }
   if (held_ == batches_.size()) {
@@ -136,13 +139,13 @@ void RowStore::Hold(const RowBatch& in) {
   held.CopyFrom(in);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = held.column(c);
+    sources_[c].push_back(GatherSource::Of(column));
     if (column.kind().Is<ColumnView::SparseColumn>()) {
-      // Read only in place (see Place()): never gathered.
       holds_sparse_ = true;
-      sources_[c].push_back({nullptr, nullptr, 0});
+      sparse_[c] = true;
+      nullable_[c] = true;
       continue;
     }
-    sources_[c].push_back(GatherSource::Of(column));
     if (column.validity()) {
       nullable_[c] = true;
     }
@@ -187,6 +190,7 @@ void RowStore::Clear() {
   }
   nullable_.clear();
   sequence_.clear();
+  sparse_.clear();
   packing_.Clear();
   packed_ = false;
   holds_sparse_ = false;
@@ -206,6 +210,7 @@ void RowStore::EndRun(uint64_t kept) {
   Empty(&places_, kept);
   Empty(&nullable_, kept);
   Empty(&sequence_, kept);
+  Empty(&sparse_, kept);
   for (FlexVector<GatherSource>& sources : sources_) {
     Empty(&sources, kept);
   }
@@ -250,6 +255,80 @@ void RowStore::ViewHeld(const RowBatch& held, RowBatch* out) const {
   }
 }
 
+bool RowStore::SetIdRange(uint32_t column,
+                          uint32_t val,
+                          uint32_t* out_begin,
+                          uint32_t* out_end) {
+  Flush();
+  if (val >= held_rows_) {
+    return false;
+  }
+  uint32_t stored = stored_column_[column];
+  PERFETTO_DCHECK(stored != kNotHeld);
+  base::Span<const GatherSource> sources = sources_[stored].span();
+  uint32_t batch = (val < dense_ &&
+                    (dense_ == held_rows_ || ends_[val >> kPlaceRowBits] > val))
+                       ? (val >> kPlaceRowBits)
+                       : Find(val);
+  uint32_t batch_start = batch ? ends_[batch - 1] : 0;
+  uint32_t batch_len = ends_[batch] - batch_start;
+  uint32_t off = val - batch_start;
+  const RowBatch& held = *batches_[batch];
+  if (held.selection().prefix() && sources[batch].data &&
+      !sources[batch].validity) {
+    const auto* data = static_cast<const uint32_t*>(sources[batch].data) +
+                       sources[batch].start;
+    if (data[off] != val) {
+      return false;
+    }
+    const uint32_t* it = GallopingPartitionPoint(
+        data + off, data + batch_len, [val](uint32_t v) { return v == val; });
+    uint32_t end = batch_start + static_cast<uint32_t>(it - data);
+    while (it == data + batch_len && ++batch < held_) {
+      const RowBatch& next_held = *batches_[batch];
+      uint32_t next_start = ends_[batch - 1];
+      uint32_t next_len = ends_[batch] - next_start;
+      if (!next_held.selection().prefix() || !sources[batch].data ||
+          sources[batch].validity) {
+        break;
+      }
+      data = static_cast<const uint32_t*>(sources[batch].data) +
+             sources[batch].start;
+      if (data[0] != val) {
+        break;
+      }
+      it = GallopingPartitionPoint(data, data + next_len,
+                                   [val](uint32_t v) { return v == val; });
+      end = next_start + static_cast<uint32_t>(it - data);
+    }
+    *out_begin = val;
+    *out_end = end;
+    return true;
+  }
+  // Non-prefix or nullable fallback (rare).
+  uint32_t place = PlaceOf(val);
+  const GatherSource& s0 = sources[place >> kPlaceRowBits];
+  uint32_t idx0 = s0.start + (place & kPlaceRowMask);
+  if (!s0.data || (s0.validity && !s0.validity->is_set(idx0)) ||
+      static_cast<const uint32_t*>(s0.data)[idx0] != val) {
+    return false;
+  }
+  uint32_t end = val + 1;
+  while (end < held_rows_) {
+    uint32_t p = PlaceOf(end);
+    const GatherSource& src = sources[p >> kPlaceRowBits];
+    uint32_t idx = src.start + (p & kPlaceRowMask);
+    if (!src.data || (src.validity && !src.validity->is_set(idx)) ||
+        static_cast<const uint32_t*>(src.data)[idx] != val) {
+      break;
+    }
+    ++end;
+  }
+  *out_begin = val;
+  *out_end = end;
+  return true;
+}
+
 bool RowStore::Place(base::Span<const uint32_t> rows, RowsInPlace* out) {
   if (packed_ || packing_.size()) {
     return false;
@@ -282,7 +361,6 @@ uint32_t RowStore::Gather(RowBatch* out,
                           base::Span<const uint32_t> rows,
                           const Selection* kept,
                           Context& context) {
-  PERFETTO_DCHECK(!holds_sparse_);
   out->Reset();
   auto count =
       static_cast<uint32_t>(std::min<size_t>(rows.size(), kMaxBatchRows));
@@ -290,7 +368,8 @@ uint32_t RowStore::Gather(RowBatch* out,
     return 0;
   }
   Flush();
-  if (!kept && ViewIfRun(out, rows.data(), count)) {
+  if (!holds_sparse_ && (!kept || (kept->prefix() && kept->size() == count)) &&
+      ViewIfRun(out, rows.data(), count)) {
     return count;
   }
   // The positions in `rows` of the rows to gather.
@@ -327,7 +406,7 @@ uint32_t RowStore::Gather(RowBatch* out,
     ColumnBuffer buffer = context.TakeBuffer(ValueWidth(like));
     ColumnChunk& chunk = buffer.chunk();
     chunk.Gather(like, sources_[stored].data(), places, kept_rows, kept_count,
-                 count, nullable_[stored], sequence_[stored]);
+                 count, nullable_[stored], sequence_[stored], sparse_[stored]);
     out->AddColumn(chunk.View(like, nullable_[stored]), std::move(buffer));
   }
   out->SetRowCount(count);

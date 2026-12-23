@@ -64,6 +64,13 @@ struct ScanDataframe {
   std::vector<ScanDataframeColumn> read;
 };
 
+// A chunk table read directly.
+struct ScanChunkTable {
+  std::string name;
+  // By scan column, the chunk table column it reads.
+  std::vector<ScanDataframeColumn> read;
+};
+
 // A dataframe passed positionally as `args[index]` when the statement runs.
 //
 // Used in two ways:
@@ -152,11 +159,12 @@ class Scan final : public PlanOperation {
 
  private:
   using Dataframe = ScanDataframe;
+  using ChunkTable = ScanChunkTable;
   using DataframeArg = ScanDataframeArg;
-  // Where a scan reads from: a dataframe, SQL, or a dataframe argument. SQL
-  // sources become dataframe arguments when the plan is written into SQL, and
-  // those are bound to dataframes when it is loaded.
-  using Source = std::variant<Dataframe, std::string, DataframeArg>;
+  // Where a scan reads from: a dataframe, SQL, a dataframe argument, or a
+  // chunk table. SQL sources become dataframe arguments when the plan is
+  // written into SQL, and those are bound to dataframes when it is loaded.
+  using Source = std::variant<Dataframe, std::string, DataframeArg, ChunkTable>;
 
   friend class Builder;
   // Test-only formatting; keep payload details out of the public interface.
@@ -188,6 +196,8 @@ class Scan final : public PlanOperation {
   static Bindings::Dataframe BindingFor(const dataframe::Dataframe& dataframe,
                                         const ScanDataframe& data);
   static PlanType ColumnTypeFor(const dataframe::Dataframe& dataframe,
+                                uint32_t index);
+  static PlanType ColumnTypeFor(const core::exec::ChunkTable& table,
                                 uint32_t index);
 
   // Sets a source answering `search_`.

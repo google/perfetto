@@ -212,6 +212,9 @@ struct HashAggregateSpec {
   // as a row even if there are no input rows.
   FlexVector<uint32_t> key_columns;
   FlexVector<AggregateCall> aggregates;
+  // If set, key_columns[*dense_key_index] holds dense non-null 0..M-1 integers
+  // that functionally determine all other key columns, bypassing GroupTable.
+  std::optional<uint32_t> dense_key_index = std::nullopt;
 };
 
 // Groups rows by their keys and outputs one row per group. Each output row has
@@ -250,6 +253,11 @@ class HashAggregate final : public Breaker {
 
     // The groups, and each one's aggregate states.
     GroupTable& groups = NewForRun<GroupTable>();
+    // Used instead of `groups` when spec_.dense_key_index is set. Same row
+    // layout: null bits, then keys, then payload words.
+    FlexVector<int64_t>& dense_rows = NewForRun<FlexVector<int64_t>>();
+    BitVector& dense_seen = NewForRun<BitVector>();
+    uint32_t& dense_group_count = NewValue<uint32_t>(0);
     Total& total = NewForRun<Total>();
     // The type of each key column, taken from the first batch. The plan's, so
     // the same in every run. The key values are stored in the group table.
@@ -272,6 +280,10 @@ class HashAggregate final : public Breaker {
   bool Serve(RowBatch& out, Breaker::State& state) const override;
   // Where the groups' states are.
   GroupWords Groups(State&) const;
+  uint32_t DenseStride() const {
+    return 1 + static_cast<uint32_t>(spec_.key_columns.size()) +
+           aggregates_.state_words();
+  }
 
   HashAggregateSpec spec_;
   AggregateSet aggregates_;

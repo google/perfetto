@@ -697,6 +697,10 @@ class ExpansionCatalog : public pipesql::Catalog {
       std::string_view name) const override {
     return catalog_.FindDataframe(name);
   }
+  std::shared_ptr<const core::exec::ChunkTable> FindChunkTable(
+      std::string_view name) const override {
+    return catalog_.FindChunkTable(name);
+  }
   std::optional<perfetto_sql::analysis::LeafRelation> FindLeafRelation(
       std::string_view name) const override {
     return catalog_.FindLeafRelation(name);

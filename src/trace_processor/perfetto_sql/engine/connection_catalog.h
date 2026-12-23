@@ -42,6 +42,8 @@ class ConnectionCatalog final : public pipesql::Catalog {
 
   const dataframe::Dataframe* FindDataframe(
       std::string_view name) const override;
+  std::shared_ptr<const core::exec::ChunkTable> FindChunkTable(
+      std::string_view name) const override;
 
  private:
   PerfettoSqlConnection* connection_;

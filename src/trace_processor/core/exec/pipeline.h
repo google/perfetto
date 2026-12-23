@@ -186,6 +186,9 @@ class Sink {
   // Called once, after the last batch.
   virtual base::Status FinalizeSink(OperatorState& state) const;
 
+  // Whether this sink accepts sparse columns unexpanded.
+  virtual bool KeepsSparse() const { return false; }
+
   // Identifies the concrete class. Each class has a `static constexpr char
   // kType` and returns its address.
   virtual const void* type() const = 0;

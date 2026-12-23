@@ -263,24 +263,42 @@ const char* Name(GraphTreeSpec::Kind kind) {
   }
 }
 
-// Finds a node by its id. Ids which are close to dense, as table ids are, are
-// looked up in an array, and any others in a hash map.
+// Finds a node by its id. Contiguous ids map by subtraction with no lookup
+// table, near-dense ids use an array, and sparse ids use a hash map.
 class NodeIndex {
  public:
   // Numbers each of `ids` by its place. Returns an id which appears twice, if
   // any.
   std::optional<int64_t> Build(base::Span<const int64_t> ids) {
+    count_ = static_cast<uint32_t>(ids.size());
     if (ids.empty()) {
+      contiguous_ = true;
+      min_ = 0;
       return std::nullopt;
     }
-    auto [min, max] = std::minmax_element(ids.begin(), ids.end());
-    min_ = *min;
-    uint64_t span = static_cast<uint64_t>(*max) - static_cast<uint64_t>(*min);
     const int64_t* data = ids.data();
-    auto count = static_cast<uint32_t>(ids.size());
-    dense_ = span < 2 * uint64_t{count} + 1024;
+    int64_t min_id = data[0];
+    int64_t max_id = data[0];
+    bool contiguous = true;
+    for (uint32_t i = 1; i < count_; ++i) {
+      int64_t id = data[i];
+      if (id < min_id) {
+        min_id = id;
+      } else if (id > max_id) {
+        max_id = id;
+      }
+      contiguous &=
+          (static_cast<uint64_t>(id) - static_cast<uint64_t>(data[0])) == i;
+    }
+    min_ = min_id;
+    contiguous_ = contiguous;
+    if (contiguous_) {
+      return std::nullopt;
+    }
+    uint64_t span = static_cast<uint64_t>(max_id) - static_cast<uint64_t>(min_);
+    dense_ = span < 2 * uint64_t{count_} + 1024;
     if (!dense_) {
-      for (uint32_t node = 0; node < count; ++node) {
+      for (uint32_t node = 0; node < count_; ++node) {
         if (!node_of_id_.Insert(data[node], node).second) {
           return data[node];
         }
@@ -290,7 +308,7 @@ class NodeIndex {
     node_of_offset_.assign(span + 1, kNoNode);
     uint32_t* slots = node_of_offset_.data();
     auto min_offset = static_cast<uint64_t>(min_);
-    for (uint32_t node = 0; node < count; ++node) {
+    for (uint32_t node = 0; node < count_; ++node) {
       uint32_t& slot = slots[static_cast<uint64_t>(data[node]) - min_offset];
       if (slot != kNoNode) {
         return data[node];
@@ -302,6 +320,10 @@ class NodeIndex {
 
   // The node with `id`, or kNoNode.
   PERFETTO_ALWAYS_INLINE uint32_t Find(int64_t id) const {
+    if (contiguous_) {
+      auto offset = static_cast<uint64_t>(id) - static_cast<uint64_t>(min_);
+      return offset < count_ ? static_cast<uint32_t>(offset) : kNoNode;
+    }
     if (dense_) {
       auto offset = static_cast<uint64_t>(id) - static_cast<uint64_t>(min_);
       return offset < node_of_offset_.size() ? node_of_offset_[offset]
@@ -311,12 +333,97 @@ class NodeIndex {
     return node ? *node : kNoNode;
   }
 
+  bool contiguous() const { return contiguous_; }
+  int64_t min_id() const { return min_; }
+  uint32_t count() const { return count_; }
+
  private:
+  bool contiguous_ = false;
   bool dense_ = false;
   int64_t min_ = 0;
+  uint32_t count_ = 0;
   FlexVector<uint32_t> node_of_offset_;
   base::FlatHashMapV2<int64_t, uint32_t> node_of_id_;
 };
+
+template <typename Fn>
+bool ReadIntPairsFast(const RowBatch& batch,
+                      uint32_t src_col,
+                      uint32_t dst_col,
+                      Fn fn) {
+  if (!batch.selection().prefix()) {
+    return false;
+  }
+  const ColumnView& from = batch.column(src_col);
+  const ColumnView& to = batch.column(dst_col);
+  if (from.validity() || to.validity() ||
+      !from.kind().Is<ColumnView::FlatColumn>() ||
+      !to.kind().Is<ColumnView::FlatColumn>() ||
+      from.type().index() != to.type().index()) {
+    return false;
+  }
+  uint32_t n = batch.size();
+  switch (from.type().index()) {
+    case StorageType::GetTypeIndex<Uint32>(): {
+      const auto* s = from.Values<uint32_t>();
+      const auto* t = to.Values<uint32_t>();
+      fn(s, t, n);
+      return true;
+    }
+    case StorageType::GetTypeIndex<Int32>(): {
+      const auto* s = from.Values<int32_t>();
+      const auto* t = to.Values<int32_t>();
+      fn(s, t, n);
+      return true;
+    }
+    case StorageType::GetTypeIndex<Int64>(): {
+      const auto* s = from.Values<int64_t>();
+      const auto* t = to.Values<int64_t>();
+      fn(s, t, n);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+void ReadNodeIdsFast(const RowBatch& batch,
+                     uint32_t col,
+                     int64_t* out,
+                     bool* ok) {
+  const ColumnView& view = batch.column(col);
+  uint32_t n = batch.size();
+  if (!batch.selection().prefix() || view.validity()) {
+    *ok = false;
+    return;
+  }
+  if (view.kind().Is<ColumnView::SequenceColumn>()) {
+    uint32_t start = view.start();
+    for (uint32_t i = 0; i < n; ++i) {
+      out[i] = static_cast<int64_t>(start + i);
+    }
+    *ok = true;
+    return;
+  }
+  if (!view.kind().Is<ColumnView::FlatColumn>()) {
+    *ok = false;
+    return;
+  }
+  if (view.type().Is<Uint32>()) {
+    const auto* v = view.Values<uint32_t>();
+    for (uint32_t i = 0; i < n; ++i) {
+      out[i] = static_cast<int64_t>(v[i]);
+    }
+    *ok = true;
+    return;
+  }
+  if (view.type().Is<Int64>()) {
+    memcpy(out, view.Values<int64_t>(), uint64_t{n} * sizeof(int64_t));
+    *ok = true;
+    return;
+  }
+  *ok = false;
+}
 
 }  // namespace
 
@@ -369,14 +476,18 @@ base::Status GraphTree::Build(State& s) const {
   const char* name = Name(spec_.kind);
 
   while (RowBatch* batch = s.nodes.Next()) {
-    FlatColumnReader<int64_t> ids(*batch, spec_.node_column);
     uint32_t n = batch->size();
     size_t first = s.id_of_node.size();
     s.id_of_node.resize(first + n);
     int64_t* out = s.id_of_node.data() + first;
-    for (uint32_t row = 0; row < n; ++row) {
-      if (!ids.Read(row, &out[row])) {
-        return base::ErrStatus("%s: a node has no id", name);
+    bool fast = false;
+    ReadNodeIdsFast(*batch, spec_.node_column, out, &fast);
+    if (!fast) {
+      FlatColumnReader<int64_t> ids(*batch, spec_.node_column);
+      for (uint32_t row = 0; row < n; ++row) {
+        if (!ids.Read(row, &out[row])) {
+          return base::ErrStatus("%s: a node has no id", name);
+        }
       }
     }
     s.retained.Project(*batch, spec_.retained_columns);
@@ -418,25 +529,54 @@ base::Status GraphTree::Build(State& s) const {
   std::vector<uint32_t> sources;
   std::vector<uint32_t> targets;
   while (RowBatch* batch = s.edges.Next()) {
-    FlatColumnReader<int64_t> from(*batch, spec_.source_column);
-    FlatColumnReader<int64_t> to(*batch, spec_.target_column);
     uint32_t n = batch->size();
     size_t found = sources.size();
     sources.resize(found + n);
     targets.resize(found + n);
     uint32_t* source_out = sources.data();
     uint32_t* target_out = targets.data();
-    for (uint32_t row = 0; row < n; ++row) {
-      int64_t source;
-      int64_t target;
-      if (!from.Read(row, &source) || !to.Read(row, &target)) {
-        continue;
-      }
-      uint32_t source_node = index.Find(source);
-      uint32_t target_node = index.Find(target);
-      if (source_node != kNoNode && target_node != kNoNode) {
-        source_out[found] = source_node;
-        target_out[found++] = target_node;
+    bool handled = ReadIntPairsFast(
+        *batch, spec_.source_column, spec_.target_column,
+        [&](const auto* from_data, const auto* to_data, uint32_t count) {
+          if (index.contiguous()) {
+            auto min_id = static_cast<uint64_t>(index.min_id());
+            uint32_t node_cap = index.count();
+            for (uint32_t row = 0; row < count; ++row) {
+              uint64_t src_off =
+                  static_cast<uint64_t>(int64_t{from_data[row]}) - min_id;
+              uint64_t dst_off =
+                  static_cast<uint64_t>(int64_t{to_data[row]}) - min_id;
+              if (src_off < node_cap && dst_off < node_cap) {
+                source_out[found] = static_cast<uint32_t>(src_off);
+                target_out[found++] = static_cast<uint32_t>(dst_off);
+              }
+            }
+          } else {
+            for (uint32_t row = 0; row < count; ++row) {
+              uint32_t source_node = index.Find(int64_t{from_data[row]});
+              uint32_t target_node = index.Find(int64_t{to_data[row]});
+              if (source_node != kNoNode && target_node != kNoNode) {
+                source_out[found] = source_node;
+                target_out[found++] = target_node;
+              }
+            }
+          }
+        });
+    if (!handled) {
+      FlatColumnReader<int64_t> from(*batch, spec_.source_column);
+      FlatColumnReader<int64_t> to(*batch, spec_.target_column);
+      for (uint32_t row = 0; row < n; ++row) {
+        int64_t source;
+        int64_t target;
+        if (!from.Read(row, &source) || !to.Read(row, &target)) {
+          continue;
+        }
+        uint32_t source_node = index.Find(source);
+        uint32_t target_node = index.Find(target);
+        if (source_node != kNoNode && target_node != kNoNode) {
+          source_out[found] = source_node;
+          target_out[found++] = target_node;
+        }
       }
     }
     sources.resize(found);
@@ -451,6 +591,34 @@ base::Status GraphTree::Build(State& s) const {
   }
 
   util::Digraph graph = util::Digraph::FromEdges(graph_nodes, sources, targets);
+
+  if (spec_.target_order != GraphTreeSpec::TargetOrder::kNone) {
+    bool asc = spec_.target_order == GraphTreeSpec::TargetOrder::kAscending;
+    bool contiguous = index.contiguous();
+    const int64_t* ids = s.id_of_node.data();
+    uint32_t* adj = graph.targets.data();
+    auto before = [&](uint32_t a, uint32_t b) {
+      if (contiguous) {
+        return asc ? (a < b) : (a > b);
+      }
+      return asc ? (ids[a] < ids[b]) : (ids[a] > ids[b]);
+    };
+    for (uint32_t u = 0; u < node_count; ++u) {
+      uint32_t begin = graph.offsets[u];
+      uint32_t end = graph.offsets[u + 1];
+      uint32_t len = end - begin;
+      if (len <= 1) {
+        continue;
+      }
+      if (len == 2) {
+        if (before(adj[begin + 1], adj[begin])) {
+          std::swap(adj[begin], adj[begin + 1]);
+        }
+        continue;
+      }
+      std::sort(adj + begin, adj + end, before);
+    }
+  }
 
   switch (spec_.kind.index()) {
     case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Bfs>():

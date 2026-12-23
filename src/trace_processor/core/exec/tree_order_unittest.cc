@@ -266,6 +266,46 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   EXPECT_EQ(batches, 4u);
 }
 
+TEST(TreeNumberNodesTest, FlatInt64InOrderHitsFastPath) {
+  Numbered<int64_t> run(Int64{}, {0, 1, 2, 3}, {0, 0, 1, 0},
+                        {false, true, true, true});
+  ASSERT_TRUE(run.Process());
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2),
+              ::testing::ElementsAre(0u, 1u, 2u, 3u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
+              ::testing::ElementsAre(kNoNode, 0u, 1u, 0u));
+}
+
+TEST(TreeNumberNodesTest, DenseArrayPreservesFirstSightingOrder) {
+  // Scattered non-negative IDs; parent 5 is seen before its own row.
+  Numbered<int64_t> run(Int64{}, {100, 5, 42, 7}, {5, 0, 100, 5},
+                        {true, false, true, true});
+  ASSERT_TRUE(run.Process());
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 2),
+              ::testing::ElementsAre(0u, 1u, 2u, 3u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(run.out, 3),
+              ::testing::ElementsAre(1u, kNoNode, 0u, 1u));
+}
+
+TEST(TreeNumberNodesTest, DenseArrayFallsBackOnNegativeAndLargeIds) {
+  Numbered<int64_t> neg(Int64{}, {10, -3, 20}, {0, 10, -3},
+                        {false, true, true});
+  ASSERT_TRUE(neg.Process());
+  EXPECT_THAT(test::ReadColumn<uint32_t>(neg.out, 2),
+              ::testing::ElementsAre(0u, 1u, 2u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(neg.out, 3),
+              ::testing::ElementsAre(kNoNode, 0u, 1u));
+
+  constexpr int64_t kHuge = 5'000'000;
+  Numbered<int64_t> huge(Int64{}, {10, kHuge, 20}, {kHuge, 0, 10},
+                         {true, false, true});
+  ASSERT_TRUE(huge.Process());
+  EXPECT_THAT(test::ReadColumn<uint32_t>(huge.out, 2),
+              ::testing::ElementsAre(0u, 1u, 2u));
+  EXPECT_THAT(test::ReadColumn<uint32_t>(huge.out, 3),
+              ::testing::ElementsAre(1u, kNoNode, 0u));
+}
+
 }  // namespace
 
 namespace {

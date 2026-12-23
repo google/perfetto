@@ -39,6 +39,7 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/chunk_table_module.h"
 #include "src/trace_processor/perfetto_sql/engine/dataframe_module.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_database.h"
 #include "src/trace_processor/perfetto_sql/engine/runtime_table_function.h"
@@ -427,6 +428,9 @@ class PerfettoSqlConnection {
 
   // Find dataframe registered with this connection with provided name.
   const dataframe::Dataframe* GetDataframeOrNull(std::string_view name) const;
+  // Find chunk table registered with this connection with provided name.
+  std::shared_ptr<const core::exec::ChunkTable> GetChunkTableOrNull(
+      std::string_view name) const;
 
   // The text of the pipeline the view `name` is, if it is one.
   std::optional<std::string> FindPipelineView(std::string_view name) const;
@@ -545,6 +549,9 @@ class PerfettoSqlConnection {
       base::Span<const dataframe::Dataframe* const> args);
   // Runs a pipeline written as a statement, or as a PERFETTO TABLE's body.
   base::StatusOr<pipeline::RowIterator> RunPipeline(
+      pipeline::PreparedStatement);
+  // Runs a pipeline body yielding raw batches (for ChunkTable materialization).
+  base::StatusOr<pipeline::BatchIterator> RunPipelineBatches(
       pipeline::PreparedStatement);
 
   base::Status ExecuteCreateView(const PerfettoSqlParser::CreateView&);
@@ -683,6 +690,7 @@ class PerfettoSqlConnection {
   RuntimeTableFunctionModule::Context* runtime_table_fn_context_ = nullptr;
   StaticTableFunctionModule::Context* static_table_fn_context_ = nullptr;
   DataframeModule::Context* dataframe_context_ = nullptr;
+  ChunkTableModule::Context* chunk_table_context_ = nullptr;
 
   // Registry of intrinsic functions that can be aliased.
   // Maps lowercased name -> (function_ptr, argc, ctx, deterministic). Keys are

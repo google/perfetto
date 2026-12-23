@@ -26,6 +26,8 @@
 
 #include "src/perfetto_sql/analysis/relation.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/perfetto_sql/schema/type_mapping.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_column.h"
@@ -61,6 +63,22 @@ ConnectionCatalog::ConnectionCatalog(PerfettoSqlConnection* connection)
 
 std::optional<analysis::LeafRelation> ConnectionCatalog::FindLeafRelation(
     std::string_view name) const {
+  if (std::shared_ptr<const core::exec::ChunkTable> chunk =
+          connection_->GetChunkTableOrNull(name)) {
+    analysis::LeafRelation relation;
+    relation.name = name;
+    base::Span<const core::exec::ChunkTableColumnSpec> cols = chunk->columns();
+    relation.columns.reserve(cols.size());
+    for (uint32_t i = 0; i < cols.size(); ++i) {
+      std::optional<analysis::ColumnType> type;
+      if (!cols[i].is_null_only &&
+          !cols[i].kind.Is<core::exec::ColumnView::VariantColumn>()) {
+        type = sql_schema::ToAnalysisType(cols[i].type);
+      }
+      relation.columns.push_back({cols[i].name, type, /*hidden=*/false});
+    }
+    return relation;
+  }
   const dataframe::Dataframe* dataframe = connection_->GetDataframeOrNull(name);
   if (!dataframe) {
     // A view is expanded instead, so its columns are traced through it.
@@ -114,6 +132,11 @@ std::optional<std::string> ConnectionCatalog::FindPipelineView(
 const dataframe::Dataframe* ConnectionCatalog::FindDataframe(
     std::string_view name) const {
   return connection_->GetDataframeOrNull(name);
+}
+
+std::shared_ptr<const core::exec::ChunkTable> ConnectionCatalog::FindChunkTable(
+    std::string_view name) const {
+  return connection_->GetChunkTableOrNull(name);
 }
 
 }  // namespace perfetto::trace_processor

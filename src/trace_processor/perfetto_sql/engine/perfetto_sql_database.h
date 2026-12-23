@@ -95,6 +95,9 @@ class PerfettoSqlDatabase {
   sqlite::CommittedStateManager& committed_dataframes() {
     return committed_dataframes_;
   }
+  sqlite::CommittedStateManager& committed_chunk_tables() {
+    return committed_chunk_tables_;
+  }
   sqlite::CommittedStateManager& committed_runtime_table_functions() {
     return committed_runtime_table_functions_;
   }
@@ -195,6 +198,7 @@ class PerfettoSqlDatabase {
   base::FlatHashMap<std::string, Macro> macros_;
 
   sqlite::CommittedStateManager committed_dataframes_;
+  sqlite::CommittedStateManager committed_chunk_tables_;
   sqlite::CommittedStateManager committed_runtime_table_functions_;
   sqlite::CommittedStateManager committed_static_table_functions_;
 

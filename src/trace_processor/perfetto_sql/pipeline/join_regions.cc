@@ -303,6 +303,7 @@ class JoinRegions {
       q.relations[i] = relation_of_[columns[i]];
       const OutputProperties& out = Output(leaves_[q.relations[i]]);
       q.sequence[i] = out.IsSequence(columns[i]);
+      q.set_id[i] = out.IsSetId(columns[i]);
       q.unique[i] = out.IsUnique(columns[i]);
     }
     return q;
@@ -330,7 +331,8 @@ class JoinRegions {
         continue;
       }
       const OutputProperties& out = Output(leaves_[r]);
-      int rank = (out.IsSequence(column) ? 2 : 0) + out.IsUnique(column);
+      int rank = (out.IsSequence(column) ? 4 : 0) +
+                 (out.IsSetId(column) ? 2 : 0) + out.IsUnique(column);
       if (rank > best_rank) {
         best = column;
         best_rank = rank;

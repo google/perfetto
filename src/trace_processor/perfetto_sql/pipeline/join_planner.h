@@ -35,6 +35,8 @@ struct JoinSide {
   // Its key is a sequence, so building it hashes nothing.
   bool sequence = false;
   bool unique = false;
+  // Its key is SetIdSorted, so building it hashes nothing.
+  bool set_id = false;
 };
 
 // Which side of an inner join to build, 0 or 1: the cheaper to build, then
@@ -43,6 +45,16 @@ uint32_t ChooseBuildSide(const JoinSide& left, const JoinSide& right);
 
 // What building `side` costs, where each row a join outputs costs 1.
 double BuildCost(const JoinSide& side);
+
+// Whether pulling a filter on one side of an inner join above the join is
+// cheaper because it preserves a direct-lookup key (sequence or set_id) and
+// avoids building a hash table.
+bool ShouldPullFilterAboveJoin(double filter_input_rows,
+                               const JoinSide& other_side,
+                               const JoinSide& filtered_side,
+                               const JoinSide& unfiltered_side,
+                               double filtered_output_rows,
+                               double unfiltered_output_rows);
 
 using JoinKind = core::exec::JoinSpec::Kind;
 
@@ -59,6 +71,7 @@ struct JoinEquality {
   double domain = 1;
   uint32_t relations[2] = {0, 0};
   bool sequence[2] = {false, false};
+  bool set_id[2] = {false, false};
   bool unique[2] = {false, false};
 };
 

@@ -282,6 +282,9 @@ class Lowering {
 
   // The dataframe the scan `node` is bound to.
   const Bindings::Dataframe& QueryDataframe(const PlanNode& node) const;
+  // The chunk table the scan `node` is bound to, or null if not a chunk table.
+  std::shared_ptr<const core::exec::ChunkTable> QueryChunkTable(
+      const PlanNode& node) const;
   bool has_source() const { return input_ != nullptr; }
 
  private:
@@ -299,7 +302,8 @@ class Lowering {
   // the pipeline so far in each breaker as a sink of the plan, and returns the
   // last of the pipelines it cuts. `outputs` are the columns read after the
   // pipeline, or null if any may be.
-  const core::exec::Pipeline* Build(const std::vector<uint32_t>* outputs);
+  const core::exec::Pipeline* Build(const std::vector<uint32_t>* outputs,
+                                    LoweringContext::SparseOutputs sparse_mode);
 
   // Borrowed for the duration of lowering.
   PlanLowering* plan_;

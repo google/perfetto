@@ -138,6 +138,91 @@ base::Status ReadKeys(const ColumnView& column,
   return base::OkStatus();
 }
 
+constexpr uint32_t kMaxDenseId = 4u * 1024u * 1024u;
+
+bool IsSupportedIntColumn(const ColumnView& col) {
+  if (col.kind().Is<ColumnView::VariantColumn>()) {
+    return false;
+  }
+  if (col.kind().Is<ColumnView::SequenceColumn>()) {
+    return true;
+  }
+  if (!col.kind().Is<ColumnView::FlatColumn>()) {
+    return false;
+  }
+  StorageType t = col.type();
+  return t.Is<Uint32>() || t.Is<Int32>() || t.Is<Int64>();
+}
+
+template <typename Fn>
+void VisitIntValue(const ColumnView& col, uint32_t row, Fn&& fn) {
+  if (col.kind().Is<ColumnView::SequenceColumn>()) {
+    fn(static_cast<int64_t>(col.start() + row));
+    return;
+  }
+  StorageType t = col.type();
+  if (t.Is<Uint32>()) {
+    fn(static_cast<int64_t>(col.Values<uint32_t>()[row]));
+  } else if (t.Is<Int32>()) {
+    fn(static_cast<int64_t>(col.Values<int32_t>()[row]));
+  } else {
+    fn(col.Values<int64_t>()[row]);
+  }
+}
+
+bool IdsAreSequence(const ColumnView& ids, uint32_t start, uint32_t count) {
+  if (ids.validity()) {
+    return false;
+  }
+  if (ids.kind().Is<ColumnView::SequenceColumn>()) {
+    return ids.start() == start;
+  }
+  if (!ids.kind().Is<ColumnView::FlatColumn>()) {
+    return false;
+  }
+  if (ids.type().Is<Uint32>()) {
+    const auto* data = ids.Values<uint32_t>();
+    for (uint32_t i = 0; i < count; ++i) {
+      if (data[i] != start + i) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (ids.type().Is<Int64>()) {
+    const auto* data = ids.Values<int64_t>();
+    for (uint32_t i = 0; i < count; ++i) {
+      if (data[i] != static_cast<int64_t>(start + i)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+template <typename T>
+bool CopyParentsInOrder(const ColumnView& parents,
+                        uint32_t start,
+                        uint32_t count,
+                        uint32_t* out) {
+  const auto* data = static_cast<const T*>(parents.data());
+  const BitVector* validity = parents.validity();
+  uint32_t first = parents.start();
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t index = first + i;
+    if (validity && !validity->is_set(index)) {
+      out[i] = kNoNode;
+    } else if (data[index] >= 0 && static_cast<uint64_t>(data[index]) <=
+                                       static_cast<uint64_t>(start) + i) {
+      out[i] = static_cast<uint32_t>(data[index]);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 // A table scanned in row order: the ids are the rows, so `start` onwards, and
 // each parent refers to a row at or before its own. Copies the parents out,
 // nulls as kNoNode, or gives up on the first row which is not like that.
@@ -146,27 +231,18 @@ bool ParentsInOrder(const ColumnView& ids,
                     const Selection& selection,
                     uint32_t start,
                     uint32_t* out) {
-  if (!ids.kind().Is<ColumnView::SequenceColumn>() || ids.validity() ||
-      !selection.prefix() || ids.start() != start ||
-      parents.kind().Is<ColumnView::VariantColumn>() ||
-      !parents.type().Is<Uint32>()) {
+  if (!selection.prefix() || !IdsAreSequence(ids, start, selection.size()) ||
+      parents.kind().Is<ColumnView::VariantColumn>()) {
     return false;
   }
-  const auto* data = static_cast<const uint32_t*>(parents.data());
-  const BitVector* validity = parents.validity();
-  uint32_t first = parents.start();
   uint32_t count = selection.size();
-  for (uint32_t i = 0; i < count; ++i) {
-    uint32_t index = first + i;
-    if (validity && !validity->is_set(index)) {
-      out[i] = kNoNode;
-    } else if (data[index] <= start + i) {
-      out[i] = data[index];
-    } else {
-      return false;
-    }
+  if (parents.type().Is<Uint32>()) {
+    return CopyParentsInOrder<uint32_t>(parents, start, count, out);
   }
-  return true;
+  if (parents.type().Is<Int64>()) {
+    return CopyParentsInOrder<int64_t>(parents, start, count, out);
+  }
+  return false;
 }
 
 }  // namespace
@@ -180,11 +256,33 @@ OperatorState* TreeNumberNodes::MakeState(Context& context) const {
   return context.NewState<State>();
 }
 
+void TreeNumberNodes::MigrateToMap(State& s) const {
+  if (s.dense) {
+    s.dense = false;
+    s.use_array = false;
+    for (uint32_t n = 0, numbered = s.numbered; n < numbered; ++n) {
+      s.numbers.Insert(Key{static_cast<int64_t>(n), false}, n);
+    }
+    return;
+  }
+  if (s.use_array) {
+    s.use_array = false;
+    const uint32_t* table = s.id_to_node.data();
+    size_t size = s.id_to_node.size();
+    for (size_t id = 0; id < size; ++id) {
+      if (table[id] != kNoNode) {
+        s.numbers.Insert(Key{static_cast<int64_t>(id), false}, table[id]);
+      }
+    }
+    s.id_to_node.clear();
+  }
+}
+
 uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
   Key key = id.type.Is<String>() ? Key{id.AsString().raw_id(), true}
                                  : Key{id.AsInt64(), false};
-  if (s.dense) {
-    if (!key.is_string) {
+  if (s.dense || s.use_array) {
+    if (s.dense && !key.is_string) {
       // Every integer id below `numbered` was handed out in order.
       if (key.value >= 0 && static_cast<uint64_t>(key.value) < s.numbered) {
         return static_cast<uint32_t>(key.value);
@@ -198,11 +296,8 @@ uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
         return s.numbered++;
       }
     }
-    // Not dense after all, so record the numbering identity had implied.
-    s.dense = false;
-    for (uint32_t n = 0, numbered = s.numbered; n < numbered; ++n) {
-      s.numbers.Insert(Key{static_cast<int64_t>(n), false}, n);
-    }
+    // Not dense/array after all, so record the numbering implied so far.
+    MigrateToMap(s);
   }
   if (uint32_t* existing = s.numbers.Find(key); existing) {
     return *existing;
@@ -236,8 +331,139 @@ bool TreeNumberNodes::NumberInOrder(const RowBatch& in,
   return true;
 }
 
+void TreeNumberNodes::NumberByIntArray(const RowBatch& in,
+                                       uint32_t count,
+                                       Numbers& output,
+                                       State& s,
+                                       bool* handled) const {
+  *handled = false;
+  if (!s.use_array) {
+    return;
+  }
+  const ColumnView& id_col = in.column(id_column_);
+  const ColumnView& parent_col = in.column(parent_column_);
+  if (!IsSupportedIntColumn(id_col) || !IsSupportedIntColumn(parent_col)) {
+    return;
+  }
+  *handled = true;
+
+  auto promote_dense = [&]() {
+    if (!s.dense) {
+      return;
+    }
+    s.dense = false;
+    uint32_t n = s.numbered;
+    if (n > s.id_to_node.size()) {
+      s.id_to_node.assign(n, kNoNode);
+    }
+    uint32_t* table = s.id_to_node.data();
+    for (uint32_t i = 0; i < n; ++i) {
+      table[i] = i;
+    }
+  };
+
+  auto lookup = [&](int64_t id, uint32_t* out) -> bool {
+    if (id < 0 || static_cast<uint64_t>(id) >= kMaxDenseId) {
+      return false;
+    }
+    if (s.dense) {
+      if (static_cast<uint64_t>(id) < s.numbered) {
+        *out = static_cast<uint32_t>(id);
+        return true;
+      }
+      if (static_cast<uint64_t>(id) == s.numbered) {
+        if (s.numbered == kNoNode) {
+          s.Fail(
+              base::ErrStatus("%s: the relation has too many nodes", stage_));
+          return false;
+        }
+        *out = s.numbered++;
+        return true;
+      }
+      promote_dense();
+    }
+    auto uid = static_cast<uint32_t>(id);
+    if (uid >= s.id_to_node.size()) {
+      size_t old_size = s.id_to_node.size();
+      size_t new_size = std::min<size_t>(
+          kMaxDenseId, std::max<size_t>(uid + 1, old_size * 3 / 2 + 1024));
+      s.id_to_node.resize(new_size);
+      std::fill(s.id_to_node.data() + old_size, s.id_to_node.data() + new_size,
+                kNoNode);
+    }
+    uint32_t& slot = s.id_to_node[uid];
+    if (slot == kNoNode) {
+      if (s.numbered == kNoNode) {
+        s.Fail(base::ErrStatus("%s: the relation has too many nodes", stage_));
+        return false;
+      }
+      slot = s.numbered++;
+    }
+    *out = slot;
+    return true;
+  };
+
+  const Selection& selection = in.selection();
+  Selection::Local rows = selection.local();
+  const BitVector* id_validity = id_col.validity();
+  const BitVector* parent_validity = parent_col.validity();
+  uint32_t id_start = id_col.start();
+  uint32_t parent_start = parent_col.start();
+  uint32_t* nodes = output.nodes;
+  uint32_t* parent_nodes = output.parent_nodes;
+
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t row = rows[i];
+    if (id_validity && !id_validity->is_set(id_start + row)) {
+      s.Fail(base::ErrStatus("%s: a row has no id", stage_));
+      return;
+    }
+    int64_t id_val = 0;
+    VisitIntValue(id_col, row, [&](int64_t v) { id_val = v; });
+    uint32_t node = 0;
+    if (!lookup(id_val, &node)) {
+      if (s.failed()) {
+        return;
+      }
+      MigrateToMap(s);
+      NumberByKey(in, count, i, output, s);
+      return;
+    }
+    if (s.has_row.size() <= node) {
+      s.has_row.resize(
+          std::max<uint64_t>(node + 1, s.has_row.size() * 3 / 2 + 64));
+    }
+    if (s.has_row.is_set(node)) {
+      s.Fail(base::ErrStatus("%s: more than one row has the same id", stage_));
+      return;
+    }
+    s.has_row.set(node);
+    nodes[row] = node;
+    if (parent_validity && !parent_validity->is_set(parent_start + row)) {
+      parent_nodes[row] = kNoNode;
+      continue;
+    }
+    int64_t parent_val = 0;
+    VisitIntValue(parent_col, row, [&](int64_t v) { parent_val = v; });
+    uint32_t parent_node = 0;
+    if (!lookup(parent_val, &parent_node)) {
+      if (s.failed()) {
+        return;
+      }
+      // Undo marking `node` as seen so NumberByKey re-processes row `i`
+      // cleanly.
+      s.has_row.clear(node);
+      MigrateToMap(s);
+      NumberByKey(in, count, i, output, s);
+      return;
+    }
+    parent_nodes[row] = parent_node;
+  }
+}
+
 bool TreeNumberNodes::NumberByKey(const RowBatch& in,
                                   uint32_t count,
+                                  uint32_t first,
                                   Numbers& output,
                                   State& s) const {
   const Selection& selection = in.selection();
@@ -256,7 +482,7 @@ bool TreeNumberNodes::NumberByKey(const RowBatch& in,
   const Variant* parents = s.parents.data();
   uint32_t* nodes = output.nodes;
   uint32_t* parent_nodes = output.parent_nodes;
-  for (uint32_t i = 0; i < count; ++i) {
+  for (uint32_t i = first; i < count; ++i) {
     uint32_t node = Number(s, ids[i]);
     if (s.failed()) {
       return false;
@@ -292,8 +518,15 @@ bool TreeNumberNodes::Process(RowBatch& batch, OperatorState& state) const {
   Numbers output{nodes.chunk().Values<uint32_t>(),
                  parent_nodes.chunk().Values<uint32_t>()};
   bool in_order = s.dense && NumberInOrder(batch, count, output, s);
-  if (!in_order && !NumberByKey(batch, count, output, s)) {
-    return false;
+  if (!in_order) {
+    bool handled = false;
+    NumberByIntArray(batch, count, output, s, &handled);
+    if (s.failed()) {
+      return false;
+    }
+    if (!handled && !NumberByKey(batch, count, 0, output, s)) {
+      return false;
+    }
   }
   batch.AddColumn(ColumnView::Reference(StorageType{Uint32{}}, output.nodes),
                   std::move(nodes));

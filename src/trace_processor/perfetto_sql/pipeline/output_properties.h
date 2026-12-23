@@ -73,6 +73,13 @@ struct OutputProperties {
     ColumnId column = 0;
   };
 
+  // A non-null integer column with dense 0..M-1 values assigned in order of
+  // first sighting, which functionally determines `determined`.
+  struct DenseKey {
+    ColumnId column = 0;
+    std::vector<ColumnId> determined;
+  };
+
   // A column of a batch, and what it holds here.
   struct Column {
     ColumnId id = 0;
@@ -88,6 +95,8 @@ struct OutputProperties {
     double distinct = 0;
     // Consecutive integers in row order, as a table's ids are.
     bool sequence = false;
+    // Sorted non-null Uint32 values where each value v first appears at row v.
+    bool set_id = false;
   };
 
   // The most recent sort, while nothing has read its order, and what was known
@@ -124,6 +133,9 @@ struct OutputProperties {
 
   // Whether `column` is known to be a sequence (see ColumnStats).
   bool IsSequence(ColumnId column) const;
+
+  // Whether `column` is known to be set-id sorted (see ColumnStats).
+  bool IsSetId(ColumnId column) const;
 
   std::vector<ColumnId> ColumnIds() const;
 
@@ -171,6 +183,9 @@ struct OutputProperties {
 
   // The group number columns, which stay valid when rows are reordered.
   std::vector<GroupNumbers> group_numbers;
+
+  // Dense 0..M-1 key columns and the columns they functionally determine.
+  std::vector<DenseKey> dense_keys;
 
   // Whether batches are known to be full, so no combining is needed.
   bool full_batches = true;

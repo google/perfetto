@@ -190,6 +190,10 @@ class InputPlanner {
     bound_->planned[*rows.reversible_scan].scan_direction =
         core::exec::Backwards{};
     backwards.reversible_scan.reset();
+    for (OutputProperties::ColumnStats& s : backwards.stats) {
+      s.sequence = false;
+      s.set_id = false;
+    }
     if (backwards.tree) {
       backwards.tree->walk.reset();
     }
@@ -234,6 +238,10 @@ class InputPlanner {
     out_.steps.push_back(
         input_step::Sort{keys, !rows.full_batches, std::nullopt, stage_});
     rows.reversible_scan.reset();
+    for (OutputProperties::ColumnStats& s : rows.stats) {
+      s.sequence = false;
+      s.set_id = false;
+    }
     rows.full_batches = true;
     rows.arrangements = {{{}, keys}};
     rows.open_sort = std::move(sort);
@@ -405,6 +413,11 @@ bool OutputProperties::IsSequence(ColumnId column) const {
   return s && s->sequence;
 }
 
+bool OutputProperties::IsSetId(ColumnId column) const {
+  const ColumnStats* s = StatsOf(column);
+  return s && s->set_id;
+}
+
 std::vector<ColumnId> OutputProperties::ColumnIds() const {
   std::vector<ColumnId> ids;
   for (const Column& column : columns) {
@@ -495,6 +508,11 @@ void OutputProperties::DropRows() {
   open_sort.reset();
   full_batches = false;
   tree.reset();
+  dense_keys.clear();
+  for (ColumnStats& s : stats) {
+    s.sequence = false;
+    s.set_id = false;
+  }
 }
 
 const OutputProperties& DeriveContext::input(uint32_t i) const {
@@ -615,9 +633,10 @@ void PlanNodeInputs(BoundPlan* bound,
       }
     }
   }
-  if (!op.IsRowWise()) {
+  if (!op.IsRowWise() && !planned.empty()) {
     for (OutputProperties::ColumnStats& s : output.stats) {
       s.sequence = false;
+      s.set_id = false;
     }
   }
   bound->planned[id].output = std::move(output);

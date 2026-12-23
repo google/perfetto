@@ -275,6 +275,10 @@ std::string LogicalPlanFormatter::ScanString(const LogicalPlan& plan,
     case base::variant_index<Scan::Source, Scan::Dataframe>():
       out += "table " + base::unchecked_get<Scan::Dataframe>(scan.source_).name;
       break;
+    case base::variant_index<Scan::Source, Scan::ChunkTable>():
+      out += "chunk_table " +
+             base::unchecked_get<Scan::ChunkTable>(scan.source_).name;
+      break;
     case base::variant_index<Scan::Source, std::string>():
       out += "sql " + base::unchecked_get<std::string>(scan.source_);
       break;

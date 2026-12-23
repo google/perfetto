@@ -29,6 +29,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/assert_type.h"
+#include "src/trace_processor/core/exec/chunk_table.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/expression.h"
@@ -274,6 +275,9 @@ std::string PipelineFormatter::SourceString(const Source& source) {
     return static_cast<const DataframeScan&>(source).direction_.Is<Backwards>()
                ? "DataframeScan(backwards)"
                : "DataframeScan";
+  }
+  if (source.Is<ChunkTableScan>()) {
+    return "ChunkTableScan";
   }
   if (source.Is<EmptySource>()) {
     return "EmptySource";

@@ -174,6 +174,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
   out.DropRows();
   for (OutputProperties::ColumnStats& s : out.stats) {
     s.sequence = false;
+    s.set_id = false;
   }
   std::vector<PlannedParam>& values = c.params();
   values.resize(conjuncts_.size());
@@ -284,6 +285,10 @@ void Where::Rewrite(BoundPlan* bound,
                               : nullptr});
   }
   if (conditions.empty()) {
+    return;
+  }
+  if (!bound->bindings.dataframes[scan_id]) {
+    bound->planned[self].params = std::move(values);
     return;
   }
   std::optional<Scan::SearchPlan> searched =
@@ -405,8 +410,7 @@ OutputProperties Compute::Derive(DeriveContext& c) const {
 
 void Compute::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  c->AddOperator(
-      c->New<ex::Compute>(c->TakePrograms(node), c->context().pool));
+  c->AddOperator(c->New<ex::Compute>(c->TakePrograms(node), c->context().pool));
 }
 
 const OperationRegistration& Compute::registration() const {
@@ -686,6 +690,29 @@ void AggregateStage::Lower(Lowering* c, const PlanNode& node) const {
   ex::HashAggregateSpec spec;
   for (ColumnId key : keys_) {
     spec.key_columns.push_back(c->QueryPosition(key));
+  }
+  if (keys_.size() <= ex::GroupTable::kMaxKeys) {
+    for (const OutputProperties::DenseKey& dk : c->QueryRows().dense_keys) {
+      for (uint32_t idx = 0; idx < keys_.size(); ++idx) {
+        if (keys_[idx] != dk.column) {
+          continue;
+        }
+        bool all_determined = true;
+        for (uint32_t j = 0; j < keys_.size(); ++j) {
+          if (j != idx && !Contains(dk.determined, keys_[j])) {
+            all_determined = false;
+            break;
+          }
+        }
+        if (all_determined) {
+          spec.dense_key_index = idx;
+          break;
+        }
+      }
+      if (spec.dense_key_index) {
+        break;
+      }
+    }
   }
   for (const Aggregate& agg : aggregates_) {
     spec.aggregates.push_back(LowerAggregate(c, agg));
