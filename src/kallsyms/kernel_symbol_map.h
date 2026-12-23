@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/scoped_file.h"
 
 namespace perfetto {
@@ -124,6 +125,9 @@ class KernelSymbolMap {
   // Trades off size of the TokenTable |index_| vs worst-case linear scans size.
   static size_t kTokenIndexSampling;
 
+  // Enables ioctl lookups on a dup of |fd| if supported. Does not own |fd|.
+  bool InitIoctl(int fd);
+
   // Parses a kallsyms file. Returns the number of valid symbols decoded.
   // Does not take ownership of the fd.
   size_t Parse(int fd);
@@ -134,15 +138,21 @@ class KernelSymbolMap {
   // if the passed |addr| is < min(addr)).
   std::string Lookup(uint64_t addr);
 
-  // Returns the number of valid symbols decoded.
-  size_t num_syms() const { return num_syms_; }
+  // Returns the number of parsed symbols, or cached addresses in ioctl mode.
+  size_t num_syms() const {
+    return ioctl_fd_ ? ioctl_cache_.size() : num_syms_;
+  }
 
   // Returns the size in bytes used by the address table (without counting
   // the tokens).
   size_t addr_bytes() const { return buf_.size() + index_.size() * 8; }
 
-  // Returns the total memory usage in bytes.
-  size_t size_bytes() const { return addr_bytes() + tokens_.size_bytes(); }
+  // Approximate memory usage in bytes (excludes heap strings in ioctl mode).
+  size_t size_bytes() const {
+    return addr_bytes() + tokens_.size_bytes() +
+           ioctl_cache_.capacity() *
+               (sizeof(uint64_t) + sizeof(std::string) + sizeof(uint8_t));
+  }
 
   // Token table.
   class TokenTable {
@@ -180,6 +190,9 @@ class KernelSymbolMap {
   // where the symbol entry starts (i.e. the start of the varint that tells the
   // delta from the previous symbol).
   std::vector<std::pair<uint32_t /*rel_addr*/, uint32_t /*offset*/>> index_;
+
+  base::ScopedFile ioctl_fd_;
+  base::FlatHashMap<uint64_t, std::string> ioctl_cache_;
 };
 
 }  // namespace perfetto

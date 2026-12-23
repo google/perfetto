@@ -17,8 +17,10 @@
 #include "src/kallsyms/kernel_symbol_map.h"
 
 #include "perfetto/base/build_config.h"
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
+#include "perfetto/ext/base/flags.h"
 #include "perfetto/ext/base/metatrace.h"
 #include "perfetto/ext/base/paged_memory.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -27,6 +29,7 @@
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/protozero/proto_utils.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -36,6 +39,33 @@
 #include <map>
 #include <unordered_map>
 #include <utility>
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+
+#ifndef KALLSYMS_QUERY_BY_ADDR
+#define KALLSYMS_QUERY_BY_ADDR _IOC(_IOC_READ | _IOC_WRITE, 'f', 49, 0)
+
+struct kallsyms_query_sym {
+  __u64 sym_addr;
+  __u64 sym_size;
+  __u64 sym_name;
+  __u64 sym_name_len;
+  __u64 sym_module;
+  __u64 sym_module_len;
+};
+
+struct kallsyms_query_by_addr {
+  __u64 size;
+  __u64 query_flags;
+  __u64 query_addr;
+  __u64 sym;
+  __u64 sym_len;
+};
+#endif
+#endif
 
 namespace perfetto {
 
@@ -47,11 +77,26 @@ size_t KernelSymbolMap::kTokenIndexSampling = 4;
 namespace {
 
 using TokenId = KernelSymbolMap::TokenTable::TokenId;
-// TODO(rsavitski): the ToT kernel can supposedly contain symbols >255 bytes in
-// length (in particular due to Rust). Consider bumping this.
-// https://github.com/torvalds/linux/commit/73bbb94
-constexpr size_t kSymNameMaxLen = 128;
+// Linux KSYM_NAME_LEN (512) minus the NUL terminator.
+constexpr size_t kSymNameMaxLen = 511;
 constexpr size_t kSymMaxSizeBytes = 1024 * 1024;
+
+int QueryKallsymsByAddr(int fd, uint64_t addr, char* name, size_t name_len) {
+#ifdef KALLSYMS_QUERY_BY_ADDR
+  kallsyms_query_sym sym{};
+  sym.sym_name = reinterpret_cast<uintptr_t>(name);
+  sym.sym_name_len = name_len;
+  kallsyms_query_by_addr req{};
+  req.size = sizeof(req);
+  req.query_addr = addr;
+  req.sym = reinterpret_cast<uintptr_t>(&sym);
+  req.sym_len = sizeof(sym);
+  return ioctl(fd, KALLSYMS_QUERY_BY_ADDR, &req) ? errno : 0;
+#else
+  base::ignore_result(fd, addr, name, name_len);
+  return ENOTTY;
+#endif
+}
 
 // Reads a kallsyms file and decodes its lines using a simple FSM. Calls the
 // passed lambda for each valid symbol. It skips undefined symbols and other
@@ -235,6 +280,16 @@ base::StringView KernelSymbolMap::TokenTable::Lookup(TokenId id) {
   return base::StringView();
 }
 
+bool KernelSymbolMap::InitIoctl(int fd) {
+  // ENOENT on address 0 means the ioctl works and addresses are visible.
+  if (!PERFETTO_FLAGS(USE_KALLSYMS_IOCTL) ||
+      QueryKallsymsByAddr(fd, 0, nullptr, 0) != ENOENT) {
+    return false;
+  }
+  ioctl_fd_ = base::DupFile(fd);
+  return !!ioctl_fd_;
+}
+
 size_t KernelSymbolMap::Parse(int fd) {
   PERFETTO_METATRACE_SCOPED(TAG_PRODUCER, KALLSYMS_PARSE);
   if (fd < 0) {
@@ -409,6 +464,17 @@ size_t KernelSymbolMap::Parse(int fd) {
 }
 
 std::string KernelSymbolMap::Lookup(uint64_t sym_addr) {
+  if (ioctl_fd_) {
+    if (std::string* cached = ioctl_cache_.Find(sym_addr))
+      return *cached;
+    char name[kSymNameMaxLen + 1];
+    if (QueryKallsymsByAddr(*ioctl_fd_, sym_addr, name, sizeof(name)))
+      return "";
+    std::string sym_name(name);
+    ioctl_cache_.Insert(sym_addr, sym_name);
+    return sym_name;
+  }
+
   if (index_.empty() || sym_addr < base_addr_)
     return "";
 
@@ -463,7 +529,6 @@ std::string KernelSymbolMap::Lookup(uint64_t sym_addr) {
 
   rdptr = next_rdptr;
   std::string sym_name;
-  sym_name.reserve(kSymNameMaxLen);
   for (bool eof = false, is_first_token = true; !eof; is_first_token = false) {
     uint64_t v = 0;
     const auto* old = rdptr;
