@@ -88,6 +88,8 @@ struct OutputProperties {
     double distinct = 0;
     // Consecutive integers in row order, as a table's ids are.
     bool sequence = false;
+    // Sorted non-null Uint32 values where each value v first appears at row v.
+    bool set_id = false;
   };
 
   // The most recent sort, while nothing has read its order, and what was known
@@ -124,6 +126,9 @@ struct OutputProperties {
 
   // Whether `column` is known to be a sequence (see ColumnStats).
   bool IsSequence(ColumnId column) const;
+
+  // Whether `column` is known to be SetIdSorted (see ColumnStats).
+  bool IsSetId(ColumnId column) const;
 
   std::vector<ColumnId> ColumnIds() const;
 

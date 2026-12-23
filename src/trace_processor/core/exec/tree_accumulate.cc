@@ -39,8 +39,10 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
 #include "src/trace_processor/core/exec/tree_order.h"
+#include "src/trace_processor/core/util/dense_int_map.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/graph.h"
+#include "src/trace_processor/util/sort.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -263,61 +265,6 @@ const char* Name(GraphTreeSpec::Kind kind) {
   }
 }
 
-// Finds a node by its id. Ids which are close to dense, as table ids are, are
-// looked up in an array, and any others in a hash map.
-class NodeIndex {
- public:
-  // Numbers each of `ids` by its place. Returns an id which appears twice, if
-  // any.
-  std::optional<int64_t> Build(base::Span<const int64_t> ids) {
-    if (ids.empty()) {
-      return std::nullopt;
-    }
-    auto [min, max] = std::minmax_element(ids.begin(), ids.end());
-    min_ = *min;
-    uint64_t span = static_cast<uint64_t>(*max) - static_cast<uint64_t>(*min);
-    const int64_t* data = ids.data();
-    auto count = static_cast<uint32_t>(ids.size());
-    dense_ = span < 2 * uint64_t{count} + 1024;
-    if (!dense_) {
-      for (uint32_t node = 0; node < count; ++node) {
-        if (!node_of_id_.Insert(data[node], node).second) {
-          return data[node];
-        }
-      }
-      return std::nullopt;
-    }
-    node_of_offset_.assign(span + 1, kNoNode);
-    uint32_t* slots = node_of_offset_.data();
-    auto min_offset = static_cast<uint64_t>(min_);
-    for (uint32_t node = 0; node < count; ++node) {
-      uint32_t& slot = slots[static_cast<uint64_t>(data[node]) - min_offset];
-      if (slot != kNoNode) {
-        return data[node];
-      }
-      slot = node;
-    }
-    return std::nullopt;
-  }
-
-  // The node with `id`, or kNoNode.
-  PERFETTO_ALWAYS_INLINE uint32_t Find(int64_t id) const {
-    if (dense_) {
-      auto offset = static_cast<uint64_t>(id) - static_cast<uint64_t>(min_);
-      return offset < node_of_offset_.size() ? node_of_offset_[offset]
-                                             : kNoNode;
-    }
-    const uint32_t* node = node_of_id_.Find(id);
-    return node ? *node : kNoNode;
-  }
-
- private:
-  bool dense_ = false;
-  int64_t min_ = 0;
-  FlexVector<uint32_t> node_of_offset_;
-  base::FlatHashMapV2<int64_t, uint32_t> node_of_id_;
-};
-
 }  // namespace
 
 struct GraphTree::State : OperatorState {
@@ -385,7 +332,7 @@ base::Status GraphTree::Build(State& s) const {
   RETURN_IF_ERROR(s.context().error());
 
   auto node_count = static_cast<uint32_t>(s.id_of_node.size());
-  NodeIndex index;
+  DenseIntMap index;
   if (std::optional<int64_t> twice = index.Build(s.id_of_node.span())) {
     return base::ErrStatus("%s: two nodes have the id %" PRId64, name, *twice);
   }
@@ -403,7 +350,7 @@ base::Status GraphTree::Build(State& s) const {
       if (!ids.Read(row, &id)) {
         continue;
       }
-      if (uint32_t node = index.Find(id); node != kNoNode) {
+      if (uint32_t node = index.Find(id); node != DenseIntMap::kNotFound) {
         out[found++] = node;
       }
     }
@@ -434,7 +381,8 @@ base::Status GraphTree::Build(State& s) const {
       }
       uint32_t source_node = index.Find(source);
       uint32_t target_node = index.Find(target);
-      if (source_node != kNoNode && target_node != kNoNode) {
+      if (source_node != DenseIntMap::kNotFound &&
+          target_node != DenseIntMap::kNotFound) {
         source_out[found] = source_node;
         target_out[found++] = target_node;
       }
@@ -451,6 +399,28 @@ base::Status GraphTree::Build(State& s) const {
   }
 
   util::Digraph graph = util::Digraph::FromEdges(graph_nodes, sources, targets);
+
+  // Sort each real node's outgoing slice in-place when EDGES had ORDER BY dst.
+  if (spec_.target_order != GraphTreeSpec::TargetOrder::kNone) {
+    bool asc = spec_.target_order == GraphTreeSpec::TargetOrder::kAscending;
+    bool contiguous = index.contiguous();
+    const int64_t* ids = s.id_of_node.data();
+    auto key = [&](uint32_t node) {
+      return contiguous ? int64_t{node} : ids[node];
+    };
+    uint32_t* adj = graph.targets.data();
+    for (uint32_t u = 0; u < node_count; ++u) {
+      uint32_t* begin = adj + graph.offsets[u];
+      uint32_t* end = adj + graph.offsets[u + 1];
+      if (end - begin > 1) {
+        if (asc) {
+          SortByKey(begin, end, key);
+        } else {
+          SortByKeyDescending(begin, end, key);
+        }
+      }
+    }
+  }
 
   switch (spec_.kind.index()) {
     case GraphTreeSpec::Kind::GetTypeIndex<GraphTreeSpec::Bfs>():

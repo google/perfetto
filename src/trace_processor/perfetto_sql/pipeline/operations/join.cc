@@ -27,8 +27,10 @@
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/join_planner.h"
 #include "src/trace_processor/perfetto_sql/pipeline/join_regions.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -104,13 +106,102 @@ join_planner::JoinSide Join::SideOf(const OutputProperties& input,
   out.width = static_cast<double>(Stored(input, side).size());
   const std::vector<ColumnId>& keys = def_.keys[side];
   out.sequence = keys.size() == 1 && input.IsSequence(keys[0]);
+  out.set_id = keys.size() == 1 && input.IsSetId(keys[0]);
   out.unique = input.AnyUnique(keys);
   return out;
+}
+
+bool Join::TryPullFilterAbove(BoundPlan* bound,
+                              PlanNodeId self,
+                              const LoweringContext& context) const {
+  if (!def_.kind.Is<ex::JoinSpec::Inner>() || def_.keys[0].size() != 1) {
+    return false;
+  }
+  LogicalPlan& plan = bound->plan;
+  std::vector<uint32_t> parents = plan.ParentCounts();
+  for (uint32_t side = 0; side < 2; ++side) {
+    PlanNodeId where_id = plan.nodes()[self].children()[side];
+    const PlanNode& where_node = plan.nodes()[where_id];
+    if (!where_node.Is<Where>() || where_node.children().size() != 1 ||
+        parents[where_id] != 1) {
+      continue;
+    }
+    PlanNodeId unfiltered_id = where_node.children()[0];
+    const OutputProperties& unfiltered_out =
+        bound->planned[unfiltered_id].output;
+    ColumnId key = def_.keys[side][0];
+    if (!unfiltered_out.IsSetId(key) && !unfiltered_out.IsSequence(key)) {
+      continue;
+    }
+    PlanNodeId other_id = plan.nodes()[self].children()[1 - side];
+    const OutputProperties& filtered_out = bound->planned[where_id].output;
+    const OutputProperties& other_out = bound->planned[other_id].output;
+    if (!unfiltered_out.estimate || !filtered_out.estimate ||
+        !other_out.estimate) {
+      continue;
+    }
+    // Every column the filter reads must survive the join.
+    std::vector<ColumnId> stored_side = Stored(unfiltered_out, side);
+    const Where& where = where_node.Cast<Where>();
+    bool all_kept = true;
+    for (const Expr& conjunct : where.conjuncts()) {
+      for (ColumnId col : ExprColumns(conjunct)) {
+        if (!Contains(stored_side, col)) {
+          all_kept = false;
+          break;
+        }
+      }
+      if (!all_kept) {
+        break;
+      }
+    }
+    if (!all_kept) {
+      continue;
+    }
+    const OutputProperties& fl = side == 0 ? filtered_out : other_out;
+    const OutputProperties& fr = side == 0 ? other_out : filtered_out;
+    const OutputProperties& ul = side == 0 ? unfiltered_out : other_out;
+    const OutputProperties& ur = side == 0 ? other_out : unfiltered_out;
+    std::optional<core::RowModel> filtered_est = Estimate(fl, fr);
+    std::optional<core::RowModel> unfiltered_est = Estimate(ul, ur);
+    if (!filtered_est || !unfiltered_est) {
+      continue;
+    }
+    if (!join_planner::ShouldPullFilterAboveJoin(
+            unfiltered_out.estimate->estimated(), SideOf(other_out, 1 - side),
+            SideOf(filtered_out, side), SideOf(unfiltered_out, side),
+            filtered_est->estimated(), unfiltered_est->estimated())) {
+      continue;
+    }
+
+    PlanNodeId old_root = plan.root();
+    JoinDef join_def = def_;
+    std::vector<PlanNodeId> join_children = plan.nodes()[self].children();
+    join_children[side] = unfiltered_id;
+    Where pulled = std::move(plan.nodes()[where_id].Cast<Where>());
+    PlanNodeId new_join_id =
+        plan.AddNode(Join(std::move(join_def)), std::move(join_children));
+    plan.SetRoot(old_root);
+    bound->planned.resize(plan.nodes().size());
+    bound->bindings.dataframes.resize(plan.nodes().size());
+
+    plan.nodes()[self].SetOperation(plan.arena().New<Where>(std::move(pulled)));
+    plan.nodes()[self].children() = {new_join_id};
+    plan.nodes()[where_id].children().clear();
+
+    plan.nodes()[new_join_id].Cast<Join>().ChooseBuildInput(bound, new_join_id);
+    PlanNodeInputs(bound, new_join_id, context);
+    return true;
+  }
+  return false;
 }
 
 void Join::Rewrite(BoundPlan* bound,
                    PlanNodeId self,
                    const LoweringContext& context) const {
+  if (TryPullFilterAbove(bound, self, context)) {
+    return;
+  }
   LogicalPlan& plan = bound->plan;
   std::vector<const JoinDef*> joins;
   for (const PlanNode& node : plan.nodes()) {
@@ -236,8 +327,14 @@ void Join::Lower(Lowering* c, const PlanNode& node) const {
     outputs[i] = {position,
                   type.storage().value_or(core::StorageType{core::Int64{}})};
   }
+  ex::JoinKeyOrder key_order = ex::JoinKeyOrder::kGeneral;
+  if (keys.size() == 1 && build.QueryRows().IsSetId(def_.keys[build_side][0])) {
+    key_order = ex::JoinKeyOrder::kSetId;
+    // SetIdRangeEnd reads the key column in RowStore, so keep it stored.
+    unread.clear(keys[0]);
+  }
   uint32_t build_pipeline = build.FinishSide(
-      c->New<ex::JoinBuild>(std::move(keys), std::move(unread)));
+      c->New<ex::JoinBuild>(std::move(keys), std::move(unread), key_order));
   core::FlexVector<uint32_t> probe_keys;
   for (ColumnId key : def_.keys[1 - build_side]) {
     probe_keys.push_back(c->QueryPosition(key));

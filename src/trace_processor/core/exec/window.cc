@@ -190,7 +190,7 @@ bool Window::StartEmit(State& s) const {
           s.sources.push_back(source);
         }
       }
-      s.sources.push_back({nulls.storage.data(), &nulls.validity, 0});
+      s.sources.push_back({nulls.storage.data(), &nulls.validity, 0, nullptr});
       s.prepared.push_back(call.function->Prepare(call, s.rows));
     }
   }
@@ -256,7 +256,8 @@ void Window::EmitCalls(RowBatch& out, State& s, uint32_t first) const {
     ColumnChunk& chunk = values.chunk();
     chunk.Gather(like, sources, s.places.data(), kept, size, out.row_count(),
                  /*nullable=*/true,
-                 /*sequence=*/ValueWidth(like) == sizeof(uint32_t));
+                 /*sequence=*/ValueWidth(like) == sizeof(uint32_t),
+                 /*sparse=*/false);
     out.AddColumn(chunk.View(like, /*nullable=*/true), std::move(values));
     sources += 2 * held + 1;
   }

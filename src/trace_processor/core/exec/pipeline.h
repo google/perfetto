@@ -191,6 +191,10 @@ class Sink {
   virtual const void* type() const = 0;
 
   // Whether this is a T. If so, it can be static_cast to T.
+  // Whether this sink can retain sparse columns unexpanded and gather them on
+  // demand, avoiding an upfront Expand on the side pipeline.
+  virtual bool KeepsSparse() const { return false; }
+
   template <typename T>
   bool Is() const {
     return type() == &T::kType;

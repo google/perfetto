@@ -190,6 +190,47 @@ void AddNullColumns(const JoinSpec& spec,
   }
 }
 
+// Returns the exclusive end of the run starting at `start` whose key equals
+// `start`, or `start` if that value is null or differs.
+uint32_t SetIdRangeEnd(base::Span<const GatherSource> sources,
+                       base::Span<const uint32_t> ends,
+                       StorageType type,
+                       uint32_t start,
+                       uint32_t start_place) {
+  auto scan = [&](auto tag) {
+    using T = decltype(tag);
+    uint32_t pos = start;
+    for (uint32_t batch = start_place >> kPlaceRowBits; batch < ends.size();
+         ++batch) {
+      const GatherSource& src = sources[batch];
+      if (!src.data) {
+        return start + 1;
+      }
+      uint32_t base = batch ? ends[batch - 1] : 0;
+      uint32_t lo = src.start + (pos - base);
+      uint32_t hi = src.start + (ends[batch] - base);
+      const auto* vals = static_cast<const T*>(src.data);
+      uint32_t i = lo;
+      while (i < hi && (!src.validity || src.validity->is_set(i)) &&
+             static_cast<int64_t>(vals[i]) == int64_t{start}) {
+        ++i;
+      }
+      pos += i - lo;
+      if (i < hi) {
+        break;
+      }
+    }
+    return pos;
+  };
+  if (type.Is<Int64>()) {
+    return scan(int64_t{});
+  }
+  if (type.Is<Int32>()) {
+    return scan(int32_t{});
+  }
+  return scan(uint32_t{});
+}
+
 }  // namespace
 
 // JoinBuild
@@ -198,6 +239,8 @@ struct JoinBuild::Built : OperatorState {
   explicit Built(Context& context) : OperatorState(context) {}
 
   RowStore& rows = NewForRun<RowStore>();
+  JoinKeyOrder key_order = JoinKeyOrder::kGeneral;
+  uint32_t key_col = 0;
   // Until hashed, each key is one more than the one before, from `first`.
   bool& hashed = NewValue<bool>(false);
   int64_t& first = NewValue<int64_t>(0);
@@ -211,13 +254,20 @@ struct JoinBuild::Built : OperatorState {
   RowBatch& replay = NewScratch<RowBatch>();
 };
 
-JoinBuild::JoinBuild(FlexVector<uint32_t> keys, BitVector unread)
-    : keys_(std::move(keys)), unread_(std::move(unread)) {
+JoinBuild::JoinBuild(FlexVector<uint32_t> keys,
+                     BitVector unread,
+                     JoinKeyOrder key_order)
+    : keys_(std::move(keys)),
+      unread_(std::move(unread)),
+      key_order_(key_order) {
   PERFETTO_CHECK(!keys_.empty() && keys_.size() <= GroupTable::kMaxKeys);
+  PERFETTO_CHECK(key_order_ == JoinKeyOrder::kGeneral || keys_.size() == 1);
 }
 
 OperatorState* JoinBuild::MakeSinkState(Context& context) const {
   auto* built = context.NewState<Built>();
+  built->key_order = key_order_;
+  built->key_col = keys_[0];
   built->rows.SetUnread(&unread_);
   built->table.set_payload_words(1);
   return built;
@@ -275,7 +325,8 @@ base::Status JoinBuild::HashSequence(Built& b) const {
 base::Status JoinBuild::ConsumeBatch(const RowBatch& in,
                                      OperatorState& state) const {
   Built& b = state.Cast<Built>();
-  if (in.size() && (b.hashed || !Continues(in, b))) {
+  if (key_order_ != JoinKeyOrder::kSetId && in.size() &&
+      (b.hashed || !Continues(in, b))) {
     if (!b.hashed) {
       RETURN_IF_ERROR(HashSequence(b));
       b.hashed = true;
@@ -296,10 +347,13 @@ struct Join::State : OperatorState {
   bool& started = NewValue<bool>(false);
   uint32_t& rounds = NewValue<uint32_t>(0);
   uint32_t& matched = NewValue<uint32_t>(0);
+  uint32_t& set_probe = NewValue<uint32_t>(0);
+  uint32_t& set_pos = NewValue<uint32_t>(kNoBuildRow);
   // Each input row's build row this round; a left join's unmatched rows keep
   // kNoBuildRow.
   uint32_t paired[kMaxBatchRows];
   uint32_t next_of[kMaxBatchRows];
+  uint32_t set_end[kMaxBatchRows];
   // The group of each row kept, in the order they are read.
   uint32_t groups[kMaxBatchRows];
 };
@@ -333,6 +387,9 @@ OpResult Join::Execute(const RowBatch& in,
   if (!s.started && !Start(in, b, s)) {
     return OpResult::kError;
   }
+  if (b.key_order == JoinKeyOrder::kSetId && b.rows.size() > 0) {
+    return NextSetIdBatch(in, b, s, out);
+  }
   out.CopyFrom(in);
   if (std::optional<bool> more = NextRound(b, s, out)) {
     Pair(b, s, out);
@@ -364,6 +421,30 @@ bool Join::Start(const RowBatch& in, JoinBuild::Built& b, State& s) const {
     }
     PairKey(in, spec_.probe_keys[0], static_cast<uint64_t>(b.first), count,
             s.paired);
+    if (b.key_order == JoinKeyOrder::kSetId) {
+      auto sources = b.rows.Sources(b.key_col);
+      auto ends = b.rows.BatchEnds();
+      StorageType type = b.rows.shape()->column(b.key_col).type();
+      const Selection& selection = in.selection();
+      s.matched = 0;
+      s.set_probe = 0;
+      s.set_pos = kNoBuildRow;
+      for (uint32_t i = 0; i < selection.size(); ++i) {
+        uint32_t row = selection[i];
+        uint32_t start = s.paired[row];
+        if (start == kNoBuildRow) {
+          continue;
+        }
+        uint32_t end =
+            SetIdRangeEnd(sources, ends, type, start, b.rows.RowPlace(start));
+        if (end == start) {
+          s.paired[row] = kNoBuildRow;
+        } else {
+          s.set_end[row] = end;
+          ++s.matched;
+        }
+      }
+    }
     return true;
   }
   if (std::optional<uint32_t> bad =
@@ -379,6 +460,66 @@ bool Join::Start(const RowBatch& in, JoinBuild::Built& b, State& s) const {
         group == GroupTable::kNoGroup ? kNoBuildRow : LastOf(b.table, group);
   }
   return true;
+}
+
+OpResult Join::NextSetIdBatch(const RowBatch& in,
+                              JoinBuild::Built& b,
+                              State& s,
+                              RowBatch& out) const {
+  const Selection& selection = in.selection();
+  uint32_t count = 0;
+  uint16_t identity[kMaxBatchRows];
+  while (s.set_probe < selection.size() && count < kMaxBatchRows) {
+    uint32_t row = selection[s.set_probe];
+    if (s.paired[row] == kNoBuildRow) {
+      ++s.set_probe;
+      continue;
+    }
+    uint32_t pos = s.set_pos == kNoBuildRow ? s.paired[row] : s.set_pos;
+    uint32_t take = std::min(kMaxBatchRows - count, s.set_end[row] - pos);
+    for (uint32_t i = 0; i < take; ++i) {
+      identity[count] = static_cast<uint16_t>(count);
+      s.next_of[count] = row;
+      s.groups[count] = pos + i;
+      ++count;
+    }
+    if (pos + take < s.set_end[row]) {
+      s.set_pos = pos + take;
+    } else {
+      s.set_pos = kNoBuildRow;
+      ++s.set_probe;
+    }
+  }
+  if (count == 0) {
+    FinishInput(b, s, in, out);
+    return OpResult::kNeedMoreInput;
+  }
+  out.Reset();
+  for (uint32_t c = 0; c < in.column_count(); ++c) {
+    const ColumnView& col = in.column(c);
+    GatherSource src = GatherSource::Of(col);
+    bool sparse = col.kind().Is<ColumnView::SparseColumn>();
+    bool nullable = sparse || col.validity() != nullptr;
+    bool sequence = col.kind().Is<ColumnView::SequenceColumn>();
+    ColumnBuffer buf = s.context().TakeBuffer(ValueWidth(col));
+    buf.chunk().Gather(col, &src, s.next_of, identity, count, count, nullable,
+                       sequence, sparse);
+    out.AddColumn(buf.chunk().View(col, nullable), std::move(buf));
+  }
+  if (!spec_.outputs.empty()) {
+    b.rows.Gather(&s.gathered, {s.groups, s.groups + count}, s.context());
+    for (const JoinSpec::Output& output : spec_.outputs) {
+      out.AddColumn(s.gathered.column(output.column),
+                    s.gathered.buffer(output.column));
+    }
+  }
+  out.SetRowCount(count);
+  if (s.set_probe == selection.size() &&
+      (spec_.kind.Is<JoinSpec::Inner>() || s.matched == selection.size())) {
+    s.started = false;
+    return OpResult::kNeedMoreInput;
+  }
+  return OpResult::kHaveMoreOutput;
 }
 
 std::optional<bool> Join::NextRound(const JoinBuild::Built& b,

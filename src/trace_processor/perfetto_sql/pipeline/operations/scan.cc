@@ -36,8 +36,10 @@
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_value_cast.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
+#include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
@@ -195,7 +197,10 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
     out.stats.push_back(
         {columns_[i].id,
          unique ? rows : static_cast<double>(column.estimated_distinct),
-         !search_ && column.storage.type().Is<core::Id>()});
+         !search_ && column.storage.type().Is<core::Id>(),
+         !search_ && column.storage.type().Is<core::Uint32>() &&
+             column.null_storage.nullability().Is<core::NonNull>() &&
+             column.sort_state.Is<core::SetIdSorted>()});
   }
   if (data) {
     out.estimate = core::RowModel(static_cast<double>(data->row_count));

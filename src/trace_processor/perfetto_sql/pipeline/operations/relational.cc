@@ -174,6 +174,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
   out.DropRows();
   for (OutputProperties::ColumnStats& s : out.stats) {
     s.sequence = false;
+    s.set_id = false;
   }
   std::vector<PlannedParam>& values = c.params();
   values.resize(conjuncts_.size());
@@ -405,8 +406,7 @@ OutputProperties Compute::Derive(DeriveContext& c) const {
 
 void Compute::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
-  c->AddOperator(
-      c->New<ex::Compute>(c->TakePrograms(node), c->context().pool));
+  c->AddOperator(c->New<ex::Compute>(c->TakePrograms(node), c->context().pool));
 }
 
 const OperationRegistration& Compute::registration() const {

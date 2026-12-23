@@ -270,9 +270,19 @@ void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
   uint64_t mask = slots_.size() - 1;
   const int64_t* stored_base = group_rows_.data();
   uint32_t stride = stride_;
+  uint64_t hashes[kMaxBatchRows];
   for (uint32_t row = 0; row < count; ++row) {
+    hashes[row] = base::MurmurHashValue(keys[row]);
+  }
+  constexpr uint32_t kPrefetch = 16;
+  for (uint32_t row = 0; row < count; ++row) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (row + kPrefetch < count) {
+      __builtin_prefetch(&slots_[hashes[row + kPrefetch] & mask], 0, 1);
+    }
+#endif
     int64_t key = keys[row];
-    uint64_t hash = base::MurmurHashValue(key);
+    uint64_t hash = hashes[row];
     uint64_t salt = Salt(hash);
     uint32_t group;
     for (uint64_t at = hash & mask;; at = (at + 1) & mask) {

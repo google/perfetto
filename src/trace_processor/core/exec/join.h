@@ -32,16 +32,21 @@
 
 namespace perfetto::trace_processor::core::exec {
 
+enum class JoinKeyOrder : uint8_t { kGeneral, kSetId };
+
 // A join's build side: keys counting up by one are found by subtraction, others
 // by hash.
 class JoinBuild final : public Sink {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
+  bool KeepsSparse() const override { return true; }
 
   // `keys` are the columns holding the join keys. `unread[c]` is true for
   // each column the join doesn't output; those columns aren't stored.
-  JoinBuild(FlexVector<uint32_t> keys, BitVector unread);
+  JoinBuild(FlexVector<uint32_t> keys,
+            BitVector unread,
+            JoinKeyOrder key_order);
 
   OperatorState* MakeSinkState(Context& context) const override;
   base::Status ConsumeBatch(const RowBatch& in,
@@ -60,6 +65,7 @@ class JoinBuild final : public Sink {
 
   FlexVector<uint32_t> keys_;
   BitVector unread_;
+  JoinKeyOrder key_order_;
 };
 
 struct JoinSpec {
@@ -102,6 +108,10 @@ class Join final : public Operator {
   struct State;
 
   bool Start(const RowBatch& in, JoinBuild::Built& b, State& s) const;
+  OpResult NextSetIdBatch(const RowBatch& in,
+                          JoinBuild::Built& b,
+                          State& s,
+                          RowBatch& out) const;
   // Narrows `out` to the rows paired this round. Returns nullopt if none, else
   // whether another round follows.
   std::optional<bool> NextRound(const JoinBuild::Built& b,

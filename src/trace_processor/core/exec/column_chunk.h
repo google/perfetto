@@ -368,7 +368,11 @@ static_assert(kMaxBatchRows == (1u << kPlaceRowBits));
 // the bit at `start + row`.
 struct GatherSource {
   static GatherSource Of(const ColumnView& view) {
-    return {view.data(), view.validity(), view.start()};
+    if (view.kind().Is<ColumnView::SparseColumn>()) {
+      return {view.sparse_data(), view.validity(), view.start(),
+              view.popcount()};
+    }
+    return {view.data(), view.validity(), view.start(), nullptr};
   }
 
   // Null for a sequence, whose value is where it would be stored.
@@ -376,6 +380,8 @@ struct GatherSource {
   // Null when every value is there.
   const BitVector* validity;
   uint32_t start;
+  // Non-null only for a sparse column (cumulative set-bit counts per word).
+  const uint32_t* popcount;
 };
 
 // kMaxBatchRows rows of one column: the buffer matching the column's type,
@@ -403,7 +409,8 @@ struct ColumnChunk {
               uint32_t kept_count,
               uint32_t count,
               bool nullable,
-              bool sequence);
+              bool sequence,
+              bool sparse);
 
   // Copies the first `count` of `data`, present where `present` says if not
   // null, into this chunk, and views them.

@@ -31,6 +31,7 @@
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/dense_int_map.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -90,10 +91,10 @@ class TreeNumberNodes final : public Transform {
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
 
-    // The number of each id seen.
-    // While the ids arriving are 0, 1, 2, ... they are already node numbers,
-    // so the map stays empty.
-    bool& dense = NewValue<bool>(true);
+    // Integer ids use `int_numbers` (Contiguous -> DenseArray -> HashMap).
+    // Migrates once into `numbers` if a string id arrives.
+    DenseIntMap& int_numbers = NewForRun<DenseIntMap>();
+    bool& use_variant_map = NewValue<bool>(false);
     uint32_t& numbered = NewValue<uint32_t>();
     base::FlatHashMapV2<Key, uint32_t, KeyHash>& numbers =
         NewForRun<base::FlatHashMapV2<Key, uint32_t, KeyHash>>();

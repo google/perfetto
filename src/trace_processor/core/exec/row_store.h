@@ -106,8 +106,12 @@ class RowStore {
   // Held column `column`'s values by batch, for Gather() at RowPlace()s.
   base::Span<const GatherSource> Sources(uint32_t column) {
     Flush();
-    FlexVector<GatherSource>& held = sources_[stored_column_[column]];
+    FlexVector<GatherSource>& held = columns_[stored_column_[column]].sources;
     return {held.data(), held.data() + held.size()};
+  }
+  base::Span<const uint32_t> BatchEnds() {
+    Flush();
+    return ends_.span();
   }
   uint32_t RowPlace(uint32_t row) const { return PlaceOf(row); }
 
@@ -188,14 +192,15 @@ class RowStore {
   // appended, so a lookup never has to search the batches.
   uint32_t dense_ = 0;
   FlexVector<uint32_t> places_;
-  // By column, where each batch held has its values: what gathering reads,
-  // recorded as each batch is held so no gather has to look at batches its
-  // rows are not in.
-  std::vector<FlexVector<GatherSource>> sources_;
-  // By column, whether any stored batch has nulls in it, and whether any has
-  // it as a sequence (an id column with no stored values).
-  FlexVector<bool> nullable_;
-  FlexVector<bool> sequence_;
+  // Per held column: each batch's values for gathering, and whether any batch
+  // has nulls, is a sequence, or is sparse.
+  struct StoredColumn {
+    FlexVector<GatherSource> sources;
+    bool nullable = false;
+    bool sequence = false;
+    bool sparse = false;
+  };
+  std::vector<StoredColumn> columns_;
   // The rows being packed, until there are a batch's worth or a batch is
   // shared after them.
   BatchBuffer packing_;

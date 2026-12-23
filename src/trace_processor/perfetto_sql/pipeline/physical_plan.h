@@ -299,7 +299,8 @@ class Lowering {
   // the pipeline so far in each breaker as a sink of the plan, and returns the
   // last of the pipelines it cuts. `outputs` are the columns read after the
   // pipeline, or null if any may be.
-  const core::exec::Pipeline* Build(const std::vector<uint32_t>* outputs);
+  const core::exec::Pipeline* Build(const std::vector<uint32_t>* outputs,
+                                    LoweringContext::SparseOutputs sparse_mode);
 
   // Borrowed for the duration of lowering.
   PlanLowering* plan_;

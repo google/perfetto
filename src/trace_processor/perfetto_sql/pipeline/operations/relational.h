@@ -50,6 +50,7 @@ class Where final : public PlanOperation {
   Where Take(const std::function<bool(const Expr&)>& take);
   void Append(Where other);
   bool empty() const { return conjuncts_.empty(); }
+  base::Span<const Expr> conjuncts() const { return conjuncts_; }
 
  private:
   friend class Builder;
@@ -120,6 +121,8 @@ class OrderBy final : public PlanOperation {
 
   // Adds an ORDER BY of `keys` above the root of `plan`.
   static void AddToPlan(LogicalPlan* plan, std::vector<SortKey> keys);
+
+  const std::vector<SortKey>& keys() const { return keys_; }
 
  private:
   friend class Builder;

@@ -27,6 +27,8 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/slab.h"
@@ -280,13 +282,29 @@ void WriteValidity(Valid valid,
 // the bytes written could alias the arguments and reload them every row.
 // Sequences are only checked for when `kSequence` is set, so gathering any
 // other column has no per-row branch for them.
+// Gathers values from `sources` at `places[kept[i]]` into `dest`. Prefetches
+// kPrefetch rows ahead to hide DRAM latency on random-access gathers (joins,
+// sorted outputs). Sequences are checked only when `kSequence` is set.
 template <uint32_t kWidth, bool kSequence>
 void GatherValues(const GatherSource* sources,
                   const uint32_t* places,
                   const uint16_t* kept,
                   uint32_t kept_count,
                   uint8_t* dest) {
+  constexpr uint32_t kPrefetch = 16;
   for (uint32_t i = 0; i < kept_count; ++i) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (i + kPrefetch < kept_count) {
+      uint32_t p_place = places[kept[i + kPrefetch]];
+      const GatherSource& p_src = sources[p_place >> kPlaceRowBits];
+      if (!kSequence || p_src.data) {
+        uint32_t p_idx = p_src.start + (p_place & kPlaceRowMask);
+        __builtin_prefetch(
+            static_cast<const uint8_t*>(p_src.data) + uint64_t{p_idx} * kWidth,
+            0, 1);
+      }
+    }
+#endif
     uint32_t r = kept[i];
     uint32_t place = places[r];
     const GatherSource& source = sources[place >> kPlaceRowBits];
@@ -301,6 +319,41 @@ void GatherValues(const GatherSource* sources,
     memcpy(dest + r * kWidth,
            static_cast<const uint8_t*>(source.data) + uint64_t{index} * kWidth,
            kWidth);
+  }
+}
+
+// Gathers a sparse-null column on demand, translating each valid logical row
+// through popcount into its compact storage slot instead of expanding the
+// entire build-side column upfront.
+template <uint32_t kWidth>
+void GatherSparseValues(const GatherSource* sources,
+                        const uint32_t* places,
+                        const uint16_t* kept,
+                        uint32_t kept_count,
+                        uint8_t* dest,
+                        BitVector* validity) {
+  validity->ClearAllBits();
+  for (uint32_t i = 0; i < kept_count; ++i) {
+    uint32_t r = kept[i];
+    uint32_t place = places[r];
+    const GatherSource& source = sources[place >> kPlaceRowBits];
+    uint32_t index = source.start + (place & kPlaceRowMask);
+    uint8_t* out = dest + uint64_t{r} * kWidth;
+    if (source.validity && !source.validity->is_set(index)) {
+      memset(out, 0, kWidth);
+      continue;
+    }
+    validity->set(r);
+    uint32_t at = source.popcount ? filter::IndexToStorageIndex<SparseNull>(
+                                        index, source.validity, source.popcount)
+                                  : index;
+    if (source.data) {
+      memcpy(out,
+             static_cast<const uint8_t*>(source.data) + uint64_t{at} * kWidth,
+             kWidth);
+    } else {
+      memcpy(out, &at, sizeof(at));
+    }
   }
 }
 
@@ -357,8 +410,22 @@ void ColumnChunk::Gather(const ColumnView& like,
                          uint32_t kept_count,
                          uint32_t count,
                          bool nullable,
-                         bool sequence) {
+                         bool sequence,
+                         bool sparse) {
   PERFETTO_DCHECK(uint64_t{ValueWidth(like)} * kMaxBatchRows <= storage.size());
+  if (sparse) {
+    SizeValidity();
+    validity.FillBits(0, count, false);
+    if (ValueWidth(like) == sizeof(uint32_t)) {
+      GatherSparseValues<sizeof(uint32_t)>(sources, places, kept, kept_count,
+                                           Values<uint8_t>(), &validity);
+    } else {
+      PERFETTO_DCHECK(ValueWidth(like) == sizeof(int64_t));
+      GatherSparseValues<sizeof(int64_t)>(sources, places, kept, kept_count,
+                                          Values<uint8_t>(), &validity);
+    }
+    return;
+  }
   if (sequence) {
     // Only Id columns are sequences, and they're 32-bit.
     PERFETTO_DCHECK(ValueWidth(like) == sizeof(uint32_t));

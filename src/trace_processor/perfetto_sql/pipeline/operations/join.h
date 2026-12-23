@@ -63,6 +63,9 @@ class Join final : public PlanOperation {
   const OperationRegistration& registration() const override;
 
   void ChooseBuildInput(BoundPlan*, PlanNodeId self) const;
+  bool TryPullFilterAbove(BoundPlan*,
+                          PlanNodeId self,
+                          const LoweringContext&) const;
   bool IsRightColumn(ColumnId column) const;
   // The columns of input `side` the join outputs, which building it stores.
   std::vector<ColumnId> Stored(const OutputProperties& input,

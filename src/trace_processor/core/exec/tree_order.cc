@@ -181,29 +181,23 @@ OperatorState* TreeNumberNodes::MakeState(Context& context) const {
 }
 
 uint32_t TreeNumberNodes::Number(State& s, const Variant& id) const {
+  if (!s.use_variant_map) {
+    if (!id.type.Is<String>()) {
+      uint32_t assigned = s.int_numbers.FindOrInsert(id.AsInt64());
+      if (assigned == DenseIntMap::kNotFound) {
+        s.Fail(base::ErrStatus("%s: the relation has too many nodes", stage_));
+        return kNoNode;
+      }
+      return assigned;
+    }
+    s.use_variant_map = true;
+    s.numbered = s.int_numbers.size();
+    s.int_numbers.ForEach(
+        [&](int64_t k, uint32_t v) { s.numbers.Insert(Key{k, false}, v); });
+    s.int_numbers.Clear();
+  }
   Key key = id.type.Is<String>() ? Key{id.AsString().raw_id(), true}
                                  : Key{id.AsInt64(), false};
-  if (s.dense) {
-    if (!key.is_string) {
-      // Every integer id below `numbered` was handed out in order.
-      if (key.value >= 0 && static_cast<uint64_t>(key.value) < s.numbered) {
-        return static_cast<uint32_t>(key.value);
-      }
-      if (key.value == static_cast<int64_t>(s.numbered)) {
-        if (s.numbered == kNoNode) {
-          s.Fail(
-              base::ErrStatus("%s: the relation has too many nodes", stage_));
-          return kNoNode;
-        }
-        return s.numbered++;
-      }
-    }
-    // Not dense after all, so record the numbering identity had implied.
-    s.dense = false;
-    for (uint32_t n = 0, numbered = s.numbered; n < numbered; ++n) {
-      s.numbers.Insert(Key{static_cast<int64_t>(n), false}, n);
-    }
-  }
   if (uint32_t* existing = s.numbers.Find(key); existing) {
     return *existing;
   }
@@ -220,7 +214,11 @@ bool TreeNumberNodes::NumberInOrder(const RowBatch& in,
                                     uint32_t count,
                                     Numbers& output,
                                     State& s) const {
-  uint32_t start = s.numbered;
+  if (s.use_variant_map || !s.int_numbers.contiguous() ||
+      s.int_numbers.min_id() != 0) {
+    return false;
+  }
+  uint32_t start = s.int_numbers.size();
   if (count > kNoNode - start ||
       !ParentsInOrder(in.column(id_column_), in.column(parent_column_),
                       in.selection(), start, output.parent_nodes)) {
@@ -229,10 +227,10 @@ bool TreeNumberNodes::NumberInOrder(const RowBatch& in,
   for (uint32_t i = 0; i < count; ++i) {
     output.nodes[i] = start + i;
   }
-  s.numbered = start + count;
+  s.int_numbers.AdvanceContiguous(count);
   // A parent numbered ahead of its row must not be marked as seen.
   s.has_row.resize(start);
-  s.has_row.resize(s.numbered, true);
+  s.has_row.resize(start + count, true);
   return true;
 }
 
@@ -291,7 +289,7 @@ bool TreeNumberNodes::Process(RowBatch& batch, OperatorState& state) const {
   ColumnBuffer parent_nodes = s.context().TakeBuffer(sizeof(uint32_t));
   Numbers output{nodes.chunk().Values<uint32_t>(),
                  parent_nodes.chunk().Values<uint32_t>()};
-  bool in_order = s.dense && NumberInOrder(batch, count, output, s);
+  bool in_order = NumberInOrder(batch, count, output, s);
   if (!in_order && !NumberByKey(batch, count, output, s)) {
     return false;
   }

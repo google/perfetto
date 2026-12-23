@@ -30,8 +30,10 @@
 namespace perfetto::trace_processor::pipeline::join_planner {
 namespace {
 
-// Hashing a row costs about ten times probing one; a sequence is only copied.
+// Hashing a row costs about ten times probing one; a sequence or set_id column
+// only records batch pointers in RowStore without hashing or copying.
 constexpr double kHashBuildCost = 10;
+constexpr double kDirectBuildCost = 0.1;
 
 // Past this many times its largest domain, a composite key's cap is taken to
 // be between broad tables, not a key.
@@ -51,7 +53,30 @@ uint32_t ChooseBuildSide(const JoinSide& left, const JoinSide& right) {
 }
 
 double BuildCost(const JoinSide& side) {
-  return side.rows * (side.width + 1) * (side.sequence ? 1 : kHashBuildCost);
+  bool direct = side.sequence || side.set_id;
+  return side.rows * (side.width + 1) *
+         (direct ? kDirectBuildCost : kHashBuildCost);
+}
+
+bool ShouldPullFilterAboveJoin(double filter_input_rows,
+                               const JoinSide& other_side,
+                               const JoinSide& filtered_side,
+                               const JoinSide& unfiltered_side,
+                               double filtered_output_rows,
+                               double unfiltered_output_rows) {
+  if (!unfiltered_side.set_id && !unfiltered_side.sequence) {
+    return false;
+  }
+  double pushed_build =
+      std::min(BuildCost(filtered_side), BuildCost(other_side));
+  double pushed_probe = BuildCost(filtered_side) <= BuildCost(other_side)
+                            ? other_side.rows
+                            : filtered_side.rows;
+  double pushed_cost = filter_input_rows + pushed_build + pushed_probe * 2.0 +
+                       filtered_output_rows;
+  double pulled_cost = BuildCost(unfiltered_side) + other_side.rows +
+                       unfiltered_output_rows * 2.0;
+  return pulled_cost < pushed_cost;
 }
 
 double Domain(base::Span<const double> distinct, double fallback) {
@@ -202,9 +227,11 @@ JoinSide SideOf(const Graph& graph,
     }
   }
   side.sequence = sets.size() == 1 && !equalities.empty();
+  side.set_id = sets.size() == 1 && !equalities.empty();
   for (const JoinEquality& e : equalities) {
     uint32_t i = (t.relations >> e.relations[0] & 1) ? 0 : 1;
     side.sequence &= e.sequence[i];
+    side.set_id &= e.set_id[i];
   }
   return side;
 }

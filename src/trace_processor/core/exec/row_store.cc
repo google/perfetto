@@ -123,11 +123,14 @@ bool RowStore::Shares(const RowBatch& in) {
 void RowStore::Hold(const RowBatch& in) {
   PERFETTO_CHECK(held_ < kMaxHeld);
   if (!held_) {
-    nullable_.clear();
-    nullable_.push_back_multiple(false, in.column_count());
-    sequence_.clear();
-    sequence_.push_back_multiple(false, in.column_count());
-    sources_.resize(in.column_count());
+    if (columns_.size() < in.column_count()) {
+      columns_.resize(in.column_count());
+    }
+    for (uint32_t c = 0; c < in.column_count(); ++c) {
+      columns_[c].nullable = false;
+      columns_[c].sequence = false;
+      columns_[c].sparse = false;
+    }
   }
   if (held_ == batches_.size()) {
     batches_.push_back(std::make_unique<RowBatch>());
@@ -136,18 +139,19 @@ void RowStore::Hold(const RowBatch& in) {
   held.CopyFrom(in);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = held.column(c);
+    StoredColumn& col = columns_[c];
+    col.sources.push_back(GatherSource::Of(column));
     if (column.kind().Is<ColumnView::SparseColumn>()) {
-      // Read only in place (see Place()): never gathered.
       holds_sparse_ = true;
-      sources_[c].push_back({nullptr, nullptr, 0});
+      col.sparse = true;
+      col.nullable = true;
       continue;
     }
-    sources_[c].push_back(GatherSource::Of(column));
     if (column.validity()) {
-      nullable_[c] = true;
+      col.nullable = true;
     }
     if (column.kind().Is<ColumnView::SequenceColumn>()) {
-      sequence_[c] = true;
+      col.sequence = true;
     }
   }
   if (dense_ == held_rows_ && held_rows_ == (held_ << kPlaceRowBits) &&
@@ -182,11 +186,12 @@ void RowStore::Clear() {
   ends_.clear();
   dense_ = 0;
   places_.clear();
-  for (FlexVector<GatherSource>& sources : sources_) {
-    sources.clear();
+  for (StoredColumn& col : columns_) {
+    col.sources.clear();
+    col.nullable = false;
+    col.sequence = false;
+    col.sparse = false;
   }
-  nullable_.clear();
-  sequence_.clear();
   packing_.Clear();
   packed_ = false;
   holds_sparse_ = false;
@@ -204,10 +209,8 @@ void RowStore::EndRun(uint64_t kept) {
   Clear();
   Empty(&ends_, kept);
   Empty(&places_, kept);
-  Empty(&nullable_, kept);
-  Empty(&sequence_, kept);
-  for (FlexVector<GatherSource>& sources : sources_) {
-    Empty(&sources, kept);
+  for (StoredColumn& col : columns_) {
+    Empty(&col.sources, kept);
   }
   // The batches kept for reuse take a few KB each.
   uint64_t keep = kept / sizeof(RowBatch);
@@ -282,7 +285,6 @@ uint32_t RowStore::Gather(RowBatch* out,
                           base::Span<const uint32_t> rows,
                           const Selection* kept,
                           Context& context) {
-  PERFETTO_DCHECK(!holds_sparse_);
   out->Reset();
   auto count =
       static_cast<uint32_t>(std::min<size_t>(rows.size(), kMaxBatchRows));
@@ -290,7 +292,8 @@ uint32_t RowStore::Gather(RowBatch* out,
     return 0;
   }
   Flush();
-  if (!kept && ViewIfRun(out, rows.data(), count)) {
+  if (!holds_sparse_ && (!kept || (kept->prefix() && kept->size() == count)) &&
+      ViewIfRun(out, rows.data(), count)) {
     return count;
   }
   // The positions in `rows` of the rows to gather.
@@ -326,9 +329,10 @@ uint32_t RowStore::Gather(RowBatch* out,
     }
     ColumnBuffer buffer = context.TakeBuffer(ValueWidth(like));
     ColumnChunk& chunk = buffer.chunk();
-    chunk.Gather(like, sources_[stored].data(), places, kept_rows, kept_count,
-                 count, nullable_[stored], sequence_[stored]);
-    out->AddColumn(chunk.View(like, nullable_[stored]), std::move(buffer));
+    const StoredColumn& col = columns_[stored];
+    chunk.Gather(like, col.sources.data(), places, kept_rows, kept_count, count,
+                 col.nullable, col.sequence, col.sparse);
+    out->AddColumn(chunk.View(like, col.nullable), std::move(buffer));
   }
   out->SetRowCount(count);
   return count;

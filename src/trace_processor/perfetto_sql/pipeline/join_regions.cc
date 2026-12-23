@@ -303,6 +303,7 @@ class JoinRegions {
       q.relations[i] = relation_of_[columns[i]];
       const OutputProperties& out = Output(leaves_[q.relations[i]]);
       q.sequence[i] = out.IsSequence(columns[i]);
+      q.set_id[i] = out.IsSetId(columns[i]);
       q.unique[i] = out.IsUnique(columns[i]);
     }
     return q;
