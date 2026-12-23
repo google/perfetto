@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The state of the drilldown: a process, the snapshot(s) being looked at, and
-// the trail of steps taken below the overview. All of it lives in the URL, so
-// Back undoes a step and a link reproduces the whole trail.
+// The state of the drilldown: an investigation, a process, the snapshot(s) being
+// looked at, and the trail of steps taken below the overview. All of it lives in
+// the URL, so Back undoes a step and a link reproduces the whole trail.
 
 import {
   formatSnapshotSelection,
@@ -46,6 +46,8 @@ export interface Step {
 }
 
 export interface DrillState {
+  // Tells apart trails that are followed side by side, see investigation.ts.
+  readonly investigationId: number;
   readonly upid: number;
   readonly snap: SnapshotSelection;
   // The steps below the overview. Card 0 is the overview, card N is trail[N-1].
@@ -71,15 +73,22 @@ function isStepKind(kind: string): kind is StepKind {
   return Object.hasOwn(STEP_ARGS, kind);
 }
 
-// Parses "/<upid>/<snapshot>/<step>/<step>...". Returns undefined if it doesn't
-// name a process and a snapshot. The trail stops at the first malformed step.
+// Parses "/<investigation>/<upid>/<snapshot>/<step>/<step>...". Returns undefined
+// if one of the first three is missing. The trail stops at the first malformed
+// step.
 export function parseSubpage(subpage: string): DrillState | undefined {
-  const [rawUpid, rawSnap, ...rawSteps] = subpage
+  const [rawInvestigation = '', rawUpid, rawSnap, ...rawSteps] = subpage
     .split('/')
     .filter((s) => s !== '');
   const upid = parseUpid(rawUpid);
   const snap = parseSnapshotSelection(rawSnap);
-  if (upid === undefined || snap === undefined) return undefined;
+  if (
+    !/^[1-9]\d{0,8}$/.test(rawInvestigation) ||
+    upid === undefined ||
+    snap === undefined
+  ) {
+    return undefined;
+  }
 
   const trail: Step[] = [];
   for (const raw of rawSteps) {
@@ -87,7 +96,7 @@ export function parseSubpage(subpage: string): DrillState | undefined {
     if (step === undefined) break;
     trail.push(step);
   }
-  return {upid, snap, trail};
+  return {investigationId: Number(rawInvestigation), upid, snap, trail};
 }
 
 function safeDecode(raw: string): string {
@@ -99,10 +108,11 @@ function safeDecode(raw: string): string {
 }
 
 export function formatSubpage(state: DrillState): string {
-  const steps = state.trail.map((s) =>
+  const {investigationId, upid, snap, trail} = state;
+  const steps = trail.map((s) =>
     s.arg === undefined ? s.kind : `${s.kind}:${encodeURIComponent(s.arg)}`,
   );
-  return `/${[state.upid, formatSnapshotSelection(state.snap), ...steps].join('/')}`;
+  return `/${[investigationId, upid, formatSnapshotSelection(snap), ...steps].join('/')}`;
 }
 
 export function drilldownHref(state: DrillState): string {
@@ -138,4 +148,25 @@ export function withSnapshot(
         ? state.trail
         : state.trail.slice(0, firstObject),
   };
+}
+
+// The card to bring into view when the page goes from one state to another: the
+// first one that is new, or the last one if there is none. Undefined if it is
+// the same trail.
+export function cardToShow(
+  from: DrillState | undefined,
+  to: DrillState,
+): number | undefined {
+  const last = to.trail.length;
+  if (
+    from === undefined ||
+    from.investigationId !== to.investigationId ||
+    from.upid !== to.upid
+  ) {
+    return last;
+  }
+  const before = from.trail.map(stepId);
+  const firstNew = to.trail.findIndex((s, i) => stepId(s) !== before[i]);
+  if (firstNew !== -1) return firstNew + 1;
+  return last < before.length ? last : undefined;
 }

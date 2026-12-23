@@ -74,7 +74,12 @@ const CARDS = new Map([
 
 // Two snapshots of process 1, and a page that is wherever it was sent last.
 class FakeSession implements DrivableSession {
-  state: DrillState = {upid: 1, snap: {id: 2, baseId: 1}, trail: []};
+  state: DrillState = {
+    investigationId: 1,
+    upid: 1,
+    snap: {id: 2, baseId: 1},
+    trail: [],
+  };
   readonly reasons: string[] = [];
 
   get trail(): string[] {

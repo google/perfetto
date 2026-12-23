@@ -24,7 +24,8 @@ import type {
   SnapshotSelection,
 } from '../dev.perfetto.Memscope/views/landing_page/snapshot_clusters';
 import type {Card, Scope, SizePoint} from './card';
-import {loadCard} from './cards';
+import {loadCard, stepLabel} from './cards';
+import {Investigation} from './investigation';
 import {MemoryData} from './memory_data';
 import {
   backTo,
@@ -43,6 +44,10 @@ export interface CardSlot {
   error?: string;
 }
 
+export function slotIcon({card, error}: CardSlot): string {
+  return card?.icon ?? (error === undefined ? 'hourglass_empty' : 'error');
+}
+
 /**
  * One trace being drilled into. The page and the assistant both navigate
  * through this. Where they are is in the URL; this keeps what was loaded.
@@ -50,6 +55,11 @@ export interface CardSlot {
 export class DrilldownSession {
   private readonly data: MemoryData;
   private readonly slots = new Map<string, CardSlot>();
+  // By id, in the order they were started.
+  private readonly investigations = new Map<number, Investigation>();
+  // The one that is open, or was when the page was last.
+  private lastOpen?: Investigation;
+  private nextId = 1;
   // Why the assistant opened a card, by the URL that ends at it. The numbers it
   // mentions are only right for the snapshots in there.
   private readonly reasons = new Map<string, string>();
@@ -76,7 +86,46 @@ export class DrilldownSession {
     const state = parseSubpage(subpage ?? '');
     return state !== undefined && this.exists(state)
       ? state
-      : this.overviewOf(ensureExists(pickBestProc(this.procs)).upid);
+      : this.overviewOf(ensureExists(pickBestProc(this.procs)).upid, 1);
+  }
+
+  // Where to go to pick up where the user left.
+  get lastState(): DrillState {
+    return this.lastOpen?.state ?? this.resolve(undefined);
+  }
+
+  // Notes that the page is at `state`, and returns the investigation it is in.
+  open(state: DrillState): Investigation {
+    const {investigationId: id} = state;
+    let investigation = this.investigations.get(id);
+    if (investigation === undefined) {
+      investigation = new Investigation(state);
+      this.investigations.set(id, investigation);
+      this.nextId = Math.max(this.nextId, id + 1);
+    } else if (formatSubpage(investigation.state) !== formatSubpage(state)) {
+      investigation.moveTo(state);
+    }
+    this.lastOpen = investigation;
+    return investigation;
+  }
+
+  listInvestigations(): readonly Investigation[] {
+    return Array.from(this.investigations.values());
+  }
+
+  // Goes to `state` in a new investigation, leaving the one it is from as is.
+  startInvestigation(state: DrillState): void {
+    this.navigate({...state, investigationId: this.nextId});
+  }
+
+  // Closes an investigation. If it is the open one, opens the one next to it.
+  closeInvestigation(id: number): void {
+    const all = this.listInvestigations();
+    const index = all.findIndex((i) => i.state.investigationId === id);
+    const neighbor = all[index + 1] ?? all[index - 1];
+    if (neighbor === undefined) return;
+    this.investigations.delete(id);
+    if (this.lastOpen === all[index]) this.navigate(neighbor.state);
   }
 
   // Whether the trace has the process and the snapshots of a state.
@@ -84,8 +133,8 @@ export class DrilldownSession {
     return this.clusters.resolve(upid, snap) !== undefined;
   }
 
-  overviewOf(upid: number): DrillState {
-    return {upid, snap: this.growthSnapshots(upid), trail: []};
+  overviewOf(upid: number, investigationId: number): DrillState {
+    return {investigationId, upid, snap: this.growthSnapshots(upid), trail: []};
   }
 
   // The snapshots to compare to find what grew: the first and the last, unless
@@ -140,6 +189,17 @@ export class DrilldownSession {
     m.redraw();
   }
 
+  // What to call each card of a trail. Objects go by their address until their
+  // card is loaded, which says what they are.
+  labels(state: DrillState): readonly string[] {
+    return [undefined, ...state.trail].map((step, i) => {
+      const card = this.slots.get(slotKey(state, i))?.card;
+      return step?.kind === 'object' && card !== undefined
+        ? card.title
+        : stepLabel(step);
+    });
+  }
+
   // Forgets a card that failed, so it is loaded again.
   retry(state: DrillState, index: number): void {
     this.slots.delete(slotKey(state, index));
@@ -158,5 +218,9 @@ export class DrilldownSession {
 // there, so they are shared by every trail that includes them.
 function slotKey(state: DrillState, index: number): string {
   const step = state.trail[index - 1];
-  return formatSubpage({...state, trail: step === undefined ? [] : [step]});
+  return formatSubpage({
+    ...state,
+    investigationId: 0,
+    trail: step === undefined ? [] : [step],
+  });
 }

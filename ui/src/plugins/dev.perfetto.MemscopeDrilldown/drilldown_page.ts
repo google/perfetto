@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The page: a header with the process and the snapshots, the trail of cards,
-// and the assistant. It is a function of the URL, see trail.ts.
+// The page: a header with the process and the snapshots, the sidebar, the trail
+// of cards, and the assistant. It is a function of the URL, see trail.ts.
 
 import m from 'mithril';
 import {classNames} from '../../base/classnames';
@@ -28,12 +28,14 @@ import type {DrilldownAssistant} from './assistant';
 import {AssistantBar} from './assistant_bar';
 import {CardView} from './card_view';
 import {stepLabel} from './cards';
-import type {DrilldownSession} from './session';
+import type {Investigation} from './investigation';
+import {type DrilldownSession, slotIcon} from './session';
+import {Sidebar} from './sidebar';
 import './styles.scss';
 import {
   backTo,
+  cardToShow,
   drilldownHref,
-  drillInto,
   type DrillState,
   stepId,
   withSnapshot,
@@ -48,61 +50,85 @@ export interface DrilldownPageAttrs {
 
 export class DrilldownPage implements m.ClassComponent<DrilldownPageAttrs> {
   private scroller?: HTMLElement;
-  // The card being read, i.e. the one at the top of the scroller.
-  private cardInView = 0;
-  // The trail as of the last render, to scroll down when it gets a new card.
-  private lastTrail?: string;
-  // How many cards had loaded by then. Each one that does pushes the ones below
-  // it down, so the last card has to be brought back into view...
+  // The card being read. It is the one at the top of the scroller.
+  private focus = 0;
+  // The card the page scrolled to by itself, until the user scrolls. When the
+  // cards above it load they push it down, so it has to be brought back.
+  private destination?: number;
+  private isScrollDue = false;
+  // As of the last render.
+  private lastState?: DrillState;
   private lastLoaded = 0;
-  // ...unless the user has gone to look at another one.
-  private isFollowing = false;
 
   view({attrs}: m.CVnode<DrilldownPageAttrs>): m.Children {
     const {session, assistant, subpage} = attrs;
     const state = session.resolve(subpage);
+    const investigation = session.open(state);
+    this.updateFocus(session, state);
     return m(
       '.pf-memscope-page.pf-memdrill',
       this.renderHeader(attrs, state),
       m(
-        '.pf-memdrill__bar',
-        this.renderBreadcrumbs(state),
-        this.renderLens(attrs, state),
-      ),
-      m(
-        '.pf-memdrill__scroller',
-        {
-          oncreate: ({dom}) => {
-            this.scroller = dom as HTMLElement;
-            for (const event of [
-              'wheel',
-              'touchmove',
-              'pointerdown',
-              'keydown',
-            ]) {
-              dom.addEventListener(event, () => (this.isFollowing = false), {
-                passive: true,
-              });
-            }
-            this.followTrail(session, state);
-          },
-          onupdate: () => this.followTrail(session, state),
-          onscroll: (e: MithrilEvent) => {
-            // This fires all the time: only redraw if there is a difference.
-            const index = this.findCardInView();
-            e.redraw = index !== this.cardInView;
-            this.cardInView = index;
-          },
-        },
-        [undefined, ...state.trail].map((step, i) =>
+        '.pf-memscope-workspace',
+        m(Sidebar, {
+          session,
+          investigation,
+          focus: this.focus,
+          onVisitCard: (card) => this.goToCard(card),
+        }),
+        m(
+          '.pf-memscope-main',
           m(
-            '.pf-memdrill__step',
-            {key: `${i}/${step === undefined ? '' : stepId(step)}`},
-            this.renderCard(attrs, state, i),
+            '.pf-memdrill__bar',
+            this.renderBreadcrumbs(session.labels(state)),
+            this.renderLens(attrs, state),
           ),
+          this.renderCards(attrs, investigation),
+          m(AssistantBar, {
+            assistant,
+            isAtOverview: state.trail.length === 0,
+          }),
         ),
       ),
-      m(AssistantBar, {assistant, isAtOverview: state.trail.length === 0}),
+    );
+  }
+
+  private renderCards(
+    attrs: DrilldownPageAttrs,
+    investigation: Investigation,
+  ): m.Children {
+    return m(
+      '.pf-memdrill__scroller',
+      {
+        oncreate: ({dom}) => {
+          this.scroller = dom as HTMLElement;
+          for (const event of [
+            'wheel',
+            'touchmove',
+            'pointerdown',
+            'keydown',
+          ]) {
+            dom.addEventListener(event, () => (this.destination = undefined), {
+              passive: true,
+            });
+          }
+          this.scrollIfDue();
+        },
+        onupdate: () => this.scrollIfDue(),
+        onscroll: (e: MithrilEvent) => {
+          // This fires all the time: only redraw if there is a difference.
+          const focus = this.destination ?? this.findCardInView();
+          e.redraw = focus !== this.focus;
+          this.focus = focus;
+        },
+      },
+      [undefined, ...investigation.state.trail].map((step, i) =>
+        m(
+          '.pf-memdrill__step',
+          {key: `${i}/${step === undefined ? '' : stepId(step)}`},
+          this.renderCard(attrs, investigation, i),
+        ),
+      ),
     );
   }
 
@@ -115,7 +141,8 @@ export class DrilldownPage implements m.ClassComponent<DrilldownPageAttrs> {
       title: 'Memory Drilldown',
       procs: session.procs,
       selectedUpid: state.upid,
-      onUpidChange: (next) => session.navigate(session.overviewOf(next)),
+      onUpidChange: (next) =>
+        session.navigate(session.overviewOf(next, state.investigationId)),
       clusters,
       activeCluster: cur,
       baseCluster: base,
@@ -166,23 +193,23 @@ export class DrilldownPage implements m.ClassComponent<DrilldownPageAttrs> {
     );
   }
 
-  private renderBreadcrumbs(state: DrillState): m.Children {
+  private renderBreadcrumbs(labels: readonly string[]): m.Children {
     return m(
       'nav.pf-memdrill__crumbs',
       {'aria-label': 'Cards'},
-      [undefined, ...state.trail].map((step, i) => [
+      labels.map((label, i) => [
         i > 0 && m(Icon, {icon: 'chevron_right'}),
         m(
           'button.pf-memdrill__crumb',
           {
             'type': 'button',
             'className': classNames(
-              i === this.cardInView && 'pf-memdrill__crumb--current',
+              i === this.focus && 'pf-memdrill__crumb--current',
             ),
-            'aria-current': i === this.cardInView ? 'true' : undefined,
-            'onclick': () => this.visitCard(i),
+            'aria-current': i === this.focus ? 'true' : undefined,
+            'onclick': () => this.goToCard(i),
           },
-          stepLabel(step),
+          label,
         ),
       ]),
     );
@@ -190,24 +217,21 @@ export class DrilldownPage implements m.ClassComponent<DrilldownPageAttrs> {
 
   private renderCard(
     {trace, session}: DrilldownPageAttrs,
-    state: DrillState,
+    investigation: Investigation,
     index: number,
   ): m.Children {
+    const {state} = investigation;
     const slot = session.card(state, index);
-    const {card, error} = slot;
     return [
       m(
         '.pf-memdrill__node',
         {
           className: classNames(
-            index === this.cardInView && 'pf-memdrill__node--current',
+            index === this.focus && 'pf-memdrill__node--current',
           ),
-          style: {'--pf-memdrill-accent': card?.color},
+          style: {'--pf-memdrill-accent': slot.card?.color},
         },
-        m(Icon, {
-          icon:
-            card?.icon ?? (error === undefined ? 'hourglass_empty' : 'error'),
-        }),
+        m(Icon, {icon: slotIcon(slot)}),
       ),
       m(CardView, {
         slot,
@@ -216,8 +240,8 @@ export class DrilldownPage implements m.ClassComponent<DrilldownPageAttrs> {
         traceStart: trace.traceInfo.start,
         pickedStep: state.trail[index],
         reason: session.reasonFor(state, index),
-        hrefFor: (step) => drilldownHref(drillInto(state, index, step)),
-        onRevisit: () => this.visitCard(index + 1),
+        hrefFor: (step) => drilldownHref(investigation.take(index, step)),
+        onRevisit: () => this.goToCard(index + 1),
         onSnapshots: (snap) => session.navigate(withSnapshot(state, snap)),
         onOpenExplorer: (href) => trace.navigate(href),
         onRetry: () => session.retry(state, index),
@@ -229,34 +253,33 @@ export class DrilldownPage implements m.ClassComponent<DrilldownPageAttrs> {
     ];
   }
 
-  // Brings the last card into view when the trail changes, and keeps it there.
-  private followTrail(session: DrilldownSession, state: DrillState): void {
-    const {upid, trail} = state;
-    const key = [upid, ...trail.map(stepId)].join('\n');
-    const loaded = [undefined, ...trail].filter((_, i) => {
+  // Decides which card to show, before rendering.
+  private updateFocus(session: DrilldownSession, state: DrillState): void {
+    const loaded = [undefined, ...state.trail].filter((_, i) => {
       const {card, error} = session.card(state, i);
       return card !== undefined || error !== undefined;
     }).length;
-    const isFirstRender = this.lastTrail === undefined;
-    const isNew = key !== this.lastTrail;
-    const hasMoved = loaded !== this.lastLoaded;
-    this.lastTrail = key;
+    const card = cardToShow(this.lastState, state);
+    if (card !== undefined) {
+      this.goToCard(card);
+    } else if (loaded !== this.lastLoaded && this.destination !== undefined) {
+      this.isScrollDue = true;
+    }
+    this.lastState = state;
     this.lastLoaded = loaded;
-    if (isNew) this.isFollowing = true;
-    // The overview is at the top already when the page opens.
-    if (isFirstRender && trail.length === 0) return;
-    if (isNew || (hasMoved && this.isFollowing)) this.scrollTo(trail.length);
   }
 
-  // Goes to a card the user asked for.
-  private visitCard(index: number): void {
-    this.isFollowing = false;
-    this.scrollTo(index);
+  private goToCard(index: number): void {
+    this.focus = index;
+    this.destination = index;
+    this.isScrollDue = true;
   }
 
-  private scrollTo(index: number): void {
+  private scrollIfDue(): void {
+    if (!this.isScrollDue || this.destination === undefined) return;
+    this.isScrollDue = false;
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    this.scroller?.children[index]?.scrollIntoView({
+    this.scroller?.children[this.destination]?.scrollIntoView({
       behavior: reduceMotion.matches ? 'auto' : 'smooth',
       block: 'start',
     });

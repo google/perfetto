@@ -27,7 +27,7 @@ import {SnapshotClusterStore} from '../dev.perfetto.Memscope/views/landing_page/
 import {DrilldownAssistant} from './assistant';
 import {DrilldownPage} from './drilldown_page';
 import {DrilldownSession} from './session';
-import {DRILLDOWN_ROUTE} from './trail';
+import {DRILLDOWN_ROUTE, drilldownHref} from './trail';
 
 // Memscope suggests the Memory Explorer with priority 100, for the same traces.
 // Whoever turned this plugin on wants to see this page instead.
@@ -77,7 +77,7 @@ export default class MemscopeDrilldownPlugin implements PerfettoPlugin {
       section: 'current_trace',
       sortOrder: 26, // Right after the Memory Explorer.
       text: 'Memory Drilldown',
-      href: `#!${DRILLDOWN_ROUTE}`,
+      href: () => drilldownHref(session.lastState),
       icon: 'account_tree',
       badge: 'preview',
     });

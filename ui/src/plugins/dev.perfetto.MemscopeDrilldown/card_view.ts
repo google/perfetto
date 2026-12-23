@@ -53,6 +53,7 @@ import {
   type SizePoint,
   type StackFrame,
 } from './card';
+import {fullName} from './cards';
 import type {CardSlot} from './session';
 import {type Step, stepId} from './trail';
 import {classifyTrend, TREND_INFO} from './trend';
@@ -473,7 +474,7 @@ function renderOption(
             'span.pf-memdrill-option__text',
             {
               className: classNames(option.isCode && 'pf-memdrill-code'),
-              title: option.step?.arg ?? option.label,
+              title: fullName(option.step, option.label),
             },
             option.label,
           ),

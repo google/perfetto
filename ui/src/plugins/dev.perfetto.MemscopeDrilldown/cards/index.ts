@@ -95,3 +95,10 @@ export function stepLabel(step: Step | undefined): string {
       return arg === 'java' ? 'Java memory maps' : regionLabel(arg);
   }
 }
+
+// The full name of something that is called `label`, which can be shortened.
+export function fullName(step: Step | undefined, label: string): string {
+  return step?.kind === 'class' || step?.kind === 'function'
+    ? (step.arg ?? label)
+    : label;
+}

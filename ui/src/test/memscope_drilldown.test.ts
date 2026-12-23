@@ -54,3 +54,53 @@ test('drills down to the reference that keeps the bitmaps alive', async ({
   ]);
   expect(errors).toEqual([]);
 });
+
+test('switches between branches and investigations in the sidebar', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const pth = new PerfettoTestHelper(page);
+  await pth.openTraceFile('fractal-smaps-hprof.pftrace', {
+    enablePlugins: 'dev.perfetto.MemscopeDrilldown',
+  });
+
+  const titles = page.locator('.pf-memdrill-card__title');
+  const pick = async (section: string, item: string) => {
+    await page
+      .locator('.pf-memdrill-sidebar section', {hasText: section})
+      .locator('.pf-memscope-sidebar__link', {hasText: item})
+      .first()
+      .click();
+    await pth.waitForPerfettoIdle();
+  };
+
+  // The lists are about the card being read. Go down twice, then back up.
+  await pick('Go deeper from', 'Native heap');
+  await pick('Go deeper from', 'Bitmaps');
+  await pick('Current investigation', 'Native heap');
+  await expect(titles).toHaveText([
+    'com.example.fractal',
+    'Native heap',
+    'Bitmaps',
+  ]);
+
+  // An alternative replaces the cards. Returning brings them back.
+  await pick('Alternatives to', 'Java heap');
+  await expect(titles).toHaveText(['com.example.fractal', 'Java heap']);
+  await pick('Alternatives to', 'Native heap');
+  await expect(titles).toHaveText([
+    'com.example.fractal',
+    'Native heap',
+    'Bitmaps',
+  ]);
+
+  // A new investigation starts over and leaves the first one as it is.
+  await page.getByTitle('Start a new investigation').click();
+  await pth.waitForPerfettoIdle();
+  await expect(titles).toHaveText(['com.example.fractal']);
+  await pick('Investigations', 'Bitmaps');
+  await expect(titles).toHaveCount(3);
+  await expect(titles.last()).toBeInViewport();
+  expect(errors).toEqual([]);
+});

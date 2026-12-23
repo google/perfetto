@@ -14,6 +14,7 @@
 
 import {
   backTo,
+  cardToShow,
   drilldownHref,
   drillInto,
   type DrillState,
@@ -25,6 +26,7 @@ import {
 } from './trail';
 
 const STATE: DrillState = {
+  investigationId: 3,
   upid: 944,
   snap: {id: 9, baseId: 1},
   trail: [
@@ -61,13 +63,14 @@ describe('step ids', () => {
 describe('subpage', () => {
   test('round trips a trail', () => {
     expect(formatSubpage(STATE)).toBe(
-      '/944/1..9/java/class:com.example.Cache%241/object:1234',
+      '/3/944/1..9/java/class:com.example.Cache%241/object:1234',
     );
     expect(parseSubpage(formatSubpage(STATE))).toEqual(STATE);
   });
 
   test('escapes arguments that look like URL syntax', () => {
     const state: DrillState = {
+      investigationId: 1,
       upid: 1,
       snap: {id: 2},
       trail: [
@@ -81,25 +84,26 @@ describe('subpage', () => {
     expect(parseSubpage(url.pathname)).toEqual(state);
   });
 
-  test('needs a process and a snapshot', () => {
+  test('needs an investigation, a process and a snapshot', () => {
     expect(parseSubpage('')).toBeUndefined();
-    expect(parseSubpage('/944')).toBeUndefined();
-    expect(parseSubpage('/foo/1')).toBeUndefined();
-    expect(parseSubpage('/944/0')).toBeUndefined();
+    expect(parseSubpage('/1/944')).toBeUndefined();
+    expect(parseSubpage('/1/foo/1')).toBeUndefined();
+    expect(parseSubpage('/1/944/0')).toBeUndefined();
+    expect(parseSubpage('/0/944/1')).toBeUndefined();
   });
 
   test('stops at the first malformed step', () => {
-    expect(parseSubpage('/1/2/native/bogus/java')?.trail).toEqual([
+    expect(parseSubpage('/1/1/2/native/bogus/java')?.trail).toEqual([
       {kind: 'native'},
     ]);
-    expect(parseSubpage('/1/2/native/class:%E0%A4%A')?.trail).toEqual([
+    expect(parseSubpage('/1/1/2/native/class:%E0%A4%A')?.trail).toEqual([
       {kind: 'native'},
     ]);
   });
 
   test('makes an href', () => {
-    expect(drilldownHref({upid: 1, snap: {id: 2}, trail: []})).toBe(
-      '#!/memory_drilldown/1/2',
+    expect(drilldownHref({...STATE, trail: []})).toBe(
+      '#!/memory_drilldown/3/944/1..9',
     );
   });
 });
@@ -126,5 +130,35 @@ describe('navigation', () => {
     );
     // Only the baseline changes: the objects still exist.
     expect(withSnapshot(STATE, {id: 9}).trail).toEqual(STATE.trail);
+  });
+});
+
+describe('cardToShow', () => {
+  const [java, cls, object] = STATE.trail;
+  const at = (...trail: typeof STATE.trail) => ({...STATE, trail});
+
+  test('shows the card that was added', () => {
+    expect(cardToShow(at(java!), at(java!, cls!))).toBe(2);
+    expect(cardToShow(at({kind: 'native'}), at(java!))).toBe(1);
+  });
+
+  test('shows the first of several', () => {
+    expect(cardToShow(at({kind: 'native'}), STATE)).toBe(1);
+    expect(cardToShow(at(java!), at(java!, cls!, object!))).toBe(2);
+  });
+
+  test('shows the last card when the ones below are closed', () => {
+    expect(cardToShow(STATE, at(java!))).toBe(1);
+    expect(cardToShow(STATE, at())).toBe(0);
+  });
+
+  test('shows the last card of another investigation or process', () => {
+    expect(cardToShow(undefined, STATE)).toBe(3);
+    expect(cardToShow({...STATE, investigationId: 1}, STATE)).toBe(3);
+    expect(cardToShow({...STATE, upid: 1}, at())).toBe(0);
+  });
+
+  test('stays put when only the snapshots change', () => {
+    expect(cardToShow(STATE, {...STATE, snap: {id: 9}})).toBeUndefined();
   });
 });

@@ -26,6 +26,7 @@ $node-size: 32px;
 // ---------------------------------------------------------------------------
 
 .pf-memscope-page.pf-memdrill {
+  container: memdrill / inline-size;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -95,6 +96,81 @@ $node-size: 32px;
   padding: $gutter;
   overflow-y: auto;
   scroll-padding-top: $gutter;
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar. Only what the one of the Memory Explorer doesn't have.
+// ---------------------------------------------------------------------------
+
+.pf-memscope-sidebar.pf-memdrill-sidebar {
+  width: 260px;
+
+  > :first-child {
+    margin-top: 0;
+    border-top: none;
+  }
+
+  button.pf-memscope-sidebar__link {
+    border: none;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  // The marks after a label.
+  .pf-memscope-sidebar__label ~ .pf-icon {
+    flex: none;
+    color: var(--pf-color-text-hint);
+    font-size: var(--pf-font-size-m);
+  }
+
+  .pf-memscope-sidebar__close {
+    margin-right: 4px;
+  }
+
+  // Closing is rare: only offer it for the row under the pointer.
+  .pf-memscope-sidebar__item:not(:hover, :focus-within)
+    .pf-memscope-sidebar__close {
+    display: none;
+  }
+
+  .pf-memdrill-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 8px;
+  }
+}
+
+.pf-memdrill-sidebar__header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pf-memdrill-sidebar__subject {
+  color: var(--pf-color-text);
+  text-transform: none;
+}
+
+// The cards below the one being read.
+.pf-memdrill-sidebar__item--muted {
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memdrill-sidebar__value {
+  flex: none;
+  color: var(--pf-color-text-muted);
+  font-size: var(--pf-font-size-s);
+  font-variant-numeric: tabular-nums;
+}
+
+// The breadcrumbs get you around when there is no room.
+@container memdrill (max-width: 860px) {
+  .pf-memscope-sidebar.pf-memdrill-sidebar {
+    display: none;
+  }
 }
 
 @keyframes pf-memdrill-enter {
