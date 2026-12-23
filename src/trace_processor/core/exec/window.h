@@ -63,8 +63,6 @@ class Window final : public Operator {
 
   // Adds rows of the partition held into the states of their ties.
   bool Aggregate(const RowBatch& part, State&) const;
-  // Where aggregate `a`'s states are, one for each of `ties`.
-  GroupStates States(State&, uint32_t a, uint32_t ties, bool nulls) const;
   // Readies the partition held, now it has all its rows, to be output.
   bool StartEmit(State&) const;
   // Outputs the next batch of the partition held. False once it is all out.
@@ -73,9 +71,7 @@ class Window final : public Operator {
   void EmitAggregates(RowBatch& out, State&, uint32_t first) const;
 
   WindowSpec spec_;
-  // Each aggregate's offset in a tie's `stride_` words of state.
-  FlexVector<uint32_t> offsets_;
-  uint32_t stride_ = 0;
+  AggregateSet aggregates_;
   BitVector unread_;
 };
 

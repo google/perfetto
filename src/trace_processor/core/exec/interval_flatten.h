@@ -84,8 +84,10 @@ class IntervalFlatten final : public Operator {
   };
 
   struct State : OperatorState {
-    State(Context& c, const IntervalLaneSpec& lanes)
-        : OperatorState(c), keys(NewForRun<LaneKeys>(lanes.key_columns)) {}
+    State(Context& c, const IntervalLaneSpec& lanes, const AggregateSet& set)
+        : OperatorState(c),
+          keys(NewForRun<LaneKeys>(lanes.key_columns)),
+          aggregates(*this, set) {}
 
     // Every aggregate's states: the tree's first nodes are there from the
     // start of every run, and zeroed as used.
@@ -96,9 +98,6 @@ class IntervalFlatten final : public Operator {
         resize(first);
       }
     };
-
-    // Words of state a group.
-    uint32_t stride = 0;
 
     // Where the input is up to.
     // The first unconsumed row when Execute yields a full output batch.
@@ -124,7 +123,7 @@ class IntervalFlatten final : public Operator {
     FlexVector<Live>& ends = NewForRun<FlexVector<Live>>();
 
     // The aggregates' states.
-    // `stride` words a group: the tree's nodes, then slots.
+    // The groups are the tree's nodes, then slots.
     TreeStates& states = NewForRun<TreeStates>();
     uint32_t& slots = NewValue<uint32_t>();
     // Free slots, zeroed.
@@ -135,9 +134,7 @@ class IntervalFlatten final : public Operator {
     // The slots merged into the tree's nodes, or into and out of deltas.
     FlexVector<GroupMerge>& merges = NewForRun<FlexVector<GroupMerge>>();
     FlexVector<GroupMerge>& subtracts = NewForRun<FlexVector<GroupMerge>>();
-    // By aggregate.
-    FlexVector<AggregateStorage*>& storage =
-        NewForState<FlexVector<AggregateStorage*>>();
+    AggregateStates aggregates;
 
     // The output segments.
     // At most kMaxBatchRows completed segments, reused after each yield.
@@ -161,7 +158,6 @@ class IntervalFlatten final : public Operator {
     FlexVector<uint32_t>& row_slots = NewForRun<FlexVector<uint32_t>>();
 
     // Scratch for one call.
-    AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
     // The tree's pushes and the groups finalized, written by each call.
     FlexVector<GroupMerge>& pushes = NewScratch<FlexVector<GroupMerge>>();
     FlexVector<uint32_t>& groups = NewScratch<FlexVector<uint32_t>>();
@@ -173,7 +169,8 @@ class IntervalFlatten final : public Operator {
   // propagates an error. `in` is the input batch, if any.
   OpResult Yield(RowBatch&, State&, OpResult result, const RowBatch* in) const;
   bool Apply(State&, const RowBatch* in) const;
-  GroupStates States(State&, uint32_t i, bool nulls) const;
+  // Where the states of the tree's nodes and the slots are.
+  GroupWords Groups(State&) const;
   bool AggregateDeltas(State&) const;
   void AggregateTree(State&, bool* overflow) const;
 
@@ -190,12 +187,7 @@ class IntervalFlatten final : public Operator {
   IntervalFlattenSpec spec_;
   // Whether the input has PER columns.
   bool keyed_;
-  // By aggregate of the spec.
-  FlexVector<const AggregateFunction*> functions_;
-  FlexVector<uint32_t> offsets_;
-  uint32_t stride_ = 0;
-  // Whether every function can subtract, so AggregateDeltas may be used.
-  bool subtract_ = false;
+  AggregateSet aggregates_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

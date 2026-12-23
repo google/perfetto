@@ -63,7 +63,8 @@ class HashAggregate final : public Breaker {
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    explicit State(Context& context) : Breaker::State(context) {}
+    State(Context& context, const AggregateSet& set)
+        : Breaker::State(context), aggregates(*this, set) {}
 
     // With no keys, the aggregate state of the single group: zero again once
     // a run ends.
@@ -77,19 +78,15 @@ class HashAggregate final : public Breaker {
     // The type of each key column, taken from the first batch. The plan's, so
     // the same in every run. The key values are stored in the group table.
     FlexVector<StorageType>& key_types = NewForState<FlexVector<StorageType>>();
-    // By aggregate.
-    FlexVector<AggregateStorage*>& storage =
-        NewForState<FlexVector<AggregateStorage*>>();
+    AggregateStates aggregates;
     // Whether any input row was read.
     bool& consumed = NewValue<bool>(false);
 
     // The groups served.
     uint32_t& emitted = NewValue<uint32_t>();
 
-    // Scratch for one call: each input row's group, the aggregates' inputs,
-    // and the groups served.
+    // Scratch for one call: each input row's group, and the groups served.
     FlexVector<uint32_t>& row_groups = NewScratch<FlexVector<uint32_t>>();
-    AggregateInputLoader& input = NewScratch<AggregateInputLoader>();
     FlexVector<uint32_t>& served_rows = NewScratch<FlexVector<uint32_t>>();
   };
 
@@ -97,16 +94,11 @@ class HashAggregate final : public Breaker {
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;
-  // Returns `base` such that group g's state for aggregate a is at
-  // `base + offsets_[a] + g * stride`.
-  int64_t* StateBase(State&, uint64_t* stride) const;
-  uint32_t GroupCount(const State&) const;
+  // Where the groups' states are.
+  GroupWords Groups(State&) const;
 
   HashAggregateSpec spec_;
-  FlexVector<const AggregateFunction*> functions_;
-  // The offset of each aggregate's state within a group's payload.
-  FlexVector<uint32_t> offsets_;
-  uint32_t state_words_ = 0;
+  AggregateSet aggregates_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

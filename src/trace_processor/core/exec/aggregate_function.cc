@@ -17,6 +17,7 @@
 #include "src/trace_processor/core/exec/aggregate_function.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -36,8 +37,11 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/column_view.h"
 #include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -981,64 +985,10 @@ const AggregateFunction* FindAggregateOverload(
   return nullptr;
 }
 
-ColumnBuffer FinalizeToBuffer(Context& context,
-                              const AggregateFunction& function,
-                              GroupStates states,
-                              const uint32_t* groups,
-                              uint32_t count) {
-  ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
-  ColumnChunk& chunk = buffer.chunk();
-  chunk.SizeValidity();
-  function.Finalize(states, groups, count, chunk.Values<int64_t>(),
-                    &chunk.validity);
-  StoreResults(function, chunk.Values<int64_t>(), count);
-  return buffer;
-}
+namespace {
 
-ColumnView ResultView(const AggregateFunction& function,
-                      const ColumnBuffer& buffer) {
-  ColumnChunk& chunk = buffer.chunk();
-  return ColumnView::Reference(function.output(), chunk.Values<uint8_t>(),
-                               &chunk.validity);
-}
-
-void AddResults(Context& context,
-                const AggregateFunction& function,
-                GroupStates states,
-                const uint32_t* groups,
-                RowBatch* batch,
-                FlexVector<int64_t>* values,
-                BitVector* valid) {
-  const Selection& selection = batch->selection();
-  uint32_t count = batch->size();
-  if (selection.prefix()) {
-    ColumnBuffer buffer =
-        FinalizeToBuffer(context, function, states, groups, count);
-    ColumnView view = ResultView(function, buffer);
-    batch->AddColumn(view, std::move(buffer));
-    return;
-  }
-  // Written at the batch's rows, as every column of it is.
-  ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
-  ColumnChunk& chunk = buffer.chunk();
-  chunk.SizeValidity();
-  chunk.validity.ClearAllBits();
-  values->resize(count);
-  valid->resize(count);
-  function.Finalize(states, groups, count, values->data(), valid);
-  StoreResults(function, values->data(), count);
-  const uint16_t* indices = selection.indices();
-  const auto* kept = reinterpret_cast<const uint8_t*>(values->data());
-  auto* to = chunk.Values<uint8_t>();
-  size_t width = ValueWidth(function.output());
-  for (uint32_t row = 0; row < count; ++row) {
-    memcpy(to + indices[row] * width, kept + row * width, width);
-    chunk.validity.change(indices[row], valid->is_set(row));
-  }
-  ColumnView view = ResultView(function, buffer);
-  batch->AddColumn(view, std::move(buffer));
-}
-
+// Rewrites `count` results Finalize wrote to `values` as values of the
+// function's output type, in place.
 void StoreResults(const AggregateFunction& function,
                   int64_t* values,
                   uint32_t count) {
@@ -1053,6 +1003,173 @@ void StoreResults(const AggregateFunction& function,
     auto id = static_cast<uint32_t>(value);
     memcpy(bytes + i * sizeof(id), &id, sizeof(id));
   }
+}
+
+bool HoldsNulls(const AggregateFunction& function, const AggregateInput& in) {
+  for (uint32_t i = 0; i < function.columns().size(); ++i) {
+    if (in.columns[i].valid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+AggregateSet::AggregateSet(base::Span<const AggregateCall> calls)
+    : calls_(calls) {
+  for (const AggregateCall& call : calls_) {
+    offsets_.push_back(state_words_);
+    state_words_ += call.function->state_words();
+    can_subtract_ &= call.function->can_subtract();
+  }
+}
+
+AggregateStates::AggregateStates(OperatorState& state, const AggregateSet& set)
+    : set_(&set),
+      storage_(state.NewForState<FlexVector<AggregateStorage*>>()),
+      input_(state.NewScratch<AggregateInputLoader>()),
+      values_(state.NewScratch<FlexVector<int64_t>>()),
+      valid_(state.NewScratch<BitVector>()) {
+  for (uint32_t a = 0; a < set.size(); ++a) {
+    storage_.push_back(&state.NewForRun<AggregateStorage>());
+  }
+}
+
+GroupStates AggregateStates::Of(uint32_t a,
+                                const GroupWords& words,
+                                bool nulls) {
+  return storage_[a]->States(set_->call(a), words.words + set_->offset(a),
+                             words.stride, words.groups, nulls);
+}
+
+bool AggregateStates::given_nulls() const {
+  for (const AggregateStorage* storage : storage_) {
+    if (storage->given_nulls()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AggregateStates::Update(const RowBatch& batch,
+                             const uint32_t* rows,
+                             uint32_t count,
+                             const uint32_t* groups,
+                             const GroupWords& to,
+                             bool reused,
+                             bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    const AggregateFunction& function = set_->function(a);
+    AggregateInput in;
+    input_.Load(batch, set_->call(a), rows, count, &in);
+    GroupStates states = Of(a, to, HoldsNulls(function, in));
+    if (!groups) {
+      function.UpdateGroup(in, 0, states, overflow);
+      continue;
+    }
+    if (reused && states.seen) {
+      for (uint32_t i = 0; i < count; ++i) {
+        states.seen[groups[i]] = 0;
+      }
+    }
+    function.Update(in, groups, states, overflow);
+  }
+}
+
+void AggregateStates::Combine(base::Span<const GroupMerge> merges,
+                              const GroupWords& to,
+                              bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    set_->function(a).Combine(merges.data(),
+                              static_cast<uint32_t>(merges.size()),
+                              Of(a, to, /*nulls=*/false), overflow);
+  }
+}
+
+void AggregateStates::Subtract(base::Span<const GroupMerge> merges,
+                               const GroupWords& to,
+                               bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    set_->function(a).Subtract(merges.data(),
+                               static_cast<uint32_t>(merges.size()),
+                               Of(a, to, /*nulls=*/false), overflow);
+  }
+}
+
+void AggregateStates::Prefix(uint32_t count,
+                             const GroupWords& to,
+                             bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    set_->function(a).Prefix(count, Of(a, to, /*nulls=*/false), overflow);
+  }
+}
+
+void AggregateStates::AddResults(const uint32_t* groups,
+                                 const GroupWords& from,
+                                 bool no_rows,
+                                 Context& context,
+                                 RowBatch* batch) {
+  const Selection& selection = batch->selection();
+  uint32_t count = batch->size();
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    const AggregateFunction& function = set_->function(a);
+    GroupStates states = Of(a, from, /*nulls=*/no_rows);
+    if (selection.prefix()) {
+      AddResultColumn(
+          function, FinalizeToBuffer(context, function, states, groups, count),
+          batch);
+      continue;
+    }
+    // Written at the batch's rows, as every column of it is.
+    ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
+    ColumnChunk& chunk = buffer.chunk();
+    chunk.SizeValidity();
+    chunk.validity.ClearAllBits();
+    values_.resize(count);
+    valid_.resize(count);
+    function.Finalize(states, groups, count, values_.data(), &valid_);
+    StoreResults(function, values_.data(), count);
+    const uint16_t* indices = selection.indices();
+    const auto* kept = reinterpret_cast<const uint8_t*>(values_.data());
+    auto* to = chunk.Values<uint8_t>();
+    size_t width = ValueWidth(function.output());
+    for (uint32_t row = 0; row < count; ++row) {
+      memcpy(to + indices[row] * width, kept + row * width, width);
+      chunk.validity.change(indices[row], valid_.is_set(row));
+    }
+    AddResultColumn(function, std::move(buffer), batch);
+  }
+}
+
+void AggregateStates::Clear() {
+  for (AggregateStorage* storage : storage_) {
+    storage->Clear();
+  }
+}
+
+ColumnBuffer FinalizeToBuffer(Context& context,
+                              const AggregateFunction& function,
+                              GroupStates states,
+                              const uint32_t* groups,
+                              uint32_t count) {
+  ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
+  ColumnChunk& chunk = buffer.chunk();
+  chunk.SizeValidity();
+  function.Finalize(states, groups, count, chunk.Values<int64_t>(),
+                    &chunk.validity);
+  StoreResults(function, chunk.Values<int64_t>(), count);
+  return buffer;
+}
+
+void AddResultColumn(const AggregateFunction& function,
+                     ColumnBuffer buffer,
+                     RowBatch* batch) {
+  ColumnChunk& chunk = buffer.chunk();
+  // Taken before moving the buffer, as arguments are evaluated in any order.
+  ColumnView view = ColumnView::Reference(
+      function.output(), chunk.Values<uint8_t>(), &chunk.validity);
+  batch->AddColumn(view, std::move(buffer));
 }
 
 }  // namespace perfetto::trace_processor::core::exec
