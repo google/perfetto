@@ -243,6 +243,11 @@ TEST(IntervalFlattenTest, RunningTotalsMatchTheTree) {
   auto tree = run({count, sum, min});
   EXPECT_GT(totals.size(), 2 * kMaxBatchRows);
   EXPECT_EQ(totals, tree);
+
+  ObjectArena arena;
+  AggregateCall least = test::Percentile(2, 0, &arena);
+  AggregateCall most = test::Percentile(2, 1, &arena);
+  EXPECT_EQ(run({least, most}), run({min, test::IntAggregate("MAX", 2)}));
 }
 
 TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {

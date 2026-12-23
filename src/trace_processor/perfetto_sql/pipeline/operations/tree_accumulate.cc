@@ -62,9 +62,7 @@ InputNeeds TreeAccumulate::Needs(uint32_t) const {
 OutputProperties TreeAccumulate::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
   out.open_sort.reset();
-  for (const Aggregate& agg : aggregates_) {
-    out.columns.push_back(c.ColumnOf(agg.output));
-  }
+  AddAggregateColumns(aggregates_, c, &out);
   return out;
 }
 

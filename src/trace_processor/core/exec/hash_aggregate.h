@@ -77,8 +77,9 @@ class HashAggregate final : public Breaker {
     // The type of each key column, taken from the first batch. The plan's, so
     // the same in every run. The key values are stored in the group table.
     FlexVector<StorageType>& key_types = NewForState<FlexVector<StorageType>>();
-    // For each aggregate, which groups have seen a non-null value.
-    FlexVector<SeenBytes*>& seen = NewForState<FlexVector<SeenBytes*>>();
+    // By aggregate.
+    FlexVector<AggregateStorage*>& storage =
+        NewForState<FlexVector<AggregateStorage*>>();
     // Whether any input row was read.
     bool& consumed = NewValue<bool>(false);
 

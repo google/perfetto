@@ -24,6 +24,8 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/core/util/object_arena.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -55,9 +57,24 @@ void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
   }
 }
 
+void AddAggregateColumns(base::Span<const Aggregate> aggregates,
+                         DeriveContext& c,
+                         OutputProperties* out) {
+  // Only to check the constants: lowering binds the functions the plan runs.
+  core::ObjectArena arena;
+  for (const Aggregate& agg : aggregates) {
+    auto bound = BindFunction(agg.function, agg.constant, &arena);
+    if (!bound.ok()) {
+      c.Fail(bound.status());
+    }
+    out->columns.push_back(c.ColumnOf(agg.output));
+  }
+}
+
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate& agg) {
   core::exec::AggregateCall call;
-  call.function = agg.function;
+  // Checked as its columns were added.
+  call.function = *BindFunction(agg.function, agg.constant, c->arena());
   PERFETTO_CHECK(agg.columns.size() == agg.function->columns().size());
   for (size_t i = 0; i < agg.columns.size(); ++i) {
     call.columns[i] = c->QueryPosition(agg.columns[i]);
@@ -73,6 +90,7 @@ void SerializeAggregates(PlanCodec& c, std::vector<Aggregate>* aggregates) {
   for (Aggregate& agg : *aggregates) {
     c.OneOf(core::exec::AggregateFunctions(), &agg.function);
     c.Vec(&agg.columns);
+    SerializeLiteral(c, &agg.constant);
     c.Pod(&agg.output);
   }
 }

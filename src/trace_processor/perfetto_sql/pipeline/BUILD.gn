@@ -132,6 +132,7 @@ source_set("test_utils") {
     "../../core/common",
     "../../core/exec",
     "../../core/exec:test_utils",
+    "../../core/util",
     "operations",
   ]
 }

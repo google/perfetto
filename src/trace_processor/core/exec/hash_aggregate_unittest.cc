@@ -20,16 +20,20 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -175,6 +179,52 @@ TEST(HashAggregateTest, ArgMaxTakesTheArgOfTheFirstLargestValue) {
   // Without keys, each batch folds at once.
   out = Aggregate(HashAggregateSpec{{}, {call}}, {&in[0], &in[1]});
   EXPECT_THAT(out[0], testing::ElementsAre(101));
+}
+
+TEST(HashAggregateTest, PercentileRoundsDownToAValue) {
+  // Group 1 has five values and a null, in two batches, and group 2 only a
+  // null.
+  std::vector<int64_t> keys = {1, 1, 2, 1, 1, 1, 2, 1};
+  std::vector<int64_t> values = {50, 10, 0, 0, 30, 20, 0, 40};
+  BitVector valid = BitVector::CreateWithSize(8, true);
+  valid.clear(2);
+  valid.clear(3);
+  valid.clear(6);
+  RowBatch in[2];
+  for (uint32_t i = 0; i < 2; ++i) {
+    in[i].AddBorrowedColumn(ColumnView::Reference(StorageType{Int64{}},
+                                                  keys.data(), nullptr, i * 4));
+    in[i].AddBorrowedColumn(ColumnView::Reference(
+        StorageType{Int64{}}, values.data(), &valid, i * 4));
+    in[i].SetRowCount(4);
+  }
+  ObjectArena arena;
+  HashAggregateSpec spec{{0}, {}};
+  HashAggregateSpec total{{}, {}};
+  for (double fraction : {0.0, 0.5, 0.74, 0.75, 1.0}) {
+    AggregateCall call = test::Percentile(1, fraction, &arena);
+    spec.aggregates.push_back(call);
+    total.aggregates.push_back(call);
+  }
+  std::vector<int64_t> want = {10, 30, 30, 40, 50};
+  Columns out = Aggregate(spec, {&in[0], &in[1]});
+  Columns all = Aggregate(total, {&in[0], &in[1]});
+  for (uint32_t i = 0; i < want.size(); ++i) {
+    EXPECT_THAT(out[i + 1], testing::ElementsAre(want[i], std::nullopt));
+    EXPECT_THAT(all[i], testing::ElementsAre(want[i]));
+  }
+}
+
+TEST(HashAggregateTest, PercentileChecksItsFraction) {
+  ObjectArena arena;
+  const AggregateFunction* function =
+      test::IntAggregate("PERCENTILE_DISC", 0).function;
+  for (const FunctionConstant& bad :
+       {FunctionConstant(int64_t{90}), FunctionConstant(-0.1),
+        FunctionConstant(std::string_view("0.5"))}) {
+    EXPECT_FALSE(function->Bind(bad, &arena).ok());
+  }
+  EXPECT_TRUE(function->Bind(int64_t{1}, &arena).ok());
 }
 
 TEST(HashAggregateTest, NoKeysSumFailsPastInt64) {

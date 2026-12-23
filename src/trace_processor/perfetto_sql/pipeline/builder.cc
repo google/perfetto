@@ -78,9 +78,12 @@ std::vector<ColumnId> AddAggregates(
   for (uint32_t i = 0; i < count; ++i) {
     const Builder::AggregateItem& item = items[i];
     PERFETTO_CHECK(item.function->columns().size() == item.columns.size());
+    PERFETTO_CHECK(item.function->arguments().constant.has_value() ==
+                   item.constant.has_value());
     Aggregate agg;
     agg.function = item.function;
     agg.columns = item.columns;
+    agg.constant = item.constant;
     agg.output = plan->AddColumn(item.name, item.function->output());
     (*out_aggs)[i] = agg;
     out_cols.push_back(agg.output);

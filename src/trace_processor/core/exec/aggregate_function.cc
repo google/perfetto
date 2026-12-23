@@ -23,10 +23,13 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
@@ -171,6 +174,66 @@ void SeenBytes::Clear() {
   bytes_.clear();
   tracking_ = false;
   groups_ = 0;
+}
+
+base::Span<int64_t> ValueLists::Read(uint32_t list) {
+  values_.clear();
+  pending_.clear();
+  pending_.push_back(list);
+  while (!pending_.empty()) {
+    uint32_t at = pending_.back();
+    pending_.pop_back();
+    while (at) {
+      const Node& node = nodes_[at - 1];
+      if (node.joined) {
+        pending_.push_back(node.joined);
+      } else {
+        values_.push_back(node.value);
+      }
+      at = node.rest;
+    }
+  }
+  return values_.mutable_span();
+}
+
+void ValueLists::EndRun(uint64_t kept) {
+  Empty(&nodes_, kept);
+  Empty(&values_, kept);
+  Empty(&pending_, kept);
+}
+
+GroupStates AggregateStorage::States(const AggregateCall& call,
+                                     int64_t* words,
+                                     uint64_t stride,
+                                     uint32_t groups,
+                                     bool nulls) {
+  GroupStates states{words, stride};
+  if (call.function->tracks_seen()) {
+    states.seen = seen_.For(groups, nulls);
+  }
+  states.pool = call.pool;
+  states.lists = &lists_;
+  return states;
+}
+
+void AggregateStorage::Clear() {
+  seen_.Clear();
+  lists_.Clear();
+}
+
+void AggregateStorage::EndRun(uint64_t kept) {
+  seen_.EndRun(kept);
+  lists_.EndRun(kept);
+}
+
+base::StatusOr<const AggregateFunction*> AggregateFunction::Bind(
+    const FunctionConstant&,
+    ObjectArena*) const {
+  PERFETTO_FATAL("Takes no constant");
+}
+
+std::string AggregateFunction::ConstantToString() const {
+  return std::string();
 }
 
 void AggregateFunction::Subtract(const GroupMerge*,
@@ -710,6 +773,120 @@ class ArgMax final : public AggregateFunction {
   }
 };
 
+// PERCENTILE_DISC(value, fraction): the value that fraction of the way through
+// a group's values in order, rounded down to one of them as in SQLite. Null if
+// no row holds a value. The state is the list of the values, then the list last
+// read and its result, as rows sharing a state each ask for it.
+class PercentileDisc final : public AggregateFunction {
+ public:
+  // Without a `fraction` until it is bound.
+  PercentileDisc(StorageType value, std::optional<double> fraction)
+      : AggregateFunction("PERCENTILE_DISC",
+                          {value},
+                          value,
+                          FunctionArguments{2, 2, 1}),
+        doubles_(value.Is<Double>()),
+        fraction_(fraction) {}
+  base::StatusOr<const AggregateFunction*> Bind(
+      const FunctionConstant& constant,
+      ObjectArena* arena) const override {
+    double fraction = -1;
+    if (const auto* real = std::get_if<double>(&constant)) {
+      fraction = *real;
+    } else if (const auto* integer = std::get_if<int64_t>(&constant)) {
+      fraction = static_cast<double>(*integer);
+    }
+    if (!(fraction >= 0 && fraction <= 1)) {
+      return base::ErrStatus("a fraction from 0 to 1");
+    }
+    const AggregateFunction* bound =
+        arena->New<PercentileDisc>(output(), fraction);
+    return bound;
+  }
+  uint32_t state_words() const override { return 3; }
+  bool tracks_seen() const override { return false; }
+  void Update(const AggregateInput& in,
+              const uint32_t* groups,
+              GroupStates states,
+              bool*) const override {
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, states, groups[row]);
+    }
+  }
+  void UpdateGroup(const AggregateInput& in,
+                   uint32_t group,
+                   GroupStates states,
+                   bool*) const override {
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, states, group);
+    }
+  }
+  void Combine(const GroupMerge* merges,
+               uint32_t count,
+               GroupStates states,
+               bool*) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      int64_t* into = states.words + merges[i].into * states.stride;
+      const int64_t* from = states.words + merges[i].from * states.stride;
+      into[kList] = states.lists->Join(static_cast<uint32_t>(into[kList]),
+                                       static_cast<uint32_t>(from[kList]));
+    }
+  }
+  void Finalize(GroupStates states,
+                const uint32_t* groups,
+                uint32_t count,
+                int64_t* values,
+                BitVector* valid) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      int64_t* state = states.words + groups[i] * states.stride;
+      if (state[kRead] != state[kList]) {
+        state[kResult] =
+            Pick(states.lists->Read(static_cast<uint32_t>(state[kList])));
+        state[kRead] = state[kList];
+      }
+      values[i] = state[kResult];
+      valid->change(i, state[kList] != 0);
+    }
+  }
+
+ private:
+  enum Word : uint32_t { kList, kRead, kResult };
+
+  std::string ConstantToString() const override {
+    return fraction_ ? base::StackString<32>("%g", *fraction_).ToStdString()
+                     : "?";
+  }
+
+  static void Add(const AggregateInput& in,
+                  uint32_t row,
+                  GroupStates states,
+                  uint32_t group) {
+    if (IsValid(in.columns[0].valid, row)) {
+      int64_t* state = states.words + group * states.stride;
+      state[kList] = states.lists->Append(static_cast<uint32_t>(state[kList]),
+                                          in.columns[0].values[row]);
+    }
+  }
+
+  int64_t Pick(base::Span<int64_t> values) const {
+    PERFETTO_CHECK(fraction_);
+    auto place = static_cast<uint64_t>(*fraction_ *
+                                       static_cast<double>(values.size() - 1));
+    int64_t* at = values.begin() + place;
+    if (doubles_) {
+      std::nth_element(
+          values.begin(), at, values.end(),
+          [](int64_t a, int64_t b) { return DoubleKey(a) < DoubleKey(b); });
+    } else {
+      std::nth_element(values.begin(), at, values.end());
+    }
+    return *at;
+  }
+
+  const bool doubles_;
+  const std::optional<double> fraction_;
+};
+
 }  // namespace
 
 void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
@@ -723,7 +900,7 @@ void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
 
 std::string AggregateFunction::ToString(
     base::Span<const std::string> columns) const {
-  return CallToString(name_, arguments(), columns, /*constant=*/"");
+  return CallToString(name_, arguments(), columns, ConstantToString());
 }
 
 base::Span<const AggregateFunction* const> AggregateFunctions() {
@@ -753,6 +930,8 @@ base::Span<const AggregateFunction* const> AggregateFunctions() {
       {Double{}, Double{}},
       {String{}, Double{}},
   };
+  static const PercentileDisc kPercentileDisc(Int64{}, std::nullopt);
+  static const PercentileDisc kDoublePercentileDisc(Double{}, std::nullopt);
   static const AggregateFunction* const kAll[] = {
       &kCountStar,
       &kCount,
@@ -772,6 +951,8 @@ base::Span<const AggregateFunction* const> AggregateFunctions() {
       &kArgMaxDouble[0],
       &kArgMaxDouble[1],
       &kArgMaxDouble[2],
+      &kPercentileDisc,
+      &kDoublePercentileDisc,
   };
   return kAll;
 }

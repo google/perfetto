@@ -17,16 +17,20 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 
+#include <optional>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
 
 class Lowering;
+class DeriveContext;
 struct InputNeeds;
+struct OutputProperties;
 class PlanCodec;
 
 // One aggregate a stage computes, e.g. `SUM(dur) AS total`: one of the
@@ -37,6 +41,8 @@ struct Aggregate {
   const core::exec::AggregateFunction* function = nullptr;
   // Those `function` reads, in its order.
   std::vector<ColumnId> columns;
+  // The constant given, which `function` is bound to once planned.
+  std::optional<Literal> constant;
   ColumnId output = 0;
 };
 
@@ -48,6 +54,12 @@ void PruneAggregates(std::vector<Aggregate>* aggregates,
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
+
+// Adds the columns `aggregates` add to `out`. Fails the plan if a function
+// refuses its constant.
+void AddAggregateColumns(base::Span<const Aggregate> aggregates,
+                         DeriveContext& c,
+                         OutputProperties* out);
 
 // The executor's call for the aggregate, its columns at their lowered
 // positions.

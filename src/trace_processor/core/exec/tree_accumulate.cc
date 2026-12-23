@@ -46,7 +46,7 @@ class AccumulateState : public OperatorState {
                   base::Span<const AggregateFunction* const> functions)
       : OperatorState(c) {
     for (const auto& function : functions) {
-      seen.push_back(&NewForRun<SeenBytes>());
+      storage.push_back(&NewForRun<AggregateStorage>());
       stride += function->state_words();
     }
   }
@@ -57,8 +57,9 @@ class AccumulateState : public OperatorState {
   // The aggregates' state of every node seen.
   // By node, `stride` words apart: each aggregate's state in turn.
   FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
-  // By aggregate: see GroupStates::seen.
-  FlexVector<SeenBytes*>& seen = NewForState<FlexVector<SeenBytes*>>();
+  // By aggregate.
+  FlexVector<AggregateStorage*>& storage =
+      NewForState<FlexVector<AggregateStorage*>>();
 
   // Scratch for one call.
   // The batch's nodes and parents, flattened.
@@ -142,13 +143,11 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     const AggregateFunction& function = *functions[a];
     AggregateInput input;
     s.input.Load(batch, spec.aggregates[a], nullptr, count, &input);
-    GroupStates states{s.states.data() + offset, stride};
-    states.pool = spec.aggregates[a].pool;
+    GroupStates states =
+        s.storage[a]->States(spec.aggregates[a], s.states.data() + offset,
+                             stride, static_cast<uint32_t>(nodes_needed),
+                             /*nulls=*/input.columns[0].valid != nullptr);
     offset += function.state_words();
-    if (function.tracks_seen()) {
-      states.seen = s.seen[a]->For(static_cast<uint32_t>(nodes_needed),
-                                   input.columns[0].valid != nullptr);
-    }
     function.Update(input, nodes, states, &overflow);
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, &overflow);
