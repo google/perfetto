@@ -50,7 +50,6 @@ constexpr const OperationRegistration* kOperations[] = {
     &LimitPer::kRegistration,
     &Join::kRegistration,
     &Window::kRegistration,
-    &WindowAggregate::kRegistration,
     &IntervalsFromEvents::kRegistration,
 };
 

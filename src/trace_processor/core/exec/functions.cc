@@ -105,8 +105,10 @@ std::string CallToString(std::string_view name,
     size_t at = std::min<size_t>(*arguments.constant, all.size());
     all.insert(all.begin() + static_cast<ptrdiff_t>(at), constant);
   }
-  return std::string(name) + "(" + (all.empty() ? "*" : base::Join(all, ", ")) +
-         ")";
+  if (arguments.star) {
+    return std::string(name) + "(*)";
+  }
+  return std::string(name) + "(" + base::Join(all, ", ") + ")";
 }
 
 namespace {

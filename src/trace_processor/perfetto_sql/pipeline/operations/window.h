@@ -32,9 +32,19 @@ namespace perfetto::trace_processor::pipeline {
 class Lowering;
 class PlanNode;
 
-// Each row with a value read from the rows of its partition, sorted by order_.
+// Each row with window function calls and/or aggregates over its partition,
+// sorted by order_.
 class Window final : public PlanOperation {
  public:
+  struct Call {
+    // Its columns are the plan's. The default is read on the row itself where
+    // the row read is outside the partition.
+    core::exec::WindowCall call;
+    // The constant argument given, which its function is bound to once planned.
+    std::optional<Literal> constant;
+    ColumnId output = 0;
+  };
+
   static const OperationRegistration kRegistration;
 
  private:
@@ -50,35 +60,7 @@ class Window final : public PlanOperation {
 
   std::vector<ColumnId> partition_;
   std::vector<SortKey> order_;
-  // Its columns are the plan's. The default is read on the row itself where the
-  // row read is outside the partition.
-  core::exec::WindowCall call_;
-  // The constant argument given, which its function is bound to once planned.
-  std::optional<Literal> constant_;
-  ColumnId value_ = 0;
-};
-
-class Lowering;
-class PlanNode;
-
-// Each row with aggregates of the rows of its partition, up to and including
-// those which tie with it on order_: of all of them without an order_.
-class WindowAggregate final : public PlanOperation {
- public:
-  static const OperationRegistration kRegistration;
-
- private:
-  friend class Builder;
-
-  std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
-  InputNeeds Needs(uint32_t input) const override;
-  OutputProperties Derive(DeriveContext&) const override;
-  void Lower(Lowering*, const PlanNode&) const override;
-  void Serialize(PlanCodec&) override;
-  const OperationRegistration& registration() const override;
-
-  std::vector<ColumnId> partition_;
-  std::vector<SortKey> order_;
+  std::vector<Call> calls_;
   std::vector<Aggregate> aggregates_;
 };
 
