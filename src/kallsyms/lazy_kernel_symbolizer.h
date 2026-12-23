@@ -55,6 +55,7 @@ class LazyKernelSymbolizer {
   // Exposed for testing.
   static bool CanReadKernelSymbolAddresses(
       const char* ksyms_path_for_testing = nullptr);
+  void SetKernelSymbolMapForTesting(std::unique_ptr<KernelSymbolMap> map);
 
  private:
   std::unique_ptr<KernelSymbolMap> symbol_map_;

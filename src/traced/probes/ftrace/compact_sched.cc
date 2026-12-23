@@ -210,6 +210,10 @@ CompactSchedConfig CreateCompactSchedConfig(
   if (!compact_format.format_valid) {
     return CompactSchedConfig{/*enabled=*/false};
   }
+  // Single events are always written in full.
+  if (request.packet_mode() == FtraceConfig::PACKET_MODE_SINGLE_EVENT) {
+    return CompactSchedConfig{/*enabled=*/false};
+  }
   // Enabled unless we're not recording sched_switch, or explicitly opting out.
   // Note: compact sched_waking depends on sched_switch (for derived
   // common_pid), so use verbose encoding if the config requests only

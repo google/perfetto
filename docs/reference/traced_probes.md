@@ -137,6 +137,8 @@ data_sources: {
     *   `syscall_events`: Specific syscalls to trace.
     *   `enable_function_graph`: Enables kernel function graph tracing.
     *   `compact_sched`: Enables compact encoding for scheduler events.
+    *   `packet_mode`: Selects bundled events or one `TracePacket` per event
+        (`PACKET_MODE_SINGLE_EVENT`, needs trace_processor v61 or newer).
     *   `symbolize_ksyms`: Enables kernel symbolization.
     *   `print_filter`: Filters `ftrace/print` events based on content.
 

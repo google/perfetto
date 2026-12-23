@@ -27,6 +27,8 @@
 #include "perfetto/protozero/proto_utils.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/protozero/scattered_stream_writer.h"
+#include "src/kallsyms/kernel_symbol_map.h"
+#include "src/kallsyms/lazy_kernel_symbolizer.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
 #include "src/traced/probes/ftrace/event_info.h"
 #include "src/traced/probes/ftrace/ftrace_config_muxer.h"
@@ -37,6 +39,7 @@
 #include "src/tracing/core/trace_writer_for_testing.h"
 #include "test/gtest_and_gmock.h"
 
+#include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/descriptor.gen.h"
 #include "protos/perfetto/trace/ftrace/dpu.gen.h"
 #include "protos/perfetto/trace/ftrace/f2fs.gen.h"
@@ -53,6 +56,8 @@
 #include "protos/perfetto/trace/ftrace/raw_syscalls.gen.h"
 #include "protos/perfetto/trace/ftrace/sched.gen.h"
 #include "protos/perfetto/trace/ftrace/task.gen.h"
+#include "protos/perfetto/trace/interned_data/interned_data.gen.h"
+#include "protos/perfetto/trace/profiling/profile_common.gen.h"
 #include "protos/perfetto/trace/trace_packet.gen.h"
 #include "src/traced/probes/ftrace/test/test_messages.gen.h"
 #include "src/traced/probes/ftrace/test/test_messages.pbzero.h"
@@ -76,21 +81,32 @@ namespace {
 
 using FtraceParseStatus = protos::pbzero::FtraceParseStatus;
 
-FtraceDataSourceConfig ConfigForTesting(
-    CompactSchedConfig compact_cfg,
-    bool write_generic_evt_descriptors = false) {
+struct TestConfigOptions {
+  CompactSchedConfig compact_cfg = DisabledCompactSchedConfigForTesting();
+  bool write_generic_evt_descriptors = false;
+  bool symbolize_ksyms = false;
+  FtraceConfig::PacketMode packet_mode = FtraceConfig::PACKET_MODE_BUNDLED;
+};
+
+FtraceDataSourceConfig ConfigForTesting(const TestConfigOptions& opts) {
   return FtraceDataSourceConfig{
       /*event_filter=*/EventFilter{},
-      /*syscall_filter=*/EventFilter{}, compact_cfg,
+      /*syscall_filter=*/EventFilter{}, opts.compact_cfg, opts.packet_mode,
       /*print_filter=*/std::nullopt,
       /*atrace_apps=*/{},
       /*atrace_categories=*/{},
-      /*atrace_categories_sdk_optout=*/{},
-      /*symbolize_ksyms=*/false,
+      /*atrace_categories_sdk_optout=*/{}, opts.symbolize_ksyms,
       /*buffer_percent=*/50u,
       /*kprobes=*/
       base::FlatHashMap<uint32_t, protos::pbzero::KprobeEvent::KprobeType>{0},
-      /*debug_ftrace_abi=*/false, write_generic_evt_descriptors};
+      /*debug_ftrace_abi=*/false, opts.write_generic_evt_descriptors};
+}
+
+FtraceDataSourceConfig ConfigForTesting(
+    CompactSchedConfig compact_cfg,
+    bool write_generic_evt_descriptors = false) {
+  return ConfigForTesting(
+      TestConfigOptions{compact_cfg, write_generic_evt_descriptors});
 }
 
 FtraceDataSourceConfig EmptyConfig() {
@@ -424,7 +440,7 @@ class CpuReaderParsePagePayloadTest : public testing::Test {
     bundler_.emplace(&writer_.value(), &metadata_, /*symbolizer=*/nullptr,
                      /*cpu=*/0,
                      /*clock_snapshot=*/std::nullopt, compact_sched_buf_.get(),
-                     ds_config.compact_sched.enabled,
+                     ds_config.compact_sched.enabled, ds_config.packet_mode,
                      /*last_read_event_ts=*/0, &generic_pb_descriptors_);
     return &bundler_.value();
   }
@@ -4103,6 +4119,349 @@ TEST(CpuReaderTest, FtraceClockSnapshot) {
             protos::gen::FtraceClock::FTRACE_CLOCK_LOCAL);
   EXPECT_EQ(bundle.ftrace_timestamp(), 1'000'000'000);
   EXPECT_EQ(bundle.boot_timestamp(), 2'000'000'000);
+}
+
+void CheckSingleEventMatchesBundled(
+    ProtoTranslationTable* table,
+    const uint8_t* page,
+    const std::vector<GroupAndName>& enabled_events,
+    const std::optional<FtraceConfig::PrintFilter>& print_filter,
+    size_t expected_events) {
+  auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
+  base::FlatSet<FtraceParseStatus> parse_errors;
+
+  auto process = [&](const TestConfigOptions& opts, size_t cpu) {
+    FtraceDataSourceConfig cfg = ConfigForTesting(opts);
+    for (const auto& ev : enabled_events) {
+      cfg.event_filter.AddEnabledEvent(table->EventToFtraceId(ev));
+    }
+    if (print_filter.has_value()) {
+      cfg.print_filter = FtracePrintFilterConfig::Create(*print_filter, table);
+      EXPECT_TRUE(cfg.print_filter.has_value());
+    }
+    FtraceMetadata metadata;
+    TraceWriterForTesting writer;
+    uint64_t end_ts = 500;
+    EXPECT_TRUE(CpuReader::ProcessPagesForDataSource(
+        &writer, &metadata, cpu, &cfg, &parse_errors, &end_ts, page,
+        /*pages_read=*/1, compact_sched_buf.get(), table,
+        /*symbolizer=*/nullptr, /*clock_snapshot=*/std::nullopt));
+    return writer.GetAllTracePackets();
+  };
+
+  // Run one compact batch first to make sure the reused buffer does not leak
+  // into single-event mode.
+  process(TestConfigOptions{EnabledCompactSchedConfigForTesting()}, /*cpu=*/0);
+
+  auto bundled_pkts = process(TestConfigOptions{}, /*cpu=*/0);
+  ASSERT_EQ(bundled_pkts.size(), 1u);
+  const auto& bundled_events = bundled_pkts[0].ftrace_events().event();
+  ASSERT_EQ(bundled_events.size(), expected_events);
+
+  for (size_t cpu : {size_t{0}, size_t{7}}) {
+    TestConfigOptions opts;
+    opts.packet_mode = FtraceConfig::PACKET_MODE_SINGLE_EVENT;
+    auto pkts = process(opts, cpu);
+    EXPECT_THAT(parse_errors, IsEmpty());
+
+    ASSERT_EQ(pkts.size(), expected_events + 1);
+    ASSERT_TRUE(pkts[0].has_ftrace_events());
+    EXPECT_FALSE(pkts[0].has_ftrace_event());
+    EXPECT_EQ(pkts[0].ftrace_events().cpu(), cpu);
+    EXPECT_EQ(pkts[0].ftrace_events().previous_bundle_end_timestamp(), 500u);
+    EXPECT_THAT(pkts[0].ftrace_events().event(), IsEmpty());
+    EXPECT_FALSE(pkts[0].ftrace_events().has_compact_sched());
+
+    for (size_t i = 0; i < expected_events; ++i) {
+      const auto& packet = pkts[i + 1];
+      EXPECT_FALSE(packet.has_ftrace_events());
+      ASSERT_TRUE(packet.has_ftrace_event());
+      EXPECT_TRUE(packet.has_timestamp());
+      EXPECT_FALSE(packet.has_timestamp_clock_id());
+      EXPECT_FALSE(packet.ftrace_event().has_timestamp());
+      EXPECT_EQ(packet.ftrace_event().has_cpu(), cpu != 0);
+
+      auto actual = packet.ftrace_event();
+      actual.set_timestamp(packet.timestamp());
+      auto expected = bundled_events[i];
+      expected.set_cpu(static_cast<uint32_t>(cpu));
+      EXPECT_EQ(actual, expected);
+    }
+  }
+}
+
+TEST(CpuReaderTest, SingleEventMatchesBundledSched) {
+  SKIP_IF_BIG_ENDIAN();
+  ProtoTranslationTable* table = GetTable(g_sched_page.name);
+  auto page = PageFromXxd(g_sched_page.data);
+  CheckSingleEventMatchesBundled(table, page.get(),
+                                 {GroupAndName("sched", "sched_switch"),
+                                  GroupAndName("sched", "sched_waking")},
+                                 std::nullopt, /*expected_events=*/7);
+}
+
+TEST(CpuReaderTest, SingleEventMatchesBundledFilteredPrint) {
+  SKIP_IF_BIG_ENDIAN();
+  ProtoTranslationTable* table = GetTable(g_three_prints.name);
+  auto page = PageFromXxd(g_three_prints.data);
+  FtraceConfig::PrintFilter filter;
+  auto* rule = filter.add_rules();
+  rule->set_prefix("Good ");
+  rule->set_allow(false);
+  CheckSingleEventMatchesBundled(table, page.get(),
+                                 {GroupAndName("ftrace", "print")}, filter,
+                                 /*expected_events=*/2);
+}
+
+TEST(CpuReaderTest, SingleEventLostEventsAndParseErrorsOrder) {
+  SKIP_IF_BIG_ENDIAN();
+  auto page_ok = PageFromXxd(g_switch_page);
+  auto page_err = PageFromXxd(g_invalid_page);
+  auto page_loss = PageFromXxd(g_switch_page_lost_events);
+
+  const size_t page_sz = base::GetSysPageSize();
+  auto buf = std::make_unique<uint8_t[]>(page_sz * 3);
+  memcpy(buf.get(), page_ok.get(), page_sz);
+  memcpy(buf.get() + page_sz, page_err.get(), page_sz);
+  memcpy(buf.get() + (2 * page_sz), page_loss.get(), page_sz);
+
+  ProtoTranslationTable* table = GetTable("synthetic");
+  TestConfigOptions opts;
+  opts.packet_mode = FtraceConfig::PACKET_MODE_SINGLE_EVENT;
+  FtraceDataSourceConfig ds_config = ConfigForTesting(opts);
+  ds_config.event_filter.AddEnabledEvent(
+      table->EventToFtraceId(GroupAndName("sched", "sched_switch")));
+
+  FtraceMetadata metadata;
+  TraceWriterForTesting trace_writer;
+  auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
+  base::FlatSet<FtraceParseStatus> parse_errors;
+  uint64_t bundle_end_ts = 500;
+  EXPECT_FALSE(CpuReader::ProcessPagesForDataSource(
+      &trace_writer, &metadata, /*cpu=*/3, &ds_config, &parse_errors,
+      &bundle_end_ts, buf.get(), /*pages_read=*/3, compact_sched_buf.get(),
+      table, /*symbolizer=*/nullptr, /*clock_snapshot=*/std::nullopt));
+  EXPECT_THAT(parse_errors,
+              ElementsAre(FtraceParseStatus::FTRACE_STATUS_ABI_END_OVERFLOW));
+
+  auto packets = trace_writer.GetAllTracePackets();
+  ASSERT_EQ(packets.size(), 5u);
+
+  ASSERT_TRUE(packets[0].has_ftrace_events());
+  EXPECT_EQ(packets[0].ftrace_events().cpu(), 3u);
+  EXPECT_EQ(packets[0].ftrace_events().previous_bundle_end_timestamp(), 500u);
+  EXPECT_FALSE(packets[0].ftrace_events().lost_events());
+  EXPECT_THAT(packets[0].ftrace_events().error(), IsEmpty());
+
+  ASSERT_TRUE(packets[1].has_ftrace_event());
+  EXPECT_FALSE(packets[1].has_ftrace_events());
+  const uint64_t first_event_ts = packets[1].timestamp();
+
+  ASSERT_TRUE(packets[2].has_ftrace_events());
+  EXPECT_THAT(packets[2].ftrace_events().event(), IsEmpty());
+  ASSERT_EQ(packets[2].ftrace_events().error().size(), 1u);
+  EXPECT_EQ(packets[2].ftrace_events().error()[0].status(),
+            protos::gen::FtraceParseStatus::FTRACE_STATUS_ABI_END_OVERFLOW);
+  EXPECT_EQ(packets[2].ftrace_events().previous_bundle_end_timestamp(),
+            first_event_ts);
+
+  ASSERT_TRUE(packets[3].has_ftrace_events());
+  EXPECT_TRUE(packets[3].ftrace_events().lost_events());
+  EXPECT_THAT(packets[3].ftrace_events().error(), IsEmpty());
+  EXPECT_THAT(packets[3].ftrace_events().event(), IsEmpty());
+  EXPECT_EQ(packets[3].ftrace_events().previous_bundle_end_timestamp(),
+            first_event_ts);
+
+  ASSERT_TRUE(packets[4].has_ftrace_event());
+  EXPECT_EQ(packets[4].ftrace_event().cpu(), 3u);
+}
+
+TEST(CpuReaderTest, SingleEventGenericDescriptorsInLastBundle) {
+  SKIP_IF_BIG_ENDIAN();
+  ProtoTranslationTable* table = GetTable(g_generic_sched_page.name);
+  auto page = PageFromXxd(g_generic_sched_page.data);
+
+  GroupAndName switch_generic("generic", "sched_switch_generic");
+  GroupAndName waking_generic("generic", "sched_waking_generic");
+  if (!table->GetEvent(switch_generic))
+    table->CreateGenericEvent(switch_generic);
+  if (!table->GetEvent(waking_generic))
+    table->CreateGenericEvent(waking_generic);
+
+  TestConfigOptions opts;
+  opts.write_generic_evt_descriptors = true;
+  opts.packet_mode = FtraceConfig::PACKET_MODE_SINGLE_EVENT;
+  FtraceDataSourceConfig ds_config = ConfigForTesting(opts);
+  ds_config.event_filter.AddEnabledEvent(
+      table->EventToFtraceId(switch_generic));
+  ds_config.event_filter.AddEnabledEvent(
+      table->EventToFtraceId(waking_generic));
+
+  FtraceMetadata metadata;
+  TraceWriterForTesting trace_writer;
+  auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
+  base::FlatSet<FtraceParseStatus> parse_errors;
+  uint64_t bundle_end_ts = 0;
+  ASSERT_TRUE(CpuReader::ProcessPagesForDataSource(
+      &trace_writer, &metadata, /*cpu=*/1, &ds_config, &parse_errors,
+      &bundle_end_ts, page.get(), /*pages_read=*/1, compact_sched_buf.get(),
+      table, /*symbolizer=*/nullptr, /*clock_snapshot=*/std::nullopt));
+
+  auto packets = trace_writer.GetAllTracePackets();
+  ASSERT_EQ(packets.size(), 5u);
+  ASSERT_TRUE(packets[0].has_ftrace_events());
+  EXPECT_THAT(packets[0].ftrace_events().generic_event_descriptors(),
+              IsEmpty());
+  EXPECT_TRUE(packets[1].has_ftrace_event());
+  EXPECT_TRUE(packets[2].has_ftrace_event());
+  EXPECT_TRUE(packets[3].has_ftrace_event());
+  ASSERT_TRUE(packets[4].has_ftrace_events());
+  EXPECT_EQ(packets[4].ftrace_events().generic_event_descriptors().size(), 2u);
+}
+
+TEST(CpuReaderTest, SingleEventClockSnapshot) {
+  SKIP_IF_BIG_ENDIAN();
+  auto page = PageFromXxd(g_switch_page);
+  ProtoTranslationTable* table = GetTable("synthetic");
+
+  TestConfigOptions opts;
+  opts.packet_mode = FtraceConfig::PACKET_MODE_SINGLE_EVENT;
+  FtraceDataSourceConfig ds_config = ConfigForTesting(opts);
+  ds_config.event_filter.AddEnabledEvent(
+      table->EventToFtraceId(GroupAndName("sched", "sched_switch")));
+
+  auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
+  base::FlatSet<FtraceParseStatus> parse_errors;
+
+  {
+    FtraceMetadata metadata;
+    TraceWriterForTesting trace_writer;
+    uint64_t bundle_end_ts = 0;
+    CpuReader::FtraceClockSnapshot mono_raw_snapshot{
+        protos::pbzero::FtraceClock::FTRACE_CLOCK_MONO_RAW, 1'000'000'000,
+        2'000'000'000};
+    ASSERT_TRUE(CpuReader::ProcessPagesForDataSource(
+        &trace_writer, &metadata, /*cpu=*/0, &ds_config, &parse_errors,
+        &bundle_end_ts, page.get(), /*pages_read=*/1, compact_sched_buf.get(),
+        table, /*symbolizer=*/nullptr, mono_raw_snapshot));
+
+    auto packets = trace_writer.GetAllTracePackets();
+    ASSERT_EQ(packets.size(), 2u);
+    EXPECT_EQ(packets[0].ftrace_events().ftrace_clock(),
+              protos::gen::FtraceClock::FTRACE_CLOCK_MONO_RAW);
+    EXPECT_EQ(packets[0].ftrace_events().ftrace_timestamp(), 1'000'000'000);
+    EXPECT_EQ(packets[0].ftrace_events().boot_timestamp(), 2'000'000'000);
+    EXPECT_EQ(
+        packets[1].timestamp_clock_id(),
+        static_cast<uint32_t>(protos::pbzero::BUILTIN_CLOCK_MONOTONIC_RAW));
+  }
+
+  {
+    FtraceMetadata metadata;
+    TraceWriterForTesting trace_writer;
+    uint64_t bundle_end_ts = 0;
+    CpuReader::FtraceClockSnapshot local_snapshot{
+        protos::pbzero::FtraceClock::FTRACE_CLOCK_LOCAL, 3'000'000'000,
+        4'000'000'000};
+    ASSERT_TRUE(CpuReader::ProcessPagesForDataSource(
+        &trace_writer, &metadata, /*cpu=*/0, &ds_config, &parse_errors,
+        &bundle_end_ts, page.get(), /*pages_read=*/1, compact_sched_buf.get(),
+        table, /*symbolizer=*/nullptr, local_snapshot));
+
+    auto packets = trace_writer.GetAllTracePackets();
+    ASSERT_EQ(packets.size(), 2u);
+    EXPECT_EQ(packets[0].ftrace_events().ftrace_clock(),
+              protos::gen::FtraceClock::FTRACE_CLOCK_LOCAL);
+    EXPECT_EQ(packets[1].timestamp_clock_id(), 64u);
+  }
+}
+
+std::unique_ptr<uint8_t[]> MakeFuncgraphPage(uint16_t funcgraph_id,
+                                             uint64_t func_addr) {
+  BinaryWriter writer;
+  writer.Write<uint64_t>(/*timestamp=*/1000);
+  writer.Write<uint64_t>(/*commit=*/28ull);
+  writer.Write<uint32_t>(/*delta=10, type_len=6*/ (10u << 5) | 6u);
+  writer.Write<uint16_t>(funcgraph_id);
+  writer.Write<uint8_t>(/*common_flags=*/0);
+  writer.Write<uint8_t>(/*common_preempt_count=*/0);
+  writer.Write<int32_t>(/*common_pid=*/100);
+  writer.Write<uint64_t>(func_addr);
+  writer.Write<int32_t>(/*depth=*/1);
+  writer.Write<uint32_t>(/*align_pad=*/0);
+
+  auto page = std::make_unique<uint8_t[]>(base::GetSysPageSize());
+  memset(page.get(), 0, base::GetSysPageSize());
+  auto written = writer.GetCopy();
+  memcpy(page.get(), written.get(), writer.written());
+  return page;
+}
+
+TEST(CpuReaderTest, SingleEventKernelSymbols) {
+  SKIP_IF_BIG_ENDIAN();
+  ProtoTranslationTable* table = GetTable("synthetic");
+  const uint16_t funcgraph_id = static_cast<uint16_t>(
+      table->EventToFtraceId(GroupAndName("ftrace", "funcgraph_entry")));
+  ASSERT_NE(funcgraph_id, 0u);
+
+  base::TempFile kallsyms_file = base::TempFile::Create().ValueOrDie();
+  static constexpr char kKallsyms[] =
+      "ffffff8008100010 t sys_read\n"
+      "ffffff8008100020 t sys_write\n";
+  base::WriteAll(kallsyms_file.fd(), kKallsyms, sizeof(kKallsyms) - 1);
+  base::FlushFile(kallsyms_file.fd());
+
+  auto symbol_map = std::make_unique<KernelSymbolMap>();
+  ASSERT_EQ(symbol_map->Parse(kallsyms_file.fd()), 2u);
+  LazyKernelSymbolizer symbolizer;
+  symbolizer.SetKernelSymbolMapForTesting(std::move(symbol_map));
+
+  auto p0 = MakeFuncgraphPage(funcgraph_id, 0xffffff8008100010ull);
+  auto p1 = MakeFuncgraphPage(funcgraph_id, 0xffffff8008100010ull);
+  auto p2 = MakeFuncgraphPage(funcgraph_id, 0xffffff8008100020ull);
+  const size_t page_sz = base::GetSysPageSize();
+  auto pages = std::make_unique<uint8_t[]>(page_sz * 3);
+  memcpy(pages.get(), p0.get(), page_sz);
+  memcpy(pages.get() + page_sz, p1.get(), page_sz);
+  memcpy(pages.get() + 2 * page_sz, p2.get(), page_sz);
+
+  TestConfigOptions opts;
+  opts.packet_mode = FtraceConfig::PACKET_MODE_SINGLE_EVENT;
+  opts.symbolize_ksyms = true;
+  FtraceDataSourceConfig ds_config = ConfigForTesting(opts);
+  ds_config.event_filter.AddEnabledEvent(funcgraph_id);
+
+  FtraceMetadata metadata;
+  TraceWriterForTesting trace_writer;
+  auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
+  base::FlatSet<FtraceParseStatus> parse_errors;
+  uint64_t bundle_end_ts = 0;
+  ASSERT_TRUE(CpuReader::ProcessPagesForDataSource(
+      &trace_writer, &metadata, /*cpu=*/0, &ds_config, &parse_errors,
+      &bundle_end_ts, pages.get(), /*pages_read=*/3, compact_sched_buf.get(),
+      table, &symbolizer, /*clock_snapshot=*/std::nullopt));
+
+  constexpr auto kCleared = static_cast<uint32_t>(
+      protos::gen::TracePacket::SEQ_INCREMENTAL_STATE_CLEARED);
+  auto packets = trace_writer.GetAllTracePackets();
+  ASSERT_EQ(packets.size(), 4u);
+  ASSERT_TRUE(packets[0].has_ftrace_events());
+
+  EXPECT_EQ(packets[1].ftrace_event().funcgraph_entry().func(), 1u);
+  EXPECT_EQ(packets[1].sequence_flags(), kCleared);
+  ASSERT_EQ(packets[1].interned_data().kernel_symbols().size(), 1u);
+  EXPECT_EQ(packets[1].interned_data().kernel_symbols()[0].iid(), 1u);
+  EXPECT_EQ(packets[1].interned_data().kernel_symbols()[0].str(), "sys_read");
+
+  EXPECT_EQ(packets[2].ftrace_event().funcgraph_entry().func(), 1u);
+  EXPECT_EQ(packets[2].sequence_flags(), 0u);
+  EXPECT_FALSE(packets[2].has_interned_data());
+
+  EXPECT_EQ(packets[3].ftrace_event().funcgraph_entry().func(), 2u);
+  EXPECT_EQ(packets[3].sequence_flags(), 0u);
+  ASSERT_EQ(packets[3].interned_data().kernel_symbols().size(), 1u);
+  EXPECT_EQ(packets[3].interned_data().kernel_symbols()[0].iid(), 2u);
+  EXPECT_EQ(packets[3].interned_data().kernel_symbols()[0].str(), "sys_write");
 }
 
 }  // namespace

@@ -34,10 +34,16 @@ namespace perfetto {
 
 using perfetto::protos::pbzero::FtraceEventBundle;
 
-void FuzzCpuReaderProcessPagesForDataSource(const uint8_t* data, size_t size);
+void FuzzCpuReaderProcessPagesForDataSource(
+    const uint8_t* data,
+    size_t size,
+    FtraceConfig::PacketMode packet_mode);
 
 // TODO(rsavitski): make the fuzzer generate multi-page payloads.
-void FuzzCpuReaderProcessPagesForDataSource(const uint8_t* data, size_t size) {
+void FuzzCpuReaderProcessPagesForDataSource(
+    const uint8_t* data,
+    size_t size,
+    FtraceConfig::PacketMode packet_mode) {
   ProtoTranslationTable* table = GetTable("synthetic");
   if (!table) {
     PERFETTO_FATAL(
@@ -53,6 +59,7 @@ void FuzzCpuReaderProcessPagesForDataSource(const uint8_t* data, size_t size) {
   FtraceDataSourceConfig ds_config{
       /*event_filter=*/EventFilter{},
       /*syscall_filter=*/EventFilter{}, DisabledCompactSchedConfigForTesting(),
+      /*packet_mode_in=*/packet_mode,
       /*print_filter=*/std::nullopt,
       /*atrace_apps=*/{},
       /*atrace_categories=*/{},
@@ -84,6 +91,9 @@ void FuzzCpuReaderProcessPagesForDataSource(const uint8_t* data, size_t size) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  perfetto::FuzzCpuReaderProcessPagesForDataSource(data, size);
+  perfetto::FuzzCpuReaderProcessPagesForDataSource(
+      data, size, perfetto::FtraceConfig::PACKET_MODE_BUNDLED);
+  perfetto::FuzzCpuReaderProcessPagesForDataSource(
+      data, size, perfetto::FtraceConfig::PACKET_MODE_SINGLE_EVENT);
   return 0;
 }

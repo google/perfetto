@@ -169,6 +169,12 @@ void LazyKernelSymbolizer::Destroy() {
   base::MaybeReleaseAllocatorMemToOS();  // For Scudo, b/170217718.
 }
 
+void LazyKernelSymbolizer::SetKernelSymbolMapForTesting(
+    std::unique_ptr<KernelSymbolMap> map) {
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  symbol_map_ = std::move(map);
+}
+
 // static
 bool LazyKernelSymbolizer::CanReadKernelSymbolAddresses(
     const char* ksyms_path_for_testing) {

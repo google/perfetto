@@ -52,6 +52,7 @@ struct FtraceDataSourceConfig {
       EventFilter event_filter_in,
       EventFilter syscall_filter_in,
       CompactSchedConfig compact_sched_in,
+      FtraceConfig::PacketMode packet_mode_in,
       std::optional<FtracePrintFilterConfig> print_filter_in,
       std::vector<std::string> atrace_apps_in,
       std::vector<std::string> atrace_categories_in,
@@ -65,6 +66,7 @@ struct FtraceDataSourceConfig {
       : event_filter(std::move(event_filter_in)),
         syscall_filter(std::move(syscall_filter_in)),
         compact_sched(compact_sched_in),
+        packet_mode(packet_mode_in),
         print_filter(std::move(print_filter_in)),
         atrace_apps(std::move(atrace_apps_in)),
         atrace_categories(std::move(atrace_categories_in)),
@@ -86,6 +88,9 @@ struct FtraceDataSourceConfig {
 
   // Configuration of the optional compact encoding of scheduling events.
   const CompactSchedConfig compact_sched;
+
+  // How ftrace events are split into packets.
+  const FtraceConfig::PacketMode packet_mode;
 
   // Optional configuration that's used to filter "ftrace/print" events based on
   // the content of their "buf" field.

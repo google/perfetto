@@ -37,6 +37,7 @@
 #include "src/traced/probes/ftrace/ftrace_print_filter.h"
 #include "src/traced/probes/ftrace/proto_translation_table.h"
 
+#include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event.pbzero.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event_bundle.pbzero.h"
 #include "protos/perfetto/trace/ftrace/ftrace_stats.pbzero.h"  // FtraceParseStatus
@@ -212,7 +213,86 @@ void SerialiseOffendingPage([[maybe_unused]] CpuReader::Bundler* bundler,
 #endif
 }
 
+// Returns the clock id for packets that hold an ftrace timestamp. Zero means
+// boottime, which needs no id.
+uint32_t PacketClockId(
+    const std::optional<CpuReader::FtraceClockSnapshot>& clock_snapshot) {
+  if (!clock_snapshot.has_value())
+    return 0;
+  if (clock_snapshot->ftrace_clock ==
+      protos::pbzero::FtraceClock::FTRACE_CLOCK_MONO_RAW) {
+    return protos::pbzero::BUILTIN_CLOCK_MONOTONIC_RAW;
+  }
+  // Global and local exist only in the kernel, so they use a sequence-scoped
+  // id. Must match kSequenceScopedClockId in ftrace_tokenizer.cc.
+  return 64;
+}
+
 }  // namespace
+
+CpuReader::Bundler::Bundler(
+    TraceWriter* trace_writer,
+    FtraceMetadata* metadata,
+    LazyKernelSymbolizer* symbolizer,
+    size_t cpu,
+    const std::optional<FtraceClockSnapshot>& clock_snapshot,
+    CompactSchedBuffer* compact_sched_buf,
+    bool compact_sched_enabled,
+    FtraceConfig::PacketMode packet_mode,
+    uint64_t previous_bundle_end_ts,
+    const GenericEventProtoDescriptors* generic_pb_descriptors)
+    : trace_writer_(trace_writer),
+      metadata_(metadata),
+      symbolizer_(symbolizer),
+      cpu_(cpu),
+      clock_snapshot_(clock_snapshot),
+      compact_sched_enabled_(compact_sched_enabled),
+      packet_mode_(packet_mode),
+      packet_clock_id_(PacketClockId(clock_snapshot)),
+      compact_sched_buf_(compact_sched_buf),
+      previous_bundle_end_ts_(previous_bundle_end_ts),
+      generic_pb_descriptors_(generic_pb_descriptors) {
+  PERFETTO_DCHECK(!compact_sched_enabled_ ||
+                  packet_mode_ != FtraceConfig::PACKET_MODE_SINGLE_EVENT);
+  if (compact_sched_enabled_)
+    compact_sched_buf_->Reset();
+}
+
+CpuReader::Bundler::~Bundler() {
+  // Descriptors go last, because a full ring buffer drops the oldest packets
+  // first. Single events leave no open bundle for them.
+  if (!generic_descriptors_to_write_.empty())
+    GetOrCreateBundle();
+  FinalizeAndRunSymbolizer();
+}
+
+// Inlined, because the bundled mode calls it for every event.
+PERFETTO_ALWAYS_INLINE
+protos::pbzero::FtraceEvent* CpuReader::Bundler::StartEvent(
+    uint64_t timestamp) {
+  if (packet_mode_ == FtraceConfig::PACKET_MODE_SINGLE_EVENT)
+    return StartEventPacket(timestamp);
+  auto* event = GetOrCreateBundle()->add_event();
+  event->set_timestamp(timestamp);
+  return event;
+}
+
+protos::pbzero::FtraceEvent* CpuReader::Bundler::StartEventPacket(
+    uint64_t timestamp) {
+  // The bundle with the per-cpu data goes before the first event.
+  if (!packet_)
+    GetOrCreateBundle();
+  FinalizeAndRunSymbolizer();
+  packet_ = trace_writer_->NewTracePacket();
+  packet_->set_timestamp(timestamp);
+  if (packet_clock_id_)
+    packet_->set_timestamp_clock_id(packet_clock_id_);
+  previous_bundle_end_ts_ = timestamp;
+  auto* event = packet_->set_ftrace_event();
+  if (cpu_)
+    event->set_cpu(static_cast<uint32_t>(cpu_));
+  return event;
+}
 
 CpuReader::CpuReader(size_t cpu,
                      base::ScopedFile trace_fd,
@@ -410,19 +490,26 @@ void CpuReader::Bundler::FinalizeAndRunSymbolizer() {
     return;
   }
 
-  if (compact_sched_enabled_) {
-    compact_sched_buf_->WriteAndReset(bundle_);
-  }
+  if (bundle_) {
+    if (compact_sched_enabled_) {
+      compact_sched_buf_->WriteAndReset(bundle_);
+    }
 
-  if (!generic_descriptors_to_write_.empty()) {
-    WriteGenericEventDescriptors();
-  }
+    if (!generic_descriptors_to_write_.empty()) {
+      WriteGenericEventDescriptors();
+    }
 
-  bundle_->Finalize();
-  bundle_ = nullptr;
+    bundle_->Finalize();
+    bundle_ = nullptr;
+  }
   // Write the kernel symbol index (mangled address) -> name table.
   // |metadata| is shared across all cpus, is distinct per |data_source| (i.e.
   // tracing session) and is cleared after each FtraceController::ReadTick().
+  //
+  // TODO(sashwinbalaji): fix two problems in this block. They are worse with
+  // PACKET_MODE_SINGLE_EVENT, because then it runs for every event.
+  // - It goes over all |kernel_addrs| and repeats failed lookups every time.
+  // - Events can show names from the previous tick until a lookup succeeds.
   if (symbolizer_) {
     // Symbol indexes are assigned mononically as |kernel_addrs.size()|,
     // starting from index 1 (no symbol has index 0). Here we remember the
@@ -498,10 +585,11 @@ bool CpuReader::ProcessPagesForDataSource(
     LazyKernelSymbolizer* symbolizer,
     const std::optional<FtraceClockSnapshot>& clock_snapshot) {
   const uint32_t sys_page_size = base::GetSysPageSize();
-  Bundler bundler(
-      trace_writer, metadata, ds_config->symbolize_ksyms ? symbolizer : nullptr,
-      cpu, clock_snapshot, compact_sched_buf, ds_config->compact_sched.enabled,
-      *bundle_end_timestamp, table->generic_evt_pb_descriptors());
+  Bundler bundler(trace_writer, metadata,
+                  ds_config->symbolize_ksyms ? symbolizer : nullptr, cpu,
+                  clock_snapshot, compact_sched_buf,
+                  ds_config->compact_sched.enabled, ds_config->packet_mode,
+                  *bundle_end_timestamp, table->generic_evt_pb_descriptors());
 
   bool success = true;
   size_t pages_parsed = 0;
@@ -746,8 +834,7 @@ protos::pbzero::FtraceParseStatus CpuReader::ParsePagePayload(
                      ftrace_event_id == ds_config->print_filter->event_id()) {
             if (ds_config->print_filter->IsEventInteresting(start, next)) {
               protos::pbzero::FtraceEvent* event =
-                  bundler->GetOrCreateBundle()->add_event();
-              event->set_timestamp(timestamp);
+                  bundler->StartEvent(timestamp);
               if (!ParseEvent(ftrace_event_id, start, next, table, ds_config,
                               event, metadata,
                               bundler->generic_descriptors_to_write())) {
@@ -758,9 +845,7 @@ protos::pbzero::FtraceParseStatus CpuReader::ParsePagePayload(
             }
           } else {
             // Common case: parse all other types of enabled events.
-            protos::pbzero::FtraceEvent* event =
-                bundler->GetOrCreateBundle()->add_event();
-            event->set_timestamp(timestamp);
+            protos::pbzero::FtraceEvent* event = bundler->StartEvent(timestamp);
             if (!ParseEvent(ftrace_event_id, start, next, table, ds_config,
                             event, metadata,
                             bundler->generic_descriptors_to_write())) {

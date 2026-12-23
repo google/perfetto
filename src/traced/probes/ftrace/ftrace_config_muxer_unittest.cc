@@ -300,6 +300,19 @@ TEST_F(FtraceConfigMuxerTest, CompactSchedConfig) {
                 Not(Contains(kFakeSchedSwitchEventId)));
     EXPECT_FALSE(ds_config->compact_sched.enabled);
   }
+  {
+    // Single-event mode disables compact_sched even when explicitly enabled.
+    FtraceConfig cfg = CreateFtraceConfig({"sched/sched_switch"});
+    cfg.set_packet_mode(FtraceConfig::PACKET_MODE_SINGLE_EVENT);
+    cfg.mutable_compact_sched()->set_enabled(true);
+
+    FtraceConfigId id = 46;
+    ASSERT_TRUE(muxer.SetupConfig(id, cfg));
+    const FtraceDataSourceConfig* ds_config = muxer.GetDataSourceConfig(id);
+    ASSERT_TRUE(ds_config);
+    EXPECT_EQ(ds_config->packet_mode, FtraceConfig::PACKET_MODE_SINGLE_EVENT);
+    EXPECT_FALSE(ds_config->compact_sched.enabled);
+  }
 }
 
 TEST_F(FtraceConfigMuxerTest, AtraceAddedEvents) {

@@ -1602,7 +1602,7 @@ message FrozenFtraceConfig {
 
 // Begin of protos/perfetto/config/ftrace/ftrace_config.proto
 
-// Next id: 38
+// Next id: 39
 message FtraceConfig {
   // Ftrace events to record, example: "sched/sched_switch".
   repeated string ftrace_events = 1;
@@ -1670,6 +1670,20 @@ message FtraceConfig {
     optional bool enabled = 1;
   }
   optional CompactSchedConfig compact_sched = 12;
+
+  // How ftrace events are split into packets.
+  enum PacketMode {
+    // Same as PACKET_MODE_BUNDLED.
+    PACKET_MODE_UNSPECIFIED = 0;
+    // The events of a cpu share FtraceEventBundle packets.
+    PACKET_MODE_BUNDLED = 1;
+    // Each event has its own packet, see TracePacket.ftrace_event.
+    // FtraceEventBundle holds only per-cpu data and |compact_sched| is ignored.
+    // Traces need trace_processor v61 or newer.
+    PACKET_MODE_SINGLE_EVENT = 2;
+  }
+  // Introduced in: perfetto v61.
+  optional PacketMode packet_mode = 38;
 
   // Optional filter for "ftrace/print" events.
   //

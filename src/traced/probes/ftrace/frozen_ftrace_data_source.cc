@@ -114,6 +114,7 @@ void FrozenFtraceDataSource::Start() {
           /*event_filter=*/std::move(event_filter),
           /*syscall_filter=*/EventFilter{},
           /*compact_sched_in=*/CompactSchedConfig{false},
+          /*packet_mode_in=*/FtraceConfig::PACKET_MODE_BUNDLED,
           /*print_filter=*/std::nullopt,
           /*atrace_apps=*/{},
           /*atrace_categories=*/{},

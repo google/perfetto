@@ -827,10 +827,12 @@ ExamplePage g_full_page_atrace_print{
     )",
 };
 
-FtraceDataSourceConfig ConfigForTesting(CompactSchedConfig compact_cfg) {
+FtraceDataSourceConfig ConfigForTesting(
+    CompactSchedConfig compact_cfg,
+    FtraceConfig::PacketMode packet_mode = FtraceConfig::PACKET_MODE_BUNDLED) {
   return FtraceDataSourceConfig{
       /*event_filter=*/EventFilter{},
-      /*syscall_filter=*/EventFilter{}, compact_cfg,
+      /*syscall_filter=*/EventFilter{}, compact_cfg, packet_mode,
       /*print_filter=*/std::nullopt,
       /*atrace_apps=*/{},
       /*atrace_categories=*/{},
@@ -845,10 +847,12 @@ FtraceDataSourceConfig ConfigForTesting(CompactSchedConfig compact_cfg) {
 
 // Low level benchmark for the CpuReader::ParsePageHeader and
 // CpuReader::ParsePagePayload functions.
-void DoParse(const ExamplePage& test_case,
-             const std::vector<GroupAndName>& enabled_events,
-             std::optional<FtraceConfig::PrintFilter> print_filter,
-             benchmark::State& state) {
+void DoParse(
+    const ExamplePage& test_case,
+    const std::vector<GroupAndName>& enabled_events,
+    std::optional<FtraceConfig::PrintFilter> print_filter,
+    benchmark::State& state,
+    FtraceConfig::PacketMode packet_mode = FtraceConfig::PACKET_MODE_BUNDLED) {
   NullTraceWriter writer;
   FtraceMetadata metadata{};
   auto compact_sched_buf = std::make_unique<CompactSchedBuffer>();
@@ -856,14 +860,14 @@ void DoParse(const ExamplePage& test_case,
   CpuReader::Bundler bundler(
       &writer, &metadata, /*symbolizer=*/nullptr, /*cpu=*/0,
       /*clock_snapshot=*/std::nullopt, compact_sched_buf.get(),
-      /*compact_sched_enabled=*/false, /*previous_bundle_end_ts=*/0,
-      &generic_pb_descriptors);
+      /*compact_sched_enabled=*/false, packet_mode,
+      /*previous_bundle_end_ts=*/0, &generic_pb_descriptors);
 
   ProtoTranslationTable* table = GetTable(test_case.name);
   auto page = PageFromXxd(test_case.data);
 
   FtraceDataSourceConfig ds_config =
-      ConfigForTesting(DisabledCompactSchedConfigForTesting());
+      ConfigForTesting(DisabledCompactSchedConfigForTesting(), packet_mode);
   if (print_filter.has_value()) {
     ds_config.print_filter =
         FtracePrintFilterConfig::Create(print_filter.value(), table);
@@ -899,6 +903,12 @@ void BM_ParsePageFullOfSchedSwitch(benchmark::State& state) {
           std::nullopt, state);
 }
 BENCHMARK(BM_ParsePageFullOfSchedSwitch);
+
+void BM_ParsePageFullOfSchedSwitchSingleEvent(benchmark::State& state) {
+  DoParse(g_full_page_sched_switch, {GroupAndName("sched", "sched_switch")},
+          std::nullopt, state, FtraceConfig::PACKET_MODE_SINGLE_EVENT);
+}
+BENCHMARK(BM_ParsePageFullOfSchedSwitchSingleEvent);
 
 void BM_ParsePageFullOfPrint(benchmark::State& state) {
   DoParse(g_full_page_print, {GroupAndName("ftrace", "print")}, std::nullopt,
@@ -939,11 +949,13 @@ void BM_ParsePageFullOfAtracePrintWithFilterRules(benchmark::State& state) {
 BENCHMARK(BM_ParsePageFullOfAtracePrintWithFilterRules)->DenseRange(0, 16, 1);
 
 // Higher level benchmark for the CpuReader::ProcessPagesForDataSource function.
-void DoProcessPages(const ExamplePage& test_case,
-                    const size_t page_repetition,
-                    const std::vector<GroupAndName>& enabled_events,
-                    std::optional<FtraceConfig::PrintFilter> print_filter,
-                    benchmark::State& state) {
+void DoProcessPages(
+    const ExamplePage& test_case,
+    const size_t page_repetition,
+    const std::vector<GroupAndName>& enabled_events,
+    std::optional<FtraceConfig::PrintFilter> print_filter,
+    benchmark::State& state,
+    FtraceConfig::PacketMode packet_mode = FtraceConfig::PACKET_MODE_BUNDLED) {
   perfetto::NullTraceWriter writer;
 
   ProtoTranslationTable* table = GetTable(test_case.name);
@@ -959,7 +971,7 @@ void DoProcessPages(const ExamplePage& test_case,
   }
 
   FtraceDataSourceConfig ds_config =
-      ConfigForTesting(DisabledCompactSchedConfigForTesting());
+      ConfigForTesting(DisabledCompactSchedConfigForTesting(), packet_mode);
   if (print_filter.has_value()) {
     ds_config.print_filter =
         FtracePrintFilterConfig::Create(print_filter.value(), table);
@@ -991,11 +1003,25 @@ void BM_ProcessPagesFullOfSchedSwitch(benchmark::State& state) {
 }
 BENCHMARK(BM_ProcessPagesFullOfSchedSwitch)->Range(1, 64);
 
+void BM_ProcessPagesFullOfSchedSwitchSingleEvent(benchmark::State& state) {
+  DoProcessPages(g_full_page_sched_switch, static_cast<size_t>(state.range(0)),
+                 {GroupAndName("sched", "sched_switch")}, std::nullopt, state,
+                 FtraceConfig::PACKET_MODE_SINGLE_EVENT);
+}
+BENCHMARK(BM_ProcessPagesFullOfSchedSwitchSingleEvent)->Range(1, 64);
+
 void BM_ProcessPagesFullOfPrint(benchmark::State& state) {
   DoProcessPages(g_full_page_print, static_cast<size_t>(state.range(0)),
                  {GroupAndName("ftrace", "print")}, std::nullopt, state);
 }
 BENCHMARK(BM_ProcessPagesFullOfPrint)->Range(1, 64);
+
+void BM_ProcessPagesFullOfPrintSingleEvent(benchmark::State& state) {
+  DoProcessPages(g_full_page_print, static_cast<size_t>(state.range(0)),
+                 {GroupAndName("ftrace", "print")}, std::nullopt, state,
+                 FtraceConfig::PACKET_MODE_SINGLE_EVENT);
+}
+BENCHMARK(BM_ProcessPagesFullOfPrintSingleEvent)->Range(1, 64);
 
 }  // namespace
 }  // namespace perfetto

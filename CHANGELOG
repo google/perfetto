@@ -1,5 +1,8 @@
 Unreleased:
   Tracing service and probes:
+   * Added `FtraceConfig.packet_mode` (`PACKET_MODE_SINGLE_EVENT`) to write
+     each ftrace event in its own `TracePacket`. Traces using this mode need
+     trace_processor v61 or newer.
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).

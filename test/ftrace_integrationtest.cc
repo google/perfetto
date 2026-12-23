@@ -142,7 +142,10 @@ TEST_F(PerfettoFtraceIntegrationTest, TestFtraceProducer) {
   }
 }
 
-TEST_F(PerfettoFtraceIntegrationTest, TestFtraceFlush) {
+namespace {
+
+void RunFtracePrintMarkerTest(Tracefs* tracefs,
+                              protos::gen::FtraceConfig::PacketMode mode) {
   base::TestTaskRunner task_runner;
 
   TestHelper helper(&task_runner);
@@ -170,12 +173,13 @@ TEST_F(PerfettoFtraceIntegrationTest, TestFtraceFlush) {
 
   protos::gen::FtraceConfig ftrace_config;
   ftrace_config.add_ftrace_events("print");
+  ftrace_config.set_packet_mode(mode);
   ds_config->set_ftrace_config_raw(ftrace_config.SerializeAsString());
 
   helper.StartTracing(trace_config);
 
   // Wait for traced_probes to start.
-  helper.WaitFor([&] { return tracefs_->GetTracingOn(); }, "ftrace");
+  helper.WaitFor([&] { return tracefs->GetTracingOn(); }, "ftrace");
 
   // Do a first flush just to synchronize with the producer. The problem here
   // is that, on a Linux workstation, the producer can take several seconds just
@@ -184,7 +188,7 @@ TEST_F(PerfettoFtraceIntegrationTest, TestFtraceFlush) {
   helper.FlushAndWait(kDefaultTestTimeoutMs);
 
   const char kMarker[] = "just_one_event";
-  EXPECT_TRUE(tracefs_->WriteTraceMarker(kMarker));
+  EXPECT_TRUE(tracefs->WriteTraceMarker(kMarker));
 
   // This is the real flush we are testing.
   helper.FlushAndWait(kDefaultTestTimeoutMs);
@@ -197,13 +201,31 @@ TEST_F(PerfettoFtraceIntegrationTest, TestFtraceFlush) {
 
   int marker_found = 0;
   for (const auto& packet : helper.trace()) {
-    for (int i = 0; i < packet.ftrace_events().event_size(); i++) {
-      const auto& ev = packet.ftrace_events().event()[static_cast<size_t>(i)];
+    // In single-event mode bundles hold only per-cpu data.
+    auto events = packet.ftrace_events().event();
+    if (mode == protos::gen::FtraceConfig::PACKET_MODE_SINGLE_EVENT) {
+      EXPECT_TRUE(events.empty());
+      if (packet.has_ftrace_event())
+        events.push_back(packet.ftrace_event());
+    }
+    for (const auto& ev : events) {
       if (ev.has_print() && ev.print().buf().find(kMarker) != std::string::npos)
         marker_found++;
     }
   }
   ASSERT_EQ(marker_found, 1);
+}
+
+}  // namespace
+
+TEST_F(PerfettoFtraceIntegrationTest, TestFtraceFlush) {
+  RunFtracePrintMarkerTest(tracefs_.get(),
+                           protos::gen::FtraceConfig::PACKET_MODE_BUNDLED);
+}
+
+TEST_F(PerfettoFtraceIntegrationTest, TestFtraceSingleEventPackets) {
+  RunFtracePrintMarkerTest(tracefs_.get(),
+                           protos::gen::FtraceConfig::PACKET_MODE_SINGLE_EVENT);
 }
 
 // Disable this test:

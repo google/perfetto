@@ -693,11 +693,11 @@ bool FtraceConfigMuxer::SetupConfig(FtraceConfigId id,
       std::piecewise_construct, std::forward_as_tuple(id),
       std::forward_as_tuple(
           std::move(filter), std::move(syscall_filter), compact_sched,
-          std::move(ftrace_print_filter), std::move(apps),
-          std::move(categories), std::move(categories_sdk_optout),
-          request.symbolize_ksyms(), request.drain_buffer_percent(),
-          std::move(kprobes), request.debug_ftrace_abi(),
-          denser_generic_event_encoding));
+          request.packet_mode(), std::move(ftrace_print_filter),
+          std::move(apps), std::move(categories),
+          std::move(categories_sdk_optout), request.symbolize_ksyms(),
+          request.drain_buffer_percent(), std::move(kprobes),
+          request.debug_ftrace_abi(), denser_generic_event_encoding));
   return true;
 }
 

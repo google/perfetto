@@ -31,6 +31,7 @@
 #include "perfetto/protozero/message.h"
 #include "perfetto/protozero/message_handle.h"
 #include "src/traced/probes/ftrace/compact_sched.h"
+#include "src/traced/probes/ftrace/ftrace_config_utils.h"
 #include "src/traced/probes/ftrace/ftrace_metadata.h"
 
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -45,6 +46,7 @@ struct GenericEventProtoDescriptors;
 
 namespace protos {
 namespace pbzero {
+class FtraceEvent;
 class FtraceEventBundle;
 enum FtraceClock : int32_t;
 enum FtraceParseStatus : int32_t;
@@ -130,29 +132,22 @@ class CpuReader {
             const std::optional<FtraceClockSnapshot>& clock_snapshot,
             CompactSchedBuffer* compact_sched_buf,
             bool compact_sched_enabled,
+            FtraceConfig::PacketMode packet_mode,
             uint64_t previous_bundle_end_ts,
-            const GenericEventProtoDescriptors* generic_pb_descriptors)
-        : trace_writer_(trace_writer),
-          metadata_(metadata),
-          symbolizer_(symbolizer),
-          cpu_(cpu),
-          clock_snapshot_(clock_snapshot),
-          compact_sched_enabled_(compact_sched_enabled),
-          compact_sched_buf_(compact_sched_buf),
-          initial_previous_bundle_end_ts_(previous_bundle_end_ts),
-          generic_pb_descriptors_(generic_pb_descriptors) {
-      if (compact_sched_enabled_)
-        compact_sched_buf_->Reset();
-    }
+            const GenericEventProtoDescriptors* generic_pb_descriptors);
 
-    ~Bundler() { FinalizeAndRunSymbolizer(); }
+    ~Bundler();
 
     protos::pbzero::FtraceEventBundle* GetOrCreateBundle() {
       if (!bundle_) {
-        StartNewPacket(false, initial_previous_bundle_end_ts_);
+        StartNewPacket(false, previous_bundle_end_ts_);
       }
       return bundle_;
     }
+
+    // Starts an event in the open bundle, or in its own packet if the mode is
+    // PACKET_MODE_SINGLE_EVENT.
+    protos::pbzero::FtraceEvent* StartEvent(uint64_t timestamp);
 
     // Forces the creation of a new TracePacket.
     void StartNewPacket(bool lost_events,
@@ -175,14 +170,19 @@ class CpuReader {
     void WriteGenericEventDescriptors();
 
    private:
+    protos::pbzero::FtraceEvent* StartEventPacket(uint64_t timestamp);
+
     TraceWriter* const trace_writer_;         // Never nullptr.
     FtraceMetadata* const metadata_;          // Never nullptr.
     LazyKernelSymbolizer* const symbolizer_;  // Can be nullptr.
     const size_t cpu_;
     std::optional<FtraceClockSnapshot> clock_snapshot_;
     const bool compact_sched_enabled_;
+    const FtraceConfig::PacketMode packet_mode_;
+    // TracePacket.timestamp_clock_id of single events, 0 if boottime.
+    const uint32_t packet_clock_id_;
     CompactSchedBuffer* const compact_sched_buf_;
-    uint64_t initial_previous_bundle_end_ts_;
+    uint64_t previous_bundle_end_ts_;
     // Keyed by proto field id within |FtraceEvent|.
     base::FlatSet<uint32_t> generic_descriptors_to_write_;
     const GenericEventProtoDescriptors* generic_pb_descriptors_;
