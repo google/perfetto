@@ -834,7 +834,7 @@ message IframeData {
 
 // The data for a frame in the web page. This is the common data structure for
 // both the root frame and embedded iframes.
-// Next ID: 13
+// Next ID: 14
 message FrameData {
   // The security origin of the frame.
   SecurityOrigin security_origin = 1 [features = { field_presence: EXPLICIT }];
@@ -865,13 +865,18 @@ message FrameData {
   repeated ScriptTool script_tools = 9;
 
   // The results of executing script tools.
-  // TODO: crbug.com/489841640 - Remove this field once all consumers move to using
+  // TODO(crbug.com/489841640): Remove this field once all consumers move to using
   // the field in ActionsResult.
   repeated ScriptToolResult script_tool_results = 11;
 
   // Positive used line height in CSS px. Needed for scaling-proof
   // geometry rules (e.g. menu popup heuristics expecting a minimum size).
   uint32 default_line_height_px = 12 [features = { field_presence: EXPLICIT }];
+
+  // Default text color for the frame in RGBA format (matching
+  // `TextStyle.color`), read from the frame's `<body>` (or root element)
+  // computed style. Text nodes with this color may omit `TextStyle.color`.
+  uint32 default_text_color = 13 [features = { field_presence: EXPLICIT }];
 
   reserved 7, 10;
 }
@@ -1003,7 +1008,7 @@ message ScriptToolAnnotations {
 
 // Result of executing a script tool.
 // Next ID: 6
-// TODO: crbug.com/489841640 - Move this to actions_data.proto.
+// TODO(crbug.com/489841640): Move this to actions_data.proto.
 message ScriptToolResult {
   // The index of the ScriptToolAction in the Actions proto. This is used to
   // match the result to the corresponding action.
