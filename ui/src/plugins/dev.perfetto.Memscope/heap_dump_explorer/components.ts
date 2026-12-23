@@ -18,13 +18,17 @@ import {ClassNameWithWarning} from '../../../components/merged_class_warning';
 import type {CellRenderResult} from '../../../components/widgets/datagrid/datagrid_schema';
 import type {Filter} from '../../../components/widgets/datagrid/model';
 import {filterToSql} from '../../../components/widgets/datagrid/sql_utils';
+import {sqliteString} from '../../../base/string_utils';
+import {SqlCombobox} from '../../../components/widgets/sql_combobox';
 import type {Engine} from '../../../trace_processor/engine';
 import {NUM, type SqlValue} from '../../../trace_processor/query_result';
 import {Anchor} from '../../../widgets/anchor';
+import {Button, ButtonVariant} from '../../../widgets/button';
 import {Icon} from '../../../widgets/icon';
+import {RadioGroup} from '../../../widgets/radio_group';
 import {Tooltip} from '../../../widgets/tooltip';
 import {fmtSize} from './format';
-import type {NavState} from './nav_state';
+import {type NavState, readStickyParam, replaceMatrixParam} from './nav_state';
 import type {InstanceRow, PathEntry, PrimOrRef} from './types';
 
 export interface HeapLinks {
@@ -271,6 +275,9 @@ export interface RowCountArgs {
   readonly preamble?: string;
   // The grid's current filters.
   readonly filters: readonly Filter[];
+  // Optional extra SQL WHERE expression (without leading `WHERE`) combined with
+  // `filters` when computing the filtered row count.
+  readonly whereSql?: string;
 }
 
 export interface RowCount {
@@ -289,7 +296,7 @@ export class RowCounter {
   private readonly totalMemo = new AsyncMemo<number | undefined>();
   private readonly filteredMemo = new AsyncMemo<number | undefined>();
 
-  use({engine, query, preamble, filters}: RowCountArgs): RowCount {
+  use({engine, query, preamble, filters, whereSql}: RowCountArgs): RowCount {
     const prefix = preamble ? `${preamble};\n` : '';
     const total = this.totalMemo.use({
       key: {prefix, query},
@@ -297,9 +304,13 @@ export class RowCounter {
         countRows(engine, `${prefix}SELECT COUNT(*) AS cnt FROM (${query})`),
     }).data;
 
-    if (filters.length === 0) return {total};
+    const parts = filters.map((f) => filterToSql(f, f.field));
+    if (whereSql !== undefined && whereSql !== '') {
+      parts.push(`(${whereSql})`);
+    }
+    if (parts.length === 0) return {total};
 
-    const where = filters.map((f) => filterToSql(f, f.field)).join(' AND ');
+    const where = parts.join(' AND ');
     const filtered = this.filteredMemo.use({
       key: {prefix, query, where},
       // Keep showing the previous filtered count while the filters change.
@@ -440,3 +451,162 @@ export function renderPath(
     ),
   );
 }
+
+export type TextMatchMode = 'contains' | 'exact';
+
+function escapeSqlLikePattern(term: string): string {
+  return term.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Case-insensitive SQL substring predicate for `columnExpr` containing `term`. */
+export function sqlContainsLike(columnExpr: string, term: string): string {
+  const pattern = `%${escapeSqlLikePattern(term.toLowerCase())}%`;
+  return `LOWER(CAST(${columnExpr} AS TEXT)) LIKE ${sqliteString(pattern)} ESCAPE '\\'`;
+}
+
+/** Builds a SQL WHERE predicate (without `WHERE`) for exact or contains mode. */
+export function buildTextMatchSql(
+  columnExpr: string,
+  value: string | undefined,
+  mode: TextMatchMode,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  if (mode === 'exact') {
+    return `${columnExpr} = ${sqliteString(value)}`;
+  }
+  return sqlContainsLike(columnExpr, trimmed);
+}
+
+/** Reads a sticky matrix value + match mode pair from URL hash / initial prop. */
+export function readStickyTextFilter(
+  initialValue: string | undefined,
+  valueKey: string,
+  matchKey: string,
+): {readonly value: string | undefined; readonly mode: TextMatchMode} {
+  const rawVal = readStickyParam(valueKey, initialValue);
+  const value = rawVal !== undefined && rawVal !== '' ? rawVal : undefined;
+  const rawMatch = readStickyParam(matchKey);
+  const mode: TextMatchMode =
+    rawMatch === 'contains' || rawMatch === 'exact'
+      ? rawMatch
+      : initialValue !== undefined && initialValue !== ''
+        ? 'exact'
+        : 'contains';
+  return {value, mode};
+}
+
+/** Persists text filter value and match mode via history.replaceState. */
+export function updateStickyTextFilter(
+  valueKey: string,
+  matchKey: string,
+  nextValue: string | undefined,
+  nextMode: TextMatchMode | undefined,
+): void {
+  replaceMatrixParam(
+    valueKey,
+    nextValue !== undefined && nextValue !== '' ? nextValue : undefined,
+  );
+  if (nextMode !== undefined) {
+    replaceMatrixParam(matchKey, nextMode);
+  }
+}
+
+export interface ClassFilterBarAttrs {
+  readonly engine: Engine;
+  readonly comboboxQuery: string;
+  readonly preamble?: string;
+  readonly cacheKey?: string;
+  readonly value: string | undefined;
+  readonly mode: TextMatchMode;
+  readonly label?: string;
+  readonly placeholder?: string;
+  readonly icon?: string;
+  readonly card?: boolean;
+  readonly onValueChange: (next: string | undefined) => void;
+  readonly onModeChange: (next: TextMatchMode) => void;
+  readonly extraControls?: m.Children;
+  readonly rightControls?: m.Children;
+  readonly hasExtraFilters?: boolean;
+  readonly onClearAll?: () => void;
+}
+
+/**
+ * Opinionated standalone filter bar rendered directly above HDE DataGrids.
+ * Pairs a SQL-backed class combobox with Contains / Exact matching and optional
+ * view-specific filter controls.
+ */
+export const ClassFilterBar: m.Component<ClassFilterBarAttrs> = {
+  view({attrs}) {
+    const {
+      engine,
+      comboboxQuery,
+      preamble,
+      cacheKey,
+      value,
+      mode,
+      label = 'Class',
+      placeholder = 'Filter by class…',
+      icon = 'category',
+      card = false,
+      onValueChange,
+      onModeChange,
+      extraControls,
+      rightControls,
+      hasExtraFilters = false,
+      onClearAll,
+    } = attrs;
+
+    const isFiltered = value !== undefined || hasExtraFilters;
+
+    return m(
+      '.pf-hde-filter-bar',
+      {className: card ? 'pf-hde-filter-bar--card' : undefined},
+      [
+        m('.pf-hde-filter-bar__group.pf-hde-filter-bar__group--grow', [
+          m('span.pf-hde-filter-bar__label', label),
+          m(SqlCombobox, {
+            engine,
+            query: comboboxQuery,
+            preamble,
+            cacheKey,
+            value: value ?? '',
+            placeholder,
+            icon,
+            onChange: (next) => onValueChange(next !== '' ? next : undefined),
+          }),
+        ]),
+        m(
+          '.pf-hde-filter-bar__group',
+          m(
+            RadioGroup,
+            {
+              selectedValue: mode,
+              onValueChange: (v) => onModeChange(v as TextMatchMode),
+            },
+            [
+              m(RadioGroup.Button, {value: 'contains'}, 'Contains'),
+              m(RadioGroup.Button, {value: 'exact'}, 'Exact'),
+            ],
+          ),
+        ),
+        extraControls,
+        isFiltered &&
+          m(Button, {
+            icon: 'close',
+            label: 'Clear',
+            variant: ButtonVariant.Minimal,
+            onclick: () => {
+              onValueChange(undefined);
+              onClearAll?.();
+            },
+          }),
+        rightControls !== undefined && [
+          m('.pf-hde-filter-bar__spacer'),
+          rightControls,
+        ],
+      ],
+    );
+  },
+};
