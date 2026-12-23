@@ -37,8 +37,14 @@ import {formatBytesIec} from '../../../base/bytes_format';
 import {Icons} from '../../../base/semantic_icons';
 import {Stack} from '../../../widgets/stack';
 
+import {
+  profileTotalBufferMb,
+  type ProfileState,
+} from '../sessions/profile_session';
+
 export interface ProfilePageAttrs {
-  readonly state: 'recording' | 'stopping' | 'finished';
+  readonly state: ProfileState;
+  readonly error?: string;
   readonly bufferUsagePct?: number;
   readonly processName: string;
   readonly pid: number;
@@ -66,9 +72,16 @@ function formatElapsed(startMs: number): string {
 
 export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
   view({attrs}: m.Vnode<ProfilePageAttrs>): m.Children {
-    const {state, bufferUsagePct} = attrs;
-    const stopped = state === 'stopping' || state === 'finished';
+    const {state, error, bufferUsagePct} = attrs;
+    const isError = state === 'error';
+    const stopped = state === 'stopping' || state === 'finished' || isError;
     return m(Stack, {spacing: 'large'}, [
+      isError &&
+        m(
+          Callout,
+          {intent: Intent.Danger, icon: 'error'},
+          error ?? 'Recording failed.',
+        ),
       m(
         '.pf-memscope-profile-bar',
         {className: stopped ? 'pf-memscope-profile-bar--stopping' : undefined},
@@ -81,7 +94,11 @@ export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
                 stopped
                   ? m(
                       '.pf-memscope-profile-bar__stopping',
-                      state === 'finished' ? 'Finalizing…' : 'Stopping…',
+                      isError
+                        ? 'Error'
+                        : state === 'finished'
+                          ? 'Finalizing…'
+                          : 'Stopping…',
                     )
                   : m('.pf-memscope-profile-bar__rec-badge', 'Recording'),
               ),
@@ -99,7 +116,7 @@ export class ProfilePage implements m.ClassComponent<ProfilePageAttrs> {
                 m(ProgressBar, {
                   pct: bufferUsagePct ?? 0,
                   label: 'Ring buffer',
-                  suffix: ' / 388 MB',
+                  suffix: ` / ${profileTotalBufferMb(attrs.recordVideo)} MB`,
                 }),
             ],
           ),

@@ -52,7 +52,7 @@ export class CallstackView implements m.ClassComponent<CallstackViewAttrs> {
 
     if (isPending) {
       return m(DetailsShell, {
-        title: 'Callstack',
+        title: 'OOM Callstack',
         fillHeight: true,
         className: 'pf-hde-tab--padded',
       });
@@ -61,7 +61,11 @@ export class CallstackView implements m.ClassComponent<CallstackViewAttrs> {
     if (!oomeData) {
       return m(
         DetailsShell,
-        {title: 'Callstack', fillHeight: true, className: 'pf-hde-tab--padded'},
+        {
+          title: 'OOM Callstack',
+          fillHeight: true,
+          className: 'pf-hde-tab--padded',
+        },
         m(
           EmptyState,
           {
@@ -87,7 +91,11 @@ export class CallstackView implements m.ClassComponent<CallstackViewAttrs> {
 
     return m(
       DetailsShell,
-      {title: 'Callstack', fillHeight: true, className: 'pf-hde-tab--padded'},
+      {
+        title: 'OOM Callstack',
+        fillHeight: true,
+        className: 'pf-hde-tab--padded',
+      },
       m(
         Stack,
         {orientation: 'vertical'},
