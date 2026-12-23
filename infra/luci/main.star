@@ -43,7 +43,7 @@ luci.project(
             ],
             groups = ["all"],
         ),
-        acl.entry(roles = acl.SCHEDULER_OWNER, groups = "mdb/perfetto-cloud-infra"),
+        acl.entry(roles = acl.SCHEDULER_OPERATOR, groups = "mdb/perfetto-cloud-infra"),
         acl.entry([acl.LOGDOG_WRITER], groups = ["luci-logdog-chromium-writers"]),
     ],
 )
@@ -64,17 +64,17 @@ luci.bucket(
     name = "official",
     acls = [
         acl.entry(
-            roles = [acl.BUILDBUCKET_TRIGGERER],
+            roles = [acl.BUILDBUCKET_LIMITED_TRIGGERER],
             groups = ["mdb/perfetto-cloud-infra"],
         ),
         acl.entry(
-            roles = [acl.SCHEDULER_TRIGGERER, acl.BUILDBUCKET_TRIGGERER],
+            roles = [acl.SCHEDULER_LIMITED_TRIGGERER],
             groups = ["mdb/chrome-troopers"],
         ),
     ],
 )
 
-def official_builder(name, os, caches=[]):
+def official_builder(name, os, caches = []):
     luci.builder(
         name = name,
         bucket = "official",
@@ -83,6 +83,9 @@ def official_builder(name, os, caches=[]):
             cipd_package = "infra/recipe_bundles/chromium.googlesource.com/external/github.com/google/perfetto",
             cipd_version = "refs/heads/upstream/main",
         ),
+        properties = {
+            "repository": "https://chromium.googlesource.com/external/github.com/google/perfetto",
+        },
         dimensions = {
             "pool": "luci.perfetto.official",
             "os": os,
@@ -107,7 +110,7 @@ def official_builder(name, os, caches=[]):
         caches = [
             swarming.cache(cache, name = cache)
             for cache in caches
-        ]
+        ],
     )
 
 official_builder("perfetto-official-builder-linux", "Linux")

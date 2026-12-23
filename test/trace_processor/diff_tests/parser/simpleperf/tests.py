@@ -14,6 +14,7 @@
 # limitations under the License.
 
 from python.generators.diff_tests.testing import Csv, Path, DataPath
+from python.generators.diff_tests.testing import ExpectedError
 from python.generators.diff_tests.testing import DiffTestBlueprint
 from python.generators.diff_tests.testing import TestSuite
 
@@ -583,3 +584,9 @@ class Simpleperf(TestSuite):
         "samples","byte_offset","bytes"
         2409,136396,344
         '''))
+
+  def test_perf_feature_section_in_parsed_data(self):
+    return DiffTestBlueprint(
+        trace=Path('perf_feature_section_in_parsed_data.py'),
+        query='SELECT 1;',
+        out=ExpectedError('Invalid feature section: offset (176)'))

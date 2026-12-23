@@ -34,8 +34,10 @@ size_t RoundUpToSysPageSize(size_t req_size) {
 
 void* wrap_malloc(uint32_t heap_id, void* (*fn)(size_t), size_t size) {
   void* addr = fn(size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                size);
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  size);
+  }
   return addr;
 }
 
@@ -44,8 +46,10 @@ void* wrap_calloc(uint32_t heap_id,
                   size_t nmemb,
                   size_t size) {
   void* addr = fn(nmemb, size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                nmemb * size);
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  nmemb * size);
+  }
   return addr;
 }
 
@@ -54,8 +58,10 @@ void* wrap_memalign(uint32_t heap_id,
                     size_t alignment,
                     size_t size) {
   void* addr = fn(alignment, size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                size);
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  size);
+  }
   return addr;
 }
 
@@ -68,8 +74,10 @@ int wrap_posix_memalign(uint32_t heap_id,
   if (res != 0)
     return res;
 
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(*memptr),
-                                size);
+  if (*memptr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(*memptr),
+                                  size);
+  }
   return 0;
 }
 
@@ -125,22 +133,28 @@ void* wrap_realloc(uint32_t heap_id,
   if (pointer)
     AHeapProfile_reportFree(heap_id, reinterpret_cast<uint64_t>(pointer));
   void* addr = fn(pointer, size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                size);
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  size);
+  }
   return addr;
 }
 
 void* wrap_pvalloc(uint32_t heap_id, void* (*fn)(size_t), size_t size) {
   void* addr = fn(size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                RoundUpToSysPageSize(size));
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  RoundUpToSysPageSize(size));
+  }
   return addr;
 }
 
 void* wrap_valloc(uint32_t heap_id, void* (*fn)(size_t), size_t size) {
   void* addr = fn(size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                size);
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  size);
+  }
   return addr;
 }
 
@@ -156,8 +170,10 @@ void* wrap_reallocarray(uint32_t heap_id,
   if (pointer)
     AHeapProfile_reportFree(heap_id, reinterpret_cast<uint64_t>(pointer));
   void* addr = fn(pointer, nmemb, size);
-  AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
-                                alloc_size);
+  if (addr) {
+    AHeapProfile_reportAllocation(heap_id, reinterpret_cast<uint64_t>(addr),
+                                  alloc_size);
+  }
   return addr;
 }
 

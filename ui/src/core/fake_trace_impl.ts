@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import z from 'zod';
-import {Time} from '../base/time';
+import {Time, timezoneOffsetMap} from '../base/time';
 import {EngineBase} from '../trace_processor/engine';
 import {createTraceLoadId} from './analytics/analytics_impl';
 import {AppImpl} from './app_impl';
@@ -29,6 +29,8 @@ export interface FakeTraceImplArgs {
   // catch bugs where we are trying to query an empty instance. However some
   // unittests need to do so. Default: false.
   allowQueries?: boolean;
+  // Optional overrides applied to the default fake trace info.
+  traceInfo?: Partial<TraceInfoImpl>;
 }
 
 let appImplInitialized = false;
@@ -59,8 +61,8 @@ export function initializeAppImplForTesting(): AppImpl {
         id: 'timezoneOverride',
         name: 'Timezone Override',
         description: 'What timezone to use for displaying timestamps.',
-        schema: z.enum(['dummy']),
-        defaultValue: 'dummy',
+        schema: z.enum(Object.keys(timezoneOffsetMap)),
+        defaultValue: '(UTC+00:00) London, Dublin, Lisbon, Casablanca',
       }),
       analyticsSetting: settingsManager.register({
         id: 'analyticsEnable',
@@ -116,7 +118,7 @@ export function createFakeTraceImpl(args: FakeTraceImplArgs = {}) {
   const trace = new TraceImpl(
     AppImpl.instance,
     new FakeEngine(args.allowQueries ?? false),
-    createFakeTraceInfo(),
+    {...createFakeTraceInfo(), ...args.traceInfo},
   );
   AppImpl.instance.setActiveTrace(trace);
   return trace;
