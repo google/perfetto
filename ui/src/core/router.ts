@@ -48,14 +48,15 @@ function safeParseRoute(rawRoute: unknown): RouteArgs {
 // 2) Handles the (optional) args, e.g. #!/page?arg=1&arg2=2.
 // Route args are carry information that is orthogonal to the page (e.g. the
 // trace id).
-// local_cache_key has some special treatment: once a URL has a local_cache_key,
-// it gets automatically appended to further navigations that don't have one.
+// local_cache_key and s (permalink id) have special treatment: once a URL has
+// one of them, it gets automatically appended to bare navigations that don't
+// specify a trace selector (local_cache_key, s, or url).
 // For instance if the current url is #!/viewer?local_cache_key=1234 and a later
-// action (either user-initiated or code-initited) navigates to #!/info, the
-// rotuer will automatically replace the history entry with
+// action (either user-initiated or code-initiated) navigates to #!/info, the
+// router will automatically replace the history entry with
 // #!/info?local_cache_key=1234.
-// This is to keep propagating the trace id across page changes, for handling
-// tab discards (b/175041881).
+// This keeps propagating the active trace across page changes for tab discards
+// (b/175041881), page reloads, and re-sharing (#3456).
 //
 // This class does NOT deal with the "load a trace when the url contains ?url=
 // or ?local_cache_key=". That logic lives in trace_url_handler.ts, which is
@@ -79,23 +80,20 @@ export class Router {
     const oldRoute = Router.parseUrl(e.oldURL);
     const newRoute = Router.parseUrl(e.newURL);
 
-    if (
-      newRoute.args.local_cache_key === undefined &&
-      oldRoute.args.local_cache_key
-    ) {
-      // Propagate `local_cache_key across` navigations. When a trace is loaded,
-      // the URL becomes #!/viewer?local_cache_key=123. `local_cache_key` allows
-      // reopening the trace from cache in the case of a reload or discard.
-      // When using the UI we can hit "bare" links (e.g. just '#!/info') which
-      // don't have the trace_uuid:
-      // - When clicking on an <a> element from the sidebar.
-      // - When the code calls Router.navigate().
-      // - When the user pastes a URL from docs page.
-      // In all these cases we want to keep propagating the `local_cache_key`.
-      // We do so by re-setting the `local_cache_key` and doing a
-      // location.replace which overwrites the history entry (note
-      // location.replace is NOT just a String.replace operation).
-      newRoute.args.local_cache_key = oldRoute.args.local_cache_key;
+    const hasTraceSelector =
+      newRoute.args.local_cache_key !== undefined ||
+      newRoute.args.s !== undefined ||
+      newRoute.args.url !== undefined;
+    if (!hasTraceSelector) {
+      // Propagate `local_cache_key` or `s` across bare navigations (e.g.
+      // sidebar links like '#!/info', Router.navigate(), or docs links) so
+      // reloads, tab discards, and re-sharing keep pointing at the active
+      // trace. Never propagate across explicit trace selectors.
+      if (oldRoute.args.local_cache_key) {
+        newRoute.args.local_cache_key = oldRoute.args.local_cache_key;
+      } else if (oldRoute.args.s) {
+        newRoute.args.s = oldRoute.args.s;
+      }
     }
 
     const args = m.buildQueryString(newRoute.args);
