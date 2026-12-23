@@ -289,7 +289,7 @@ void Scan::LowerSearch(Lowering* c,
     columns.push_back(kept[Position(search_->predicates[i].column)]);
     values.push_back(*c->TakeParam(node, i));
   }
-  // The searches of sorted columns come first: all of them for kSorted.
+  // The searches of sorted columns come first: all of them for SortedSearch.
   uint32_t sorted = search_->kind.Is<ScanSearch::IndexSearch>()
                         ? search_->sorted
                         : static_cast<uint32_t>(columns.size());

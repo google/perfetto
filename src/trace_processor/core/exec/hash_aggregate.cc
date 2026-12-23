@@ -210,7 +210,7 @@ std::optional<uint32_t> GroupTable::Lookup(const RowBatch& batch,
   for (uint32_t k = 0; k < columns.size(); ++k) {
     std::optional<ValueType> kind =
         Load(batch.column(columns[k]), rows, k, count);
-    if (!kind || (!first && !(kinds_[k] == *kind))) {
+    if (!kind || (!first && kinds_[k] != *kind)) {
       // Only keep the first batch's kinds if every column is a valid key.
       if (first) {
         kinds_.clear();
