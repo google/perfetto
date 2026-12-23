@@ -28,12 +28,15 @@ namespace io {
 class FileSystem;
 }  // namespace io
 
+class SqliteConnection;
 class TraceProcessor;
 
 // Exports the current SQL-visible tables and views into a SQLite database on
-// |file_system|. |file_system| is borrowed and must outlive the call. The
-// database at |path| is replaced.
+// |file_system|. |connection| is the connection |TraceProcessor| runs queries
+// on. |file_system| is borrowed and must outlive the call. The database at
+// |path| is replaced.
 base::Status ExportSqliteDatabase(TraceProcessor*,
+                                  SqliteConnection* connection,
                                   io::FileSystem* file_system,
                                   const std::string& path);
 
