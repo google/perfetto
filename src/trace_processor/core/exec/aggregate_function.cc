@@ -778,10 +778,12 @@ class PercentileDisc final : public AggregateFunction {
  public:
   // Without a `fraction` until it is bound.
   PercentileDisc(StorageType value, std::optional<double> fraction)
-      : AggregateFunction("PERCENTILE_DISC", {value}, value),
+      : AggregateFunction("PERCENTILE_DISC",
+                          {value},
+                          value,
+                          FunctionArguments{2, 2, 1}),
         doubles_(value.Is<Double>()),
         fraction_(fraction) {}
-  bool takes_constant() const override { return true; }
   base::StatusOr<const AggregateFunction*> Bind(
       const FunctionConstant& constant,
       ObjectArena* arena) const override {
@@ -848,7 +850,8 @@ class PercentileDisc final : public AggregateFunction {
   enum Word : uint32_t { kList, kRead, kResult };
 
   std::string ConstantToString() const override {
-    return fraction_ ? std::to_string(*fraction_) : "?";
+    return fraction_ ? base::StackString<32>("%g", *fraction_).ToStdString()
+                     : "?";
   }
 
   static void Add(const AggregateInput& in,
