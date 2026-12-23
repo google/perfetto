@@ -263,5 +263,54 @@ TEST(TextToProtoTest, LossyStillReportsTypeMismatchOnKnownField) {
       << result.status().message();
 }
 
+TEST(TextToProtoTest, ErrorOnNonNullTerminatedInput) {
+  // Allocate exact-sized heap buffers without trailing NUL bytes to ensure
+  // ErrorReporter::ExtractLine respects string_view bounds.
+  {
+    const std::vector<char> buf = {'?'};
+    auto result = TextToProto(kTestMessagesDescriptor.data(),
+                              kTestMessagesDescriptor.size(),
+                              ".protozero.test.protos.EveryField", "test",
+                              std::string_view(buf.data(), buf.size()),
+                              /*allow_unknown_fields=*/false);
+    ASSERT_FALSE(result.ok());
+    EXPECT_NE(result.status().message().find("Unexpected character"),
+              std::string::npos)
+        << result.status().message();
+    EXPECT_NE(result.status().message().find("\n?\n"), std::string::npos)
+        << result.status().message();
+  }
+  {
+    // Error at EOF after a trailing newline exercises ExtractLine on a line
+    // starting at config_end.
+    const std::vector<char> buf = {'a', '\n'};
+    auto result = TextToProto(kTestMessagesDescriptor.data(),
+                              kTestMessagesDescriptor.size(),
+                              ".protozero.test.protos.EveryField", "test",
+                              std::string_view(buf.data(), buf.size()),
+                              /*allow_unknown_fields=*/false);
+    ASSERT_FALSE(result.ok());
+    EXPECT_NE(result.status().message().find("Unexpected end of input"),
+              std::string::npos)
+        << result.status().message();
+  }
+}
+
+TEST(TextToProtoTest, ErrorAfterEmbeddedNul) {
+  // An embedded NUL on an earlier line must not prematurely terminate line
+  // scanning and extract the wrong source line.
+  const std::string input("field_string: \"\0\"\n?", 19);
+  auto result = TextToProto(kTestMessagesDescriptor.data(),
+                            kTestMessagesDescriptor.size(),
+                            ".protozero.test.protos.EveryField", "test", input,
+                            /*allow_unknown_fields=*/false);
+  ASSERT_FALSE(result.ok());
+  EXPECT_NE(result.status().message().find("Unexpected character"),
+            std::string::npos)
+      << result.status().message();
+  EXPECT_NE(result.status().message().find("\n?\n"), std::string::npos)
+      << result.status().message();
+}
+
 }  // namespace
 }  // namespace protozero
