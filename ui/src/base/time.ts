@@ -540,6 +540,20 @@ export function formatDate(
 }
 
 /**
+ * Given a timezone offset from UTC in minutes, format it as a signed ISO-8601
+ * offset without the `UTC` prefix. E.g.: `+01:00`, `-07:00`, `+00:00`.
+ */
+export function formatTimezoneOffset(tzOffsetMins: number): string {
+  const sign = tzOffsetMins >= 0 ? '+' : '-';
+  const absMins = Math.abs(tzOffsetMins);
+  const hours = Math.floor(absMins / 60);
+  const mins = absMins % 60;
+  const hoursStr = String(hours).padStart(2, '0');
+  const minsStr = String(mins).padStart(2, '0');
+  return `${sign}${hoursStr}:${minsStr}`;
+}
+
+/**
  * Given a timezone as an offset from UTC in minutes, format it in the usual ISO
  * standard way. E.g.: UTC+01:00
  *
@@ -547,13 +561,24 @@ export function formatDate(
  * @returns A string representing the timezone in ISO format.
  */
 export function formatTimezone(tzOffsetMins: number): string {
-  const sign = tzOffsetMins >= 0 ? '+' : '-';
-  const absMins = Math.abs(tzOffsetMins);
-  const hours = Math.floor(absMins / 60);
-  const mins = absMins % 60;
-  const hoursStr = String(hours).padStart(2, '0');
-  const minsStr = String(mins).padStart(2, '0');
-  return `UTC${sign}${hoursStr}:${minsStr}`;
+  return `UTC${formatTimezoneOffset(tzOffsetMins)}`;
+}
+
+/**
+ * Translates a timestamp string returned by Trace Processor's `ABS_TIME_STR()`
+ * SQL function into an explicit ISO-8601 UTC string.
+ *
+ * Explicitly designed for `ABS_TIME_STR()` output under these assumptions:
+ * 1. `ABS_TIME_STR()` is in UTC.
+ * 2. The trailing `Z` is omitted.
+ * 3. If `Z` is ever added upstream, we defensively check whether it is already
+ *    present before appending another.
+ */
+export function absTimeStrToIso8601(absTime: string): string {
+  if (absTime.length === 0 || absTime.endsWith('Z')) {
+    return absTime;
+  }
+  return `${absTime}Z`;
 }
 
 /**
