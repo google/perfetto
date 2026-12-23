@@ -37,6 +37,7 @@ import {Tooltip} from '../../../../widgets/tooltip';
 import type {TreeExplorerDisplayMode} from '../../../../widgets/tree_explorer';
 import '../../components/page.scss';
 import './memory_overview_page.scss';
+import {SubPage} from '../../components/page';
 import {fmtHex} from '../../heap_dump_explorer/format';
 import {createHeapViews} from '../../heap_dump_explorer/heap_dump_page';
 import {
@@ -63,14 +64,16 @@ import {
   type NativeViewPath,
   parseLeadingSnap,
   retargetSubpageForSnapshot,
+  type SmapsViewPath,
 } from './memory_overview_route';
-import {type MemoryOverviewTab, ProcessMemDetails} from './proc_mem_overview';
+import {ProcessMemDetails} from './proc_mem_overview';
 import {
   pickBestProc,
   type ProcMemStat,
   type ProcWithMem,
 } from './proc_mem_stats';
 import type {MemSelection} from './selection';
+import {SmapsDataCache, SmapsDetail, type SmapsGroup} from './smaps_detail';
 import type {
   SnapshotCluster,
   SnapshotClusterStore,
@@ -92,6 +95,39 @@ export interface MemoryOverviewPageAttrs {
   readonly defaultFlamegraph: Setting<boolean>;
   readonly onUpidChange: (upid: number) => void;
 }
+
+interface StaticMappingsTreeItem {
+  readonly viewPattern: string;
+  readonly viewPath?: SmapsViewPath;
+  readonly label: string;
+  readonly icon: string;
+}
+
+const MAPPINGS_TREE_ITEMS: ReadonlyArray<StaticMappingsTreeItem> = [
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.smaps,
+    label: 'All',
+    icon: 'table_rows',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.smapsFiles,
+    viewPath: 'files',
+    label: 'Files',
+    icon: 'folder',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.smapsAnon,
+    viewPath: 'anon',
+    label: 'Anon',
+    icon: 'memory',
+  },
+  {
+    viewPattern: MEMORY_VIEW_ROUTES.smapsGraphics,
+    viewPath: 'graphics',
+    label: 'Graphics/Shared',
+    icon: 'layers',
+  },
+];
 
 interface StaticJavaTreeItem {
   readonly viewPattern: string;
@@ -190,11 +226,14 @@ const NATIVE_TREE_ITEMS: ReadonlyArray<StaticNativeTreeItem> = [
 ];
 
 export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAttrs> {
+  private mappingsExpanded = true;
   private javaExpanded = true;
   private nativeExpanded = true;
+  private readonly smapsDataCache = new SmapsDataCache();
   private readonly nativeState = new NativeHeapState();
 
   onremove() {
+    this.smapsDataCache.dispose();
     this.nativeState.dispose();
   }
 
@@ -366,34 +405,55 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
       }
     }
 
-    const renderOverviewRoute = (tab: MemoryOverviewTab): RouteHandler => {
-      return (ctx) =>
+    const renderSummaryRoute: RouteHandler = (ctx) =>
+      m(
+        'main.pf-memscope-main.pf-memscope-main--scroll',
+        m('.pf-memscope-page__content', [
+          ctx.query[DEFAULT_PAGE_CALLOUT_PARAM] === '1' &&
+            this.renderDefaultPageCallout({
+              message:
+                'This page is now the default for traces with smaps ' +
+                'snapshots or multiple heap dumps.',
+              openByDefault,
+              defaultFlamegraph,
+              flamegraphHref,
+            }),
+          m(ProcessMemDetails, {
+            trace,
+            upid,
+            snapSelection: selection,
+            activeCluster,
+            baseCluster,
+            onSelectTimeRange,
+          }),
+        ]),
+      );
+
+    const renderMappingsRoute =
+      (groupFilter?: SmapsGroup): RouteHandler =>
+      () =>
         m(
           'main.pf-memscope-main.pf-memscope-main--scroll',
-          m('.pf-memscope-page__content', [
-            tab === 'summary' &&
-              ctx.query[DEFAULT_PAGE_CALLOUT_PARAM] === '1' &&
-              this.renderDefaultPageCallout({
-                message:
-                  'This page is now the default for traces with smaps ' +
-                  'snapshots or multiple heap dumps.',
-                openByDefault,
-                defaultFlamegraph,
-                flamegraphHref,
-              }),
-            m(ProcessMemDetails, {
-              trace,
-              upid,
-              tab,
-              snapSelection: selection,
-              activeCluster,
-              baseCluster,
-              onSelectTimeRange:
-                tab === 'summary' ? onSelectTimeRange : undefined,
-            }),
-          ]),
+          m(
+            '.pf-memscope-page__content',
+            m(
+              SubPage,
+              activeCluster.smapsTs === undefined
+                ? m(EmptyState, {
+                    icon: 'table_rows',
+                    title: 'No smaps snapshots for this process',
+                  })
+                : m(SmapsDetail, {
+                    trace,
+                    upid,
+                    activeCluster,
+                    baseCluster,
+                    groupFilter,
+                    dataCache: this.smapsDataCache,
+                  }),
+            ),
+          ),
         );
-    };
 
     const heapViews = createHeapViews({
       session: hdeSession,
@@ -444,8 +504,11 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
         );
 
     const routes: Routes = {
-      [MEMORY_VIEW_ROUTES.summary]: renderOverviewRoute('summary'),
-      [MEMORY_VIEW_ROUTES.smaps]: renderOverviewRoute('smaps'),
+      [MEMORY_VIEW_ROUTES.summary]: renderSummaryRoute,
+      [MEMORY_VIEW_ROUTES.smaps]: renderMappingsRoute(),
+      [MEMORY_VIEW_ROUTES.smapsFiles]: renderMappingsRoute('file'),
+      [MEMORY_VIEW_ROUTES.smapsAnon]: renderMappingsRoute('anon'),
+      [MEMORY_VIEW_ROUTES.smapsGraphics]: renderMappingsRoute('gfx'),
       [MEMORY_VIEW_ROUTES.javaOverview]: heapViews.overview,
       [MEMORY_VIEW_ROUTES.javaFlamegraph]: heapViews.flamegraph,
       [MEMORY_VIEW_ROUTES.javaClasses]: heapViews.classes,
@@ -740,13 +803,40 @@ export class MemoryOverviewPage implements m.ClassComponent<MemoryOverviewPageAt
           active: ctx.pattern === MEMORY_VIEW_ROUTES.summary,
           href: memoryOverviewHref.summary(upid, selection),
         }),
-        sidebarItem({
-          label: 'Smaps Detail',
-          icon: 'table_rows',
-          active: ctx.pattern === MEMORY_VIEW_ROUTES.smaps,
-          muted: !smapsAvailable,
-          href: memoryOverviewHref.smaps(upid, selection),
-        }),
+      ]),
+      m('section.pf-memscope-sidebar__section', [
+        m(
+          'button.pf-memscope-sidebar__section-header',
+          {
+            type: 'button',
+            className: classNames(
+              !smapsAvailable && 'pf-memscope-sidebar__section-header--muted',
+            ),
+            onclick: () => {
+              this.mappingsExpanded = !this.mappingsExpanded;
+            },
+          },
+          [
+            m('span', 'Memory Mappings'),
+            m(Icon, {
+              icon: this.mappingsExpanded ? 'expand_less' : 'expand_more',
+              className: 'pf-memscope-sidebar__section-chevron',
+            }),
+          ],
+        ),
+        this.mappingsExpanded &&
+          m('ul.pf-memscope-sidebar__list', [
+            MAPPINGS_TREE_ITEMS.map((item) =>
+              sidebarItem({
+                key: item.viewPattern,
+                label: item.label,
+                icon: item.icon,
+                active: ctx.pattern === item.viewPattern,
+                muted: !smapsAvailable,
+                href: memoryOverviewHref.smaps(upid, selection, item.viewPath),
+              }),
+            ),
+          ]),
       ]),
       m('section.pf-memscope-sidebar__section', [
         m(
