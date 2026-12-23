@@ -638,7 +638,7 @@ Pick the lightest test environment that can actually verify the behavior you car
 
 | Test file | Environment | Run command | Use for |
 | --- | --- | --- | --- |
-| `*_unittest.ts` | Node (Vitest, no DOM) | `ui/run-unittests` | Pure TypeScript logic (algorithms, parsers, formatters, data transforms, state machines) and SQL/engine helper tests using in-process TraceProcessor WASM (`createTestEngine()` / `loadTrace()`). |
+| `*_unittest.ts` | Node (Vitest, no DOM) | `ui/run-unittests` | Pure TypeScript logic (algorithms, parsers, formatters, data transforms, state machines) and SQL/engine helper tests using in-process TraceProcessor WASM (`createTestEngine()` / `loadTestTrace()`). |
 | `*_jsdomtest.ts` | Simulated DOM (Vitest + jsdom) | `ui/run-unittests` | Fast component rendering, interaction flows, and callback wiring that do not need real layout, CSS, or screenshots. |
 | `*.fixture.ts` | Component harness (browser) | `ui/run-dev-server --enable-component-harness` | Interactive states and demos for manual inspection, styling, and backing `*.ctest.ts` tests. |
 | `*.ctest.ts` | Real browser (Playwright + harness) | `ui/run-integrationtests` | Isolated components that need real layout, CSS, positioning, focus/input, canvas, or visual screenshots (can test single states or multi-step flows). |
@@ -656,16 +656,16 @@ TypeScript unit tests follow the pattern `*_unittest.ts` and use Vitest.
 **Only write tests that actually exercise the behavior you changed:**
 - Do not add unit tests just for the sake of having a test file in a PR if mocking away the changed layer leaves nothing meaningful under test.
 - Never "test" a SQL query change by mocking `engine.query()` and asserting substrings on the query string (e.g. `expect(sql).toContain('ifnull(')`). That does not verify SQL syntax, column types, stdlib schemas, or TraceProcessor behavior, and only creates brittle change-detector tests.
-- For SQL queries and engine-backed helpers, run against real TraceProcessor: either in-process in Vitest via `createTestEngine()` / `loadTrace()` (`ui/src/trace_processor/test_engine.ts`), in TraceProcessor diff tests (`test/trace_processor/diff_tests/`), or in Playwright integration tests (`ui/run-integrationtests`).
+- For SQL queries and engine-backed helpers, run against real TraceProcessor: either in-process in Vitest via `createTestEngine()` / `loadTestTrace()` (`ui/src/trace_processor/test_engine.ts`), in TraceProcessor diff tests (`test/trace_processor/diff_tests/`), or in Playwright integration tests (`ui/run-integrationtests`).
 
 **Avoid mocking `engine.query()` or hand-building `QueryResult` / `CellsBatch` payloads in unit tests:**
 - Avoid building `protos.QueryResult` / `protos.QueryResult.CellsBatch` payloads or calling `createQueryResult()` in plugin or component tests (and avoid faking `QueryResult` / `iter()` objects as a workaround). Hand-building wire protos belongs in tests for the decoder itself (`ui/src/trace_processor/query_result_unittest.ts`).
 - Why this is an antipattern:
   - It couples unrelated plugin tests to TraceProcessor's internal wire encoding (`CELL_VARINT`, `\0`-delimited strings, `encode().finish()`), duplicating fragile boilerplate.
   - It usually signals testing at the wrong boundary: the SQL never executes, so syntax errors, wrong column names, and schema or nullability mismatches pass silently because the fake rows mirror your own assumptions.
-- Prefer either splitting pure TypeScript transformations from `engine.query()` (testing them on plain JS objects/arrays) or executing the real SQL against `createTestEngine()` / `loadTrace()`.
+- Prefer either splitting pure TypeScript transformations from `engine.query()` (testing them on plain JS objects/arrays) or executing the real SQL against `createTestEngine()` / `loadTestTrace()`.
 
-#### Testing SQL Queries with `createTestEngine()` and `loadTrace()`
+#### Testing SQL Queries with `createTestEngine()` and `loadTestTrace()`
 
 `ui/src/trace_processor/test_engine.ts` runs real 32-bit `trace_processor.wasm` in-process in Vitest (Node.js test environments only — never import it from shipped UI code):
 
@@ -695,9 +695,9 @@ test('groups items by type', async () => {
 ```
 
 Guidelines for keeping unit tests fast and lean:
-- **Prefer `createTestEngine()` + `createPerfettoTable()`** over `loadTrace()` when synthetic tables are sufficient (~20–55ms per test).
+- **Prefer `createTestEngine()` + `createPerfettoTable()`** over `loadTestTrace()` when synthetic tables are sufficient (~20–55ms per test).
 - **Use `materializeRows(result, spec)`** from `ui/src/trace_processor/query_result.ts` to assert query results concisely.
-- **Keep `loadTrace()` to small traces** in `test/data/` (a few KB); avoid loading large traces or running long and complex queries.
+- **Keep `loadTestTrace()` to small traces** in `test/data/` (a few KB); avoid loading large traces or running long and complex queries.
 - **Share read-only trace engines** in `beforeAll`/`afterAll` when a file runs many read-only tests against the same trace.
 - **Always dispose engines** (`using` or `afterAll`) so 32MB+ WASM heaps are freed promptly.
 

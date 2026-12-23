@@ -41,7 +41,7 @@ describe('test_engine', () => {
     ]);
   });
 
-  test('loadTrace loads a trace file and exposes trace tables', async () => {
+  test('loadTestTrace loads a trace file and exposes trace tables', async () => {
     using engine = await loadTestTrace('test/data/counter_precision.pftrace');
     const bounds = await engine.query(
       'SELECT start_ts, end_ts FROM trace_bounds',
