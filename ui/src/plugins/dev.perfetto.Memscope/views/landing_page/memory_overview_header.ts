@@ -22,6 +22,7 @@ import type {SnapshotCluster, SnapshotSelection} from './snapshot_clusters';
 import {SnapshotSelector} from './snapshot_selector';
 
 export interface MemoryOverviewHeaderAttrs {
+  readonly title?: string;
   readonly procs: ProcWithMem;
   readonly selectedUpid?: number;
   readonly onUpidChange: (upid: number) => void;
@@ -42,6 +43,7 @@ export interface MemoryOverviewHeaderAttrs {
 export class MemoryOverviewHeader implements m.ClassComponent<MemoryOverviewHeaderAttrs> {
   view({attrs}: m.CVnode<MemoryOverviewHeaderAttrs>): m.Children {
     const {
+      title = 'Memory Explorer',
       procs,
       selectedUpid,
       onUpidChange,
@@ -75,7 +77,7 @@ export class MemoryOverviewHeader implements m.ClassComponent<MemoryOverviewHead
       },
       [
         m('.pf-memscope-workspace-header__left', [
-          m('span.pf-memscope-workspace-header__title', 'Memory Explorer'),
+          m('span.pf-memscope-workspace-header__title', title),
           showProcess && [
             m('.pf-memscope-workspace-header__divider'),
             m(ProcessSelector, {

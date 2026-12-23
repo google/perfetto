@@ -93,6 +93,28 @@ export default class IntellettoPlugin
   private static readonly emptyTools = new ToolRegistry();
   private static appContext = new ContextRegistry();
 
+  /** The agentic models the user has configured. */
+  static get models(): readonly ModelDetails[] {
+    return LlmPlugin.gateway
+      .listModels()
+      .filter((rm) => rm.model.roles.includes('agentic'));
+  }
+
+  /**
+   * The model the user last picked for the assistant, or the first one if that
+   * is gone. Lets other plugins that run an agent share the choice.
+   */
+  static get selectedModel(): ModelPath | undefined {
+    return getValidModel(
+      IntellettoPlugin.selectedModelSetting.get(),
+      IntellettoPlugin.models,
+    );
+  }
+
+  static set selectedModel(model: ModelPath | undefined) {
+    IntellettoPlugin.selectedModelSetting.set(model);
+  }
+
   private static getActiveTools(): ToolRegistry {
     return (
       IntellettoPlugin.activeInstance?.tools ?? IntellettoPlugin.emptyTools
@@ -173,9 +195,7 @@ export default class IntellettoPlugin
           skills !== undefined
             ? IntellettoPlugin.getOrCreateSession(gateway, skills)
             : undefined;
-        const models = gateway
-          .listModels()
-          .filter((rm) => rm.model.roles.includes('agentic'));
+        const models = IntellettoPlugin.models;
         const selectedModel = getValidModel(
           session?.model ?? IntellettoPlugin.selectedModelSetting.get(),
           models,

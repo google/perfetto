@@ -33,6 +33,10 @@ export interface PromptBoxAttrs {
   readonly configureModelsHref?: string;
   readonly onSendMessage: (msg: string) => void;
   readonly onCancel: () => void;
+  // Shown while the box is empty.
+  readonly placeholder?: string;
+  // The height of the empty box, in lines. Defaults to 2.
+  readonly rows?: number;
 }
 
 // Resize a textarea's height to fit its content.
@@ -63,7 +67,7 @@ export class PromptBox implements m.ClassComponent<PromptBoxAttrs> {
     return m(
       '.pf-prompt-box',
       m('textarea.pf-prompt-box__textarea', {
-        rows: 2,
+        rows: attrs.rows ?? 2,
         value: this.text,
         disabled: !hasModels,
         // Grow the textarea to fit its content (capped by max-height in CSS).
@@ -83,9 +87,9 @@ export class PromptBox implements m.ClassComponent<PromptBoxAttrs> {
             sendMessage();
           }
         },
-        placeholder: attrs.isAgentRunning
-          ? 'Queue a follow-up...'
-          : 'Ask a question...',
+        placeholder:
+          attrs.placeholder ??
+          (attrs.isAgentRunning ? 'Queue a follow-up...' : 'Ask a question...'),
       }),
       m(
         '.pf-prompt-box__toolbar',

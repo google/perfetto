@@ -1,0 +1,898 @@
+// Copyright (C) 2026 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+@use "../../assets/theme" as *;
+
+// Set by cards to the color of the kind of memory they are about.
+$accent: var(--pf-memdrill-accent, var(--pf-color-primary));
+
+$max-width: 1180px;
+$gutter: 16px;
+$node-size: 32px;
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+.pf-memscope-page.pf-memdrill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pf-memdrill__bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 4px 12px 4px 8px;
+  border-bottom: 1px solid var(--pf-color-border);
+  background: var(--pf-col-surface);
+
+  .pf-radio-group {
+    flex: none;
+  }
+}
+
+.pf-memdrill__crumbs {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--pf-color-text-muted);
+
+  .pf-icon {
+    font-size: var(--pf-font-size-l);
+  }
+}
+
+.pf-memdrill__crumb {
+  flex: none;
+  max-width: 280px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: $border-radius-large;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover {
+    background: color-hover-surface();
+  }
+
+  &:focus-visible {
+    @include focus;
+  }
+
+  &--current {
+    background: color-active-surface();
+    color: var(--pf-color-text);
+    font-weight: 500;
+  }
+}
+
+.pf-memdrill__scroller {
+  // Lets the last step be exactly as tall as this, see below.
+  container-type: size;
+  flex: 1;
+  min-height: 0;
+  padding: $gutter;
+  overflow-y: auto;
+  scroll-padding-top: $gutter;
+}
+
+@keyframes pf-memdrill-enter {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+// One card, hung off a line that runs down the page through every step.
+.pf-memdrill__step {
+  position: relative;
+  display: grid;
+  grid-template-columns: $node-size minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  max-width: $max-width;
+  margin-inline: auto;
+  padding-bottom: $gutter;
+
+  // Not on the step itself: moving that would throw off scrolling to it.
+  > * {
+    animation: pf-memdrill-enter 0.25s ease-out both;
+  }
+
+  &:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    top: $node-size;
+    bottom: 0;
+    left: calc($node-size / 2 - 1px);
+    width: 2px;
+    background: var(--pf-col-border);
+  }
+
+  // Leaves room to scroll the last card all the way to the top.
+  &:last-child:not(:first-child) {
+    min-height: 100cqh;
+  }
+}
+
+.pf-memdrill__node {
+  display: grid;
+  place-items: center;
+  width: $node-size;
+  height: $node-size;
+  border: 2px solid color-mix(in srgb, #{$accent} 55%, var(--pf-col-border));
+  border-radius: 50%;
+  background: var(--pf-col-surface);
+  color: $accent;
+  @include transition();
+
+  .pf-icon {
+    font-size: 18px;
+  }
+
+  &--current {
+    border-color: $accent;
+    background: $accent;
+    color: var(--pf-col-surface);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Card
+// ---------------------------------------------------------------------------
+
+.pf-memdrill-card {
+  min-width: 0;
+  overflow: hidden;
+  border: 0.5px solid var(--pf-col-border);
+  border-radius: $border-radius-large;
+  background: var(--pf-col-surface);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+
+  &--stale > .pf-memdrill-card__body {
+    opacity: 0.5;
+  }
+}
+
+// Why the assistant opened the card.
+.pf-memdrill-card__reason {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--pf-col-border);
+  background: color-mix(in srgb, var(--pf-color-accent) 9%, transparent);
+  font-size: var(--pf-font-size-s);
+
+  .pf-icon {
+    color: var(--pf-color-accent);
+    font-size: var(--pf-font-size-l);
+  }
+}
+
+.pf-memdrill-card__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--pf-col-border);
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, #{$accent} 9%, transparent),
+    transparent 60%
+  );
+}
+
+.pf-memdrill-card__titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.pf-memdrill-card__kind,
+.pf-memdrill-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--pf-color-text-muted);
+  font-size: var(--pf-font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.pf-memdrill-card__title {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--pf-color-text);
+  font-size: 18px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-memdrill-card__subtitle {
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--pf-color-text-muted);
+  font-size: var(--pf-font-size-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-memdrill-card__size {
+  flex: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-memdrill-card__size-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.pf-memdrill-card__bytes {
+  color: var(--pf-color-text);
+  font-size: 24px;
+  font-weight: 300;
+  line-height: 1.2;
+}
+
+.pf-memdrill-card__growth {
+  font-size: var(--pf-font-size-l);
+  font-weight: 600;
+}
+
+.pf-memdrill-card__measure,
+.pf-memdrill-card__caveat {
+  color: var(--pf-color-text-muted);
+  font-size: var(--pf-font-size-s);
+}
+
+.pf-memdrill-card__actions {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  margin-right: -6px;
+}
+
+.pf-memdrill-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px;
+  @include transition();
+
+  > section > .pf-memdrill-label {
+    margin-bottom: 6px;
+  }
+}
+
+.pf-memdrill-code {
+  font-family: var(--pf-font-monospace);
+}
+
+// The chart, with a column of figures next to it. Without a chart the figures
+// spread out in a row.
+.pf-memdrill-card__glance {
+  display: flex;
+  gap: 16px;
+
+  &:not(:has(.pf-memdrill-chart, .pf-memdrill-image)) > .pf-memdrill-facts {
+    flex: 1;
+    flex-direction: row;
+
+    > * {
+      flex: 0 1 260px;
+    }
+  }
+}
+
+.pf-memdrill-facts {
+  flex: 0 0 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pf-memdrill-fact {
+  padding: 7px 10px;
+  border: 0.5px solid var(--pf-col-border);
+  border-radius: $border-radius-large;
+  background: var(--pf-col-inset);
+
+  &__value {
+    color: var(--pf-color-text);
+    font-size: var(--pf-font-size-xl);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  &__detail {
+    color: var(--pf-color-text-muted);
+    font-size: var(--pf-font-size-s);
+  }
+}
+
+.pf-memdrill-image {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  max-height: 260px;
+  overflow: hidden;
+  border-radius: $border-radius-large;
+  background: var(--pf-col-inset);
+
+  img,
+  canvas {
+    max-width: 100%;
+    max-height: 260px;
+    object-fit: contain;
+  }
+}
+
+.pf-memdrill-split-growth {
+  margin-left: 6px;
+  font-weight: normal;
+}
+
+// ---------------------------------------------------------------------------
+// Charts
+// ---------------------------------------------------------------------------
+
+.pf-memdrill-chart {
+  flex: 1;
+  min-width: 0;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 22px;
+    margin-bottom: 4px;
+  }
+
+  &__hint {
+    margin-left: auto;
+    color: var(--pf-color-text-muted);
+    font-size: var(--pf-font-size-s);
+  }
+
+  // A single series is a line with a light wash under it, not a solid block.
+  &--trend path[stroke="none"] {
+    fill-opacity: 0.14;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ranked lists
+// ---------------------------------------------------------------------------
+
+.pf-memdrill-list {
+  --pf-memdrill-columns: minmax(0, 1fr) 84px 210px 78px 18px;
+
+  &--no-series {
+    --pf-memdrill-columns: minmax(0, 1fr) 210px 78px 18px;
+  }
+
+  &__num {
+    justify-content: flex-end;
+  }
+
+  &__empty {
+    padding: 10px 8px;
+    color: var(--pf-color-text-muted);
+  }
+}
+
+.pf-memdrill-list__header,
+.pf-memdrill-option {
+  display: grid;
+  grid-template-columns: var(--pf-memdrill-columns);
+  align-items: center;
+  gap: 14px;
+  padding: 6px 8px;
+}
+
+.pf-memdrill-option {
+  border-top: 1px solid var(--pf-color-border-secondary);
+  color: var(--pf-color-text);
+  text-decoration: none;
+  @include transition();
+
+  &__what {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  &__names {
+    min-width: 0;
+  }
+
+  &__label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+
+    .pf-chip {
+      flex: none;
+      font-size: var(--pf-font-size-s);
+    }
+  }
+
+  &__text {
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__detail {
+    overflow: hidden;
+    color: var(--pf-color-text-muted);
+    font-size: var(--pf-font-size-s);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__rank {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  &__value,
+  &__second {
+    flex: none;
+    width: 78px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  &__value {
+    font-weight: 600;
+  }
+
+  &__second {
+    color: var(--pf-color-text-muted);
+  }
+
+  &__go {
+    color: var(--pf-color-text-hint);
+    font-size: 18px;
+    @include transition();
+  }
+
+  &--link:hover {
+    background: color-hover-surface();
+    color: var(--pf-color-text);
+
+    .pf-memdrill-option__go {
+      color: var(--pf-color-text);
+      transform: translateX(3px);
+    }
+  }
+
+  &--link:focus-visible {
+    @include focus;
+    outline-offset: -2px;
+  }
+
+  // The row that leads to the next card.
+  &--picked,
+  &--picked:hover {
+    background: color-mix(
+      in srgb,
+      var(--pf-memdrill-option, #{$accent}) 12%,
+      transparent
+    );
+    box-shadow: inset 3px 0 0 var(--pf-memdrill-option, #{$accent});
+
+    .pf-memdrill-option__go {
+      color: var(--pf-color-text);
+      transform: none;
+    }
+  }
+}
+
+.pf-memdrill-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: $border-radius;
+  background: var(--pf-memdrill-option, transparent);
+}
+
+.pf-memdrill-spark {
+  color: var(--pf-memdrill-option, var(--pf-color-text-muted));
+
+  svg {
+    display: block;
+  }
+
+  polyline {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+  }
+
+  polygon {
+    fill: currentColor;
+    opacity: 0.14;
+  }
+
+  circle {
+    fill: currentColor;
+  }
+}
+
+.pf-memdrill-bar {
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--pf-col-inset);
+
+  &__fill {
+    height: 100%;
+    border-radius: 3px;
+    background: var(--pf-memdrill-option, var(--pf-color-text-muted));
+    transition: width 0.3s ease;
+  }
+}
+
+.pf-memdrill-expander {
+  margin-top: 4px;
+  color: var(--pf-color-text-muted);
+}
+
+// ---------------------------------------------------------------------------
+// Paths from a GC root, call stacks and fields
+// ---------------------------------------------------------------------------
+
+.pf-memdrill-path,
+.pf-memdrill-stack,
+.pf-memdrill-fields {
+  margin: 0;
+  padding: 8px 12px;
+  border: 0.5px solid var(--pf-col-border);
+  border-radius: $border-radius-large;
+  background: var(--pf-col-inset);
+  font-family: var(--pf-font-monospace);
+  font-size: var(--pf-font-size-s);
+}
+
+.pf-memdrill-path + .pf-memdrill-path {
+  margin-top: 6px;
+}
+
+.pf-memdrill-path__node,
+.pf-memdrill-stack__frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  color: var(--pf-color-text-muted);
+}
+
+.pf-memdrill-path__node {
+  // The line to the next object.
+  &:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 4px;
+    width: 1px;
+    height: 100%;
+    background: var(--pf-color-text-hint);
+  }
+
+  &--app {
+    color: var(--pf-color-text);
+    font-weight: 600;
+  }
+
+  &--culprit .pf-memdrill-path__dot {
+    border-color: var(--pf-color-warning);
+    background: var(--pf-color-warning);
+  }
+}
+
+.pf-memdrill-path__dot {
+  position: relative;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--pf-color-text-hint);
+  border-radius: 50%;
+  background: var(--pf-col-inset);
+}
+
+.pf-memdrill-path__text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+
+  .pf-chip {
+    margin-left: 10px;
+    font-family: var(--pf-font);
+  }
+}
+
+.pf-memdrill-path__class {
+  color: inherit;
+  text-decoration: none;
+
+  &[href]:hover {
+    text-decoration: underline;
+  }
+}
+
+.pf-memdrill-path__field {
+  color: var(--pf-color-primary);
+
+  &::before {
+    content: ".";
+  }
+}
+
+.pf-memdrill-path__root {
+  margin-left: 10px;
+  color: var(--pf-color-text-hint);
+  font-family: var(--pf-font);
+  font-weight: normal;
+}
+
+.pf-memdrill-path__count {
+  margin-left: 10px;
+  color: var(--pf-color-text);
+  font-family: var(--pf-font);
+  font-weight: 600;
+}
+
+.pf-memdrill-stack {
+  list-style: none;
+
+  &__frame--app {
+    color: var(--pf-color-text);
+    font-weight: 600;
+  }
+
+  &__frame--runtime {
+    opacity: 0.7;
+  }
+
+  &__frame .pf-chip {
+    flex: none;
+    font-family: var(--pf-font);
+  }
+
+  &__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__times {
+    color: var(--pf-color-text-hint);
+  }
+
+  &__where {
+    flex: none;
+    margin-left: auto;
+    color: var(--pf-color-text-hint);
+    font-weight: normal;
+  }
+}
+
+.pf-memdrill-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 4px 16px;
+
+  &__name {
+    color: var(--pf-color-text-muted);
+  }
+
+  &__value {
+    overflow: hidden;
+    color: var(--pf-color-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  a.pf-memdrill-fields__value {
+    color: var(--pf-color-primary);
+  }
+
+  &__size {
+    color: var(--pf-color-text-muted);
+    text-align: right;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Placeholder
+// ---------------------------------------------------------------------------
+
+@keyframes pf-memdrill-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.pf-memdrill-skeleton {
+  animation: pf-memdrill-pulse 1.2s ease-in-out infinite;
+
+  &__line,
+  &__block {
+    border-radius: $border-radius-large;
+    background: var(--pf-col-inset);
+  }
+
+  &__line {
+    height: 28px;
+  }
+
+  &__block {
+    height: 132px;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Assistant
+// ---------------------------------------------------------------------------
+
+.pf-memdrill-assistant {
+  flex: none;
+  border-top: 1px solid var(--pf-color-border);
+  background: var(--pf-col-surface);
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.05);
+
+  &__content {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: $max-width;
+    margin-inline: auto;
+    padding: 6px $gutter 10px;
+  }
+
+  &__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-height: 26px;
+
+    > .pf-icon {
+      font-size: 18px;
+
+      &:not(.pf-intent-danger) {
+        color: var(--pf-color-accent);
+      }
+    }
+  }
+
+  &__text {
+    flex: 1 1 240px;
+    min-width: 0;
+    max-height: 6em;
+    overflow-y: auto;
+
+    p {
+      margin: 0;
+    }
+  }
+
+  // The prompt box of the chat panel, on one line.
+  .pf-prompt-box {
+    flex-direction: row;
+    align-items: center;
+
+    &__textarea {
+      flex: 1;
+      padding: 8px 14px;
+
+      &::placeholder {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    &__toolbar {
+      flex: none;
+      padding: 4px 5px;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// With little room, e.g. next to the side panel: stack things, and drop the
+// drawings that only repeat the numbers.
+// ---------------------------------------------------------------------------
+
+@container (max-width: 680px) {
+  .pf-memdrill-card__glance {
+    flex-direction: column;
+  }
+
+  .pf-memdrill-facts {
+    flex: none;
+    flex-flow: row wrap;
+  }
+
+  .pf-memdrill-list,
+  .pf-memdrill-list--no-series {
+    --pf-memdrill-columns: minmax(0, 1fr) 78px 78px 18px;
+  }
+
+  .pf-memdrill-list__series,
+  .pf-memdrill-bar {
+    display: none;
+  }
+}
+
+@container (max-width: 440px) {
+  .pf-memdrill-card__header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .pf-memdrill-card__size {
+    order: 1;
+    flex-basis: 100%;
+    text-align: left;
+  }
+
+  .pf-memdrill-card__size-row {
+    justify-content: flex-start;
+  }
+
+  .pf-memdrill-list,
+  .pf-memdrill-list--no-series {
+    --pf-memdrill-columns: minmax(0, 1fr) 78px 18px;
+  }
+
+  .pf-memdrill-list__second {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-memdrill__step > *,
+  .pf-memdrill-skeleton {
+    animation: none;
+  }
+}
