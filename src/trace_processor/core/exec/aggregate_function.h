@@ -245,19 +245,12 @@ class AggregateFunction {
   base::Span<const StorageType> columns() const {
     return {columns_.data(), columns_.data() + column_count_};
   }
-  FunctionArguments arguments() const {
-    if (takes_constant()) {
-      return {column_count_ + 1, column_count_ + 1, column_count_};
-    }
-    return {column_count_, column_count_, std::nullopt};
-  }
+  const FunctionArguments& arguments() const { return arguments_; }
   // The type of its results.
   StorageType output() const { return output_; }
   // A call reading `columns`, as written in SQL.
   std::string ToString(base::Span<const std::string> columns) const;
 
-  // Whether a call ends with a constant, after the columns it reads.
-  virtual bool takes_constant() const { return false; }
   // As WindowFunction::Bind.
   virtual base::StatusOr<const AggregateFunction*> Bind(
       const FunctionConstant& constant,
@@ -305,12 +298,16 @@ class AggregateFunction {
                         BitVector* valid) const = 0;
 
  protected:
-  AggregateFunction(std::string_view name,
-                    std::initializer_list<StorageType> columns,
-                    StorageType output)
+  AggregateFunction(
+      std::string_view name,
+      std::initializer_list<StorageType> columns,
+      StorageType output,
+      std::optional<FunctionArguments> arguments = std::nullopt)
       : name_(name),
         columns_{Int64{}, Int64{}},
         column_count_(static_cast<uint32_t>(columns.size())),
+        arguments_(arguments.value_or(FunctionArguments{
+            column_count_, column_count_, std::nullopt, column_count_ == 0})),
         output_(output) {
     PERFETTO_CHECK(columns.size() <= columns_.size());
     std::copy(columns.begin(), columns.end(), columns_.begin());
@@ -324,6 +321,7 @@ class AggregateFunction {
   std::string_view name_;
   std::array<StorageType, kMaxAggregateColumns> columns_;
   uint32_t column_count_;
+  FunctionArguments arguments_;
   StorageType output_;
 };
 

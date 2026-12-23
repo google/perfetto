@@ -351,7 +351,7 @@ bool IntervalFlatten::AggregateDeltas(State& s) const {
   for (uint32_t i = 0; i < aggregates_.size(); ++i) {
     *s.outputs[i] = FinalizeToBuffer(
         s.context(), aggregates_.function(i),
-        s.aggregates.Of(i, Groups(s), /*nulls=*/false), groups, count);
+        s.aggregates.Of(i, words, /*nulls=*/false), groups, count);
   }
   return true;
 }
