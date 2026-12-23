@@ -50,6 +50,7 @@ import {sqliteString} from '../../base/string_utils';
 import {showModal} from '../../widgets/modal';
 import {
   type HeapProfileDeeplinkArgs,
+  defaultFlamegraphMetricName,
   parseHeapProfileDeeplinkArgs,
   resolveFlamegraphMetricName,
 } from './deeplink';
@@ -77,8 +78,10 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
   // Defined here (Memscope's dependency) so both Memscope and HeapProfile can
   // read the setting without a circular import.
   static openMemoryExplorerByDefaultSetting: Setting<boolean>;
+  private static routePluginArgs?: Record<string, unknown>;
 
-  static onActivate(app: App) {
+  static onActivate(app: App, pluginArgs?: Record<string, unknown>) {
+    HeapProfilePlugin.routePluginArgs = pluginArgs;
     HeapProfilePlugin.openMemoryExplorerByDefaultSetting =
       app.settings.register({
         id: 'dev.perfetto.OpenMemoryOverviewByDefault',
@@ -115,10 +118,10 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
     trace: Trace,
     openerArgs?: Record<string, unknown>,
   ): Promise<void> {
+    const rawArgs = openerArgs ?? HeapProfilePlugin.routePluginArgs;
+    HeapProfilePlugin.routePluginArgs = undefined;
     const deeplinkArgs =
-      openerArgs !== undefined
-        ? parseHeapProfileDeeplinkArgs(openerArgs)
-        : undefined;
+      rawArgs !== undefined ? parseHeapProfileDeeplinkArgs(rawArgs) : undefined;
 
     const storage = trace.registerStorage({
       id: HeapProfilePlugin.id,
@@ -396,18 +399,28 @@ export default class HeapProfilePlugin implements PerfettoPlugin {
 
     const profileType = profileDescriptor(iter.type).type;
 
-    if (deeplinkArgs?.metric !== undefined) {
-      const metricName = resolveFlamegraphMetricName(
-        profileType,
-        deeplinkArgs.metric,
-      );
+    if (
+      deeplinkArgs?.metric !== undefined ||
+      deeplinkArgs?.pivot !== undefined ||
+      deeplinkArgs?.filter !== undefined
+    ) {
+      const metricName =
+        deeplinkArgs.metric !== undefined
+          ? resolveFlamegraphMetricName(profileType, deeplinkArgs.metric)
+          : defaultFlamegraphMetricName(profileType);
       if (metricName !== undefined) {
         const initialTreeState = {
           selectedMetricId: metricName,
           addedMetricIds: [],
           displayMode: 'flamegraph' as const,
-          filters: [],
-          view: {kind: 'TOP_DOWN' as const},
+          filters:
+            deeplinkArgs.filter !== undefined
+              ? [{kind: 'SHOW_STACK' as const, filter: deeplinkArgs.filter}]
+              : [],
+          view:
+            deeplinkArgs.pivot !== undefined
+              ? {kind: 'PIVOT' as const, pivot: deeplinkArgs.pivot}
+              : {kind: 'TOP_DOWN' as const},
         };
         const current = storage.get();
         const existing = current[profileType];

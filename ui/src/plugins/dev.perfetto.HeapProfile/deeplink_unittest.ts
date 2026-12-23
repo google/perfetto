@@ -50,11 +50,22 @@ describe('deeplink', () => {
         process: 'com.example.app',
         type: 'com.android.art',
         metric: 'total_size',
+        pivot: 'IPackageManager$Stub.onTransact',
+        filter: '/AppOpsManager|FlexibleRuleDetector/',
       }),
     ).toEqual({
       process: 'com.example.app',
       type: 'com.android.art',
       metric: 'total_size',
+      pivot: 'IPackageManager$Stub.onTransact',
+      filter: '/AppOpsManager|FlexibleRuleDetector/',
+    });
+    expect(
+      parseHeapProfileDeeplinkArgs({
+        pivot: 'malloc',
+      }),
+    ).toEqual({
+      pivot: 'malloc',
     });
     expect(
       parseHeapProfileDeeplinkArgs({

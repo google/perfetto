@@ -31,6 +31,7 @@ import {
   HDE_STATE_SCHEMA,
 } from './heap_dump_explorer/persisted_state';
 import {HeapDumpExplorerSession} from './heap_dump_explorer/session';
+import {METRIC_DOMINATED_OBJECT_SIZE} from './heap_dump_explorer/views/flamegraph_view';
 import {LiveSession} from './sessions/live_session';
 import {ConnectionPage} from './views/connection';
 import {Dashboard} from './views/dashboard';
@@ -57,14 +58,24 @@ import {
 } from './views/landing_page/proc_mem_stats';
 import {SnapshotClusterStore} from './views/landing_page/snapshot_clusters';
 
+const MEMSCOPE_DEEPLINK_ARGS_SCHEMA = z.object({
+  process: z.string().nonempty().optional(),
+  view: z.enum(['overview', 'flamegraph']).optional(),
+  metric: z.string().nonempty().optional(),
+  pivot: z.string().nonempty().optional(),
+  filter: z.string().nonempty().optional(),
+});
+
 export default class MemscopePlugin implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.Memscope';
   static readonly description =
     'Live memory profiler for Android/Linux devices';
   static readonly dependencies = [RecordPageV2, HeapProfilePlugin];
   private static defaultFlamegraphSetting: Setting<boolean>;
+  private static routePluginArgs?: Record<string, unknown>;
 
-  static onActivate(app: App) {
+  static onActivate(app: App, pluginArgs?: Record<string, unknown>) {
+    MemscopePlugin.routePluginArgs = pluginArgs;
     MemscopePlugin.defaultFlamegraphSetting = app.settings.register({
       id: 'com.android.HeapDumpExplorerDefaultFlamegraph',
       name: 'Memory Explorer: Default to Flamegraph',
@@ -122,7 +133,26 @@ export default class MemscopePlugin implements PerfettoPlugin {
     });
   }
 
-  async onTraceLoad(trace: Trace): Promise<void> {
+  async onTraceLoad(
+    trace: Trace,
+    openerArgs?: Record<string, unknown>,
+  ): Promise<void> {
+    const rawDeeplink = openerArgs ?? MemscopePlugin.routePluginArgs;
+    MemscopePlugin.routePluginArgs = undefined;
+    const parsedDeeplink =
+      rawDeeplink !== undefined
+        ? MEMSCOPE_DEEPLINK_ARGS_SCHEMA.safeParse(rawDeeplink)
+        : undefined;
+    const deeplink =
+      parsedDeeplink?.success &&
+      (parsedDeeplink.data.process !== undefined ||
+        parsedDeeplink.data.view !== undefined ||
+        parsedDeeplink.data.metric !== undefined ||
+        parsedDeeplink.data.pivot !== undefined ||
+        parsedDeeplink.data.filter !== undefined)
+        ? parsedDeeplink.data
+        : undefined;
+
     const availability = await this.getMemoryOverviewAvailability(trace);
     if (
       !availability.hasSmapsSnapshots &&
@@ -373,6 +403,53 @@ export default class MemscopePlugin implements PerfettoPlugin {
       }
       return `${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(bestUpid, defaultSnap)}${calloutSuffix}`;
     };
+
+    if (deeplink !== undefined && availability.hasHeapDumps) {
+      let targetUpid = bestUpid;
+      if (deeplink.process !== undefined) {
+        const matchProc = procs.find(
+          (p) =>
+            p.procName === deeplink.process ||
+            (p.procName !== undefined &&
+              p.procName.includes(deeplink.process!)),
+        );
+        if (matchProc !== undefined) {
+          targetUpid = matchProc.upid;
+        }
+      }
+      if (targetUpid !== undefined) {
+        const snap = clusters.defaultSelectionForUpid(targetUpid);
+        if (snap !== undefined) {
+          const targetView =
+            deeplink.view ??
+            (deeplink.pivot !== undefined ||
+            deeplink.filter !== undefined ||
+            deeplink.metric !== undefined
+              ? 'flamegraph'
+              : 'overview');
+          if (targetView === 'flamegraph') {
+            hdeSession.setFlamegraphPanelState({
+              selectedMetricId: deeplink.metric ?? METRIC_DOMINATED_OBJECT_SIZE,
+              addedMetricIds: [],
+              displayMode: 'flamegraph',
+              filters:
+                deeplink.filter !== undefined
+                  ? [{kind: 'SHOW_STACK', filter: deeplink.filter}]
+                  : [],
+              view:
+                deeplink.pivot !== undefined
+                  ? {kind: 'PIVOT', pivot: deeplink.pivot}
+                  : {kind: 'TOP_DOWN'},
+            });
+          }
+          trace.initialPage.suggest(
+            `${MEMORY_OVERVIEW_ROUTE}/${snapshotSubpage(targetUpid, snap)}/java/${targetView}`,
+            SUGGESTED_PAGE_PRIO + 10,
+          );
+          return;
+        }
+      }
+    }
 
     if (openByDefault.get()) {
       const initialFlamegraphRoute =

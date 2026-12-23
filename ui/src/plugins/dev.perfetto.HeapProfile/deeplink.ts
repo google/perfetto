@@ -28,6 +28,8 @@ export const HEAP_PROFILE_DEEPLINK_ARGS_SCHEMA = z.object({
   process: z.string().nonempty().optional(),
   type: z.string().nonempty().optional(),
   metric: HEAP_PROFILE_METRIC_SCHEMA.optional(),
+  pivot: z.string().nonempty().optional(),
+  filter: z.string().nonempty().optional(),
 });
 
 export type HeapProfileDeeplinkArgs = z.infer<
@@ -77,6 +79,23 @@ export function resolveFlamegraphMetricName(
   }
 }
 
+export function defaultFlamegraphMetricName(
+  profileType: ProfileType,
+): string | undefined {
+  switch (profileType) {
+    case ProfileType.NATIVE_HEAP_PROFILE:
+      return 'Unreleased Malloc Size';
+    case ProfileType.GENERIC_HEAP_PROFILE:
+      return 'Unreleased Size';
+    case ProfileType.JAVA_HEAP_SAMPLES:
+      return 'Total Allocation Size';
+    case ProfileType.JAVA_HEAP_GRAPH:
+      return 'Object Size';
+    default:
+      return undefined;
+  }
+}
+
 export function parseHeapProfileDeeplinkArgs(
   args: Record<string, unknown>,
 ): HeapProfileDeeplinkArgs | undefined {
@@ -84,8 +103,14 @@ export function parseHeapProfileDeeplinkArgs(
   if (!res.success) {
     return undefined;
   }
-  const {process, type, metric} = res.data;
-  if (process === undefined && type === undefined && metric === undefined) {
+  const {process, type, metric, pivot, filter} = res.data;
+  if (
+    process === undefined &&
+    type === undefined &&
+    metric === undefined &&
+    pivot === undefined &&
+    filter === undefined
+  ) {
     return undefined;
   }
   return res.data;
