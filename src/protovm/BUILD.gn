@@ -110,10 +110,13 @@ perfetto_fuzzer_test("protovm_structured_fuzzer") {
   sources = [
     "test/protovm_fuzzer_common.h",
     "test/protovm_structured_fuzzer.cc",
+    "test/utils.cc",
+    "test/utils.h",
   ]
   deps = [
     ":protovm",
     "../../gn:default_deps",
+    "../../protos/perfetto/trace:zero",
     "../base",
     "../protozero",
   ]

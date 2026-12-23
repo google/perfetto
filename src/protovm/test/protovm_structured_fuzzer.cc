@@ -24,6 +24,7 @@
 #include "perfetto/protozero/message.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "src/protovm/test/protovm_fuzzer_common.h"
+#include "src/protovm/test/utils.h"
 #include "src/protovm/vm.h"
 
 #include "protos/perfetto/protovm/vm_program.pbzero.h"
@@ -60,22 +61,23 @@ uint32_t GenRegister(FuzzerInput& in) {
 }
 
 // An array index or map key is only valid right after a field id.
-void GenPathStep(FuzzerInput& in, VmOpSelect* select) {
+// VM_CURSOR_BOTH only supports the first two kinds of step.
+void GenPathStep(FuzzerInput& in, VmCursorEnum cursor, VmOpSelect* select) {
   uint32_t field_id = GenFieldId(in);
-  switch (in.Choice(4)) {
+  switch (in.Choice(cursor == VmCursorEnum::VM_CURSOR_BOTH ? 2 : 4)) {
     case 0:
       select->add_relative_path()->set_field_id(field_id);
       break;
-    case 1: {
+    case 1:
+      select->add_relative_path()->set_field_id(field_id);
+      select->add_relative_path()->set_array_index(in.Choice(6));
+      break;
+    case 2: {
       auto* component = select->add_relative_path();
       component->set_field_id(field_id);
       component->set_is_repeated(true);
       break;
     }
-    case 2:
-      select->add_relative_path()->set_field_id(field_id);
-      select->add_relative_path()->set_array_index(in.Choice(6));
-      break;
     case 3: {
       select->add_relative_path()->set_field_id(field_id);
       auto* key = select->add_relative_path();
@@ -90,14 +92,12 @@ void GenInstruction(FuzzerInput& in, VmInstruction* instr, int depth);
 
 void GenSelect(FuzzerInput& in, VmInstruction* instr, int depth) {
   auto* select = instr->set_select();
-  // TODO(gargarnav): add VM_CURSOR_BOTH once the decoder supports it.
-  VmCursorEnum cursor =
-      in.Bool() ? VmCursorEnum::VM_CURSOR_DST : VmCursorEnum::VM_CURSOR_SRC;
+  auto cursor = static_cast<VmCursorEnum>(1 + in.Choice(3));
   select->set_cursor(cursor);
   uint32_t num_steps = 1 + in.Choice(kMaxPathSteps);
   for (uint32_t i = 0; i < num_steps; i++)
-    GenPathStep(in, select);
-  if (cursor == VmCursorEnum::VM_CURSOR_DST && in.Bool())
+    GenPathStep(in, cursor, select);
+  if (cursor != VmCursorEnum::VM_CURSOR_SRC && in.Bool())
     select->set_create_if_not_exist(true);
 
   if (depth < kMaxInstructionDepth) {
@@ -190,10 +190,6 @@ std::string GenMessage(FuzzerInput& in, int depth) {
   return msg.SerializeAsString();
 }
 
-protozero::ConstBytes ToBytes(const std::string& s) {
-  return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
-}
-
 int FuzzProtoVm(const uint8_t* data, size_t size) {
   FuzzerInput in(data, size);
   const uint8_t flags = in.U8();
@@ -204,16 +200,16 @@ int FuzzProtoVm(const uint8_t* data, size_t size) {
   protozero::ConstBytes initial_state_bytes{nullptr, 0};
   if (flags & kHasInitialStateFlag) {
     initial_state = GenMessage(in, 0);
-    initial_state_bytes = ToBytes(initial_state);
+    initial_state_bytes = AsConstBytes(initial_state);
   }
 
-  auto vm =
-      Vm::Create(ToBytes(program), limit, initial_state_bytes).ValueOrDie();
+  auto vm = Vm::Create(AsConstBytes(program), limit, initial_state_bytes)
+                .ValueOrDie();
 
   const uint64_t base_usage = vm->GetMemoryUsageBytes();
   while (!in.empty()) {
     std::string patch = GenMessage(in, 0);
-    vm->ApplyPatch(ToBytes(patch));
+    vm->ApplyPatch(AsConstBytes(patch));
     PERFETTO_CHECK(vm->GetMemoryUsageBytes() <= base_usage + limit);
   }
 
