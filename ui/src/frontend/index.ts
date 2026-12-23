@@ -342,9 +342,7 @@ function main() {
   css.onerror = (err) => cssLoadPromise.reject(err);
   const favicon = document.head.querySelector('#favicon');
   if (favicon instanceof HTMLLinkElement) {
-    favicon.href = assetSrc(
-      AppImpl.instance.embedder.branding?.favicon ?? 'assets/favicon.png',
-    );
+    favicon.href = AppImpl.instance.embedder.branding.faviconUrl;
   }
   document.body.classList.add('pf-fonts-loading');
   document.head.append(css);
