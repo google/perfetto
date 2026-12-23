@@ -825,6 +825,29 @@ TEST_F(RedactSchedWakingFtraceEventTest, WakerPidIsLeftUnaffected) {
   ASSERT_EQ(events.at(1).pid(), static_cast<uint32_t>(kPidA));
 }
 
+TEST_F(RedactSchedWakingFtraceEventTest, WakingWithoutSuccess) {
+  auto* event = packet_.mutable_ftrace_events()->add_event();
+  event->set_timestamp(kTimeC);
+  event->set_pid(kPidA);
+  auto* sched_waking = event->mutable_sched_waking();
+  sched_waking->set_comm(kCommB);
+  sched_waking->set_pid(kPidB);
+  sched_waking->set_prio(0);
+  sched_waking->set_target_cpu(kCpuB);
+
+  context_.package_uid = kUidB;
+
+  auto packet_buffer = packet_.SerializeAsString();
+  ASSERT_OK(redact.Transform(context_, &packet_buffer));
+
+  protos::gen::TracePacket packet;
+  ASSERT_TRUE(packet.ParseFromString(packet_buffer));
+  const auto& events = packet.ftrace_events().event();
+  ASSERT_EQ(events.size(), 3u);
+  EXPECT_EQ(events.back().sched_waking().comm(), kCommB);
+  EXPECT_FALSE(events.back().sched_waking().has_success());
+}
+
 class FilterCompactSchedWakingEventsTest : public testing::Test {
  protected:
   void SetUp() {

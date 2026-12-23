@@ -311,9 +311,10 @@ base::Status RedactSchedEvents::OnFtraceEventWaking(
   PERFETTO_DCHECK(scratch_str);
   PERFETTO_DCHECK(parent_message);
 
-  std::array<bool, 5> has_fields = {
+  // Newer kernels have no |success|.
+  std::array<bool, 4> has_fields = {
       sched_waking.has_comm(), sched_waking.has_pid(), sched_waking.has_prio(),
-      sched_waking.has_success(), sched_waking.has_target_cpu()};
+      sched_waking.has_target_cpu()};
 
   if (!std::all_of(has_fields.begin(), has_fields.end(), IsTrue)) {
     return base::ErrStatus(
@@ -338,10 +339,12 @@ base::Status RedactSchedEvents::OnFtraceEventWaking(
   modifier_->Modify(context, ts, cpu, &pid, scratch_str);
 
   auto message = parent_message->set_sched_waking();
-  message->set_comm(*scratch_str);                     // FieldNumber = 1
-  message->set_pid(pid);                               // FieldNumber = 2
-  message->set_prio(sched_waking.prio());              // FieldNumber = 3
-  message->set_success(sched_waking.success());        // FieldNumber = 4
+  message->set_comm(*scratch_str);         // FieldNumber = 1
+  message->set_pid(pid);                   // FieldNumber = 2
+  message->set_prio(sched_waking.prio());  // FieldNumber = 3
+  if (sched_waking.has_success()) {
+    message->set_success(sched_waking.success());  // FieldNumber = 4
+  }
   message->set_target_cpu(sched_waking.target_cpu());  // FieldNumber = 5
 
   return base::OkStatus();
