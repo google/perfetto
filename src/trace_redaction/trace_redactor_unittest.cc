@@ -27,6 +27,7 @@
 #include "perfetto/ext/base/temp_file.h"
 #include "protos/perfetto/trace/android/packages_list.gen.h"
 #include "protos/perfetto/trace/android/packages_list.pbzero.h"
+#include "protos/perfetto/trace/ftrace/ftrace.gen.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event.gen.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event.pbzero.h"
 #include "protos/perfetto/trace/ftrace/ftrace_event_bundle.gen.h"
@@ -1986,6 +1987,120 @@ TEST(TraceRedactorTest, MAYBE_RedactsSuspendResumeEvents_PackageNameFallback) {
 #endif
 TEST(TraceRedactorTest, MAYBE_RedactsSuspendResumeEvents_ExplicitUid) {
   VerifyRedactsSuspendResumeEvents(/*use_explicit_uid=*/true);
+}
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+#define MAYBE_SingleEventMatchesBundled DISABLED_SingleEventMatchesBundled
+#else
+#define MAYBE_SingleEventMatchesBundled SingleEventMatchesBundled
+#endif
+TEST(TraceRedactorTest, MAYBE_SingleEventMatchesBundled) {
+  constexpr uint64_t kTargetUid = 10100;
+  constexpr uint64_t kForeignUid = 10200;
+  constexpr int32_t kTargetPid = 1001;
+  constexpr int32_t kForeignPid = 2002;
+  constexpr uint32_t kCpu = 2;
+
+  std::vector<protos::gen::FtraceEvent> events(4);
+  events[0].set_pid(static_cast<uint32_t>(kForeignPid));
+  {
+    auto* s = events[0].mutable_sched_switch();
+    s->set_prev_comm("foreign_app");
+    s->set_prev_pid(kForeignPid);
+    s->set_prev_prio(120);
+    s->set_prev_state(0);
+    s->set_next_comm("target_app");
+    s->set_next_pid(kTargetPid);
+    s->set_next_prio(120);
+  }
+  events[1].set_pid(static_cast<uint32_t>(kTargetPid));
+  {
+    auto* w = events[1].mutable_sched_waking();
+    w->set_comm("foreign_app");
+    w->set_pid(kForeignPid);
+    w->set_prio(120);
+    w->set_target_cpu(kCpu);
+  }
+  events[2].set_pid(static_cast<uint32_t>(kTargetPid));
+  events[2].mutable_print()->set_buf("C|1001|target_marker|1\n");
+  events[3].set_pid(static_cast<uint32_t>(kForeignPid));
+  events[3].mutable_print()->set_buf("C|2002|foreign_secret|1\n");
+
+  auto redact = [&](bool single_event) {
+    protos::gen::Trace trace;
+    {
+      auto* pkt = trace.add_packet();
+      pkt->set_timestamp(10);
+      pkt->set_trusted_uid(Context::kTracedProbesUid);
+      auto* pkg = pkt->mutable_packages_list()->add_packages();
+      pkg->set_name("com.example.target");
+      pkg->set_uid(kTargetUid);
+      auto* foreign = pkt->mutable_packages_list()->add_packages();
+      foreign->set_name("com.example.foreign");
+      foreign->set_uid(kForeignUid);
+    }
+    {
+      auto* pkt = trace.add_packet();
+      pkt->set_timestamp(20);
+      pkt->set_trusted_uid(Context::kTracedProbesUid);
+      auto* pt = pkt->mutable_process_tree();
+      auto* p1 = pt->add_processes();
+      p1->set_pid(kTargetPid);
+      p1->set_ppid(1);
+      p1->set_uid(static_cast<int32_t>(kTargetUid));
+      auto* p2 = pt->add_processes();
+      p2->set_pid(kForeignPid);
+      p2->set_ppid(1);
+      p2->set_uid(static_cast<int32_t>(kForeignUid));
+    }
+
+    if (single_event) {
+      for (size_t i = 0; i < events.size(); ++i) {
+        auto* pkt = trace.add_packet();
+        pkt->set_timestamp(100 + i * 10);
+        pkt->set_trusted_uid(Context::kTracedProbesUid);
+        *pkt->mutable_ftrace_event() = events[i];
+        pkt->mutable_ftrace_event()->set_cpu(kCpu);
+      }
+    } else {
+      auto* pkt = trace.add_packet();
+      pkt->set_timestamp(100);
+      pkt->set_trusted_uid(Context::kTracedProbesUid);
+      auto* bundle = pkt->mutable_ftrace_events();
+      bundle->set_cpu(kCpu);
+      for (size_t i = 0; i < events.size(); ++i) {
+        auto* e = bundle->add_event();
+        *e = events[i];
+        e->set_timestamp(100 + i * 10);
+      }
+    }
+
+    std::string out_bytes;
+    Context ctx;
+    ctx.package_name = "com.example.target";
+    EXPECT_TRUE(
+        RedactTraceToString(trace.SerializeAsString(), &ctx, &out_bytes).ok());
+    EXPECT_EQ(out_bytes.find("foreign_app"), std::string::npos);
+    EXPECT_EQ(out_bytes.find("foreign_secret"), std::string::npos);
+
+    protos::gen::Trace out_trace;
+    EXPECT_TRUE(out_trace.ParseFromString(out_bytes));
+    std::vector<protos::gen::FtraceEvent> out;
+    for (const auto& pkt : out_trace.packet()) {
+      EXPECT_FALSE(pkt.has_ftrace_event());
+      if (!pkt.has_ftrace_events())
+        continue;
+      for (const auto& ev : pkt.ftrace_events().event()) {
+        out.push_back(ev);
+      }
+    }
+    return out;
+  };
+
+  auto bundled = redact(false);
+  auto single = redact(true);
+  ASSERT_FALSE(bundled.empty());
+  EXPECT_EQ(single, bundled);
 }
 
 }  // namespace perfetto::trace_redaction

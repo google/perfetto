@@ -372,4 +372,13 @@ TEST_F(VerifyIntegrityUnitTest, InvalidPacketFtraceBundleCpuOutOfRange) {
   ASSERT_FALSE(Verify(packet).ok());
 }
 
+TEST_F(VerifyIntegrityUnitTest, InvalidPacketFtraceBundleHasTimestampClockId) {
+  protos::gen::TracePacket packet;
+  packet.set_trusted_uid(kValid);
+  packet.set_timestamp_clock_id(64);
+  packet.mutable_ftrace_events()->set_cpu(kSomeCpu);
+
+  ASSERT_FALSE(Verify(packet).ok());
+}
+
 }  // namespace perfetto::trace_redaction

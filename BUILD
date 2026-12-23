@@ -6888,6 +6888,8 @@ perfetto_filegroup(
         "src/trace_redaction/modify.h",
         "src/trace_redaction/package_validation.cc",
         "src/trace_redaction/package_validation.h",
+        "src/trace_redaction/packet_reader.cc",
+        "src/trace_redaction/packet_reader.h",
         "src/trace_redaction/populate_allow_lists.cc",
         "src/trace_redaction/populate_allow_lists.h",
         "src/trace_redaction/populate_binder_anonymization.cc",

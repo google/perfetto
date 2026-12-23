@@ -45,6 +45,13 @@ base::Status VerifyIntegrity::Collect(
   }
 
   if (packet.has_ftrace_events()) {
+    // PacketReader keeps the clock id of single events. Reject it for the same
+    // reason as |ftrace_clock| in OnFtraceEvents().
+    if (PERFETTO_UNLIKELY(packet.has_timestamp_clock_id())) {
+      return base::ErrStatus(
+          "VerifyIntegrity: unexpected field "
+          "(TracePacket::kTimestampClockId).");
+    }
     RETURN_IF_ERROR(OnFtraceEvents(packet.ftrace_events()));
   }
 

@@ -51,6 +51,7 @@
 #include "src/trace_redaction/merge_synthetic_sched.h"
 #include "src/trace_redaction/merge_threads.h"
 #include "src/trace_redaction/package_validation.h"
+#include "src/trace_redaction/packet_reader.h"
 #include "src/trace_redaction/populate_allow_lists.h"
 #include "src/trace_redaction/populate_binder_anonymization.h"
 #include "src/trace_redaction/prune_heap_dumps.h"
@@ -74,7 +75,6 @@
 
 namespace perfetto::trace_redaction {
 
-using Trace = protos::pbzero::Trace;
 using TracePacket = protos::pbzero::TracePacket;
 
 namespace {
@@ -171,23 +171,21 @@ base::Status TraceRedactorPass::Collect(Context* context,
     RETURN_IF_ERROR(collector->Begin(context));
   }
 
-  const Trace::Decoder trace_decoder(
-      reinterpret_cast<const uint8_t*>(view.data()), view.size());
-
-  for (auto packet_it = trace_decoder.packet(); packet_it; ++packet_it) {
-    const TracePacket::Decoder packet(packet_it->as_bytes());
+  PacketReader reader(view);
+  protozero::ConstBytes bytes;
+  while (reader.Next(&bytes)) {
+    const TracePacket::Decoder packet(bytes);
 
     for (const auto* collector : active) {
       RETURN_IF_ERROR(collector->Collect(packet, context));
     }
   }
 
-  if (PERFETTO_UNLIKELY(reject_trailing_bytes_ &&
-                        trace_decoder.bytes_left() != 0)) {
+  if (PERFETTO_UNLIKELY(reject_trailing_bytes_ && reader.bytes_left() != 0)) {
     return base::ErrStatus(
         "TraceRedactorPass: trace has %zu trailing bytes that are not valid "
         "packets (truncated or corrupt trace).",
-        trace_decoder.bytes_left());
+        reader.bytes_left());
   }
 
   for (const auto* collector : active) {
@@ -226,10 +224,11 @@ base::Status TraceRedactorPass::Transform(const Context& context,
     }
   }
 
-  const Trace::Decoder trace_decoder(
-      reinterpret_cast<const uint8_t*>(view.data()), view.size());
-  for (auto packet_it = trace_decoder.packet(); packet_it; ++packet_it) {
-    auto packet = packet_it->as_std_string();
+  PacketReader reader(view);
+  protozero::ConstBytes bytes;
+  std::string packet;
+  while (reader.Next(&bytes)) {
+    packet.assign(reinterpret_cast<const char*>(bytes.data), bytes.size);
 
     for (const auto* transformer : active) {
       // If the packet has been cleared, it means a transformation has removed
