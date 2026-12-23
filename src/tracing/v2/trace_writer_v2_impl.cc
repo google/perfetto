@@ -127,7 +127,8 @@ void TraceWriterV2Impl::FinishTracePacket() {
   // Finalize() can append closing bytes that cross a chunk boundary. Keep
   // packet_open_ true until it returns so GetNewBuffer() can obtain space for
   // those bytes. Then publish the final fragment without a continuation flag.
-  cur_packet_->Finalize();
+  if (PERFETTO_UNLIKELY(!cur_packet_->is_finalized()))
+    cur_packet_->Finalize();
   packet_open_ = false;
   EndPacketFragment(/*continues_on_next=*/false);
 }
@@ -179,8 +180,10 @@ uint8_t* TraceWriterV2Impl::AnnotatePatch(uint8_t*) {
   PERFETTO_FATAL("TraceWriterV2Impl cannot patch previously written bytes");
 }
 
-void TraceWriterV2Impl::EnsurePacketClosed() {
-  if (packet_open_ && cur_packet_->is_finalized())
+inline void TraceWriterV2Impl::EnsurePacketClosed() {
+  if (PERFETTO_LIKELY(!packet_open_))
+    return;
+  if (cur_packet_->is_finalized())
     FinishTracePacket();
   PERFETTO_CHECK(!packet_open_);
 }

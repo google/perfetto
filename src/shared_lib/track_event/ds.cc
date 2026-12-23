@@ -17,8 +17,9 @@
 #include "src/shared_lib/track_event/ds.h"
 
 #include <string>
-#include <utility>
+#include <string_view>
 
+#include "perfetto/public/compiler.h"
 #include "src/shared_lib/track_event/category_utils.h"
 
 namespace perfetto::shlib {
@@ -47,14 +48,21 @@ bool TrackEvent::IsDynamicCategoryEnabled(
     perfetto::shlib::TrackEventIncrementalState* incr_state,
     const struct PerfettoTeCategoryDescriptor& desc) {
   constexpr size_t kMaxCacheSize = 20;
-  // Only the name and tags affect whether a category is enabled.
-  std::string key = desc.name;
-  for (size_t i = 0; i < desc.num_tags; i++) {
-    // Names and tags are C strings, so '\0' unambiguously separates them.
-    key.push_back('\0');
-    key.append(desc.tags[i]);
-  }
   auto& cache = incr_state->dynamic_categories;
+  // Only the name and tags affect whether a category is enabled. Avoid
+  // building a std::string on the common tagless path.
+  // Keep outside the branch so key stays valid across Find/Insert.
+  std::string tagged_key;
+  std::string_view key = desc.name;
+  if (PERFETTO_UNLIKELY(desc.num_tags > 0)) {
+    tagged_key = desc.name;
+    for (size_t i = 0; i < desc.num_tags; i++) {
+      // Names and tags are C strings, so '\0' unambiguously separates them.
+      tagged_key.push_back('\0');
+      tagged_key.append(desc.tags[i]);
+    }
+    key = tagged_key;
+  }
   if (const bool* cached = cache.Find(key)) {
     return *cached;
   }
@@ -70,7 +78,7 @@ bool TrackEvent::IsDynamicCategoryEnabled(
 
   bool res = IsSingleCategoryEnabled(desc, sds->GetConfig());
   if (cache.size() < kMaxCacheSize) {
-    cache.Insert(std::move(key), res);
+    cache.Insert(key, res);
   }
   return res;
 }

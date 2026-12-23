@@ -196,5 +196,18 @@ TEST(HashAggregateTest, NoKeysSumFailsPastInt64) {
   EXPECT_FALSE(status.ok());
 }
 
+TEST(HashAggregateTest, FindAggregateCaseInsensitive) {
+  const AggregateFunction* sum = FindAggregateFunction("SUM", true);
+  ASSERT_NE(sum, nullptr);
+  EXPECT_EQ(FindAggregateFunction("sum", true), sum);
+  EXPECT_EQ(FindAggregateFunction("Sum", true), sum);
+
+  const StorageType kInt64[] = {Int64{}};
+  const AggregateFunction* sum_i64 = FindAggregateOverload("SUM", kInt64);
+  ASSERT_NE(sum_i64, nullptr);
+  EXPECT_EQ(FindAggregateOverload("sum", kInt64), sum_i64);
+  EXPECT_EQ(FindAggregateOverload("SuM", kInt64), sum_i64);
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::core::exec
