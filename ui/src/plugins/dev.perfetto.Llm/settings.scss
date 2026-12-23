@@ -84,6 +84,10 @@
     font-size: 0.85em;
     color: var(--pf-color-text-muted);
   }
+
+  &__secret .pf-text-input__input {
+    -webkit-text-security: disc;
+  }
 }
 
 .pf-llm-model {
