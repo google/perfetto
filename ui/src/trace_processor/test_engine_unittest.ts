@@ -49,4 +49,16 @@ describe('test_engine', () => {
     const row = bounds.firstRow({start_ts: LONG, end_ts: LONG});
     expect(row.end_ts).toBeGreaterThanOrEqual(row.start_ts);
   });
+
+  test('concurrent createTestEngine calls preserve globalThis.window', async () => {
+    const origWindow = globalThis.window;
+    expect(origWindow).toBeDefined();
+    const [e1, e2] = await Promise.all([
+      createTestEngine(),
+      createTestEngine(),
+    ]);
+    using _e1 = e1;
+    using _e2 = e2;
+    expect(globalThis.window).toBe(origWindow);
+  });
 });

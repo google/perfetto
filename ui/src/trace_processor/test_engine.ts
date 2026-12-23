@@ -32,6 +32,65 @@ const REPO_ROOT = path.resolve(THIS_DIR, '../../..');
 
 let nextEngineId = 0;
 let cachedWasmModule: WebAssembly.Module | undefined;
+let initQueue: Promise<void> = Promise.resolve();
+
+// Emscripten builds trace_processor.js with `-sENVIRONMENT=worker`, so its
+// startup check asserts `!globalThis.window && !!globalThis.WorkerGlobalScope`.
+// Temporarily present a worker-like globalThis during module initialization
+// (jsdom sets `window` on globalThis; pure Node sets neither). Serialized so
+// concurrent `createTestEngine()` calls cannot clobber each other's saved
+// globals.
+async function withWorkerGlobals<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = initQueue;
+  let release!: () => void;
+  initQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+
+  try {
+    const g = globalThis as Record<string, unknown>;
+    const prevWindowDesc = Object.getOwnPropertyDescriptor(g, 'window');
+    const prevWorkerGlobalScope = g['WorkerGlobalScope'];
+    const hadWorkerGlobalScope = 'WorkerGlobalScope' in g;
+    const prevSelf = g['self'];
+    const hadSelf = 'self' in g;
+
+    if (prevWindowDesc !== undefined && prevWindowDesc.configurable) {
+      Object.defineProperty(g, 'window', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    }
+    if (!hadWorkerGlobalScope || prevWorkerGlobalScope === undefined) {
+      g['WorkerGlobalScope'] = function WorkerGlobalScope() {};
+    }
+    if (!hadSelf || prevSelf === undefined) {
+      g['self'] = {location: {href: ''}};
+    }
+
+    try {
+      return await fn();
+    } finally {
+      if (prevWindowDesc !== undefined && prevWindowDesc.configurable) {
+        Object.defineProperty(g, 'window', prevWindowDesc);
+      }
+      if (hadWorkerGlobalScope) {
+        g['WorkerGlobalScope'] = prevWorkerGlobalScope;
+      } else {
+        delete g['WorkerGlobalScope'];
+      }
+      if (hadSelf) {
+        g['self'] = prevSelf;
+      } else {
+        delete g['self'];
+      }
+    }
+  } finally {
+    release();
+  }
+}
 
 function resolveWasmPath(): string {
   const candidates = [
@@ -138,52 +197,13 @@ export async function createTestEngine(): Promise<EngineBase & Disposable> {
     },
   };
 
-  // Emscripten builds trace_processor.js with `-sENVIRONMENT=worker`, so its
-  // startup check asserts `!globalThis.window && !!globalThis.WorkerGlobalScope`.
-  // Temporarily present a worker-like globalThis during module initialization
-  // (jsdom sets `window` on globalThis; pure Node sets neither).
-  const g = globalThis as Record<string, unknown>;
-  const prevWindowDesc = Object.getOwnPropertyDescriptor(g, 'window');
-  const prevWorkerGlobalScope = g['WorkerGlobalScope'];
-  const hadWorkerGlobalScope = 'WorkerGlobalScope' in g;
-  const prevSelf = g['self'];
-  const hadSelf = 'self' in g;
-
-  if (prevWindowDesc !== undefined && prevWindowDesc.configurable) {
-    Object.defineProperty(g, 'window', {
-      value: undefined,
-      configurable: true,
-      writable: true,
-    });
-  }
-  if (!hadWorkerGlobalScope || prevWorkerGlobalScope === undefined) {
-    g['WorkerGlobalScope'] = function WorkerGlobalScope() {};
-  }
-  if (!hadSelf || prevSelf === undefined) {
-    g['self'] = {location: {href: ''}};
-  }
-
-  try {
-    await bridge.initialize(
+  await withWorkerGlobals(() =>
+    bridge.initialize(
       port as unknown as MessagePort,
       getCompiledWasmModule(),
       /* useMemory64= */ false,
-    );
-  } finally {
-    if (prevWindowDesc !== undefined && prevWindowDesc.configurable) {
-      Object.defineProperty(g, 'window', prevWindowDesc);
-    }
-    if (hadWorkerGlobalScope) {
-      g['WorkerGlobalScope'] = prevWorkerGlobalScope;
-    } else {
-      delete g['WorkerGlobalScope'];
-    }
-    if (hadSelf) {
-      g['self'] = prevSelf;
-    } else {
-      delete g['self'];
-    }
-  }
+    ),
+  );
   return engine;
 }
 
