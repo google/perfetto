@@ -272,57 +272,6 @@ export async function getOverview(
 ): Promise<OverviewData> {
   const dumpFilter = dumpFilterSql(activeDump, 'o');
   const oomeInfo = await getOome(engine, activeDump);
-  const countRes = await engine.query(`
-    SELECT
-      sum(iif(o.reachable, 1, 0)) AS reachable,
-      sum(iif(NOT o.reachable, 1, 0)) AS unreachable,
-      count(DISTINCT o.type_id) AS classes
-    FROM heap_graph_object o
-    WHERE ${dumpFilter}
-  `);
-  const countIt = countRes.iter({
-    reachable: NUM,
-    unreachable: NUM,
-    classes: NUM,
-  });
-  const reachableInstanceCount = countIt.reachable;
-  const unreachableInstanceCount = countIt.unreachable;
-  const classCount = countIt.classes;
-
-  // Process stats at the dump instant. Null when the trace carries no such stats.
-  const statsRes = await engine.query(`
-    INCLUDE PERFETTO MODULE android.oom_adjuster;
-    INCLUDE PERFETTO MODULE android.memory.heap_graph.heap_graph_stats;
-    SELECT
-      CAST(oom_score_adj AS INT) AS score,
-      android_oom_adj_score_to_bucket_name(CAST(oom_score_adj AS INT)) AS bucket,
-      anon_rss_and_swap_size AS anonRssAndSwapSize,
-      dmabuf_rss_size AS dmabufRssSize,
-      process_uptime AS processUptime
-    FROM android_heap_graph_stats
-    WHERE upid = ${activeDump.upid}
-      AND graph_sample_ts = ${activeDump.ts}
-    LIMIT 1
-  `);
-  const statsIt = statsRes.iter({
-    score: NUM_NULL,
-    bucket: STR_NULL,
-    anonRssAndSwapSize: LONG_NULL,
-    dmabufRssSize: LONG_NULL,
-    processUptime: LONG_NULL,
-  });
-  let oomScore: number | null = null;
-  let oomBucket: string | null = null;
-  let anonRssAndSwapSize: bigint | null = null;
-  let dmabufRssSize: bigint | null = null;
-  let processUptime: bigint | null = null;
-  if (statsIt.valid()) {
-    oomScore = statsIt.score;
-    oomBucket = statsIt.bucket;
-    anonRssAndSwapSize = statsIt.anonRssAndSwapSize;
-    dmabufRssSize = statsIt.dmabufRssSize;
-    processUptime = statsIt.processUptime;
-  }
 
   // Duplicate bitmaps grouped by pixel content hash. Each bitmap's compressed
   // DumpData buffer is hashed to detect true content duplicates rather than
@@ -503,19 +452,11 @@ export async function getOverview(
   }
 
   return {
-    reachableInstanceCount,
-    unreachableInstanceCount,
-    classCount,
     duplicateBitmaps:
       duplicateBitmaps.length > 0 ? duplicateBitmaps : undefined,
     duplicateStrings:
       duplicateStrings.length > 0 ? duplicateStrings : undefined,
     duplicateArrays: duplicateArrays.length > 0 ? duplicateArrays : undefined,
-    oomScore,
-    oomBucket,
-    anonRssAndSwapSize,
-    dmabufRssSize,
-    processUptime,
     oome: oomeInfo?.details,
   };
 }

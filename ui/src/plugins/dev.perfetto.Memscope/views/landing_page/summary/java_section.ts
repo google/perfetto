@@ -84,6 +84,7 @@ interface DumpStats {
   readonly reachableHeapSize: number;
   readonly reachableNativeSize: number;
   readonly reachableObjCount: number;
+  readonly classCount: number;
   // heap_graph.id, used to select the dump on the HeapProfile track.
   readonly eventId: number;
 }
@@ -137,7 +138,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     eventIdByTs.set(it.ts, it.event_id);
   }
 
-  const dumps: DumpStats[] = [];
+  const rawDumps: Omit<DumpStats, 'classCount'>[] = [];
   const statsRes = await trace.engine.query(`
     SELECT
       s.graph_sample_ts AS ts,
@@ -164,7 +165,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     it.valid();
     it.next()
   ) {
-    dumps.push({
+    rawDumps.push({
       ts: Time.fromRaw(it.ts),
       totalHeapSize: it.total_heap_size,
       totalNativeSize: it.total_native_size,
@@ -177,8 +178,14 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
   }
   const classesByTs = new Map<bigint, ClassAggRow[]>();
   const heapsByTs = new Map<bigint, HeapBreakdownRow[]>();
-  if (dumps.length === 0) {
-    return {dumps, classesByTs, heapsByTs, retainerOf: new Map(), artByTs: []};
+  if (rawDumps.length === 0) {
+    return {
+      dumps: [],
+      classesByTs,
+      heapsByTs,
+      retainerOf: new Map(),
+      artByTs: [],
+    };
   }
 
   // Top classes (per the three orderings) at every dump, so picking any
@@ -187,10 +194,12 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     'INCLUDE PERFETTO MODULE ' +
       'android.memory.heap_graph.heap_graph_class_aggregation;',
   );
+  const classCountByTs = new Map<bigint, number>();
   const aggRes = await trace.engine.query(`
     WITH ranked AS (
       SELECT
         a.*,
+        COUNT(*) OVER (PARTITION BY a.graph_sample_ts) AS class_count,
         ROW_NUMBER() OVER (
           PARTITION BY a.graph_sample_ts
           ORDER BY a.dominated_size_bytes + a.dominated_native_size_bytes DESC
@@ -207,6 +216,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     )
     SELECT
       r.graph_sample_ts AS ts,
+      r.class_count AS class_count,
       ifnull(r.type_name, '[unknown]') AS type_name,
       r.reachable_obj_count AS reachable_obj_count,
       r.reachable_size_bytes AS reachable_size_bytes,
@@ -222,6 +232,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
   for (
     const it = aggRes.iter({
       ts: LONG,
+      class_count: NUM,
       type_name: STR,
       reachable_obj_count: NUM,
       reachable_size_bytes: NUM,
@@ -235,6 +246,7 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
     it.valid();
     it.next()
   ) {
+    classCountByTs.set(it.ts, it.class_count);
     let list = classesByTs.get(it.ts);
     if (list === undefined) {
       list = [];
@@ -252,6 +264,11 @@ async function loadJavaData(trace: Trace, upid: number): Promise<JavaData> {
       rnCount: it.rn_count,
     });
   }
+
+  const dumps: DumpStats[] = rawDumps.map((d) => ({
+    ...d,
+    classCount: classCountByTs.get(d.ts) ?? 0,
+  }));
 
   const heapRes = await trace.engine.query(`
     SELECT
@@ -836,7 +853,7 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
             ]),
             statCard([
               {
-                label: 'Live objects',
+                label: 'Instances',
                 desc:
                   'Total number of object instances recorded in the Java ' +
                   'heap dump, split below into reachable and unreachable ' +
@@ -851,6 +868,18 @@ export class JavaSection implements m.ClassComponent<JavaSectionAttrs> {
                     `${(
                       cur.totalObjCount - cur.reachableObjCount
                     ).toLocaleString()} unreach`,
+              },
+            ]),
+            statCard([
+              {
+                label: 'Classes',
+                value: cur.classCount.toLocaleString(),
+                sub: comparing
+                  ? deltaText(
+                      cur.classCount - baseStats.classCount,
+                      `Δ ${formatCountDelta(cur.classCount - baseStats.classCount)} vs baseline`,
+                    )
+                  : 'distinct classes',
               },
             ]),
             statCard([
