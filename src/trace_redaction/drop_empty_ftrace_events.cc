@@ -27,25 +27,20 @@
 
 namespace perfetto::trace_redaction {
 namespace {
-constexpr auto kPidFieldNumber = protos::pbzero::FtraceEvent::kPidFieldNumber;
-constexpr auto kTimestampFieldNumber =
-    protos::pbzero::FtraceEvent::kTimestampFieldNumber;
 constexpr auto kEventFieldNumber =
     protos::pbzero::FtraceEventBundle::kEventFieldNumber;
 constexpr auto kFtraceEventsFieldNumber =
     protos::pbzero::TracePacket::kFtraceEventsFieldNumber;
 
-// Look at a FtraceEvent and determine if it has more than a pid and a
-// timestamp. If the event only has a pid and timestamp, it is considered empty
-// and should be removed.
+// An event without a length-delimited field has no payload, only metadata such
+// as timestamp, pid and common_flags, and should be removed.
 bool IsFtraceEventEmpty(protozero::ConstBytes bytes) {
   protozero::ProtoDecoder decoder(bytes);
 
   for (auto field = decoder.ReadField(); field.valid();
        field = decoder.ReadField()) {
-    const auto id = field.id();
-
-    if (id != kPidFieldNumber && id != kTimestampFieldNumber) {
+    if (field.type() ==
+        protozero::proto_utils::ProtoWireType::kLengthDelimited) {
       return false;
     }
   }

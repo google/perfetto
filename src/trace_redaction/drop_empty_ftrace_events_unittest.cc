@@ -212,4 +212,21 @@ TEST(DropEmptyFtraceEvents, DropsFtraceEvents) {
   ASSERT_EQ(packet.ftrace_events().event_size(), 0);
 }
 
+TEST(DropEmptyFtraceEvents, DropsEventWithOnlyCommonFlags) {
+  protos::gen::TracePacket source;
+  auto* event = source.mutable_ftrace_events()->add_event();
+  event->set_timestamp(kTimes[0]);
+  event->set_pid(kPid);
+  event->set_common_flags(16);
+
+  Context context;
+  std::string buffer = source.SerializeAsString();
+  DropEmptyFtraceEvents transform;
+  ASSERT_TRUE(transform.Transform(context, &buffer).ok());
+
+  protos::gen::TracePacket packet;
+  ASSERT_TRUE(packet.ParseFromString(buffer));
+  EXPECT_EQ(packet.ftrace_events().event_size(), 0);
+}
+
 }  // namespace perfetto::trace_redaction

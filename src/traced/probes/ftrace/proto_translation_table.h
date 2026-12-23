@@ -121,6 +121,12 @@ class ProtoTranslationTable {
     return &common_pid_.value();
   }
 
+  const Field* common_flags() const {
+    if (!common_flags_.has_value())
+      return nullptr;
+    return &common_flags_.value();
+  }
+
   // Virtual for testing.
   virtual const Event* GetEvent(const GroupAndName& group_and_name) const {
     if (!group_and_name_to_event_.count(group_and_name))
@@ -210,7 +216,8 @@ class ProtoTranslationTable {
   std::map<std::string, std::vector<const Event*>> name_to_events_;
   std::map<std::string, std::vector<const Event*>> group_to_events_;
   std::vector<Field> common_fields_;
-  std::optional<Field> common_pid_;  // copy of entry in common_fields_
+  std::optional<Field> common_pid_;    // copy of entry in common_fields_
+  std::optional<Field> common_flags_;  // copy of entry in common_fields_
   FtracePageHeaderSpec ftrace_page_header_spec_{};
   CompactSchedEventFormat compact_sched_format_;
   PrintkMap printk_formats_;

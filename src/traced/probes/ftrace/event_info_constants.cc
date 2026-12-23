@@ -38,8 +38,7 @@ std::vector<Field> GetStaticCommonFieldsInfo() {
   std::vector<Field> fields;
   fields.push_back(StaticField("common_pid", FtraceEvent::kPidFieldNumber,
                                ProtoSchemaType::kInt32));
-  // note: we won't be serialising the flags, this is only for the
-  // proto_translation_table to be aware of the field.
+  // Recorded only for sched_waking in TracePacket.ftrace_event.
   fields.push_back(StaticField("common_flags",
                                FtraceEvent::kCommonFlagsFieldNumber,
                                ProtoSchemaType::kUint32));

@@ -126,3 +126,50 @@ class FtraceSingleEvent(TestSuite):
         "ts","cpu","name","func_sym"
         5100,2,"funcgraph_entry","do_sys_open"
         """))
+
+  # common_flags on single sched_waking events populates both
+  # thread_state.irq_context and ftrace_event.common_flags.
+  def test_single_event_sched_waking_common_flags(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          ftrace_event {
+            pid: 1
+            common_flags: 0
+            sched_waking {
+              comm: "t1"
+              pid: 10
+              prio: 120
+              target_cpu: 0
+            }
+          }
+        }
+        packet {
+          timestamp: 2000
+          ftrace_event {
+            pid: 1
+            common_flags: 16
+            sched_waking {
+              comm: "t2"
+              pid: 20
+              prio: 120
+              target_cpu: 0
+            }
+          }
+        }
+        """),
+        query="""
+        select
+          e.ts,
+          e.common_flags,
+          s.irq_context
+        from ftrace_event e
+        join thread_state s on s.ts = e.ts
+        order by e.ts
+        """,
+        out=Csv("""
+        "ts","common_flags","irq_context"
+        1000,0,0
+        2000,16,1
+        """))

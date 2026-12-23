@@ -886,18 +886,25 @@ bool CpuReader::ParseEvent(
     return false;
   }
 
+  using protos::pbzero::FtraceEvent;
   bool success = true;
   const Field* common_pid_field = table->common_pid();
   if (PERFETTO_LIKELY(common_pid_field)) {
     success &=
         ParseField(*common_pid_field, start, end, table, message, metadata);
   }
+  if (ds_config->packet_mode == FtraceConfig::PACKET_MODE_SINGLE_EVENT &&
+      info.proto_field_id == FtraceEvent::kSchedWakingFieldNumber) {
+    // Write also if 0, because 0 and unset differ in thread_state.irq_context.
+    if (const Field* flags = table->common_flags(); flags) {
+      success &= ParseField(*flags, start, end, table, message, metadata);
+    }
+  }
 
   auto begin_nested_message = [&message](uint32_t field_id) {
     return message->BeginNestedMessage<protozero::Message>(field_id);
   };
 
-  using protos::pbzero::FtraceEvent;
   if (PERFETTO_UNLIKELY(table->IsGenericEventProtoId(info.proto_field_id))) {
     if (ds_config->write_generic_evt_descriptors) {
       // Newer style encoding for generic (unknown at compile time) events.

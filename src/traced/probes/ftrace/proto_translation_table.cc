@@ -576,6 +576,9 @@ ProtoTranslationTable::ProtoTranslationTable(
   for (const Field& field : common_fields_) {
     if (field.proto_field_id == protos::pbzero::FtraceEvent::kPidFieldNumber) {
       common_pid_ = field;
+    } else if (field.proto_field_id ==
+               protos::pbzero::FtraceEvent::kCommonFlagsFieldNumber) {
+      common_flags_ = field;
     }
   }
 }

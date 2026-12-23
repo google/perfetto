@@ -894,6 +894,13 @@ base::Status FtraceParser::ParseFtraceEvent(uint32_t cpu,
     }
 
     ConstBytes fld_bytes = fld.as_bytes();
+    std::optional<uint16_t> common_flags;
+    if (fld.id() == FtraceEvent::kSchedWakingFieldNumber) {
+      if (auto flags =
+              decoder.FindField(FtraceEvent::kCommonFlagsFieldNumber)) {
+        common_flags = static_cast<uint16_t>(flags.as_uint32());
+      }
+    }
 
     if (data.insert_ftrace_event) {
       if (fld.id() == FtraceEvent::kGenericFieldNumber) {
@@ -902,7 +909,8 @@ base::Status FtraceParser::ParseFtraceEvent(uint32_t cpu,
         ParseGenericFtrace(fld.id(), ts, cpu, pid, fld_bytes);
       } else if (fld.id() != FtraceEvent::kSchedSwitchFieldNumber) {
         // sched_switch parsing populates the raw table by itself
-        ParseTypedFtraceToRaw(fld.id(), ts, cpu, pid, fld_bytes, seq_state);
+        ParseTypedFtraceToRaw(fld.id(), ts, cpu, pid, fld_bytes, seq_state,
+                              common_flags.value_or(0));
       }
     }
     if (!data.parse_event) {
@@ -928,7 +936,7 @@ base::Status FtraceParser::ParseFtraceEvent(uint32_t cpu,
         break;
       }
       case FtraceEvent::kSchedWakingFieldNumber: {
-        ParseSchedWaking(ts, pid, fld_bytes);
+        ParseSchedWaking(ts, pid, fld_bytes, common_flags);
         break;
       }
       case FtraceEvent::kSchedProcessFreeFieldNumber: {
@@ -1799,7 +1807,8 @@ void FtraceParser::ParseTypedFtraceToRaw(
     uint32_t cpu,
     uint32_t tid,
     ConstBytes blob,
-    PacketSequenceStateGeneration* seq_state) {
+    PacketSequenceStateGeneration* seq_state,
+    uint32_t common_flags) {
   if (PERFETTO_UNLIKELY(!context_->config.ingest_ftrace_in_raw_table))
     return;
 
@@ -1816,8 +1825,12 @@ void FtraceParser::ParseTypedFtraceToRaw(
   auto ucpu = context_->cpu_tracker->GetOrCreateCpu(cpu);
   tables::FtraceEventTable::Id id =
       context_->storage->mutable_ftrace_event_table()
-          ->Insert(
-              {timestamp, message_strings.message_name_id, utid, {}, {}, ucpu})
+          ->Insert({timestamp,
+                    message_strings.message_name_id,
+                    utid,
+                    {},
+                    common_flags,
+                    ucpu})
           .id;
   auto inserter = context_->args_tracker->AddArgsTo(id);
 
@@ -1898,7 +1911,8 @@ void FtraceParser::ParseKprobe(int64_t timestamp,
 
 void FtraceParser::ParseSchedWaking(int64_t timestamp,
                                     uint32_t pid,
-                                    ConstBytes blob) {
+                                    ConstBytes blob,
+                                    std::optional<uint16_t> common_flags) {
   protos::pbzero::SchedWakingFtraceEvent::Decoder sw(blob);
   uint32_t wakee_pid = static_cast<uint32_t>(sw.pid());
   StringId name_id = context_->storage->InternString(sw.comm());
@@ -1907,8 +1921,8 @@ void FtraceParser::ParseSchedWaking(int64_t timestamp,
   context_->process_tracker->UpdateThreadName(wakee_utid, name_id,
                                               ThreadNamePriority::kFtrace);
   UniqueTid utid = context_->process_tracker->GetOrCreateThread(pid);
-  ThreadStateTracker::GetOrCreate(context_)->PushWakingEvent(timestamp,
-                                                             wakee_utid, utid);
+  ThreadStateTracker::GetOrCreate(context_)->PushWakingEvent(
+      timestamp, wakee_utid, utid, common_flags);
 }
 
 void FtraceParser::ParseSchedProcessFree(int64_t timestamp, ConstBytes blob) {

@@ -4150,8 +4150,12 @@ void CheckSingleEventMatchesBundled(
   };
 
   // Run one compact batch first to make sure the reused buffer does not leak
-  // into single-event mode.
-  process(TestConfigOptions{EnabledCompactSchedConfigForTesting()}, /*cpu=*/0);
+  // into single-event mode, and to check waking common_flags against it.
+  auto compact_pkts = process(
+      TestConfigOptions{EnabledCompactSchedConfigForTesting()}, /*cpu=*/0);
+  ASSERT_EQ(compact_pkts.size(), 1u);
+  const auto& compact_flags =
+      compact_pkts[0].ftrace_events().compact_sched().waking_common_flags();
 
   auto bundled_pkts = process(TestConfigOptions{}, /*cpu=*/0);
   ASSERT_EQ(bundled_pkts.size(), 1u);
@@ -4172,6 +4176,7 @@ void CheckSingleEventMatchesBundled(
     EXPECT_THAT(pkts[0].ftrace_events().event(), IsEmpty());
     EXPECT_FALSE(pkts[0].ftrace_events().has_compact_sched());
 
+    size_t waking_idx = 0;
     for (size_t i = 0; i < expected_events; ++i) {
       const auto& packet = pkts[i + 1];
       EXPECT_FALSE(packet.has_ftrace_events());
@@ -4185,6 +4190,13 @@ void CheckSingleEventMatchesBundled(
       actual.set_timestamp(packet.timestamp());
       auto expected = bundled_events[i];
       expected.set_cpu(static_cast<uint32_t>(cpu));
+      if (expected.has_sched_waking()) {
+        EXPECT_FALSE(expected.has_common_flags());
+        EXPECT_TRUE(packet.ftrace_event().has_common_flags());
+        ASSERT_LT(waking_idx, compact_flags.size());
+        expected.set_common_flags(
+            static_cast<uint32_t>(compact_flags[waking_idx++]));
+      }
       EXPECT_EQ(actual, expected);
     }
   }
