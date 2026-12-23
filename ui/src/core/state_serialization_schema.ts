@@ -100,6 +100,9 @@ export type SerializedWorkspace = z.infer<typeof WORKSPACE_SCHEMA>;
 export const APP_STATE_SCHEMA = z.object({
   version: z.number(),
   pinnedTracks: z.array(z.string()).default([]),
+  // Paths of expanded groups in the default workspace. An empty list means
+  // all groups were collapsed; absent in links saved before this was recorded.
+  expandedTrackGroups: z.array(z.array(z.string())).optional(),
   viewport: z
     .object({
       start: zTime,

@@ -14,20 +14,61 @@
 
 import './time_utils.scss';
 import m from 'mithril';
-import {Duration, type duration, type time, Time} from '../base/time';
+import {
+  Duration,
+  type duration,
+  formatTimezoneOffset,
+  type time,
+  Time,
+} from '../base/time';
 import type {Trace} from '../public/trace';
 import {DurationPrecision, TimestampFormat} from '../public/timeline';
 
-export function renderTimecode(time: time) {
-  const {dhhmmss, millis, micros, nanos} = Time.toTimecode(time);
+const NS_PER_SEC = 1_000_000_000n;
+const NS_PER_MIN = 60_000_000_000n;
+
+function renderTimecodeParts(
+  prefix: string,
+  {millis, micros, nanos}: {millis: string; micros: string; nanos: string},
+  suffix?: string,
+) {
   return m(
     'span.pf-timecode',
-    m('span.pf-timecode-hms', dhhmmss),
+    m('span.pf-timecode-hms', prefix),
     '.',
     m('span.pf-timecode-millis', millis),
     m('span.pf-timecode-micros', micros),
     m('span.pf-timecode-nanos', nanos),
+    suffix,
   );
+}
+
+export function renderTimecode(time: time) {
+  const tc = Time.toTimecode(time);
+  return renderTimecodeParts(tc.dhhmmss, tc);
+}
+
+export function renderIso8601Timestamp(
+  epochNs: bigint,
+  tzOffMin: number,
+): m.Children {
+  const offsetMins = Number.isFinite(tzOffMin) ? Math.trunc(tzOffMin) : 0;
+  const localEpochNs = epochNs + BigInt(offsetMins) * NS_PER_MIN;
+  const wholeSeconds =
+    localEpochNs >= 0n
+      ? localEpochNs / NS_PER_SEC
+      : (localEpochNs - (NS_PER_SEC - 1n)) / NS_PER_SEC;
+  const subSecondNs = localEpochNs - wholeSeconds * NS_PER_SEC;
+
+  const d = new Date(Number(wholeSeconds) * 1000);
+  if (Number.isNaN(d.getTime())) {
+    return epochNs.toString();
+  }
+  const dateTimePrefix = d.toISOString().slice(0, -5);
+  const tc = Time.toTimecode(Time.fromRaw(subSecondNs));
+  const tzSuffix = offsetMins === 0 ? 'Z' : formatTimezoneOffset(offsetMins);
+
+  return renderTimecodeParts(dateTimePrefix, tc, tzSuffix);
 }
 
 export function formatDuration(trace: Trace, dur: duration): string {

@@ -36,7 +36,21 @@ import {MEMMAP_GREY} from './smaps_categories';
 import type {SnapshotCluster} from './snapshot_clusters';
 import {formatBytesIec} from '../../../../base/bytes_format';
 
-const TITLE = 'Memory Map';
+const TITLE = 'Memory Mappings';
+
+export type SmapsGroup = 'anon' | 'file' | 'gfx';
+
+const GROUP_TITLE: Record<SmapsGroup, string> = {
+  file: 'File Mappings',
+  anon: 'Anonymous Mappings',
+  gfx: 'Graphics / Shared Mappings',
+};
+
+const GROUP_EMPTY_LABEL: Record<SmapsGroup, string> = {
+  file: 'file-backed',
+  anon: 'anonymous',
+  gfx: 'graphics / shared',
+};
 
 // One smaps path (VMA group) at a snapshot, with the full residency split.
 interface SmapsPathRow {
@@ -59,7 +73,7 @@ interface SmapsDetailData {
 // Two-level taxonomy for the tree view: top-level groups and their
 // subcategories, in display order. classifyMapping() assigns each path.
 const SMAPS_TREE: {
-  key: string;
+  key: SmapsGroup;
   label: string;
   color: string;
   subs: {key: string; label: string; color: string}[];
@@ -101,7 +115,7 @@ const SMAPS_TREE: {
 // Classifies one smaps path into a (group, sub) of SMAPS_TREE. Order matters:
 // graphics devices before the generic file-backed '/' check, and the dalvik
 // heap spaces before the generic dalvik bucket.
-function classifyMapping(path: string): {group: string; sub: string} {
+function classifyMapping(path: string): {group: SmapsGroup; sub: string} {
   if (/dmabuf|^\/dev\/ashmem/.test(path)) {
     return {group: 'gfx', sub: 'ashmem'};
   }
@@ -208,39 +222,18 @@ function emptyRow(path: string): SmapsPathRow {
   };
 }
 
-export interface SmapsDetailAttrs {
-  readonly trace: Trace;
-  readonly upid: number;
-  readonly activeCluster: SnapshotCluster;
-  readonly baseCluster?: SnapshotCluster;
-}
-
-export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
+// Shared query cache so switching between Memory Mappings filter subpages
+// (All, Files, Anon, Graphics/Shared) reuses one smaps fetch per snapshot.
+export class SmapsDataCache {
   private readonly slot = new AsyncMemo<SmapsDetailData>();
-  // View state.
-  private smapsFlat = false;
-  private smapsAllCols = false;
-  private smapsFilter = '';
-  // Collapsed group/subgroup keys in the tree.
-  private readonly collapsed = new Set<string>();
 
-  onremove() {
-    this.slot.dispose();
-  }
-
-  view({attrs}: m.Vnode<SmapsDetailAttrs>): m.Children {
-    const {trace, upid, activeCluster, baseCluster} = attrs;
-    const activeTs = activeCluster.smapsTs;
-    if (activeTs === undefined) {
-      return emptyPanel({
-        title: TITLE,
-        message: 'No smaps data in this trace for this process.',
-      });
-    }
-
-    const baseTs = baseCluster?.smapsTs;
-
-    const data = this.slot.use({
+  use(
+    trace: Trace,
+    upid: number,
+    activeTs: time,
+    baseTs: time | undefined,
+  ): SmapsDetailData | undefined {
+    return this.slot.use({
       key: {
         traceId: trace.traceInfo.uuid,
         upid,
@@ -258,19 +251,89 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
         return {rows, baseRows};
       },
     }).data;
-    if (data === undefined) {
-      return m('.pf-memscope-charts', loadingPanel({title: TITLE}));
+  }
+
+  dispose(): void {
+    this.slot.dispose();
+  }
+}
+
+export interface SmapsDetailAttrs {
+  readonly trace: Trace;
+  readonly upid: number;
+  readonly activeCluster: SnapshotCluster;
+  readonly baseCluster?: SnapshotCluster;
+  // Restricts the view (billboards, counts, and table) to a single top-level
+  // taxonomy group when set.
+  readonly groupFilter?: SmapsGroup;
+  // Optional shared cache owned by the parent page across filtered subpages.
+  readonly dataCache?: SmapsDataCache;
+}
+
+export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
+  private readonly fallbackCache = new SmapsDataCache();
+  // View state.
+  private smapsFlat = false;
+  private smapsAllCols = false;
+  private smapsFilter = '';
+  // Collapsed group/subgroup keys in the tree.
+  private readonly collapsed = new Set<string>();
+
+  onremove() {
+    this.fallbackCache.dispose();
+  }
+
+  view({attrs}: m.Vnode<SmapsDetailAttrs>): m.Children {
+    const {trace, upid, activeCluster, baseCluster, groupFilter, dataCache} =
+      attrs;
+    const title = groupFilter !== undefined ? GROUP_TITLE[groupFilter] : TITLE;
+    const activeTs = activeCluster.smapsTs;
+    if (activeTs === undefined) {
+      return emptyPanel({
+        title,
+        message: 'No smaps data in this trace for this process.',
+      });
     }
 
-    const {rows, baseRows} = data;
-    const comparing = baseRows !== undefined && baseCluster !== undefined;
+    const baseTs = baseCluster?.smapsTs;
+    const cache = dataCache ?? this.fallbackCache;
+    const data = cache.use(trace, upid, activeTs, baseTs);
+    if (data === undefined) {
+      return m('.pf-memscope-charts', loadingPanel({title}));
+    }
+
+    const allRows = data.rows;
+    const allBaseRows = data.baseRows;
+    const comparing = allBaseRows !== undefined && baseCluster !== undefined;
     if (
+      allRows.length === 0 &&
+      (allBaseRows === undefined || allBaseRows.length === 0)
+    ) {
+      return emptyPanel({
+        title,
+        message: 'No smaps data in this trace for this process.',
+      });
+    }
+
+    const matchesGroup = (r: SmapsPathRow) =>
+      groupFilter === undefined ||
+      classifyMapping(r.path).group === groupFilter;
+    const rows =
+      groupFilter !== undefined ? allRows.filter(matchesGroup) : allRows;
+    const baseRows =
+      allBaseRows !== undefined
+        ? groupFilter !== undefined
+          ? allBaseRows.filter(matchesGroup)
+          : allBaseRows
+        : undefined;
+    if (
+      groupFilter !== undefined &&
       rows.length === 0 &&
       (baseRows === undefined || baseRows.length === 0)
     ) {
       return emptyPanel({
-        title: TITLE,
-        message: 'No smaps data in this trace for this process.',
+        title,
+        message: `No ${GROUP_EMPTY_LABEL[groupFilter]} mappings in this snapshot.`,
       });
     }
 
@@ -408,7 +471,11 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
       }
 
       body = [];
-      for (const g of SMAPS_TREE) {
+      const visibleGroups =
+        groupFilter !== undefined
+          ? SMAPS_TREE.filter((g) => g.key === groupFilter)
+          : SMAPS_TREE;
+      for (const g of visibleGroups) {
         const subLists = g.subs
           .map((s) => ({
             meta: s,
@@ -419,45 +486,49 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
             (a, b) => sum(b.rows, (r) => r.rss) - sum(a.rows, (r) => r.rss),
           );
         if (subLists.length === 0) continue;
-        const groupRows = subLists.flatMap((s) => s.rows);
 
-        body.push(
-          m('tr.pf-memscope-smaps__group', {onclick: () => toggle(g.key)}, [
-            m('td', [chevron(g.key), swatch(g.color), ` ${g.label}`]),
-            sumCells(groupRows),
-          ]),
-        );
-        if (this.collapsed.has(g.key)) continue;
+        if (groupFilter === undefined) {
+          const groupRows = subLists.flatMap((s) => s.rows);
+          body.push(
+            m('tr.pf-memscope-smaps__group', {onclick: () => toggle(g.key)}, [
+              m('td', [chevron(g.key), swatch(g.color), ` ${g.label}`]),
+              sumCells(groupRows),
+            ]),
+          );
+          if (this.collapsed.has(g.key)) continue;
+        }
+
+        const subRowSelector =
+          groupFilter !== undefined
+            ? 'tr.pf-memscope-smaps__group'
+            : 'tr.pf-memscope-smaps__subgroup';
+        const subCellSelector =
+          groupFilter !== undefined ? 'td' : 'td.pf-memscope-smaps__lvl1';
+        const childIndent =
+          groupFilter !== undefined
+            ? 'pf-memscope-smaps__lvl1'
+            : 'pf-memscope-smaps__lvl2';
 
         for (const s of subLists) {
           const subKey = `${g.key}/${s.meta.key}`;
           body.push(
-            m(
-              'tr.pf-memscope-smaps__subgroup',
-              {onclick: () => toggle(subKey)},
-              [
-                m('td.pf-memscope-smaps__lvl1', [
-                  chevron(subKey),
-                  swatch(s.meta.color),
-                  ` ${s.meta.label} `,
-                  m('span.pf-memscope-smaps__count', `- ${s.rows.length} maps`),
-                ]),
-                sumCells(s.rows),
-              ],
-            ),
+            m(subRowSelector, {onclick: () => toggle(subKey)}, [
+              m(subCellSelector, [
+                chevron(subKey),
+                swatch(s.meta.color),
+                ` ${s.meta.label} `,
+                m('span.pf-memscope-smaps__count', `- ${s.rows.length} maps`),
+              ]),
+              sumCells(s.rows),
+            ]),
           );
           if (this.collapsed.has(subKey)) continue;
           const sorted = sortRows(s.rows);
           for (const r of sorted.slice(0, MAX_CHILD_ROWS)) {
-            body.push(pathRow(r, 'pf-memscope-smaps__lvl2'));
+            body.push(pathRow(r, childIndent));
           }
           if (sorted.length > MAX_CHILD_ROWS) {
-            body.push(
-              moreRow(
-                sorted.length - MAX_CHILD_ROWS,
-                'pf-memscope-smaps__lvl2',
-              ),
-            );
+            body.push(moreRow(sorted.length - MAX_CHILD_ROWS, childIndent));
           }
         }
       }
@@ -478,7 +549,7 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
 
     return m(
       Panel,
-      m(Panel.Header, {title: TITLE}),
+      m(Panel.Header, {title}),
       m(
         Panel.Body,
         m(Stack, {spacing: 'large'}, [
