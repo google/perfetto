@@ -18,12 +18,12 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPESQL_BUILTIN_FUNCTION_H_
 
 #include <cstdint>
-#include <optional>
 #include <string_view>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/expression.h"
+#include "src/trace_processor/core/exec/functions.h"
 
 namespace perfetto::trace_processor::pipesql {
 
@@ -52,10 +52,7 @@ class BuiltinFunction {
 
   // As written in SQL, in upper case.
   std::string_view name() const { return name_; }
-  // How many arguments it takes. No maximum if it takes any number from the
-  // minimum.
-  uint32_t min_arguments() const { return min_arguments_; }
-  std::optional<uint32_t> max_arguments() const { return max_arguments_; }
+  const core::exec::FunctionArguments& arguments() const { return arguments_; }
 
   // Adds what it stands for to `steps`, the last of them its result, given the
   // step computing each argument.
@@ -64,11 +61,8 @@ class BuiltinFunction {
 
  protected:
   BuiltinFunction(std::string_view name,
-                  uint32_t min_arguments,
-                  std::optional<uint32_t> max_arguments)
-      : name_(name),
-        min_arguments_(min_arguments),
-        max_arguments_(max_arguments) {}
+                  const core::exec::FunctionArguments& arguments)
+      : name_(name), arguments_(arguments) {}
   ~BuiltinFunction() = default;
 
  private:
@@ -76,15 +70,11 @@ class BuiltinFunction {
   virtual void Anchor() const;
 
   std::string_view name_;
-  uint32_t min_arguments_;
-  std::optional<uint32_t> max_arguments_;
+  core::exec::FunctionArguments arguments_;
 };
 
 // Every built-in.
 base::Span<const BuiltinFunction* const> BuiltinFunctions();
-
-// The built-in called `name`, in any case, or null if there is none.
-const BuiltinFunction* FindBuiltinFunction(std::string_view name);
 
 }  // namespace perfetto::trace_processor::pipesql
 

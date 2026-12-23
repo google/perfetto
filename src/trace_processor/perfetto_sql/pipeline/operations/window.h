@@ -23,6 +23,7 @@
 
 #include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -39,6 +40,8 @@ class Window final : public PlanOperation {
     // Its columns are the plan's. The default is read on the row itself where
     // the row read is outside the partition.
     core::exec::WindowCall call;
+    // The constant argument given, which its function is bound to once planned.
+    std::optional<Literal> constant;
     ColumnId output = 0;
   };
 

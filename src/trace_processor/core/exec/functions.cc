@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -77,13 +79,28 @@ base::Span<const ScalarFunction* const> ScalarFunctions() {
   return kAll;
 }
 
-const ScalarFunction* FindScalarFunction(std::string_view name) {
-  for (const ScalarFunction* function : ScalarFunctions()) {
-    if (base::CaseInsensitiveEqual(name, function->name())) {
-      return function;
-    }
+std::string FunctionArguments::ToString() const {
+  std::string out = max ? "" : "at least ";
+  out += std::to_string(min);
+  if (max && *max != min) {
+    out += " to " + std::to_string(*max);
   }
-  return nullptr;
+  return out + (min == 1 && max == min ? " argument" : " arguments");
+}
+
+std::string CallToString(std::string_view name,
+                         const FunctionArguments& arguments,
+                         base::Span<const std::string> columns,
+                         const std::string& constant) {
+  std::vector<std::string> all(columns.begin(), columns.end());
+  if (arguments.constant) {
+    size_t at = std::min<size_t>(*arguments.constant, all.size());
+    all.insert(all.begin() + static_cast<ptrdiff_t>(at), constant);
+  }
+  if (arguments.star) {
+    return std::string(name) + "(*)";
+  }
+  return std::string(name) + "(" + base::Join(all, ", ") + ")";
 }
 
 }  // namespace perfetto::trace_processor::core::exec

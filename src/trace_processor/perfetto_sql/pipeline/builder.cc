@@ -516,14 +516,15 @@ base::StatusOr<Builder::RelationWithColumns> Builder::Window(
     base::Span<const ColumnId> partition,
     base::Span<const SortKey> order,
     NameId name,
-    const core::exec::WindowCall& call) {
+    const core::exec::WindowCall& call,
+    const std::optional<Literal>& constant) {
   PERFETTO_CHECK(plan_ != nullptr);
   RETURN_IF_ERROR(CheckKeyCount(partition.size()));
   pipeline::Window window;
   window.partition_.assign(partition.begin(), partition.end());
   window.order_.assign(order.begin(), order.end());
   ColumnId value = plan_->AddColumn(name, ColumnType(call.column));
-  window.calls_.push_back({call, value});
+  window.calls_.push_back({call, constant, value});
   PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
   return RelationWithColumns{Relation{node_id}, {value}};
 }

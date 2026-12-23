@@ -477,21 +477,11 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const auto& window = static_cast<const Window&>(op);
     std::string out = "Window(";
     for (const WindowCall& call : window.spec_.calls) {
-      const WindowFunction& function = *call.function;
-      out += base::ToLower(std::string(function.name())) + " " +
-             Column(call.column);
-      for (WindowArgument argument : function.arguments()) {
-        switch (argument) {
-          case WindowArgument::kOffset:
-            out += " by " + std::to_string(call.offset);
-            break;
-          case WindowArgument::kDefault:
-            if (call.default_column) {
-              out += " else " + Column(*call.default_column);
-            }
-            break;
-        }
+      std::vector<std::string> columns = {Column(call.column)};
+      if (call.default_column) {
+        columns.push_back(Column(*call.default_column));
       }
+      out += call.function->ToString(columns);
       out += ", ";
     }
     out += Aggregates(window.spec_.aggregates);

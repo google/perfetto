@@ -95,12 +95,13 @@ TEST_F(ExpressionTest, ArithmeticPropagatesNulls) {
 
 TEST_F(ExpressionTest, CallsAreNullWhereAnArgumentIs) {
   Builder b;
-  b.Call(FindScalarFunction("max"), {b.Column(1), b.Column(2), b.Int(15)});
+  b.Call(FindFunction(ScalarFunctions(), "max"),
+         {b.Column(1), b.Column(2), b.Int(15)});
   EXPECT_THAT(Run(b.Take()), testing::ElementsAre(15, 20, kNull, 40, 50));
 
   test::Window(&batch_, 1, 4);
   Builder w;
-  w.Call(FindScalarFunction("min"), {w.Column(1), w.Column(2)});
+  w.Call(FindFunction(ScalarFunctions(), "min"), {w.Column(1), w.Column(2)});
   EXPECT_THAT(Run(w.Take()), testing::ElementsAre(0, kNull, 0, 5));
 }
 

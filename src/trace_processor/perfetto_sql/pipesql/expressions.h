@@ -18,10 +18,15 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPESQL_EXPRESSIONS_H_
 
 #include <cstdint>
+#include <string>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
+#include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 
 namespace perfetto::trace_processor::pipesql {
 
@@ -29,6 +34,19 @@ class Translator;
 
 // Translates AST node `expr`, which must be one integer constant.
 base::StatusOr<int64_t> TranslateInt64Literal(Translator*, uint32_t expr);
+
+// Translates AST node `expr`, which must be one constant other than NULL.
+base::StatusOr<pipeline::Literal> TranslateLiteral(Translator*, uint32_t expr);
+
+// The AST nodes of the arguments of `call`, at AST node `at`, to the function
+// called `name`. Refuses a call other than as it `takes`, whatever kind of
+// function it is.
+base::StatusOr<base::Span<const uint32_t>> CallArguments(
+    Translator*,
+    uint32_t at,
+    const SyntaqliteFunctionCall& call,
+    const std::string& name,
+    const core::exec::FunctionArguments& takes);
 
 // Whether AST node `expr` reads a column: TRUE and FALSE are values.
 bool IsColumnRef(Translator*, uint32_t expr);

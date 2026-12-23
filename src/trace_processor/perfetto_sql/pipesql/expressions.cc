@@ -360,15 +360,13 @@ base::Status TranslateWindowCall(Translator* t,
   if (!t->window_functions_allowed()) {
     return t->Unsupported(at, "a window function outside SELECT and EXTEND");
   }
-  const ex::WindowFunction* function = ex::FindWindowFunction(name);
+  const ex::WindowFunction* function =
+      ex::FindFunction(ex::WindowFunctions(), name);
   // Every aggregate has a form which reads a column.
   bool aggregate = !function && ex::FindAggregateFunction(
                                     name, /*reads_columns=*/true) != nullptr;
   if (!function && !aggregate) {
     return t->Unsupported(at, "window function " + name);
-  }
-  if (syntaqlite_node_is_present(n.filter_clause)) {
-    return t->Unsupported(n.filter_clause, "FILTER on a window function");
   }
   if (IsSpanPresent(over->ref_window_name) ||
       IsSpanPresent(over->base_window_name)) {
@@ -389,52 +387,31 @@ base::Status TranslateWindowCall(Translator* t,
     PushWindow(t, window, e);
     return base::OkStatus();
   }
-  const auto* args = syntaqlite_node_is_present(n.args)
-                         ? Node<SyntaqliteExprList>(p, n.args)
-                         : nullptr;
-  base::Span<const ex::WindowArgument> arguments = function->arguments();
-  uint32_t min = 1 + function->required_arguments();
-  auto max = static_cast<uint32_t>(1 + arguments.size());
-  if (n.flags.bits.distinct || !args || args->count < min ||
-      args->count > max) {
-    std::string counts = std::to_string(min);
-    if (min != max) {
-      counts += " to " + std::to_string(max);
+  const ex::FunctionArguments& takes = function->arguments();
+  ASSIGN_OR_RETURN(base::Span<const uint32_t> args,
+                   CallArguments(t, at, n, name, takes));
+  std::optional<Literal> constant;
+  std::vector<uint32_t> values;
+  for (uint32_t i = 0; i < args.size(); ++i) {
+    if (i == takes.constant) {
+      ASSIGN_OR_RETURN(constant, TranslateLiteral(t, args[i]));
+    } else {
+      values.push_back(args[i]);
     }
-    return t->Expected(at, name + " with " + counts + " arguments");
   }
+  // A default is converted to a type in common with the value, so both copy.
+  bool copy = values.size() > 1;
   ex::WindowCall item;
   item.function = function;
-  // A default is converted to a type in common with the value, so both copy.
-  bool copy = false;
-  for (uint32_t i = 1; i < args->count; ++i) {
-    copy = copy || arguments[i - 1] == ex::WindowArgument::kDefault;
-  }
-  ASSIGN_OR_RETURN(item.column, ColumnFor(t, syntaqlite_list_child_id(args, 0),
-                                          value, copy));
-  for (uint32_t i = 1; i < args->count; ++i) {
-    uint32_t arg = syntaqlite_list_child_id(args, i);
-    switch (arguments[i - 1]) {
-      case ex::WindowArgument::kOffset: {
-        base::StatusOr<int64_t> offset = TranslateInt64Literal(t, arg);
-        if (!offset.ok() || *offset < 0 || *offset > UINT32_MAX) {
-          return t->Expected(
-              arg,
-              "an offset which is an integer literal from 0 to 4294967295");
-        }
-        item.offset = static_cast<uint32_t>(*offset);
-        break;
-      }
-      case ex::WindowArgument::kDefault: {
-        ASSIGN_OR_RETURN(item.default_column,
-                         ColumnFor(t, arg, t->Name("default"), copy));
-        break;
-      }
-    }
+  ASSIGN_OR_RETURN(item.column, ColumnFor(t, values[0], value, copy));
+  if (copy) {
+    ASSIGN_OR_RETURN(item.default_column,
+                     ColumnFor(t, values[1], t->Name("default"), copy));
   }
   ASSIGN_OR_RETURN(WindowRows rows, TranslateWindowRows(t, over));
-  ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), rows.partition,
-                                                    rows.order, value, item));
+  ASSIGN_OR_RETURN(auto window,
+                   t->builder().Window(t->root(), rows.partition, rows.order,
+                                       value, item, constant));
   PushWindow(t, window, e);
   return base::OkStatus();
 }
@@ -447,30 +424,19 @@ base::Status TranslateFunction(Translator* t,
   if (syntaqlite_node_is_present(n.over_clause)) {
     return TranslateWindowCall(t, at, n, e);
   }
-  std::string name = base::ToLower(SpanText(t->parser(), n.func_name));
-  const BuiltinFunction* builtin = FindBuiltinFunction(name);
-  const ex::ScalarFunction* scalar =
-      builtin ? nullptr : ex::FindScalarFunction(name);
+  std::string name = base::ToUpper(SpanText(t->parser(), n.func_name));
+  const auto* builtin = ex::FindFunction(BuiltinFunctions(), name);
+  const auto* scalar = ex::FindFunction(ex::ScalarFunctions(), name);
   if (!builtin && !scalar) {
     return t->Unsupported(at, "calling this function");
   }
-  if (n.flags.bits.distinct || n.flags.bits.star ||
-      syntaqlite_node_is_present(n.filter_clause) ||
-      !syntaqlite_node_is_present(n.args)) {
-    return t->Unsupported(at, "this form of " + name);
-  }
-  const auto& args = Node<SyntaqliteNode>(t->parser(), n.args)->expr_list;
-  uint32_t min = builtin ? builtin->min_arguments() : scalar->min_arguments();
-  std::optional<uint32_t> max =
-      builtin ? builtin->max_arguments() : scalar->max_arguments();
-  if (args.count < min || (max && args.count > *max)) {
-    return t->Expected(at, name + " to have " + (max ? "" : "at least ") +
-                               std::to_string(min) + " arguments");
-  }
+  ASSIGN_OR_RETURN(
+      base::Span<const uint32_t> args,
+      CallArguments(t, at, n, name,
+                    builtin ? builtin->arguments() : scalar->arguments()));
   std::vector<uint32_t> values;
-  for (uint32_t i = 0; i < args.count; ++i) {
-    ASSIGN_OR_RETURN(uint32_t value,
-                     TranslateOperand(t, args.children[i], depth, e));
+  for (uint32_t arg : args) {
+    ASSIGN_OR_RETURN(uint32_t value, TranslateOperand(t, arg, depth, e));
     values.push_back(value);
   }
   if (builtin) {
@@ -482,7 +448,8 @@ base::Status TranslateFunction(Translator* t,
   for (uint32_t value : values) {
     Push(e, ex::MakeStep(Op::kArgument, value, 0));
   }
-  ex::ExprStep call = ex::MakeStep(Op::kCall, first, args.count);
+  ex::ExprStep call =
+      ex::MakeStep(Op::kCall, first, static_cast<uint32_t>(values.size()));
   call.function = scalar;
   Push(e, call);
   return base::OkStatus();
@@ -686,6 +653,41 @@ base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
     return t->Unsupported(expr, "a value other than an integer literal");
   }
   return value->int_value;
+}
+
+base::StatusOr<Literal> TranslateLiteral(Translator* t, uint32_t expr) {
+  ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
+  if (!value) {
+    return t->Unsupported(expr, "NULL here");
+  }
+  return *value;
+}
+
+base::StatusOr<base::Span<const uint32_t>> CallArguments(
+    Translator* t,
+    uint32_t at,
+    const SyntaqliteFunctionCall& call,
+    const std::string& name,
+    const ex::FunctionArguments& takes) {
+  if (call.flags.bits.distinct) {
+    return t->Unsupported(at, "DISTINCT");
+  }
+  if (syntaqlite_node_is_present(call.filter_clause)) {
+    return t->Unsupported(call.filter_clause, "FILTER");
+  }
+  if (call.flags.bits.star != takes.star) {
+    return t->Expected(at, takes.star ? name + "(*)"
+                                      : name + " to have " + takes.ToString());
+  }
+  base::Span<const uint32_t> args;
+  if (syntaqlite_node_is_present(call.args)) {
+    const auto& list = Node<SyntaqliteNode>(t->parser(), call.args)->expr_list;
+    args = {list.children, list.children + list.count};
+  }
+  if (!takes.Allows(static_cast<uint32_t>(args.size()))) {
+    return t->Expected(at, name + " to have " + takes.ToString());
+  }
+  return args;
 }
 
 bool IsColumnRef(Translator* t, uint32_t expr) {

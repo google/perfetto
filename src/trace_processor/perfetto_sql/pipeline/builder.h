@@ -237,7 +237,8 @@ class Builder {
       base::Span<const ColumnId> partition,
       base::Span<const SortKey> order,
       NameId name,
-      const core::exec::WindowCall& call);
+      const core::exec::WindowCall& call,
+      const std::optional<Literal>& constant);
   // Every row with `items` of the rows of its partition, up to and including
   // those which tie with it on `order`: of all of them if that is empty.
   base::StatusOr<RelationWithColumns> WindowAggregate(

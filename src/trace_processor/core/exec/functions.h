@@ -20,14 +20,61 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <variant>
 
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/expression.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// The value of an argument which must be written in the query, e.g. the 2 of
+// LAG(ts, 2).
+using FunctionConstant = std::variant<int64_t, double, std::string_view>;
+
+// The arguments a SQL function takes. Every kind of function declares them with
+// this, so calls to all of them are checked and read alike.
+struct FunctionArguments {
+  // How many must be given.
+  uint32_t min;
+  // How many may be. No maximum if the last can be repeated.
+  std::optional<uint32_t> max;
+  // The argument which must be a constant, if one must. The function checks and
+  // keeps it itself, as it is bound. The others are values read from each row.
+  std::optional<uint32_t> constant;
+  // Whether the function takes `*` instead of arguments (e.g. COUNT(*)).
+  bool star = false;
+
+  bool Allows(uint32_t count) const {
+    return count >= min && (!max || count <= *max);
+  }
+  // How many it takes, e.g. `1 to 3 arguments`.
+  std::string ToString() const;
+};
+
+// A call to function `name` as written in SQL: `columns` are what it reads, and
+// `constant` its constant argument, if it takes one.
+std::string CallToString(std::string_view name,
+                         const FunctionArguments& arguments,
+                         base::Span<const std::string> columns,
+                         const std::string& constant);
+
+// The first of `functions` called `name`, in any case, or null if there is
+// none.
+template <typename T>
+const T* FindFunction(base::Span<const T* const> functions,
+                      std::string_view name) {
+  for (const T* function : functions) {
+    if (base::CaseInsensitiveEqual(name, function->name())) {
+      return function;
+    }
+  }
+  return nullptr;
+}
 
 // What a scalar function reads for one batch.
 struct ScalarInput {
@@ -56,16 +103,14 @@ class ScalarFunction {
 
   // As written in SQL, in upper case.
   std::string_view name() const { return name_; }
-  // How many arguments it takes. No maximum if its last can be repeated.
-  uint32_t min_arguments() const {
-    return static_cast<uint32_t>(arguments_.size());
-  }
-  std::optional<uint32_t> max_arguments() const {
-    return repeats_last_ ? std::nullopt : std::make_optional(min_arguments());
+  FunctionArguments arguments() const {
+    auto count = static_cast<uint32_t>(types_.size());
+    return {count, repeats_last_ ? std::nullopt : std::make_optional(count),
+            std::nullopt};
   }
   // The type of argument `i`.
   StorageType argument(uint32_t i) const {
-    return arguments_[i < arguments_.size() ? i : arguments_.size() - 1];
+    return types_[i < types_.size() ? i : types_.size() - 1];
   }
   StorageType output() const { return output_; }
 
@@ -76,13 +121,14 @@ class ScalarFunction {
   virtual void Compute(const ScalarInput& in, void* out) const = 0;
 
  protected:
-  // `arguments` must outlive this, and not be empty.
+  // `types` are those of its arguments. They must outlive this, and not be
+  // empty.
   ScalarFunction(std::string_view name,
-                 base::Span<const StorageType> arguments,
+                 base::Span<const StorageType> types,
                  bool repeats_last,
                  StorageType output)
       : name_(name),
-        arguments_(arguments),
+        types_(types),
         repeats_last_(repeats_last),
         output_(output) {}
   ~ScalarFunction() = default;
@@ -92,7 +138,7 @@ class ScalarFunction {
   virtual void Anchor() const;
 
   std::string_view name_;
-  base::Span<const StorageType> arguments_;
+  base::Span<const StorageType> types_;
   bool repeats_last_;
   StorageType output_;
 };
@@ -100,10 +146,6 @@ class ScalarFunction {
 // Every function. Of those with one name, any whose arguments an integer can
 // be widened to come after the one which takes integers.
 base::Span<const ScalarFunction* const> ScalarFunctions();
-
-// The first function called `name`, in any case, or null if there is none. The
-// others like it differ only in the types they read.
-const ScalarFunction* FindScalarFunction(std::string_view name);
 
 }  // namespace perfetto::trace_processor::core::exec
 

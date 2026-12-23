@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/variant.h"
@@ -26,6 +27,7 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
@@ -163,6 +165,29 @@ void SerializeLiteral(PlanCodec& c, Literal* literal) {
       c.Pod(&literal->bound);
       break;
   }
+}
+
+void SerializeLiteral(PlanCodec& c, std::optional<Literal>* literal) {
+  bool present = literal->has_value();
+  c.Pod(&present);
+  if (!present) {
+    return;
+  }
+  if (!*literal) {
+    literal->emplace();
+  }
+  SerializeLiteral(c, &**literal);
+}
+
+core::exec::FunctionConstant ToFunctionConstant(const Literal& literal) {
+  PERFETTO_CHECK(!literal.is_given());
+  if (literal.is_string()) {
+    return std::string_view(literal.text);
+  }
+  if (literal.is_double()) {
+    return literal.double_value;
+  }
+  return literal.int_value;
 }
 
 }  // namespace perfetto::trace_processor::pipeline
