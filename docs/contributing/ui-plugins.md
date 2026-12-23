@@ -179,6 +179,51 @@ async onTraceLoad(trace: Trace) {
 }
 ```
 
+### Plugin performance contract
+
+Every plugin runs on every trace loaded by users who have it enabled. Follow
+these four rules to keep trace load fast and plugin UI well-behaved:
+
+1. **Avoid empty-run SQL tax:** Keep `onTraceLoad()` fast on traces without
+   matching data by ensuring the underlying SQL stdlib query returns quickly
+   when empty, rather than duplicating track-type filter strings
+   (`WHERE type = '...'`) in UI code. Return early in `onTraceLoad()` when the
+   query returns zero rows (`res.numRows() === 0`), before registering tracks,
+   tabs, or running follow-up queries:
+
+   ```ts
+   async onTraceLoad(ctx: Trace): Promise<void> {
+     const res = await ctx.engine.query(`
+       INCLUDE PERFETTO MODULE android.power_rails;
+       SELECT track_id, power_rail_name FROM android_power_rails_metadata;
+     `);
+     if (res.numRows() === 0) {
+       return;
+     }
+     // Register tracks, tabs, and follow-up queries only when rows exist.
+   }
+   ```
+
+2. **Scope eager work in `onTraceLoad()`:** Doing upfront work during trace
+   load can make sense when a trace actually contains relevant data and users
+   expect snappy interaction afterward. Focus first on ensuring empty-trace
+   queries finish in ~0ms and exit early (rule 1), and reserve lazy-loading
+   (on first click, slice selection, tab open, or command) for heavy plugins
+   whose underlying data appears on most traces (like `AndroidInputLifecycle`).
+
+3. **Avoid default-enabled dead weight:** Only request inclusion in
+   [default plugins](#default-plugins) for plugins that benefit a broad set of
+   traces and add near-zero `onTraceLoad()` cost when their data is absent.
+   Niche or domain-specific plugins belong opt-in unless their empty-trace
+   overhead is negligible.
+
+4. **Avoid unattributed UI overlays:** Render overlays, modals, popups, and
+   tabs through the standard plugin and widget APIs (`registerOverlay`,
+   `registerTab`, `showModal`, `Popup`, `FeatureArea`) rather than mounting raw
+   DOM nodes directly onto `document.body`. This keeps lifecycle cleanup,
+   z-index layering, UI ownership, and
+   [feature attribution](#feature-attribution) intact.
+
 ## Plugin API
 
 For more detailed information and documentation please consult the API source in
