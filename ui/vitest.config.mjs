@@ -30,6 +30,14 @@ export default defineConfig({
   // Vitest uses cwd — which is the build's out dir when invoked from build.mjs,
   // so test discovery fails and the cache lands in the wrong place.
   root: __dirname,
+  resolve: {
+    alias: [
+      {
+        find: /.*\/trace_processor_32_stub$/,
+        replacement: path.join(__dirname, 'src/gen/trace_processor'),
+      },
+    ],
+  },
   plugins: [
     // *.grammar imports used by codemirror plugins.
     lezer(),

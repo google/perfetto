@@ -103,6 +103,7 @@ DEPS_ALLOWLIST = [
     ('/traceconv/index', '/gen/traceconv'),
     ('/engine/wasm_bridge', '/trace_processor/wasm_modules'),
     ('/engine_bench/worker', '/engine/wasm_bridge'),
+    ('/trace_processor/test_engine', '/engine/wasm_bridge'),
     ('/trace_processor/wasm_modules', '/gen/trace_processor*'),
     ('/trace_processor/sql_utils/*', '/trace_processor/*'),
     ('/protos/index', '/gen/protos'),
@@ -308,6 +309,12 @@ def get_node_modules(graph):
 
 
 def check_one_import(src, dst, allowlist, plugin_declared_deps, node_modules):
+  # test_engine is Node.js-only and must never be imported from shipped code.
+  if dst == '/trace_processor/test_engine' and not src.endswith(
+      ('_unittest', '_jsdomtest')):
+    print('Import not allowed %s -> %s (test-only module)' % (src, dst))
+    return False
+
   # Translate node_module deps into the wildcard '%node_modules%' so it can be
   # treated as a single entity.
   if dst in node_modules:
