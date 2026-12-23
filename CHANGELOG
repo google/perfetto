@@ -78,6 +78,9 @@ Unreleased:
    * Added ISO-8601 realtime timestamp display with timezone offset / `Z`.
    * Constrained tall popups and popup menus to scroll within the available
      viewport or overlay container height.
+   * Added the memory cgroup (memcg) counters recorded by the `linux.cgroup`
+     data source: by cgroup under "Memory cgroup" in the memory group, and
+     for the cgroups of processes also in the process's track group.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and
