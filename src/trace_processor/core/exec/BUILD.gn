@@ -48,6 +48,8 @@ source_set("exec") {
     "expression.h",
     "filter.cc",
     "filter.h",
+    "functions.cc",
+    "functions.h",
     "graph_tree.cc",
     "graph_tree.h",
     "group_table.cc",

@@ -3247,6 +3247,60 @@ class PerfettoPipeline(TestSuite):
         4,0
         """))
 
+  def test_computed_max_and_min_match_sqlite(self):
+    query = """
+        id, max(n, m) AS a, min(n, m, id) AS b, max(d, 1.0, 0.25) AS c,
+        MIN(n, d) AS e, max(n * 2, m + 1) AS f, max(min(n, 3), id) AS g,
+        max(n, NULL) AS h, max(coalesce(n, 0), id) AS i,
+        coalesce(max(n, m), -1) AS j, max(n, m) > 5 AS k,
+        iif(max(n, id) = id, 'id', 'n') AS l
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 5 AS n, 6 AS m, 2.5 AS d
+        UNION ALL SELECT 2, NULL, 6, 0.0
+        UNION ALL SELECT 3, -4, NULL, NULL
+        UNION ALL SELECT 4, 9, 7, -0.5;
+
+        CREATE PERFETTO TABLE plain AS
+        SELECT {query} FROM t WHERE max(id, n) > 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM t |> WHERE max(id, n) > 1 |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        3,0
+        """))
+
+  def test_computed_max_refuses_strings(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'a' AS s;
+        FROM t |> EXTEND max(n, s) AS a;
+        """,
+        out=ExpectedError('expected arguments of types MAX takes'))
+
+  def test_computed_max_needs_two_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND max(n) AS a;
+        """,
+        out=ExpectedError('max to have at least 2 arguments'))
+
   # More rows than one word of validity holds, with nulls on both sides and not
   # lined up with a word, so the choice between them crosses words.
   def test_computed_coalesce_and_iif_match_sqlite_across_words(self):

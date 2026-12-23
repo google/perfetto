@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -31,6 +32,7 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -41,7 +43,6 @@ namespace {
 
 namespace ex = core::exec;
 using Op = ex::ExprStep::Op;
-using Type = ex::ExprType;
 
 bool IsArithmetic(Op op) {
   return op == Op::kAdd || op == Op::kSub || op == Op::kMul || op == Op::kDiv ||
@@ -111,26 +112,17 @@ Op StepOfOp(core::Op op) {
 // of whatever it meets.
 enum class Kind : uint8_t { kInt64, kDouble, kString, kNull, kUnknown };
 
+Kind KindOf(core::StorageType type) {
+  return type.Is<core::Double>()   ? Kind::kDouble
+         : type.Is<core::String>() ? Kind::kString
+                                   : Kind::kInt64;
+}
+
 Kind KindOf(const PlanType& type) {
   if (type.is_null()) {
     return Kind::kNull;
   }
-  if (!type.storage()) {
-    return Kind::kUnknown;
-  }
-  if (type.Is<core::String>()) {
-    return Kind::kString;
-  }
-  if (type.Is<core::Double>()) {
-    return Kind::kDouble;
-  }
-  return Kind::kInt64;
-}
-
-Type TypeOf(Kind kind) {
-  return kind == Kind::kDouble   ? Type::kDouble
-         : kind == Kind::kString ? Type::kString
-                                 : Type::kInt64;
+  return type.storage() ? KindOf(*type.storage()) : Kind::kUnknown;
 }
 
 core::StorageType StorageOf(Kind kind) {
@@ -189,12 +181,12 @@ class Typer {
     ex::ExprStep step;
     if (kinds_[i] == Kind::kNull) {
       step.op = Op::kNull;
-      step.type = TypeOf(kind);
+      step.type = StorageOf(kind);
       return Add(step);
     }
     if (kinds_[i] == Kind::kInt64 && kind == Kind::kDouble) {
       step.op = Op::kToDouble;
-      step.type = Type::kDouble;
+      step.type = core::Double{};
       step.a = regs_[i];
       return Add(step);
     }
@@ -219,7 +211,7 @@ class Typer {
         return base::ErrStatus("columns of a known type");
       }
       ex::ExprStep step = ex::MakeStep(Op::kColumn, 0, 0);
-      step.type = TypeOf(kind);
+      step.type = StorageOf(kind);
       step.a = *rows_->PositionOf(column);
       *reg = Add(step);
       return kind;
@@ -232,11 +224,11 @@ class Typer {
         step.int_value = literal.int_value;
         step.double_value = literal.double_value;
         if (literal.is_string()) {
-          step.type = Type::kString;
+          step.type = core::String{};
           step.int_value =
               pool_->InternString(base::StringView(literal.text)).raw_id();
         } else if (literal.is_double()) {
-          step.type = Type::kDouble;
+          step.type = core::Double{};
         }
         *reg = Add(step);
       }
@@ -266,10 +258,17 @@ class Typer {
     if (node.op == Op::kCase) {
       return TypeCase(node, reg);
     }
+    if (node.op == Op::kArgument) {
+      *reg = regs_[node.a];
+      return kinds_[node.a];
+    }
+    if (node.op == Op::kCall) {
+      return TypeCall(node, reg);
+    }
     if (node.op == Op::kIsNull || node.op == Op::kIsNotNull) {
       if (rows_) {
         ex::ExprStep step = node;
-        step.type = Type::kInt64;
+        step.type = core::Int64{};
         step.a =
             Materialize(node.a, kinds_[node.a] == Kind::kNull ? Kind::kInt64
                                                               : kinds_[node.a]);
@@ -298,7 +297,7 @@ class Typer {
     if (rows_) {
       ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
                                        Materialize(node.b, kind));
-      step.type = TypeOf(kind);
+      step.type = StorageOf(kind);
       *reg = Add(step);
     }
     return kind;
@@ -330,7 +329,7 @@ class Typer {
       Kind kind = a == b ? a : Kind::kDouble;
       ex::ExprStep step = ex::MakeStep(node.op, Materialize(node.a, kind),
                                        Materialize(node.b, kind));
-      step.type = Type::kInt64;
+      step.type = core::Int64{};
       *reg = Add(step);
     }
     return Kind::kInt64;
@@ -351,11 +350,11 @@ class Typer {
       return Add(step);
     }
     ex::ExprStep literal = ex::MakeStep(Op::kConstant, 0, 0);
-    literal.type = double_value ? Type::kDouble : Type::kInt64;
+    literal.type = StorageOf(kinds_[value]);
     literal.int_value = resolved.literal.int_value;
     literal.double_value = resolved.literal.double_value;
     ex::ExprStep step = ex::MakeStep(op, regs_[value], Add(literal));
-    step.type = Type::kInt64;
+    step.type = core::Int64{};
     return Add(step);
   }
 
@@ -391,14 +390,14 @@ class Typer {
     std::vector<ex::ExprStep> branches;
     for (uint32_t k = 0; k < node.b; ++k) {
       ex::ExprStep when = ex::MakeStep(Op::kWhen, 0, 0);
-      when.type = TypeOf(kind);
+      when.type = StorageOf(kind);
       when.a = whens[k].a == ex::ExprStep::kPresent ? ex::ExprStep::kPresent
                                                     : AddCondition(whens[k].a);
       when.b = Materialize(whens[k].b, kind);
       branches.push_back(when);
     }
     ex::ExprStep step = ex::MakeStep(Op::kCase, 0, 0);
-    step.type = TypeOf(kind);
+    step.type = StorageOf(kind);
     step.c = Materialize(node.c, kind);
     step.b = node.b;
     for (const ex::ExprStep& when : branches) {
@@ -411,6 +410,64 @@ class Typer {
     return kind;
   }
 
+  // Whether `function` can read the arguments of the kCall `node`, an integer
+  // widening to a double.
+  bool Takes(const ex::ScalarFunction& function,
+             const ex::ExprStep& node) const {
+    for (uint32_t k = 0; k < node.b; ++k) {
+      Kind want = KindOf(function.argument(k));
+      Kind got = kinds_[node.a + k];
+      if (got != want && got != Kind::kNull && got != Kind::kUnknown &&
+          !(got == Kind::kInt64 && want == Kind::kDouble)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // A call names any function of its name: the one called is the first which
+  // takes its arguments.
+  base::StatusOr<Kind> TypeCall(const ex::ExprStep& node, uint32_t* reg) {
+    const ex::ScalarFunction* function = nullptr;
+    for (const ex::ScalarFunction* f : ex::ScalarFunctions()) {
+      if (f->name() == node.function->name() && Takes(*f, node)) {
+        function = f;
+        break;
+      }
+    }
+    if (!function) {
+      return base::ErrStatus("arguments of types %s takes",
+                             std::string(node.function->name()).c_str());
+    }
+    const Kind* first = kinds_.data() + node.a;
+    const Kind* last = first + node.b;
+    if (std::find(first, last, Kind::kUnknown) != last) {
+      return Kind::kUnknown;
+    }
+    // A call with a NULL is NULL.
+    if (std::find(first, last, Kind::kNull) != last) {
+      return Kind::kNull;
+    }
+    if (rows_) {
+      std::vector<ex::ExprStep> arguments;
+      for (uint32_t k = 0; k < node.b; ++k) {
+        core::StorageType type = function->argument(k);
+        arguments.push_back(ex::MakeStep(
+            Op::kArgument, Materialize(node.a + k, KindOf(type)), 0));
+        arguments.back().type = type;
+      }
+      auto at = static_cast<uint32_t>(program_->steps.size());
+      for (const ex::ExprStep& argument : arguments) {
+        Add(argument);
+      }
+      ex::ExprStep step = ex::MakeStep(Op::kCall, at, node.b);
+      step.type = function->output();
+      step.function = function;
+      *reg = Add(step);
+    }
+    return KindOf(function->output());
+  }
+
   // The register holding node `i` as an integer condition. A double is true
   // unless it is zero.
   uint32_t AddCondition(uint32_t i) {
@@ -418,7 +475,7 @@ class Typer {
       return Materialize(i, Kind::kInt64);
     }
     ex::ExprStep zero = ex::MakeStep(Op::kConstant, 0, 0);
-    zero.type = Type::kDouble;
+    zero.type = core::Double{};
     ex::ExprStep step = ex::MakeStep(Op::kNe, regs_[i], Add(zero));
     return Add(step);
   }
@@ -435,7 +492,7 @@ class Typer {
       uint32_t a = AddCondition(node.a);
       ex::ExprStep step =
           ex::MakeStep(node.op, a, unary ? 0 : AddCondition(node.b));
-      step.type = Type::kInt64;
+      step.type = core::Int64{};
       *reg = Add(step);
     }
     return Kind::kInt64;
@@ -494,7 +551,7 @@ class Typer {
     }
     if (rows_) {
       ex::ExprStep step = node;
-      step.type = Type::kInt64;
+      step.type = core::Int64{};
       step.a = regs_[node.a];
       step.b = static_cast<uint32_t>(program_->patterns.size());
       program_->patterns.push_back(expr_->literals[node.b].text);
@@ -726,6 +783,9 @@ void SerializeExpr(PlanCodec& c, Expr* e) {
     c.Pod(&node.a);
     c.Pod(&node.b);
     c.Pod(&node.c);
+    if (node.op == Op::kCall) {
+      c.OneOf(ex::ScalarFunctions(), &node.function);
+    }
   }
   e->literals.resize(c.Count(e->literals.size()));
   for (Literal& literal : e->literals) {
