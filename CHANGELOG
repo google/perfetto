@@ -67,6 +67,9 @@ Unreleased:
      They now match SQLite.
    * Added import of the memcg values recorded by the `linux.cgroup` data
      source, as counter tracks per cgroup.
+   * Fixed JSON traces losing precision when `ts`, `dur`, `tts` or `tdur` are
+     large fractional numbers, e.g. microseconds since the Unix epoch. They
+     were rounded to ~250ns, which could make nested slices overlap.
   UI:
    * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
      `Embedder.branding.badge`. `Embedder.branding` can also replace the

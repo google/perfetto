@@ -691,10 +691,13 @@ class Iterator {
       return e;
     }
     // Parse the value itself.
+    const char* value_start = cur;
     if (auto e = ParseValue(cur, end_, value_, unescaped_str_value_, status_);
         PERFETTO_UNLIKELY(e != ReturnCode::kOk)) {
       return e;
     }
+    raw_value_ =
+        std::string_view(value_start, static_cast<size_t>(cur - value_start));
     // Handle comma or closing brace after the value.
     if (auto e = OnPostValue(cur); e != ReturnCode::kOk) {
       return e;
@@ -754,10 +757,13 @@ class Iterator {
       return ReturnCode::kOk;
     }
     // Otherwise, parse the primitive value.
+    const char* value_start = cur;
     if (auto e = ParseValue(cur, end_, value_, unescaped_str_value_, status_);
         PERFETTO_UNLIKELY(e != ReturnCode::kOk)) {
       return e;
     }
+    raw_value_ =
+        std::string_view(value_start, static_cast<size_t>(cur - value_start));
     // Handle comma or closing brace/bracket after the value.
     if (auto e = OnPostValue(cur); e != ReturnCode::kOk) {
       return e;
@@ -812,6 +818,10 @@ class Iterator {
   std::string_view key() const { return key_; }
   // Returns the value of the last parsed field or array element.
   const JsonValue& value() const { return value_; }
+  // Returns the unparsed JSON text of `value()` (including the quotes for
+  // strings). Useful for numbers which cannot be exactly represented by a
+  // double. Not updated when ParseAndRecurse enters an object or array.
+  std::string_view raw_value() const { return raw_value_; }
   // Returns the current parsing position in the input buffer.
   const char* cur() const { return cur_; }
   // Returns the status of the last operation (Ok or an error).
@@ -925,6 +935,8 @@ class Iterator {
   std::string unescaped_str_value_;
   // Holds the most recently parsed JSON value.
   JsonValue value_;
+  // The JSON text `value_` was parsed from.
+  std::string_view raw_value_;
   // Stores the success/failure status of parsing operations.
   base::Status status_;
   // Stack to keep track of nested JSON structures (objects/arrays).
