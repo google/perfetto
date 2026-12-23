@@ -22,7 +22,6 @@
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"

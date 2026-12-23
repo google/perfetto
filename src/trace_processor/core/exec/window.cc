@@ -25,13 +25,12 @@
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
-#include "src/trace_processor/core/exec/buffer_pool.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/context.h"
-#include "src/trace_processor/core/exec/group_table.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/core/exec/hash_aggregate.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/window_function.h"
 
 namespace perfetto::trace_processor::core::exec {
 

@@ -26,8 +26,8 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/functions.h"
-#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor {

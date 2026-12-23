@@ -25,7 +25,6 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/assert_type.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -34,8 +33,7 @@
 #include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/tree_accumulate.h"
-#include "src/trace_processor/core/exec/tree_key_paths.h"
-#include "src/trace_processor/core/exec/tree_number_nodes.h"
+#include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 // What each step costs run through a pipeline, as a plan runs it: over many

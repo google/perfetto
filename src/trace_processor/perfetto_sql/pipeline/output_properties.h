@@ -29,9 +29,9 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/dataframe_windows.h"
+#include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 

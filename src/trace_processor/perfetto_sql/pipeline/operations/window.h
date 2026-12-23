@@ -21,7 +21,7 @@
 #include <optional>
 #include <vector>
 
-#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"

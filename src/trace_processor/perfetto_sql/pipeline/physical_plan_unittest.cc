@@ -15,7 +15,6 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/physical_plan_test_utils.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -35,22 +34,20 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/param_value.h"
-#include "src/trace_processor/core/exec/row_cursor.h"
-#include "src/trace_processor/core/exec/variant.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
-#include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_passes.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_test_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/test_catalog.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/sqlite/sqlite_connection.h"

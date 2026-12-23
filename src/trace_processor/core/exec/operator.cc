@@ -21,7 +21,7 @@
 #include <utility>
 
 #include "perfetto/base/status.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/row_batch.h"
 
 namespace perfetto::trace_processor::core::exec {
 

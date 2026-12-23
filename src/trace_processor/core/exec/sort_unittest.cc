@@ -14,12 +14,11 @@
  * limitations under the License.
  */
 
-#include "src/trace_processor/core/exec/sort.h"
-
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -28,12 +27,11 @@
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/row_cursor.h"
-#include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -291,6 +289,53 @@ TEST(SortTest, ServesSparseColumnsInPlace) {
   EXPECT_THAT(ids, testing::ElementsAre(1, 4, 5, 2, 3, 0));
   EXPECT_THAT(values,
               testing::ElementsAre(std::nullopt, std::nullopt, 5, 10, 20, 30));
+}
+
+}  // namespace
+
+namespace {
+
+struct Output {
+  std::vector<uint32_t> ids;
+  std::vector<uint32_t> groups;
+  base::Status status;
+};
+
+// Runs `grouped_sort` over `source`, as a plan runs it.
+Output Drain(const Source& source, std::unique_ptr<GroupedSort> grouped_sort) {
+  test::AfterBreaker run(source, {}, std::move(grouped_sort));
+  Output out;
+  out.status = run.Drain([&out](const RowBatch& batch) {
+    for (uint32_t id : test::ReadColumn<uint32_t>(batch, 0)) {
+      out.ids.push_back(id);
+    }
+    for (uint32_t group : test::ReadColumn<uint32_t>(batch, 2)) {
+      out.groups.push_back(group);
+    }
+  });
+  return out;
+}
+
+// A GroupedSort that groups by `column` and sorts each group by `keys`.
+std::unique_ptr<GroupedSort> GroupOn(uint32_t column,
+                                     FlexVector<SortKey> keys = {}) {
+  return std::make_unique<GroupedSort>(
+      GroupedSortSpec{{column}, std::move(keys)});
+}
+
+// Groups come out in the order they are first seen. Rows within a group keep
+// their input order, or are sorted by the keys if there are any.
+TEST(GroupedSortTest, GroupsInOrderOfFirstRow) {
+  test::ArraySource source({7, 3, 7, 5, 3, 7});
+  Output out = Drain(source, GroupOn(1));
+  ASSERT_TRUE(out.status.ok()) << out.status.message();
+  EXPECT_THAT(out.ids, testing::ElementsAre(0, 2, 5, 1, 4, 3));
+  EXPECT_THAT(out.groups, testing::ElementsAre(0, 0, 0, 1, 1, 2));
+
+  out = Drain(source, GroupOn(1, {{0, /*descending=*/true}}));
+  ASSERT_TRUE(out.status.ok()) << out.status.message();
+  EXPECT_THAT(out.ids, testing::ElementsAre(5, 2, 0, 4, 1, 3));
+  EXPECT_THAT(out.groups, testing::ElementsAre(0, 0, 0, 1, 1, 2));
 }
 
 }  // namespace

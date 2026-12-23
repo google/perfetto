@@ -23,9 +23,9 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/sink.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 

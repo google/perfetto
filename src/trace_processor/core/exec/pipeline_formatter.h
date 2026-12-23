@@ -19,9 +19,7 @@
 
 #include <string>
 
-#include "src/trace_processor/core/exec/breaker.h"
 #include "src/trace_processor/core/exec/pipeline.h"
-#include "src/trace_processor/core/exec/sink.h"
 
 namespace perfetto::trace_processor::core::exec {
 

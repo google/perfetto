@@ -81,7 +81,7 @@ RULES: Dict[str, List[Rule]] = {
 
 # Allowed lines per file, each with the reason it is allowed.
 ALLOWED: Dict[str, Dict[str, str]] = {
-    EXEC_DIR + 'buffer_pool.h': {
+    EXEC_DIR + 'column_chunk.h': {
         'friend class BufferPool;': 'only the pool hands out buffers',
         'friend class ColumnBuffer;': 'buffers give blocks back to the pool',
     },
