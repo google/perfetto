@@ -185,22 +185,11 @@ Every plugin runs on every trace loaded by users who have it enabled. Follow
 these four rules to keep trace load fast and plugin UI well-behaved:
 
 1. **Avoid empty-run SQL tax:** Keep `onTraceLoad()` fast on traces without
-   matching data by ensuring the underlying SQL stdlib module returns in ~0ms
+   matching data by ensuring the underlying SQL stdlib query returns quickly
    when empty, rather than duplicating track-type filter strings
-   (`WHERE type = '...'`) in UI code. For example, join small dimension tables
-   first with `CROSS JOIN` (`FROM track CROSS JOIN counter` instead of
-   `FROM counter JOIN track`) so SQLite scans the small `track` table first and
-   exits immediately instead of full-scanning `counter` or `slice`. Return early
-   in `onTraceLoad()` when the query returns zero rows, before registering tabs
-   or running follow-up queries:
-
-   ```sql
-   -- In the stdlib module: force SQLite to scan `track` before `counter`.
-   SELECT c.id, c.ts, c.value, t.name
-   FROM track AS t
-   CROSS JOIN counter AS c ON c.track_id = t.id
-   WHERE t.type = 'power_rails';
-   ```
+   (`WHERE type = '...'`) in UI code. Return early in `onTraceLoad()` when the
+   query returns zero rows (`res.numRows() === 0`), before registering tracks,
+   tabs, or running follow-up queries:
 
    ```ts
    async onTraceLoad(ctx: Trace): Promise<void> {
