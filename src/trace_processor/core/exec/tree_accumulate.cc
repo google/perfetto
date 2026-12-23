@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -154,32 +153,8 @@ bool Accumulate(const TreeAccumulateSpec& spec,
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, &overflow);
 
-    // Written at the batch's rows, as every column of it is.
-    if (selection.prefix()) {
-      ColumnBuffer buffer =
-          FinalizeToBuffer(s.context(), function, states, nodes, count);
-      ColumnView view = ResultView(function, buffer);
-      batch.AddColumn(view, std::move(buffer));
-    } else {
-      ColumnBuffer buffer = s.context().TakeBuffer(sizeof(int64_t));
-      ColumnChunk& chunk = buffer.chunk();
-      chunk.SizeValidity();
-      chunk.validity.ClearAllBits();
-      s.values.resize(count);
-      s.valid.resize(count);
-      function.Finalize(states, nodes, count, s.values.data(), &s.valid);
-      StoreResults(function, s.values.data(), count);
-      const uint16_t* indices = selection.indices();
-      const auto* kept = reinterpret_cast<const uint8_t*>(s.values.data());
-      auto* to = chunk.Values<uint8_t>();
-      size_t width = ValueWidth(function.output());
-      for (uint32_t row = 0; row < count; ++row) {
-        memcpy(to + indices[row] * width, kept + row * width, width);
-        chunk.validity.change(indices[row], s.valid.is_set(row));
-      }
-      ColumnView view = ResultView(function, buffer);
-      batch.AddColumn(view, std::move(buffer));
-    }
+    AddResults(s.context(), function, states, nodes, &batch, &s.values,
+               &s.valid);
   }
   if (overflow) {
     s.Fail(base::ErrStatus("TREE ACCUMULATE: integer overflow"));

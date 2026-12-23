@@ -33,6 +33,7 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -174,24 +175,25 @@ base::StatusOr<ColumnId> ColumnFor(Translator* t,
   return computed.columns[0];
 }
 
-// Adds the Window stage computing `item` for each row, partitioned and sorted
-// as `over` says, and reads its value.
-base::Status AddWindow(Translator* t,
-                       const SyntaqliteWindowDef* over,
-                       pipeline::NameId value,
-                       const ex::WindowCall& item,
-                       Draft* e) {
-  SyntaqliteParser* p = t->parser();
+// The rows an OVER reads, and their order.
+struct WindowRows {
   std::vector<ColumnId> partition;
+  std::vector<pipeline::SortKey> order;
+};
+
+base::StatusOr<WindowRows> TranslateWindowRows(
+    Translator* t,
+    const SyntaqliteWindowDef* over) {
+  SyntaqliteParser* p = t->parser();
+  WindowRows rows;
   if (syntaqlite_node_is_present(over->partition_by)) {
     const auto* keys = Node<SyntaqliteExprList>(p, over->partition_by);
     for (uint32_t i = 0; i < keys->count; ++i) {
       ASSIGN_OR_RETURN(ColumnId key,
                        t->ResolveColumnExpr(syntaqlite_list_child_id(keys, i)));
-      partition.push_back(key);
+      rows.partition.push_back(key);
     }
   }
-  std::vector<pipeline::SortKey> order;
   if (syntaqlite_node_is_present(over->orderby)) {
     const auto* terms = Node<SyntaqliteOrderByList>(p, over->orderby);
     for (uint32_t i = 0; i < terms->count; ++i) {
@@ -201,14 +203,19 @@ base::Status AddWindow(Translator* t,
         return t->Unsupported(id, "NULLS FIRST or LAST");
       }
       ASSIGN_OR_RETURN(ColumnId key, t->ResolveColumnExpr(term->expr));
-      order.push_back({key, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
+      rows.order.push_back(
+          {key, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
     }
   }
-  ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), partition, order,
-                                                    value, item));
+  return rows;
+}
+
+// Reads the column a window stage added.
+void PushWindow(Translator* t,
+                const pipeline::Builder::RelationWithColumns& window,
+                Draft* e) {
   t->SetRoot(window.relation);
   Push(e, ex::MakeStep(Op::kColumn, window.columns[0], 0));
-  return base::OkStatus();
 }
 
 uint32_t PushNot(Draft* e, uint32_t a) {
@@ -361,8 +368,8 @@ base::Status TranslateIn(Translator* t,
   return base::OkStatus();
 }
 
-// `NAME(value, arguments...) OVER (...)` for a registered window function,
-// with arguments as it declares them, read from a Window stage.
+// `NAME(arguments...) OVER (...)` for a window function, with arguments as it
+// declares them, or an aggregate, read from a stage of its own.
 base::Status TranslateWindowCall(Translator* t,
                                  uint32_t at,
                                  const SyntaqliteFunctionCall& n,
@@ -370,12 +377,14 @@ base::Status TranslateWindowCall(Translator* t,
   SyntaqliteParser* p = t->parser();
   std::string name = base::ToUpper(SpanText(p, n.func_name));
   const auto* over = Node<SyntaqliteWindowDef>(p, n.over_clause);
-  std::string_view stage = t->operation();
-  if (stage != "SELECT" && stage != "EXTEND") {
+  if (!t->window_functions_allowed()) {
     return t->Unsupported(at, "a window function outside SELECT and EXTEND");
   }
   const ex::WindowFunction* function = ex::FindWindowFunction(name);
-  if (!function) {
+  // Every aggregate has a form which reads a column.
+  bool aggregate = !function && ex::FindAggregateFunction(
+                                    name, /*reads_columns=*/true) != nullptr;
+  if (!function && !aggregate) {
     return t->Unsupported(at, "window function " + name);
   }
   if (syntaqlite_node_is_present(n.filter_clause)) {
@@ -387,6 +396,18 @@ base::Status TranslateWindowCall(Translator* t,
   }
   if (syntaqlite_node_is_present(over->frame)) {
     return t->Unsupported(over->frame, "a window frame");
+  }
+  pipeline::NameId value = t->Name(base::ToLower(name));
+  if (aggregate) {
+    ASSIGN_OR_RETURN(pipeline::Builder::AggregateItem item,
+                     t->TranslateAggregateCall(at, n, value));
+    ASSIGN_OR_RETURN(WindowRows rows, TranslateWindowRows(t, over));
+    ASSIGN_OR_RETURN(
+        auto window,
+        t->builder().WindowAggregate(t->root(), rows.partition, rows.order,
+                                     {&item, &item + 1}));
+    PushWindow(t, window, e);
+    return base::OkStatus();
   }
   const auto* args = syntaqlite_node_is_present(n.args)
                          ? Node<SyntaqliteExprList>(p, n.args)
@@ -402,7 +423,6 @@ base::Status TranslateWindowCall(Translator* t,
     }
     return t->Expected(at, name + " with " + counts + " arguments");
   }
-  pipeline::NameId value = t->Name(base::ToLower(name));
   ex::WindowCall item;
   item.function = function;
   // A default is converted to a type in common with the value, so both copy.
@@ -432,7 +452,11 @@ base::Status TranslateWindowCall(Translator* t,
       }
     }
   }
-  return AddWindow(t, over, value, item, e);
+  ASSIGN_OR_RETURN(WindowRows rows, TranslateWindowRows(t, over));
+  ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), rows.partition,
+                                                    rows.order, value, item));
+  PushWindow(t, window, e);
+  return base::OkStatus();
 }
 
 base::Status TranslateFunction(Translator* t,

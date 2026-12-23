@@ -3760,6 +3760,97 @@ class PerfettoPipeline(TestSuite):
         5000,10685734,6854857,4280,4714
         """))
 
+  # With ORDER BY an aggregate runs over the rows so far, with tied rows added
+  # together, and without it covers the partition.
+  def test_window_aggregates(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 'a' AS k, 10 AS ts, 5 AS v, 1.5 AS d, 'x' AS s, 1 AS w
+        UNION ALL SELECT 2, 'a', 20, NULL, 2.5, 'b', 1
+        UNION ALL SELECT 3, 'a', 20, 7, NULL, NULL, 1
+        UNION ALL SELECT 4, 'a', 30, -1, 0.5, 'c', 1
+        UNION ALL SELECT 5, 'b', 10, NULL, NULL, NULL, 1
+        UNION ALL SELECT 6, 'b', 15, 4, 4.0, 'z', 1;
+
+        CREATE PERFETTO TABLE o AS
+        FROM t
+        |> SELECT id,
+             COUNT(*) OVER (PARTITION BY k ORDER BY ts) AS n,
+             COUNT(v) OVER (PARTITION BY k ORDER BY ts) AS c,
+             SUM(v) OVER (PARTITION BY k ORDER BY ts) AS total,
+             SUM(v) OVER (PARTITION BY k) AS part,
+             SUM(d) OVER (PARTITION BY k ORDER BY ts) AS dbl,
+             MIN(s) OVER (PARTITION BY k ORDER BY ts) AS lo,
+             MAX(s) OVER () AS hi,
+             ARG_MAX(id, v) OVER (PARTITION BY k ORDER BY ts) AS top,
+             ARG_MAX(id, w) OVER (PARTITION BY k ORDER BY ts) AS top_tied;
+
+        SELECT * FROM o ORDER BY id;
+        """,
+        out=Csv("""
+        "id","n","c","total","part","dbl","lo","hi","top","top_tied"
+        1,1,1,5,11,1.500000,"x","z",1,1
+        2,3,2,12,11,4.000000,"b","z",3,1
+        3,3,2,12,11,4.000000,"b","z",3,1
+        4,4,3,11,11,4.500000,"b","z",3,1
+        5,1,0,"[NULL]",4,"[NULL]","[NULL]","z","[NULL]",5
+        6,2,1,4,4,4.000000,"z","z",6,5
+        """))
+
+  def test_window_aggregates_match_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE s AS
+        SELECT id, track_id, depth, dur, name FROM slice;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM s
+        |> SELECT id,
+             COUNT(*) OVER (PARTITION BY track_id ORDER BY depth) AS n,
+             SUM(dur) OVER (PARTITION BY track_id ORDER BY depth) AS total,
+             MIN(name) OVER (PARTITION BY track_id ORDER BY depth DESC) AS lo,
+             MAX(dur) OVER (PARTITION BY name ORDER BY track_id, depth) AS hi,
+             SUM(dur) OVER (ORDER BY depth) AS by_depth,
+             MAX(dur) OVER () AS longest;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT id,
+          COUNT(*) OVER (PARTITION BY track_id ORDER BY depth) AS n,
+          SUM(dur) OVER (PARTITION BY track_id ORDER BY depth) AS total,
+          MIN(name) OVER (PARTITION BY track_id ORDER BY depth DESC) AS lo,
+          MAX(dur) OVER (PARTITION BY name ORDER BY track_id, depth) AS hi,
+          SUM(dur) OVER (ORDER BY depth) AS by_depth,
+          MAX(dur) OVER () AS longest
+        FROM s;
+
+        SELECT
+          (SELECT count(*) FROM piped) = (SELECT count(*) FROM s) AS all_rows,
+          (SELECT count(*) FROM (
+            SELECT * FROM piped EXCEPT SELECT * FROM expected)) AS wrong,
+          (SELECT count(*) FROM (
+            SELECT * FROM expected EXCEPT SELECT * FROM piped)) AS missing;
+        """,
+        out=Csv("""
+        "all_rows","wrong","missing"
+        1,0,0
+        """))
+
+  def test_window_aggregate_overflow(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS ts, 9223372036854775807 AS v UNION ALL SELECT 2, 1;
+        FROM t |> EXTEND SUM(v) OVER (ORDER BY ts) AS total;
+        """,
+        out=ExpectedError('OVER: integer overflow'))
+
   def test_order_by_negative_zero_equals_zero(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),

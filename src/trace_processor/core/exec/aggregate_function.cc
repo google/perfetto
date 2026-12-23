@@ -22,6 +22,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -30,6 +31,10 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/selection.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -820,6 +825,43 @@ ColumnView ResultView(const AggregateFunction& function,
   ColumnChunk& chunk = buffer.chunk();
   return ColumnView::Reference(function.output(), chunk.Values<uint8_t>(),
                                &chunk.validity);
+}
+
+void AddResults(Context& context,
+                const AggregateFunction& function,
+                GroupStates states,
+                const uint32_t* groups,
+                RowBatch* batch,
+                FlexVector<int64_t>* values,
+                BitVector* valid) {
+  const Selection& selection = batch->selection();
+  uint32_t count = batch->size();
+  if (selection.prefix()) {
+    ColumnBuffer buffer =
+        FinalizeToBuffer(context, function, states, groups, count);
+    ColumnView view = ResultView(function, buffer);
+    batch->AddColumn(view, std::move(buffer));
+    return;
+  }
+  // Written at the batch's rows, as every column of it is.
+  ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
+  ColumnChunk& chunk = buffer.chunk();
+  chunk.SizeValidity();
+  chunk.validity.ClearAllBits();
+  values->resize(count);
+  valid->resize(count);
+  function.Finalize(states, groups, count, values->data(), valid);
+  StoreResults(function, values->data(), count);
+  const uint16_t* indices = selection.indices();
+  const auto* kept = reinterpret_cast<const uint8_t*>(values->data());
+  auto* to = chunk.Values<uint8_t>();
+  size_t width = ValueWidth(function.output());
+  for (uint32_t row = 0; row < count; ++row) {
+    memcpy(to + indices[row] * width, kept + row * width, width);
+    chunk.validity.change(indices[row], valid->is_set(row));
+  }
+  ColumnView view = ResultView(function, buffer);
+  batch->AddColumn(view, std::move(buffer));
 }
 
 void StoreResults(const AggregateFunction& function,

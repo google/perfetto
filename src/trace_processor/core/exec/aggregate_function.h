@@ -40,6 +40,7 @@
 namespace perfetto::trace_processor::core::exec {
 
 class AggregateFunction;
+class RowBatch;
 
 // The most columns an aggregate reads.
 inline constexpr uint32_t kMaxAggregateColumns = 2;
@@ -256,6 +257,16 @@ ColumnBuffer FinalizeToBuffer(Context& context,
                               uint32_t count);
 ColumnView ResultView(const AggregateFunction& function,
                       const ColumnBuffer& buffer);
+
+// Adds a column to `batch` with `function`'s result for each row it keeps, row
+// i's being that of `groups[i]`. `values` and `valid` are scratch.
+void AddResults(Context& context,
+                const AggregateFunction& function,
+                GroupStates states,
+                const uint32_t* groups,
+                RowBatch* batch,
+                FlexVector<int64_t>* values,
+                BitVector* valid);
 
 // Rewrites `count` results Finalize wrote to `values` as values of the
 // function's output type, in place.

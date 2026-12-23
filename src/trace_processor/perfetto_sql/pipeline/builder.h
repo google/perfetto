@@ -238,6 +238,13 @@ class Builder {
       base::Span<const SortKey> order,
       NameId name,
       const core::exec::WindowCall& call);
+  // Every row with `items` of the rows of its partition, up to and including
+  // those which tie with it on `order`: of all of them if that is empty.
+  base::StatusOr<RelationWithColumns> WindowAggregate(
+      Relation input,
+      base::Span<const ColumnId> partition,
+      base::Span<const SortKey> order,
+      base::Span<const AggregateItem> items);
 
   // Consumes this builder into a PreparedStatement outputting `outputs`.
   PreparedStatement Finish(Relation root,

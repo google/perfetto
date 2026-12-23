@@ -348,11 +348,15 @@ Anything else, such as calling another function, is not supported yet.
 ### Window functions {#window-functions}
 
 `SELECT` and `EXTEND` items can read values from other rows with `LEAD` and
-`LAG`:
+`LAG`, and aggregate them with any function of [`AGGREGATE`](#aggregate):
 
 ```
-LEAD|LAG(<expr> [, <offset> [, <default>]])
-  OVER ([PARTITION BY <column>, ...] [ORDER BY <column> [ASC|DESC], ...])
+LEAD|LAG(<expr> [, <offset> [, <default>]]) OVER (<window>)
+<function>(<column>, ...) OVER (<window>)
+COUNT(*) OVER (<window>)
+
+<window>:
+  [PARTITION BY <column>, ...] [ORDER BY <column> [ASC|DESC], ...]
 ```
 
 - `LEAD` gives `<expr>` on the row `<offset>` rows after the current one in its
@@ -361,6 +365,10 @@ LEAD|LAG(<expr> [, <offset> [, <default>]])
 - Where that row is outside the partition, the call gives `<default>`,
   computed on the current row, or `NULL` without one. `<default>` must have a
   type in common with `<expr>`, and both are converted to it.
+- An aggregate without `ORDER BY` gives each row the result for its whole
+  partition. With `ORDER BY` it gives a running result, of the rows up to and
+  including the current one. Rows which tie on `ORDER BY` are added together, so
+  they get the same result. This matches SQLite.
 - A call is an expression like any other, so `ts - LAG(ts) OVER (...)` works.
 - Without `PARTITION BY` all rows are one partition, and without `ORDER BY`
   rows keep the order they reach the stage in. Rows which tie on `ORDER BY`
@@ -372,8 +380,8 @@ LEAD|LAG(<expr> [, <offset> [, <default>]])
   calls read.
 
 Frames (`ROWS`, `RANGE`, `GROUPS`, `BETWEEN`, `EXCLUDE`), `FILTER`, named
-windows, other window functions, aggregates with `OVER`, `NULLS FIRST` and
-`NULLS LAST`, keys other than columns and offsets other than integer literals
+windows, other window functions, `NULLS FIRST` and `NULLS LAST`, keys and
+aggregate arguments other than columns, and offsets other than integer literals
 are not supported yet.
 
 ---
