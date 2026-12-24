@@ -206,14 +206,18 @@ class ErrorReporter {
 
  private:
   perfetto::base::StringView ExtractLine(size_t line) {
+    if (config_.empty())
+      return {};
+    const char* const config_end = config_.data() + config_.size();
     const char* start = config_.data();
     const char* end = config_.data();
 
-    for (size_t i = 0; i < line + 1; i++) {
+    for (size_t i = 0; i <= line; i++) {
       start = end;
-      char c;
-      while ((c = *end++) && c != '\n')
-        ;
+      while (end < config_end && *end != '\n')
+        ++end;
+      if (end < config_end)
+        ++end;
     }
     return {start, static_cast<size_t>(end - start)};
   }
