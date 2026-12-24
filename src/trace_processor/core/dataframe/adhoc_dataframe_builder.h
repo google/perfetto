@@ -91,7 +91,6 @@ namespace perfetto::trace_processor::core::dataframe {
 // Indicates the nullability type for nullable columns in the dataframe.
 enum class NullabilityType : uint8_t {
   kSparseNull,
-  kSparseNullWithPopcount,
   kDenseNull,
 };
 
@@ -247,6 +246,37 @@ class AdhocDataframeBuilder {
   base::StatusOr<Dataframe> Build() &&;
 
   // Raw column data without Dataframe wrapping or optimization.
+  // Contiguous FlexVector storage used while collecting adhoc rows and by
+  // BuildRaw() consumers (e.g. core::tree).
+  class RawStorage {
+   public:
+    explicit RawStorage(FlexVector<int64_t> data)
+        : type_(Int64{}), data_(std::move(data)) {}
+    explicit RawStorage(FlexVector<double> data)
+        : type_(Double{}), data_(std::move(data)) {}
+    explicit RawStorage(FlexVector<StringPool::Id> data)
+        : type_(String{}), data_(std::move(data)) {}
+
+    template <typename T>
+    auto& unchecked_get() {
+      using U = FlexVector<typename T::cpp_type>;
+      return base::unchecked_get<U>(data_);
+    }
+    template <typename T>
+    const auto& unchecked_get() const {
+      using U = FlexVector<typename T::cpp_type>;
+      return base::unchecked_get<U>(data_);
+    }
+    StorageType type() const { return type_; }
+
+   private:
+    using Variant = std::variant<FlexVector<int64_t>,
+                                 FlexVector<double>,
+                                 FlexVector<StringPool::Id>>;
+    StorageType type_;
+    Variant data_;
+  };
+
   struct RawColumn {
     RawColumn() = default;
     RawColumn(RawColumn&&) = default;
@@ -255,8 +285,8 @@ class AdhocDataframeBuilder {
     RawColumn& operator=(const RawColumn&) = delete;
 
     std::string name;
-    std::optional<Storage> storage;  // Int64, Double, or String FlexVector.
-    core::BitVector null_bv;         // Dense null: empty if all non-null.
+    std::optional<RawStorage> storage;  // Int64, Double, or String FlexVector.
+    core::BitVector null_bv;            // Dense null: empty if all non-null.
   };
 
   // Returns raw column data without sort analysis, type downcasting, or
@@ -278,7 +308,7 @@ class AdhocDataframeBuilder {
 
  private:
   struct ColumnState {
-    std::optional<Storage> storage;
+    std::optional<RawStorage> storage;
     std::optional<core::BitVector> null_overlay;
     NullabilityType nullability_type = NullabilityType::kSparseNull;
   };
@@ -311,7 +341,7 @@ class AdhocDataframeBuilder {
     auto& state = column_states_[col];
     if (!state.storage) {
       // No storage yet - create appropriate storage for this type.
-      state.storage = Storage{FlexVec{}};
+      state.storage = RawStorage{FlexVec{}};
       // For DenseNull, if there were prior nulls pushed before we knew the
       // type, we need to add placeholder values for them now.
       if (state.null_overlay &&
@@ -328,7 +358,7 @@ class AdhocDataframeBuilder {
       if constexpr (std::is_same_v<T, double>) {
         if (state.storage->type().Is<Int64>()) {
           auto& vec = state.storage->unchecked_get<Int64>();
-          auto res = Storage::Double::CreateWithSize(vec.size());
+          auto res = FlexVector<double>::CreateWithSize(vec.size());
           for (uint32_t i = 0; i < vec.size(); ++i) {
             int64_t v = vec[i];
             if (!IsPerfectlyRepresentableAsDouble(v)) {
@@ -341,7 +371,7 @@ class AdhocDataframeBuilder {
             res[i] = static_cast<double>(v);
           }
           res.push_back_multiple(value, count);
-          state.storage = Storage{std::move(res)};
+          state.storage = RawStorage{std::move(res)};
         } else {
           return ReportTypeMismatch<T>(col);
         }
@@ -400,12 +430,13 @@ class AdhocDataframeBuilder {
     return false;
   }
 
-  static Storage CreateIntegerStorage(core::FlexVector<int64_t> data,
-                                      const IntegerColumnSummary& summary);
+  static Storage CreateIntegerStorage(const core::FlexVector<int64_t>& data,
+                                      const IntegerColumnSummary& summary,
+                                      internal::ChunkedBits* null_bv,
+                                      bool dense_src);
 
   static NullStorage CreateNullStorageFromBitvector(
-      std::optional<core::BitVector> bit_vector,
-      NullabilityType nullability_type);
+      const std::optional<core::BitVector>& bit_vector);
 
   template <typename T>
   static bool IsRangeFullyRepresentableByType(int64_t min, int64_t max) {
@@ -435,7 +466,7 @@ class AdhocDataframeBuilder {
       const IntegerColumnSummary& summary);
 
   static SpecializedStorage::SmallValueEq BuildSmallValueEq(
-      const core::FlexVector<uint32_t>& data);
+      const Storage::Uint32& data);
 
   static void EnsureNullOverlayExists(ColumnState& state);
 
@@ -460,7 +491,7 @@ class AdhocDataframeBuilder {
     return false;
   }
 
-  static const char* ToString(const std::optional<Storage>&);
+  static const char* ToString(const std::optional<RawStorage>&);
 
   template <typename T>
   static const char* ToString() {

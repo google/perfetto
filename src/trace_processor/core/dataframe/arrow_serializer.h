@@ -112,16 +112,14 @@ class ArrowSerializer {
   base::Status PlanDictionary(uint32_t rows,
                               const Column&,
                               const StringPool&,
-                              const BitVector*,
-                              bool sparse);
+                              const internal::ChunkedBits*);
   base::Status BuildFileFraming(const BodyPlan&);
   base::Status WriteDictionary(const DictionaryPlan&,
                                const StringPool&,
                                const WriteFn&);
   base::Status WriteDictionaryIndices(uint32_t rows,
                                       const Column&,
-                                      bool sparse,
-                                      const BitVector*,
+                                      const internal::ChunkedBits*,
                                       const DictionaryPlan&,
                                       const WriteFn&);
   base::Status WritePackedValues(uint32_t rows,

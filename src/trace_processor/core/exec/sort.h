@@ -60,7 +60,7 @@ PERFETTO_ALWAYS_INLINE void WriteLayoutColumn(const ColumnView& column,
     RowLayout::Write<T>(
         slot, selection.size(),
         [start, validity, popcount, kept, &value](uint32_t row, T* out) {
-          uint32_t at = filter::IndexToStorageIndex<SparseNull>(
+          uint32_t at = filter::IndexToStorageIndex<Nullable>(
               start + kept[row], validity, popcount);
           if (at == std::numeric_limits<uint32_t>::max()) {
             return false;

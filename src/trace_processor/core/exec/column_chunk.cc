@@ -283,7 +283,7 @@ void WriteValidity(Valid valid,
 template <uint32_t kWidth, bool kSequence>
 void GatherValues(const GatherSource* sources,
                   const uint32_t* places,
-                  const uint16_t* kept,
+                  Selection::Local kept,
                   uint32_t kept_count,
                   uint8_t* dest) {
   for (uint32_t i = 0; i < kept_count; ++i) {
@@ -294,13 +294,48 @@ void GatherValues(const GatherSource* sources,
     if constexpr (kSequence) {
       // A sequence stores no values: a row's value is its index.
       if (!source.data) {
-        memcpy(dest + r * kWidth, &index, kWidth);
+        memcpy(dest + uint64_t{r} * kWidth, &index, kWidth);
         continue;
       }
     }
-    memcpy(dest + r * kWidth,
+    memcpy(dest + uint64_t{r} * kWidth,
            static_cast<const uint8_t*>(source.data) + uint64_t{index} * kWidth,
            kWidth);
+  }
+}
+
+// Sparse-aware counterpart of GatherValues: sources with `source.sparse` hold
+// only non-null rows (indexed by CountSetBitsBefore), while dense sources
+// hold one slot per row. Null slots are zeroed and `validity` is populated in
+// one pass.
+template <uint32_t kWidth>
+void GatherSparseValues(const GatherSource* sources,
+                        const uint32_t* places,
+                        Selection::Local kept,
+                        uint32_t kept_count,
+                        uint8_t* dest,
+                        BitVector& validity) {
+  for (uint32_t i = 0; i < kept_count; ++i) {
+    uint32_t r = kept[i];
+    uint32_t place = places[r];
+    const GatherSource& source = sources[place >> kPlaceRowBits];
+    uint32_t off = source.start + (place & kPlaceRowMask);
+    uint8_t* out = dest + uint64_t{r} * kWidth;
+    if (source.validity && !source.validity->is_set(off)) {
+      memset(out, 0, kWidth);
+      continue;
+    }
+    validity.set(r);
+    uint32_t index =
+        source.sparse ? source.validity->CountSetBitsBefore(off) : off;
+    if (!source.data) {
+      memcpy(out, &index, kWidth);
+    } else {
+      memcpy(
+          out,
+          static_cast<const uint8_t*>(source.data) + uint64_t{index} * kWidth,
+          kWidth);
+    }
   }
 }
 
@@ -357,17 +392,28 @@ void ColumnChunk::Gather(const ColumnView& like,
                          uint32_t kept_count,
                          uint32_t count,
                          bool nullable,
-                         bool sequence) {
+                         bool sequence,
+                         bool sparse) {
   PERFETTO_DCHECK(uint64_t{ValueWidth(like)} * kMaxBatchRows <= storage.size());
+  Selection::Local rows{kept};
+  if (sparse) {
+    SizeValidity();
+    validity.FillBits(0, count, false);
+    DispatchOnWidth(like, [&](auto width) {
+      GatherSparseValues<decltype(width)::value>(
+          sources, places, rows, kept_count, Values<uint8_t>(), validity);
+    });
+    return;
+  }
   if (sequence) {
     // Only Id columns are sequences, and they're 32-bit.
     PERFETTO_DCHECK(ValueWidth(like) == sizeof(uint32_t));
-    GatherValues<sizeof(uint32_t), true>(sources, places, kept, kept_count,
+    GatherValues<sizeof(uint32_t), true>(sources, places, rows, kept_count,
                                          Values<uint8_t>());
   } else {
     DispatchOnWidth(like, [&](auto width) {
       GatherValues<decltype(width)::value, false>(
-          sources, places, kept, kept_count, Values<uint8_t>());
+          sources, places, rows, kept_count, Values<uint8_t>());
     });
   }
 
@@ -378,11 +424,12 @@ void ColumnChunk::Gather(const ColumnView& like,
   }
   validity.FillBits(0, count, false);
   for (uint32_t i = 0; i < kept_count; ++i) {
-    uint32_t place = places[kept[i]];
+    uint32_t r = rows[i];
+    uint32_t place = places[r];
     const GatherSource& source = sources[place >> kPlaceRowBits];
     if (!source.validity ||
         source.validity->is_set(source.start + (place & kPlaceRowMask))) {
-      validity.set(kept[i]);
+      validity.set(r);
     }
   }
 }

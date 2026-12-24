@@ -50,7 +50,7 @@ inline constexpr auto kTree = dataframe::CreateTypedDataframeSpec(
                                      Unsorted{},
                                      NoDuplicates{}),
     dataframe::CreateTypedColumnSpec(Uint32{},
-                                     SparseNullWithPopcountAlways{},
+                                     Nullable{},
                                      Unsorted{},
                                      HasDuplicates{}),
     dataframe::CreateTypedColumnSpec(Int64{},

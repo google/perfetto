@@ -246,7 +246,7 @@ TEST_F(PhysicalPlanTest, ConsecutiveFoldsReuseTreeColumns) {
   // parent-first walk can output small batches, so they are combined before
   // the child-first walk.
   EXPECT_EQ(PhysicalPlanToString(**plan),
-            "main: DataframeScan | Expand(#1) | TreeNumberNodes(#0, #1) | "
+            "main: DataframeScan | TreeNumberNodes(#0, #1) | "
             "TreeParentFirst(#3, #4) | AssertType(#2 to Int64) | "
             "TreeAccumulateDown(#3, #4; SUM(#2)) | "
             "TreeAccumulateDown(#3, #4; SUM(#5)) | CombineBatches | "
@@ -734,7 +734,7 @@ TEST_F(PhysicalPlanTest, WhereSearchesAroundAConditionItCannotAnswer) {
   auto plan = Plan("FROM ix |> WHERE v IS NOT NULL AND k = 7 |> SELECT id, v");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
   EXPECT_EQ(PhysicalPlanToString(**plan),
-            "main: IndexScan | Filter(#2 IS NOT NULL) | Expand(#2)");
+            "main: IndexScan | Filter(#2 IS NOT NULL)");
   auto rows = Run(**plan, "v");
   ASSERT_TRUE(rows.ok()) << rows.status().message();
   EXPECT_THAT(*rows, ElementsAre(Pair(0, 1), Pair(2, 9), Pair(4, 9)));
@@ -1126,7 +1126,13 @@ TEST_F(PhysicalPlanTest, WhereReadsASparseColumnWhereItLies) {
 // A caller which reads sparse columns gets them as lent; any other gets them
 // expanded before the output.
 TEST_F(PhysicalPlanTest, SparseOutputsAreExpandedOnlyForACallerWhichNeedsIt) {
-  catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, std::nullopt}});
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  rows.reserve(core::kChunkSize);
+  for (uint32_t i = 0; i < core::kChunkSize; ++i) {
+    rows.push_back({static_cast<int64_t>(i),
+                    i == 0 ? std::optional<int64_t>{1} : std::nullopt});
+  }
+  catalog_.AddTable("t", {"id", "v"}, rows);
   const dataframe::Dataframe& df = *catalog_.FindDataframe("t");
   using Sparse = LoweringContext::SparseOutputs;
   for (Sparse sparse : {Sparse(LoweringContext::ExpandSparse{}),
@@ -1150,7 +1156,13 @@ TEST_F(PhysicalPlanTest, SparseOutputsAreExpandedOnlyForACallerWhichNeedsIt) {
 // A final sort serving its rows in place holds sparse columns as they are
 // lent, sorting by one too; one copying its rows needs them expanded first.
 TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
-  catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, std::nullopt}});
+  std::vector<std::vector<std::optional<int64_t>>> rows;
+  rows.reserve(core::kChunkSize);
+  for (uint32_t i = 0; i < core::kChunkSize; ++i) {
+    rows.push_back({static_cast<int64_t>(i),
+                    i == 0 ? std::optional<int64_t>{1} : std::nullopt});
+  }
+  catalog_.AddTable("t", {"id", "v"}, rows);
   const dataframe::Dataframe& df = *catalog_.FindDataframe("t");
   using Sorted = LoweringContext::SortedOutputs;
   for (Sorted sorted : {Sorted(LoweringContext::CopySorted{}),
@@ -1177,8 +1189,12 @@ TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
 // A join reads only its key, so it passes the other columns a scan lends
 // sparse through as they are, and they are expanded only after it.
 TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
-  catalog_.AddTable("t", {"id", "v"},
-                    {{0, 1}, {1, std::nullopt}, {2, 3}, {5, 4}});
+  std::vector<std::vector<std::optional<int64_t>>> t_rows = {
+      {0, 1}, {1, std::nullopt}, {2, 3}, {5, 4}};
+  for (uint32_t i = 6; i < core::kChunkSize + 2; ++i) {
+    t_rows.push_back({static_cast<int64_t>(i), std::nullopt});
+  }
+  catalog_.AddTable("t", {"id", "v"}, t_rows);
   Exec("CREATE TABLE u(id INTEGER, name STRING)");
   Exec("INSERT INTO u VALUES (0, 'a'), (1, 'b'), (2, 'c')");
   auto plan = Plan("FROM t |> JOIN u ON u.id = t.id |> SELECT t.id, v");
@@ -1191,7 +1207,9 @@ TEST_F(PhysicalPlanTest, JoinKeepsSparseColumns) {
   EXPECT_THAT(*rows,
               ElementsAre(Pair(0, 1), Pair(1, std::nullopt), Pair(2, 3)));
 
-  auto left = Plan("FROM t |> LEFT JOIN u ON u.id = t.id |> SELECT t.id, v");
+  auto left = Plan(
+      "FROM t |> WHERE id <= 5 |> LEFT JOIN u ON u.id = t.id "
+      "|> SELECT t.id, v");
   ASSERT_TRUE(left.ok()) << left.status().message();
   auto left_rows = Run(**left, "v");
   ASSERT_TRUE(left_rows.ok()) << left_rows.status().message();
@@ -1825,7 +1843,7 @@ TEST_F(PhysicalPlanTest, IndependentFoldsKeepAChildFirstWalk) {
       "|> TREE ACCUMULATE UP COUNT(*) AS size");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
   EXPECT_EQ(PhysicalPlanToString(**plan),
-            "main: DataframeScan | Expand(#1) | TreeNumberNodes(#0, #1) | "
+            "main: DataframeScan | TreeNumberNodes(#0, #1) | "
             "TreeChildFirst(#3, #4) / Served | AssertType(#2 to Int64) | "
             "TreeAccumulateUp(#3, #4; SUM(#2)) | "
             "TreeAccumulateUp(#3, #4; COUNT(*)) | TreeParentFirst(#3, #4) | "

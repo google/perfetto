@@ -51,12 +51,9 @@ using core::Op;
 using core::Regex;
 
 // Nullability types
-using core::DenseNull;
 using core::NonNull;
 using core::Nullability;
-using core::SparseNull;
-using core::SparseNullWithPopcountAlways;
-using core::SparseNullWithPopcountUntilFinalization;
+using core::Nullable;
 
 // Sort types
 using core::IdSorted;

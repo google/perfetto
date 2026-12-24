@@ -79,14 +79,24 @@ template <typename T>
 uint32_t EstimateDistinctCount(base::FlatHashMapV2<int64_t, uint32_t>* counts,
                                base::Span<const T> values);
 
+template <typename T>
+uint32_t EstimateDistinctCount(base::FlatHashMapV2<int64_t, uint32_t>* counts,
+                               const T* const* chunks,
+                               const uint16_t* sizes,
+                               uint32_t chunk_count,
+                               uint32_t total);
+
 // Stably sorts indices by fixed-width rows in |row_layout|.
 void SortRowLayout(base::Span<const uint8_t> row_layout,
                    uint32_t row_stride,
                    base::Span<uint32_t>* indices);
 
-#define PERFETTO_DECLARE_DISTINCT(type)                 \
-  extern template uint32_t EstimateDistinctCount<type>( \
-      base::FlatHashMapV2<int64_t, uint32_t>*, base::Span<const type>);
+#define PERFETTO_DECLARE_DISTINCT(type)                                 \
+  extern template uint32_t EstimateDistinctCount<type>(                 \
+      base::FlatHashMapV2<int64_t, uint32_t>*, base::Span<const type>); \
+  extern template uint32_t EstimateDistinctCount<type>(                 \
+      base::FlatHashMapV2<int64_t, uint32_t>*, const type* const*,      \
+      const uint16_t*, uint32_t, uint32_t);
 PERFETTO_DECLARE_DISTINCT(uint32_t)
 PERFETTO_DECLARE_DISTINCT(int32_t)
 PERFETTO_DECLARE_DISTINCT(int64_t)

@@ -253,7 +253,7 @@ class SparseSource final : public Source {
   // The value of a row read in place, or nullopt for a null.
   static std::optional<int64_t> Read(const RowCursor& cursor) {
     const ColumnView& view = cursor.batch().column(1);
-    uint32_t slot = filter::IndexToStorageIndex<SparseNull>(
+    uint32_t slot = filter::IndexToStorageIndex<Nullable>(
         view.Index(cursor.batch_row()), view.validity(), view.popcount());
     if (slot == std::numeric_limits<uint32_t>::max()) {
       return std::nullopt;

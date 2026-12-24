@@ -67,7 +67,7 @@ namespace {
 std::vector<uint32_t> SparseColumns(const Bindings::Dataframe& data) {
   std::vector<uint32_t> sparse;
   for (uint32_t i = 0; i < data.columns.size(); ++i) {
-    if (core::IsSparse(data.columns[i]->null_storage.nullability())) {
+    if (data.columns[i]->null_storage.HasSparseChunks()) {
       sparse.push_back(i);
     }
   }
@@ -126,7 +126,7 @@ bool HoldsNoValues(const dataframe::Column& column, uint32_t rows) {
   if (rows == 0) {
     return true;
   }
-  const core::BitVector* present = column.null_storage.MaybeGetNullBitVector();
+  const auto* present = column.null_storage.MaybeGetNullBitVector();
   return present && !present->AnyBitSet();
 }
 

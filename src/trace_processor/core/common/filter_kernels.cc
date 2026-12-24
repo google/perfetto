@@ -66,46 +66,39 @@ auto SortedUpperBoundComparator(const StringPool* string_pool) {
   }
 }
 
-// The first row of `range` whose value is not less than `val`, in a column
-// sorted ascending.
-template <typename DataType, typename ValueType>
-[[nodiscard]] inline PERFETTO_ALWAYS_INLINE uint32_t
-SortedLowerBound(const DataType* data,
-                 ValueType val,
-                 const StringPool* string_pool,
-                 Range range) {
-  return static_cast<uint32_t>(
-      LowerBound<kCheapCompare<DataType>>(
-          data + range.b, data + range.e, val,
-          SortedLowerBoundComparator<DataType>(string_pool)) -
-      data);
-}
-
-// The first row of `range` whose value is greater than `val`, in a column
-// sorted ascending.
-template <typename DataType, typename ValueType>
-[[nodiscard]] inline PERFETTO_ALWAYS_INLINE uint32_t
-SortedUpperBound(const DataType* data,
-                 ValueType val,
-                 const StringPool* string_pool,
-                 Range range) {
-  return static_cast<uint32_t>(
-      UpperBound<kCheapCompare<DataType>>(
-          data + range.b, data + range.e, val,
-          SortedUpperBoundComparator<DataType>(string_pool)) -
-      data);
+// The first row of `range` where `val` belongs: lower bound (`!kUpper`, first
+// row >= val) or upper bound (`kUpper`, first row > val).
+template <bool kUpper, typename DataType, typename ValueType>
+[[nodiscard]] PERFETTO_NO_INLINE uint32_t
+SortedBound(const DataType* const* chunks,
+            ValueType val,
+            const StringPool* string_pool,
+            Range range) {
+  ChunkedIter<DataType> first{chunks, range.b};
+  ChunkedIter<DataType> last{chunks, range.e};
+  if constexpr (kUpper) {
+    return UpperBound<kCheapCompare<DataType>>(
+               first, last, val,
+               SortedUpperBoundComparator<DataType>(string_pool))
+        .i;
+  } else {
+    return LowerBound<kCheapCompare<DataType>>(
+               first, last, val,
+               SortedLowerBoundComparator<DataType>(string_pool))
+        .i;
+  }
 }
 
 // Narrows `range` to the rows whose value equals `val`, in a column sorted
 // ascending.
 template <typename DataType, typename ValueType>
-inline PERFETTO_ALWAYS_INLINE void SortedEqualRange(
-    const DataType* data,
-    ValueType val,
-    const StringPool* string_pool,
-    Range& range) {
-  auto* begin = data + range.b;
-  auto* end = data + range.e;
+PERFETTO_NO_INLINE void SortedEqualRange(const DataType* const* chunks,
+                                         ValueType val,
+                                         const StringPool* string_pool,
+                                         Range& range) {
+  if (range.b >= range.e) {
+    return;
+  }
   DataType cmp_value;
   if constexpr (std::is_same_v<DataType, StringPool::Id>) {
     std::optional<StringPool::Id> id =
@@ -118,15 +111,11 @@ inline PERFETTO_ALWAYS_INLINE void SortedEqualRange(
   } else {
     cmp_value = val;
   }
-  const DataType* eq_start = LowerBound<kCheapCompare<DataType>>(
-      begin, end, val, SortedLowerBoundComparator<DataType>(string_pool));
+  uint32_t eq_start =
+      SortedBound</*kUpper=*/false>(chunks, val, string_pool, range);
   // Equal rows are usually few, so search from the first of them outwards.
-  const DataType* eq_end =
-      GallopingPartitionPoint(eq_start, end, [cmp_value](const DataType& v) {
-        return std::equal_to<>()(v, cmp_value);
-      });
-  range.b = static_cast<uint32_t>(eq_start - data);
-  range.e = static_cast<uint32_t>(eq_end - data);
+  range.b = eq_start;
+  range.e = ChunkedEqualEnd(chunks, eq_start, range.e, cmp_value);
 }
 
 Range SearchId(RangeOp op, uint32_t id, Range range) {
@@ -157,23 +146,24 @@ Range SearchSortedOf(const SortedColumn& column,
                      const CastFilterValueResult::Value& value,
                      Range range) {
   using M = StorageType::VariantTypeAtIndex<T, CastFilterValueResult::Value>;
-  const auto* data = static_cast<const typename T::cpp_type*>(column.data);
+  const auto* const* chunks =
+      reinterpret_cast<const typename T::cpp_type* const*>(column.chunks);
   M val = base::unchecked_get<M>(value);
   switch (op.index()) {
     case RangeOp::GetTypeIndex<Eq>():
-      SortedEqualRange(data, val, column.pool, range);
+      SortedEqualRange(chunks, val, column.pool, range);
       return range;
     case RangeOp::GetTypeIndex<Lt>():
-      range.e = SortedLowerBound(data, val, column.pool, range);
+      range.e = SortedBound<false>(chunks, val, column.pool, range);
       return range;
     case RangeOp::GetTypeIndex<Le>():
-      range.e = SortedUpperBound(data, val, column.pool, range);
+      range.e = SortedBound<true>(chunks, val, column.pool, range);
       return range;
     case RangeOp::GetTypeIndex<Gt>():
-      range.b = SortedUpperBound(data, val, column.pool, range);
+      range.b = SortedBound<true>(chunks, val, column.pool, range);
       return range;
     case RangeOp::GetTypeIndex<Ge>():
-      range.b = SortedLowerBound(data, val, column.pool, range);
+      range.b = SortedBound<false>(chunks, val, column.pool, range);
       return range;
     default:
       PERFETTO_FATAL("Unsupported search operator");
@@ -188,8 +178,8 @@ base::Span<const uint32_t> SearchIndexEqualOf(
   using M = StorageType::VariantTypeAtIndex<T, CastFilterValueResult::Value>;
   auto [b, e] = IndexEqualRange<T, N>(
       entries.b, entries.e, base::unchecked_get<M>(value),
-      static_cast<const typename T::cpp_type*>(column.data), column.nulls,
-      column.popcount, column.pool);
+      reinterpret_cast<const typename T::cpp_type* const*>(column.chunks),
+      column.nulls, column.popcounts, column.pool);
   return {b, e};
 }
 
@@ -201,12 +191,8 @@ base::Span<const uint32_t> SearchIndexEqualOf(
   switch (column.nullability.index()) {
     case Nullability::GetTypeIndex<NonNull>():
       return SearchIndexEqualOf<T, NonNull>(column, value, entries);
-    case Nullability::GetTypeIndex<DenseNull>():
-      return SearchIndexEqualOf<T, DenseNull>(column, value, entries);
-    case Nullability::GetTypeIndex<SparseNull>():
-    case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>():
-    case Nullability::GetTypeIndex<SparseNullWithPopcountUntilFinalization>():
-      return SearchIndexEqualOf<T, SparseNull>(column, value, entries);
+    case Nullability::GetTypeIndex<Nullable>():
+      return SearchIndexEqualOf<T, Nullable>(column, value, entries);
     default:
       PERFETTO_FATAL("Unsupported nullability");
   }
@@ -218,15 +204,16 @@ uint32_t* SearchIndexInOf(const IndexColumn& column,
                           base::Span<const uint32_t> entries,
                           uint32_t row_count,
                           uint32_t* out) {
-  const auto* data = static_cast<const typename T::cpp_type*>(column.data);
+  const auto* const* chunks =
+      reinterpret_cast<const typename T::cpp_type* const*>(column.chunks);
   base::Span<uint32_t> dest(out, out + entries.size());
-  if (IndexedFilterInBinarySearch<T, N>(list, entries, data, column.nulls,
-                                        column.popcount, column.pool, dest)) {
+  if (IndexedFilterInBinarySearch<T, N>(list, entries, chunks, column.nulls,
+                                        column.popcounts, column.pool, dest)) {
     return dest.e;
   }
   if (entries.size() == row_count) {
-    FilterInRangeScan<T, N>(list, Range{0, row_count}, data, column.nulls,
-                            column.popcount, dest);
+    FilterInRangeScan<T, N>(list, Range{0, row_count}, chunks, column.nulls,
+                            column.popcounts, dest);
     return dest.e;
   }
   using HM =
@@ -235,9 +222,13 @@ uint32_t* SearchIndexInOf(const IndexColumn& column,
   const auto& hm = base::unchecked_get<HM>(list.hash_map);
   uint32_t* write = out;
   for (const uint32_t* it = entries.b; it != entries.e; ++it) {
-    uint32_t si = IndexToStorageIndex<N>(*it, column.nulls, column.popcount);
+    uint32_t c = *it >> kChunkBits;
+    uint32_t off = *it & kChunkMask;
+    uint32_t si = IndexToStorageIndex<N>(
+        off, column.nulls ? &column.nulls[c] : nullptr,
+        column.popcounts ? column.popcounts[c] : nullptr);
     if (si != std::numeric_limits<uint32_t>::max() &&
-        hm.Find(data[si]) != nullptr) {
+        hm.Find(chunks[c][si]) != nullptr) {
       *write++ = *it;
     }
   }
@@ -254,14 +245,9 @@ uint32_t* SearchIndexInOf(const IndexColumn& column,
   switch (column.nullability.index()) {
     case Nullability::GetTypeIndex<NonNull>():
       return SearchIndexInOf<T, NonNull>(column, list, entries, row_count, out);
-    case Nullability::GetTypeIndex<DenseNull>():
-      return SearchIndexInOf<T, DenseNull>(column, list, entries, row_count,
-                                           out);
-    case Nullability::GetTypeIndex<SparseNull>():
-    case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>():
-    case Nullability::GetTypeIndex<SparseNullWithPopcountUntilFinalization>():
-      return SearchIndexInOf<T, SparseNull>(column, list, entries, row_count,
-                                            out);
+    case Nullability::GetTypeIndex<Nullable>():
+      return SearchIndexInOf<T, Nullable>(column, list, entries, row_count,
+                                          out);
     default:
       PERFETTO_FATAL("Unsupported nullability");
   }

@@ -127,7 +127,7 @@ PERFETTO_NO_INLINE void ReadCellSlow(const core::exec::ColumnView& view,
       cb.OnCell(view.Index(row));
       return;
     case ColumnView::Kind::GetTypeIndex<ColumnView::SparseColumn>(): {
-      uint32_t slot = core::filter::IndexToStorageIndex<core::SparseNull>(
+      uint32_t slot = core::filter::IndexToStorageIndex<core::Nullable>(
           view.Index(row), view.validity(), view.popcount());
       if (slot == std::numeric_limits<uint32_t>::max()) {
         cb.OnCell(nullptr);

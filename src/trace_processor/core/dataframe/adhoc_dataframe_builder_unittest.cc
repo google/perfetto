@@ -71,9 +71,8 @@ TEST_F(AdhocDataframeBuilderTest, StringColumnWithNullId) {
   ASSERT_THAT(spec.column_names, ElementsAre("str_col", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{String{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{String{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 // Without analysis, columns are kept as collected: integers stay Int64 and
@@ -125,7 +124,7 @@ struct TestCellCallback : CellCallback {
   bool is_null = false;
 };
 
-// Test that DenseNull correctly handles the case where PushNull is called
+// Test that Nullable correctly handles the case where PushNull is called
 // before any non-null value (i.e., before storage type is known).
 TEST_F(AdhocDataframeBuilderTest, DenseNullWithLeadingNulls) {
   AdhocDataframeBuilder builder(
@@ -159,7 +158,7 @@ TEST_F(AdhocDataframeBuilderTest, DenseNullWithLeadingNulls) {
   EXPECT_EQ(cb.int_value, 20);
 }
 
-// Test DenseNull with multiple leading nulls.
+// Test Nullable with multiple leading nulls.
 TEST_F(AdhocDataframeBuilderTest, DenseNullWithMultipleLeadingNulls) {
   AdhocDataframeBuilder builder(
       {"col"}, &pool_,

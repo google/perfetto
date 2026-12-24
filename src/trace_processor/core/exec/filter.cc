@@ -323,8 +323,8 @@ GatherSparse(const ColumnView& column, Rows r, uint8_t* values) {
   const uint32_t* popcount = column.popcount();
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t row = rows[i];
-    uint32_t slot = filter::IndexToStorageIndex<SparseNull>(start + row,
-                                                            validity, popcount);
+    uint32_t slot =
+        filter::IndexToStorageIndex<Nullable>(start + row, validity, popcount);
     uint8_t* value = values + uint64_t{row} * kWidth;
     if (packed) {
       memcpy(value, packed + uint64_t{slot} * kWidth, kWidth);

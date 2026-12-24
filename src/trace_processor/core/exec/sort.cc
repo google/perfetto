@@ -64,8 +64,7 @@ void AppendStrings(const ColumnView& column,
     uint32_t index = start + rows[row];
     bool valid = !validity || validity->is_set(index);
     if (valid && sparse) {
-      index =
-          filter::IndexToStorageIndex<SparseNull>(index, validity, popcount);
+      index = filter::IndexToStorageIndex<Nullable>(index, validity, popcount);
     }
     ids->push_back(valid ? data[index] : StringPool::Id::Null());
     present->push_back(valid);

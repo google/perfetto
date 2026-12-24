@@ -45,7 +45,7 @@ namespace perfetto::trace_processor::core::dataframe {
 namespace {
 
 // The number of values collected in `storage`.
-size_t CollectedSize(const Storage& storage) {
+size_t CollectedSize(const AdhocDataframeBuilder::RawStorage& storage) {
   switch (storage.type().index()) {
     case StorageType::GetTypeIndex<Int64>():
       return storage.unchecked_get<Int64>().size();
@@ -53,6 +53,77 @@ size_t CollectedSize(const Storage& storage) {
       return storage.unchecked_get<Double>().size();
     case StorageType::GetTypeIndex<String>():
       return storage.unchecked_get<String>().size();
+    default:
+      PERFETTO_FATAL("Unexpected storage type");
+  }
+}
+
+template <typename T>
+internal::ChunkedStorage<T> ToChunked(base::Span<const T> src,
+                                      internal::ChunkedBits* null_bv,
+                                      bool dense_src) {
+  internal::ChunkedStorage<T> out;
+  if (!null_bv) {
+    for (uint32_t off = 0; off < src.size(); off += kChunkSize) {
+      uint32_t len =
+          std::min(kChunkSize, static_cast<uint32_t>(src.size()) - off);
+      out.ResizeChunk(off >> kChunkBits, len);
+      memcpy(out.chunk_data(off >> kChunkBits), src.b + off, len * sizeof(T));
+    }
+    return out;
+  }
+  if (dense_src) {
+    for (uint32_t c = 0; c < null_bv->chunk_count(); ++c) {
+      uint32_t off = c << kChunkBits;
+      uint32_t len = null_bv->chunk_size(c);
+      out.ResizeChunk(c, len);
+      memcpy(out.chunk_data(c), src.b + off, len * sizeof(T));
+      if (len == kChunkSize && null_bv->chunk(c).CountSetBits() <
+                                   internal::ChunkedBits::kSparseThreshold) {
+        out.CompactChunk(c, null_bv->chunk(c));
+        null_bv->set_chunk_sparse(c, true);
+      }
+    }
+    return out;
+  }
+  uint32_t pos = 0;
+  for (uint32_t c = 0; c < null_bv->chunk_count(); ++c) {
+    const BitVector& bv = null_bv->chunk(c);
+    uint32_t len = null_bv->chunk_size(c);
+    auto valid = static_cast<uint32_t>(bv.CountSetBits());
+    if (len == kChunkSize && valid < internal::ChunkedBits::kSparseThreshold) {
+      out.ResizeChunk(c, valid);
+      if (valid > 0) {
+        memcpy(out.chunk_data(c), src.b + pos, valid * sizeof(T));
+      }
+      null_bv->set_chunk_sparse(c, true);
+    } else {
+      out.ResizeChunk(c, len);
+      T* dst = out.chunk_data(c);
+      uint32_t read = pos;
+      for (uint32_t i = 0; i < len; ++i) {
+        dst[i] = bv.is_set(i) ? src.b[read++] : T{};
+      }
+    }
+    pos += valid;
+  }
+  PERFETTO_DCHECK(pos == src.size());
+  return out;
+}
+
+Storage RawToStorage(const AdhocDataframeBuilder::RawStorage& raw,
+                     internal::ChunkedBits* null_bv,
+                     bool dense_src) {
+  switch (raw.type().index()) {
+    case StorageType::GetTypeIndex<Int64>():
+      return Storage{
+          ToChunked(raw.unchecked_get<Int64>().span(), null_bv, dense_src)};
+    case StorageType::GetTypeIndex<Double>():
+      return Storage{
+          ToChunked(raw.unchecked_get<Double>().span(), null_bv, dense_src)};
+    case StorageType::GetTypeIndex<String>():
+      return Storage{
+          ToChunked(raw.unchecked_get<String>().span(), null_bv, dense_src)};
     default:
       PERFETTO_FATAL("Unexpected storage type");
   }
@@ -75,13 +146,13 @@ AdhocDataframeBuilder::AdhocDataframeBuilder(std::vector<std::string> names,
     if (!options.types.empty()) {
       switch (options.types[i]) {
         case ColumnType::kInt64:
-          state.storage = Storage{core::FlexVector<int64_t>()};
+          state.storage = RawStorage{core::FlexVector<int64_t>()};
           break;
         case ColumnType::kDouble:
-          state.storage = Storage{core::FlexVector<double>()};
+          state.storage = RawStorage{core::FlexVector<double>()};
           break;
         case ColumnType::kString:
-          state.storage = Storage{core::FlexVector<StringPool::Id>()};
+          state.storage = RawStorage{core::FlexVector<StringPool::Id>()};
           break;
       }
     }
@@ -134,21 +205,32 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
   for (uint32_t i = 0; i < column_names_.size(); ++i) {
     auto& state = column_states_[i];
     size_t non_null_row_count;
+    NullStorage null_storage =
+        CreateNullStorageFromBitvector(state.null_overlay);
+    internal::ChunkedBits* null_bv = null_storage.nullability().Is<Nullable>()
+                                         ? &null_storage.GetNullBitVector()
+                                         : nullptr;
+    bool dense_src = state.nullability_type == NullabilityType::kDenseNull;
     if (!state.storage) {
       non_null_row_count = 0;
+      Storage::Uint32 empty;
+      if (null_bv && null_bv->chunk_count() > 0) {
+        empty.ResizeChunk(null_bv->chunk_count() - 1, 0);
+        for (uint32_t c = 0; c < null_bv->chunk_count(); ++c) {
+          null_bv->set_chunk_sparse(c, true);
+        }
+      }
       columns.emplace_back(std::make_shared<Column>(Column{
-          Storage{core::FlexVector<uint32_t>()},
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          Storage{std::move(empty)},
+          std::move(null_storage),
           Unsorted{},
           HasDuplicates{},
       }));
     } else if (!analyze_) {
       non_null_row_count = CollectedSize(*state.storage);
       columns.emplace_back(std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          RawToStorage(*state.storage, null_bv, dense_src),
+          std::move(null_storage),
           Unsorted{},
           HasDuplicates{},
       }));
@@ -176,13 +258,12 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         summary.has_duplicates =
             summary.has_duplicates || CheckDuplicate(data[j], data.size());
       }
-      auto integer = CreateIntegerStorage(std::move(data), summary);
+      auto integer = CreateIntegerStorage(data, summary, null_bv, dense_src);
       SpecializedStorage specialized_storage =
           GetSpecializedStorage(integer, summary);
       columns.emplace_back(std::make_shared<Column>(Column{
           std::move(integer),
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          std::move(null_storage),
           GetIntegerSortStateFromProperties(summary),
           summary.is_nullable || summary.has_duplicates
               ? DuplicateState{HasDuplicates{}}
@@ -199,9 +280,8 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         is_sorted = is_sorted && data[j - 1] <= data[j];
       }
       columns.emplace_back(std::make_shared<Column>(Column{
-          Storage{std::move(data)},
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          Storage{ToChunked(data.span(), null_bv, dense_src)},
+          std::move(null_storage),
           is_sorted && !is_nullable ? SortState{Sorted{}}
                                     : SortState{Unsorted{}},
           HasDuplicates{},
@@ -221,9 +301,8 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         }
       }
       columns.emplace_back(std::make_shared<Column>(Column{
-          Storage{std::move(data)},
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          Storage{ToChunked(data.span(), null_bv, dense_src)},
+          std::move(null_storage),
           is_sorted && !is_nullable ? SortState{Sorted{}}
                                     : SortState{Unsorted{}},
           HasDuplicates{},
@@ -266,8 +345,10 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
 }
 
 Storage AdhocDataframeBuilder::CreateIntegerStorage(
-    core::FlexVector<int64_t> data,
-    const IntegerColumnSummary& summary) {
+    const core::FlexVector<int64_t>& data,
+    const IntegerColumnSummary& summary,
+    internal::ChunkedBits* null_bv,
+    bool dense_src) {
   // TODO(lalitm): `!summary.is_nullable` is an unnecesarily strong condition
   // but we impose it as query planning assumes that id columns never have an
   // index added to them.
@@ -275,36 +356,21 @@ Storage AdhocDataframeBuilder::CreateIntegerStorage(
     return Storage{Storage::Id{static_cast<uint32_t>(data.size())}};
   }
   if (IsRangeFullyRepresentableByType<uint32_t>(summary.min, summary.max)) {
-    return Storage{Storage::Uint32{DowncastFromInt64<uint32_t>(data)}};
+    auto downcast = DowncastFromInt64<uint32_t>(data);
+    return Storage{ToChunked(downcast.span(), null_bv, dense_src)};
   }
   if (IsRangeFullyRepresentableByType<int32_t>(summary.min, summary.max)) {
-    return Storage{Storage::Int32{DowncastFromInt64<int32_t>(data)}};
+    auto downcast = DowncastFromInt64<int32_t>(data);
+    return Storage{ToChunked(downcast.span(), null_bv, dense_src)};
   }
-  return Storage{Storage::Int64{std::move(data)}};
+  return Storage{ToChunked(data.span(), null_bv, dense_src)};
 }
 
 NullStorage AdhocDataframeBuilder::CreateNullStorageFromBitvector(
-    std::optional<core::BitVector> bit_vector,
-    NullabilityType nullability_type) {
+    const std::optional<core::BitVector>& bit_vector) {
   if (bit_vector) {
-    if (nullability_type == NullabilityType::kDenseNull) {
-      return NullStorage{NullStorage::DenseNull{*std::move(bit_vector)}};
-    }
-    if (nullability_type == NullabilityType::kSparseNullWithPopcount) {
-      // Compute prefix popcount for sparse null to enable GetCell support.
-      auto prefix_popcount = bit_vector->PrefixPopcountFlexVector();
-      return NullStorage{
-          NullStorage::SparseNull{
-              *std::move(bit_vector),
-              std::move(prefix_popcount),
-          },
-          SparseNullWithPopcountAlways{},
-      };
-    }
-    return NullStorage{NullStorage::SparseNull{
-        *std::move(bit_vector),
-        {},
-    }};
+    return NullStorage{NullStorage::Nullable{
+        internal::ChunkedBits::FromBitVector(*bit_vector)}};
   }
   return NullStorage{NullStorage::NonNull{}};
 }
@@ -354,14 +420,18 @@ SpecializedStorage AdhocDataframeBuilder::GetSpecializedStorage(
 }
 
 SpecializedStorage::SmallValueEq AdhocDataframeBuilder::BuildSmallValueEq(
-    const core::FlexVector<uint32_t>& data) {
+    const Storage::Uint32& data) {
+  uint32_t max_val = data.empty() ? 0 : data[data.size() - 1] + 1;
   SpecializedStorage::SmallValueEq offset_bv{
-      core::BitVector::CreateWithSize(data.empty() ? 0 : data.back() + 1,
-                                      false),
+      core::BitVector::CreateWithSize(max_val, false),
       {},
   };
-  for (uint32_t i : data) {
-    offset_bv.bit_vector.set(i);
+  for (uint32_t c = 0; c < data.chunk_count(); ++c) {
+    const uint32_t* ptr = data.chunk_data(c);
+    uint32_t len = data.chunk_size(c);
+    for (uint32_t i = 0; i < len; ++i) {
+      offset_bv.bit_vector.set(ptr[i]);
+    }
   }
   offset_bv.prefix_popcount = offset_bv.bit_vector.PrefixPopcount();
   return offset_bv;
@@ -383,7 +453,7 @@ void AdhocDataframeBuilder::EnsureNullOverlayExists(ColumnState& state) {
 }
 
 const char* AdhocDataframeBuilder::ToString(
-    const std::optional<Storage>& storage) {
+    const std::optional<RawStorage>& storage) {
   if (!storage) {
     return "NULL";
   }

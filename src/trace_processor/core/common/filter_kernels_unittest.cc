@@ -104,11 +104,21 @@ std::vector<uint32_t> Sizes() {
 }
 
 template <typename T>
+std::vector<const void*> MakeChunkPtrs(const std::vector<T>& v) {
+  std::vector<const void*> ptrs;
+  for (size_t off = 0; off < v.size(); off += kChunkSize) {
+    ptrs.push_back(v.data() + off);
+  }
+  return ptrs;
+}
+
+template <typename T>
 void CheckNumeric(StorageType type) {
   std::minstd_rand rng(1);
   for (uint32_t size : Sizes()) {
     std::vector<T> values = SortedValues<T>(rng, size);
-    SortedColumn column{type, values.data(), nullptr};
+    std::vector<const void*> chunks = MakeChunkPtrs(values);
+    SortedColumn column{type, chunks.data(), nullptr};
     for (uint32_t i = 0; i < 40; ++i) {
       uint32_t b = size ? static_cast<uint32_t>(rng() % (size + 1)) : 0;
       uint32_t e =
@@ -143,10 +153,12 @@ TEST(SearchSortedTest, String) {
       text.push_back(base::StackString<16>("s%06u", 2 * v).ToStdString());
     }
     std::vector<StringPool::Id> ids;
+    ids.reserve(text.size());
     for (const std::string& t : text) {
       ids.push_back(pool.InternString(base::StringView(t)));
     }
-    SortedColumn column{String{}, ids.data(), &pool};
+    std::vector<const void*> chunks = MakeChunkPtrs(ids);
+    SortedColumn column{String{}, chunks.data(), &pool};
     for (uint32_t i = 0; i < 20; ++i) {
       uint32_t b = size ? static_cast<uint32_t>(rng() % (size + 1)) : 0;
       uint32_t e =
@@ -175,20 +187,25 @@ template <typename T>
 struct IndexedColumn {
   std::vector<std::optional<T>> rows;
   std::vector<T> dense;
-  std::vector<T> packed;
-  BitVector present;
-  std::vector<uint32_t> popcount;
+  std::vector<const void*> dense_chunks;
+  std::vector<std::vector<T>> packed;
+  std::vector<const void*> packed_chunks;
+  std::vector<BitVector> present;
+  std::vector<Slab<uint32_t>> popcount_slabs;
+  std::vector<const uint32_t*> popcounts;
   // The rows in order of their values, nulls first, equal ones by row: as
   // Dataframe::BuildIndex orders them.
   std::vector<uint32_t> index;
 
-  IndexColumn For(Nullability nullability, StorageType type) const {
+  IndexColumn For(Nullability nullability,
+                  StorageType type,
+                  bool sparse = false) const {
     IndexColumn c;
     c.type = type;
     c.nullability = nullability;
-    c.nulls = nullability.Is<NonNull>() ? nullptr : &present;
-    c.popcount = popcount.data();
-    c.data = nullability.Is<SparseNull>() ? packed.data() : dense.data();
+    c.nulls = nullability.Is<NonNull>() ? nullptr : present.data();
+    c.popcounts = sparse ? popcounts.data() : nullptr;
+    c.chunks = sparse ? packed_chunks.data() : dense_chunks.data();
     return c;
   }
 };
@@ -198,7 +215,13 @@ IndexedColumn<T> MakeIndexed(std::minstd_rand& rng,
                              uint32_t size,
                              bool nullable) {
   IndexedColumn<T> c;
-  c.present = BitVector::CreateWithSize(size, false);
+  uint32_t num_chunks = (size + kChunkMask) >> kChunkBits;
+  c.packed.resize(num_chunks);
+  c.present.reserve(num_chunks);
+  for (uint32_t ch = 0; ch < num_chunks; ++ch) {
+    uint32_t len = std::min(kChunkSize, size - (ch << kChunkBits));
+    c.present.push_back(BitVector::CreateWithSize(len, false));
+  }
   for (uint32_t i = 0; i < size; ++i) {
     if (nullable && rng() % 4 == 0) {
       c.rows.emplace_back(std::nullopt);
@@ -208,12 +231,19 @@ IndexedColumn<T> MakeIndexed(std::minstd_rand& rng,
       auto v = static_cast<T>(rng() % 20);
       c.rows.emplace_back(v);
       c.dense.push_back(v);
-      c.packed.push_back(v);
-      c.present.set(i);
+      c.packed[i >> kChunkBits].push_back(v);
+      c.present[i >> kChunkBits].set(i & kChunkMask);
     }
   }
-  Slab<uint32_t> popcount = c.present.PrefixPopcount();
-  c.popcount.assign(popcount.begin(), popcount.end());
+  c.dense_chunks = MakeChunkPtrs(c.dense);
+  c.packed_chunks.reserve(num_chunks);
+  c.popcount_slabs.resize(num_chunks);
+  c.popcounts.resize(num_chunks);
+  for (uint32_t ch = 0; ch < num_chunks; ++ch) {
+    c.packed_chunks.push_back(c.packed[ch].data());
+    c.popcount_slabs[ch] = c.present[ch].PrefixPopcount();
+    c.popcounts[ch] = c.popcount_slabs[ch].data();
+  }
   for (uint32_t i = 0; i < size; ++i) {
     c.index.push_back(i);
   }
@@ -226,11 +256,17 @@ IndexedColumn<T> MakeIndexed(std::minstd_rand& rng,
 template <typename T>
 void CheckIndexEqual(StorageType type) {
   std::minstd_rand rng(3);
-  const Nullability kNullabilities[] = {NonNull{}, DenseNull{}, SparseNull{}};
+  struct Mode {
+    Nullability n;
+    bool sparse;
+  };
+  const Mode kModes[] = {
+      {NonNull{}, false}, {Nullable{}, false}, {Nullable{}, true}};
   for (uint32_t size : Sizes()) {
-    for (Nullability n : kNullabilities) {
-      IndexedColumn<T> c = MakeIndexed<T>(rng, size, !n.Is<NonNull>());
-      IndexColumn column = c.For(n, type);
+    for (Mode m : kModes) {
+      IndexedColumn<T> c =
+          MakeIndexed<T>(rng, size, !m.n.template Is<NonNull>());
+      IndexColumn column = c.For(m.n, type, m.sparse);
       for (uint32_t i = 0; i < 20; ++i) {
         // Values in the column, and out of its range either way.
         auto value = static_cast<T>(static_cast<int>(rng() % 24) - 2);
@@ -280,9 +316,10 @@ TEST(SearchIndexEqualTest, String) {
     }
     std::stable_sort(index.begin(), index.end(),
                      [&](uint32_t a, uint32_t b) { return text[a] < text[b]; });
+    std::vector<const void*> chunks = MakeChunkPtrs(ids);
     IndexColumn column;
     column.type = String{};
-    column.data = ids.data();
+    column.chunks = chunks.data();
     column.pool = &pool;
     for (uint32_t i = 0; i < 20; ++i) {
       std::string value =

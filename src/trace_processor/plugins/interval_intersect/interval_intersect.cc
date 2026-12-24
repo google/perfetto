@@ -314,7 +314,7 @@ struct IntervalIntersect : public sqlite::Function<IntervalIntersect> {
         dataframe::AdhocDataframeBuilder builder(
             ret_col_names, GetUserData(ctx)->pool,
             dataframe::AdhocDataframeBuilder::Options{
-                {}, dataframe::NullabilityType::kSparseNullWithPopcount});
+                {}, dataframe::NullabilityType::kSparseNull});
         SQLITE_ASSIGN_OR_RETURN(ctx, dataframe::Dataframe ret_table,
                                 std::move(builder).Build());
         return sqlite::result::UniquePointer(
@@ -359,7 +359,7 @@ struct IntervalIntersect : public sqlite::Function<IntervalIntersect> {
     dataframe::AdhocDataframeBuilder builder(
         ret_col_names, GetUserData(ctx)->pool,
         dataframe::AdhocDataframeBuilder::Options{
-            col_types, dataframe::NullabilityType::kSparseNullWithPopcount});
+            col_types, dataframe::NullabilityType::kSparseNull});
     auto t_least_partitions =
         static_cast<uint32_t>(std::distance(t_partitions.begin(), min_el));
 

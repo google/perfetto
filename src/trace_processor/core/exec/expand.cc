@@ -83,7 +83,7 @@ void ExpandColumn(const ColumnView& view,
   for (uint32_t i = 0; i < kept; ++i) {
     uint32_t row = indices[i];
     uint32_t slot =
-        filter::IndexToStorageIndex<SparseNull>(start + row, &bits, popcount);
+        filter::IndexToStorageIndex<Nullable>(start + row, &bits, popcount);
     if (slot != std::numeric_limits<uint32_t>::max()) {
       CopyValue<kWidth>(packed, slot, values + uint64_t{row} * kWidth);
       chunk.validity.set(row);

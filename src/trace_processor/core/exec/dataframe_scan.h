@@ -18,8 +18,10 @@
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_DATAFRAME_SCAN_H_
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -40,38 +42,13 @@
 
 namespace perfetto::trace_processor::core::exec {
 
-// The prefix popcount of `nulls`, or null if they store a value for every row:
-// their own if they keep one, else one built into `built`.
-const uint32_t* PrefixPopcountOf(const dataframe::NullStorage& nulls,
-                                 Slab<uint32_t>* built);
-
-// The views of the windows a DataframeWindows lends, kept inline by a reader so
-// that filling a window reads nothing else. Points into the DataframeWindows.
-struct LentWindows {
-  // Points `out` at rows [from, from + count), all kept.
-  PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
-                                   uint32_t count,
-                                   RowBatch& out) {
-    // Only the windows move: the views stay as they were lent.
-    for (ColumnView* view = views; view != views + columns; ++view) {
-      view->set_start(from);
-    }
-    out.SetColumns({views, views + columns}, {buffers, buffers + columns});
-    out.SetRowCount(count);
-  }
-
-  ColumnView* views = nullptr;
-  const ColumnBuffer* buffers = nullptr;
-  uint32_t columns = 0;
-};
-
-// Points batches at windows of a dataframe's rows, for the sources which read
+// Points batches at chunks of a dataframe's rows, for the sources which read
 // a dataframe.
 //
-// Every column is lent where it lies, so moving the window costs nothing. A
+// Every column is lent where it lies, so advancing chunks costs nothing. A
 // column storing values only for its non-null rows is lent as a sparse view
-// (see ColumnView::SparseColumn), which an Expand lays out later. A window
-// may start at any row.
+// (see ColumnView::SparseColumn), which an Expand lays out later. Each filled
+// batch stays within a single kChunkSize (2048) chunk.
 class DataframeWindows {
  public:
   DataframeWindows();
@@ -79,41 +56,58 @@ class DataframeWindows {
   DataframeWindows(const DataframeWindows&) = delete;
   DataframeWindows& operator=(const DataframeWindows&) = delete;
 
-  // Prepares windows onto `columns`. Called once, before any window is
-  // filled.
+  // Prepares windows onto `columns`. Called once, before any chunk is filled.
   void Init(base::Span<const dataframe::Column* const>);
 
-  // The windows to fill, valid as long as this is.
-  LentWindows lent() {
-    return {lent_.data(), buffers_.data(), static_cast<uint32_t>(lent_.size())};
-  }
+  // Points `out` at `count` rows starting at `offset` inside `chunk`, all kept.
+  void FillChunk(uint32_t chunk,
+                 uint32_t offset,
+                 uint32_t count,
+                 RowBatch& out);
 
   // Points `out` at a window holding `rows`, keeping only them, if `rows`
-  // increase within kMaxBatchRows of the first. Returns false, leaving `out`
-  // as it was, otherwise.
+  // strictly increase within a single kChunkSize chunk. Returns false, leaving
+  // `out` as it was, otherwise.
   bool LendRows(base::Span<const uint32_t> rows, RowBatch& out);
 
   // Fills `out` with copies of the values at `rows`, in buffers taken from
   // `context`. A non-null id column is lent `rows` itself if
-  // `rows_outlive_run`; otherwise it, and a nullable one, become stored
-  // Uint32s. A sparse column becomes a flat one.
+  // `rows_outlive_run`; otherwise it becomes stored Uint32s. A sparse column
+  // becomes a flat one.
   void Gather(base::Span<const uint32_t> rows,
               bool rows_outlive_run,
               Context& context,
               RowBatch& out);
 
  private:
-  // By column, the view of the window last filled. The buffers are all empty,
+  static constexpr uint32_t kChunkWords = kChunkSize / 64;
+
+  struct ColumnInfo {
+    StorageType type{Id{}};
+    const void* const* chunks = nullptr;
+    const BitVector* nulls = nullptr;
+    const uint8_t* chunk_sparse = nullptr;
+    uint32_t chunk_count = 0;
+    uint32_t scratch_popcount_index = std::numeric_limits<uint32_t>::max();
+    bool has_sparse = false;
+  };
+
+  FlexVector<ColumnInfo> columns_;
+  // By column, the view of the chunk last filled. The buffers are all empty,
   // as every view is onto the dataframe's storage.
   FlexVector<ColumnView> lent_;
   std::vector<ColumnBuffer> buffers_;
   // By column, the view and buffer of the values last gathered.
   FlexVector<ColumnView> gathered_;
   std::vector<ColumnBuffer> gathered_buffers_;
+  // Lazily populated per-column chunk descriptors for ColumnChunk::Gather.
+  std::vector<FlexVector<GatherSource>> gather_sources_;
   // Where each row LendRows() keeps is in its window.
   FlexVector<uint32_t> positions_;
-  // By column, its prefix popcount if one was built.
-  std::vector<Slab<uint32_t>> popcounts_;
+  // Per-chunk prefix popcount storage for sparse columns without stored
+  // popcounts (`chunk_count * kChunkWords` per such column, filled on demand
+  // so held batches never overwrite each other's popcount pointers).
+  std::vector<Slab<uint32_t>> built_popcounts_;
 };
 
 // Which way a range of a dataframe's rows is read.
@@ -122,7 +116,7 @@ struct Forwards {};
 struct Backwards {};
 using ReadDirection = base::TypeSet<Forwards, Backwards>;
 
-// Reads a range of a dataframe's rows a batch at a time, for the sources
+// Reads a range of a dataframe's rows a chunk at a time, for the sources
 // which find the rows they read as a range.
 class RangeReader {
  public:
@@ -145,18 +139,20 @@ class RangeReader {
     if (next_ == range_.e) {
       return false;
     }
-    uint32_t count = std::min(kMaxBatchRows, range_.e - next_);
-    windows_.Fill(next_, count, out);
+    uint32_t chunk = next_ >> kChunkBits;
+    uint32_t offset = next_ & kChunkMask;
+    uint32_t count = std::min(kChunkSize - offset, range_.e - next_);
+    windows_->FillChunk(chunk, offset, count, out);
     next_ += count;
     out.SetLast(next_ == range_.e);
     return true;
   }
 
  private:
-  // The window is filled as forwards, and a selection reverses its rows.
+  // The chunk is filled as forwards, and a selection reverses its rows.
   bool ReadBackwards(RowBatch& out);
 
-  LentWindows windows_;
+  DataframeWindows* windows_ = nullptr;
   Range range_{0, 0};
   uint32_t next_ = 0;
   ReadDirection direction_ = Forwards{};

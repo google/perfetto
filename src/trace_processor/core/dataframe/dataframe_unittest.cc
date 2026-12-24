@@ -84,8 +84,8 @@ TEST(DataframeTest, Insert) {
       {"id", "col2", "col3", "col4"},
       CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
       CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
-      CreateTypedColumnSpec(Int64(), DenseNull(), Unsorted()),
-      CreateTypedColumnSpec(String(), SparseNull(), Unsorted()));
+      CreateTypedColumnSpec(Int64(), Nullable(), Unsorted()),
+      CreateTypedColumnSpec(String(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   df.InsertUnchecked(kSpec, std::monostate(), 10u, std::make_optional(0l),
@@ -102,9 +102,8 @@ TEST(DataframeTest, GetCellAndSetCell) {
       {"id", "col2", "col3", "col4"},
       CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
       CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
-      CreateTypedColumnSpec(Int64(), DenseNull(), Unsorted()),
-      CreateTypedColumnSpec(String(), SparseNullWithPopcountAlways(),
-                            Unsorted()));
+      CreateTypedColumnSpec(Int64(), Nullable(), Unsorted()),
+      CreateTypedColumnSpec(String(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   df.InsertUnchecked(kSpec, std::monostate(), 10u, std::make_optional(0l),
@@ -131,10 +130,8 @@ TEST(DataframeTest, GetCellAndSetCell) {
 TEST(DataframeTest, SetCellUncheckedInternal_SparseNullWithPopcount) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
       {"col_sparse_uint32", "col_sparse_str"},
-      CreateTypedColumnSpec(Uint32(), SparseNullWithPopcountAlways(),
-                            Unsorted()),
-      CreateTypedColumnSpec(String(), SparseNullWithPopcountUntilFinalization(),
-                            Unsorted()));
+      CreateTypedColumnSpec(Uint32(), Nullable(), Unsorted()),
+      CreateTypedColumnSpec(String(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
 
@@ -326,8 +323,7 @@ TEST(DataframeTest, InsertAndSet_WordBoundaryStress) {
   StringPool pool;
   constexpr auto kSpec = CreateTypedDataframeSpec(
       {"sparse_col_uint32"},
-      CreateTypedColumnSpec(Uint32(), SparseNullWithPopcountAlways(),
-                            Unsorted()));
+      CreateTypedColumnSpec(Uint32(), Nullable(), Unsorted()));
 
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   std::vector<std::optional<uint32_t>> current_state;
@@ -464,9 +460,8 @@ TEST(DataframeTest, TypedCursor) {
       {"id", "col2", "col3", "col4"},
       CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
       CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
-      CreateTypedColumnSpec(Int64(), DenseNull(), Unsorted()),
-      CreateTypedColumnSpec(String(), SparseNullWithPopcountAlways(),
-                            Unsorted()));
+      CreateTypedColumnSpec(Int64(), Nullable(), Unsorted()),
+      CreateTypedColumnSpec(String(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   df.InsertUnchecked(kSpec, std::monostate(), 10u, std::make_optional(0l),
@@ -632,9 +627,8 @@ TEST(DataframeTest, TypedCursorSetMultipleTimes) {
       {"id", "col2", "col3", "col4"},
       CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
       CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
-      CreateTypedColumnSpec(Int64(), DenseNull(), Unsorted()),
-      CreateTypedColumnSpec(String(), SparseNullWithPopcountAlways(),
-                            Unsorted()));
+      CreateTypedColumnSpec(Int64(), Nullable(), Unsorted()),
+      CreateTypedColumnSpec(String(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   df.InsertUnchecked(kSpec, std::monostate(), 10u, std::make_optional(0l),
@@ -869,7 +863,7 @@ TEST(DataframeTest, TypedCursorEqThenInFilterOnMultiColumnIndex) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
       {"id", "a", "b"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
       CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
-      CreateTypedColumnSpec(Uint32(), SparseNull(), Unsorted()));
+      CreateTypedColumnSpec(Uint32(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   constexpr uint32_t kRows = 5000;
@@ -921,7 +915,7 @@ TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
       {"id", "track", "val"},
       CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
       CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
-      CreateTypedColumnSpec(Int64(), SparseNull(), Unsorted()));
+      CreateTypedColumnSpec(Int64(), Nullable(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   constexpr uint32_t kRows = 2500;
@@ -986,6 +980,23 @@ TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
       EXPECT_EQ(r % 7, 3u);
     }
   }
+}
+
+TEST(DataframeTest, ClearThenInsert) {
+  static constexpr auto kSpec = CreateTypedDataframeSpec(
+      {"id", "val", "opt"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
+      CreateTypedColumnSpec(Uint32(), Nullable(), Unsorted()));
+  StringPool pool;
+  Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
+  df.InsertUnchecked(kSpec, std::monostate(), 1u, std::make_optional(10u));
+  df.InsertUnchecked(kSpec, std::monostate(), 2u, std::nullopt);
+  df.Clear();
+  EXPECT_EQ(df.row_count(), 0u);
+  df.InsertUnchecked(kSpec, std::monostate(), 3u, std::make_optional(30u));
+  EXPECT_EQ(df.row_count(), 1u);
+  EXPECT_EQ(df.GetCellUnchecked<1>(kSpec, 0), 3u);
+  EXPECT_EQ(df.GetCellUnchecked<2>(kSpec, 0), std::make_optional(30u));
 }
 
 }  // namespace perfetto::trace_processor::core::dataframe

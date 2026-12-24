@@ -185,6 +185,27 @@ class ColumnView {
   uint32_t start() const { return start_; }
   void set_start(uint32_t start) { start_ = start; }
 
+  // Retargets a pre-built flat/sequence view onto another chunk without
+  // recomputing its type/kind/layout.
+  PERFETTO_ALWAYS_INLINE void set_chunk(const void* data,
+                                        const BitVector* validity,
+                                        uint32_t start) {
+    data_ = data;
+    validity_ = validity;
+    start_ = start;
+  }
+
+  // Retargets a pre-built sparse view onto another chunk.
+  PERFETTO_ALWAYS_INLINE void set_sparse_chunk(const void* data,
+                                               const BitVector* validity,
+                                               const uint32_t* popcount,
+                                               uint32_t start) {
+    data_ = data;
+    validity_ = validity;
+    popcount_ = popcount;
+    start_ = start;
+  }
+
   // Where batch row `row` is stored.
   PERFETTO_ALWAYS_INLINE uint32_t Index(uint32_t row) const {
     return start_ + row;
@@ -280,21 +301,33 @@ struct ColumnShape {
 };
 
 // Whether two batches' views of a column can be combined. A sequence and a
-// stored Uint32 hold the same values: gathering turns one into the other.
+// stored Uint32 hold the same values: gathering turns one into the other. A
+// sparse chunk and a flat chunk of the same type also represent the same
+// logical column.
 inline bool SameLogicalType(const ColumnShape& a, const ColumnShape& b) {
   auto is_uint32 = [](const ColumnShape& shape) {
     return (shape.kind.Is<ColumnView::FlatColumn>() ||
-            shape.kind.Is<ColumnView::SequenceColumn>()) &&
+            shape.kind.Is<ColumnView::SequenceColumn>() ||
+            shape.kind.Is<ColumnView::SparseColumn>()) &&
            shape.type.Is<Uint32>();
   };
   if (is_uint32(a) && is_uint32(b)) {
     return true;
+  }
+  auto is_typed = [](const ColumnShape& shape) {
+    return shape.kind.Is<ColumnView::FlatColumn>() ||
+           shape.kind.Is<ColumnView::SparseColumn>();
+  };
+  if (is_typed(a) && is_typed(b)) {
+    return a.type == b.type;
   }
   return a.kind == b.kind &&
          (a.kind.Is<ColumnView::VariantColumn>() || a.type == b.type);
 }
 
 inline constexpr uint32_t kMaxBatchRows = 2048;
+static_assert(kMaxBatchRows == kChunkSize,
+              "Executor batch size must match storage chunk size");
 
 // Which rows of a batch are kept, in the order they are read: the first of
 // them, or some by index, none twice. Every column of a batch has the same
@@ -407,7 +440,7 @@ static_assert(kMaxBatchRows == (1u << kPlaceRowBits));
 // the bit at `start + row`.
 struct GatherSource {
   static GatherSource Of(const ColumnView& view) {
-    return {view.data(), view.validity(), view.start()};
+    return {view.data(), view.validity(), view.start(), false};
   }
 
   // Null for a sequence, whose value is where it would be stored.
@@ -415,6 +448,8 @@ struct GatherSource {
   // Null when every value is there.
   const BitVector* validity;
   uint32_t start;
+  // Whether `data` stores only non-null rows (indexed by CountSetBitsBefore).
+  bool sparse = false;
 };
 
 // kMaxBatchRows rows of one column: the buffer matching the column's type,
@@ -430,11 +465,12 @@ struct ColumnChunk {
   // `offset`, preserving value bits and nulls.
   void CopyFrom(const RowBatch& batch, uint32_t column, uint32_t offset);
 
-  // For each row r in `kept`, copies the value stored at `places[r]` in
-  // `sources` into row r of this chunk. Rows below `count` that aren't in
-  // `kept` are left unspecified. All sources have the type of `like`, so the
-  // value width is dispatched on once. `nullable` says whether any source has
-  // nulls, and `sequence` whether any is a sequence.
+  // For each row r in `kept` (or 0..`kept_count`-1 when `kept` is null),
+  // copies the value stored at `places[r]` in `sources` into row r of this
+  // chunk. Rows below `count` that aren't in `kept` are left unspecified. All
+  // sources have the type of `like`, so the value width is dispatched on once.
+  // `nullable` says whether any source has nulls, `sequence` whether any is a
+  // sequence, and `sparse` whether sources store values only for non-null rows.
   void Gather(const ColumnView& like,
               const GatherSource* sources,
               const uint32_t* places,
@@ -442,7 +478,8 @@ struct ColumnChunk {
               uint32_t kept_count,
               uint32_t count,
               bool nullable,
-              bool sequence);
+              bool sequence,
+              bool sparse = false);
 
   // Copies the first `count` of `data`, present where `present` says if not
   // null, into this chunk, and views them.
@@ -536,6 +573,10 @@ class ColumnBuffer {
 
   ColumnChunk& chunk() const { return block_->chunk; }
 
+  // Moves the chunk out of an unshared buffer, leaving this handle empty. The
+  // drained block is not returned to the pool's free list.
+  inline ColumnChunk TakeChunk();
+
  private:
   friend class BufferPool;
 
@@ -600,6 +641,7 @@ class BufferPool {
   }
 
   ColumnBuffer::Block* NewBlock(uint32_t width_class);
+  void OnChunkTaken(uint64_t bytes) { allocated_bytes_ -= bytes; }
   void GiveBack(ColumnBuffer::Block* block) {
     block->next_free = free_[block->width_class];
     free_[block->width_class] = block;
@@ -615,6 +657,16 @@ inline void ColumnBuffer::Release() {
     block_->pool->GiveBack(block_);
   }
   block_ = nullptr;
+}
+
+inline ColumnChunk ColumnBuffer::TakeChunk() {
+  PERFETTO_DCHECK(unshared());
+  ColumnChunk out = std::move(block_->chunk);
+  block_->chunk = ColumnChunk();
+  block_->pool->OnChunkTaken(out.storage.size());
+  block_->references = 0;
+  block_ = nullptr;
+  return out;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

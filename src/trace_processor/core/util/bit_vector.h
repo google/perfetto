@@ -130,6 +130,7 @@ struct BitVector {
   }
 
   // The words holding the bits, bit i at bit i % 64 of word i / 64.
+  Word* data() { return words_.data(); }
   const Word* data() const { return words_.data(); }
 
   // Returns word |i| in little-endian byte order.
@@ -301,6 +302,23 @@ struct BitVector {
     return res;
   }
 
+  // Writes prefix popcount into caller-provided buffer (must hold at least
+  // (size() + 63) / 64 uint32_t entries).
+  PERFETTO_ALWAYS_INLINE void PrefixPopcountInto(uint32_t* out) const {
+    ComputePrefixPopcount(out);
+  }
+
+  // Counts set bits strictly before `bit` (for small per-chunk bitvectors).
+  PERFETTO_NO_INLINE uint32_t CountSetBitsBefore(uint32_t bit) const {
+    uint32_t word_idx = bit >> 6;
+    const uint64_t* words = words_.data();
+    uint32_t sum = 0;
+    for (uint32_t w = 0; w < word_idx; ++w) {
+      sum += static_cast<uint32_t>(PERFETTO_POPCOUNT(words[w]));
+    }
+    return sum + static_cast<uint32_t>(count_set_bits_until_in_word(bit));
+  }
+
   // Creates a deep copy of this BitVector using word-level memcpy.
   BitVector Clone() const {
     if (size_ == 0) {
@@ -462,6 +480,13 @@ struct BitVector {
 
   // Returns the number of bits in the vector.
   PERFETTO_ALWAYS_INLINE uint64_t size() const { return size_; }
+
+  // Updates the logical bit count without modifying backing words. Caller must
+  // ensure `size <= words_.size() * 64`.
+  PERFETTO_ALWAYS_INLINE void set_size_unchecked(uint64_t size) {
+    PERFETTO_DCHECK(size <= words_.size() * kWordBits);
+    size_ = size;
+  }
 
   // Returns the number of bits the vector can hold without allocating.
   uint64_t capacity() const { return words_.capacity() * kWordBits; }

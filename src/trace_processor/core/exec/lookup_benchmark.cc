@@ -69,7 +69,7 @@ struct Args {
       keys.push_back(pool.InternString(
           base::StackString<32>("debug.key_%u", i).string_view()));
     }
-    // DenseNull like ArgTable's key, kept by a null row past every lookup.
+    // Nullable like ArgTable's key, kept by a null row past every lookup.
     dataframe::AdhocDataframeBuilder builder(
         {"arg_set_id", "key", "int_value"}, &pool,
         dataframe::AdhocDataframeBuilder::Options{
@@ -100,7 +100,7 @@ struct Args {
     PERFETTO_CHECK(built.ok());
     df = std::make_unique<dataframe::Dataframe>(std::move(*built));
     PERFETTO_CHECK(df->column(kArgSetId).sort_state.Is<SetIdSorted>());
-    PERFETTO_CHECK(df->column(kKey).null_storage.nullability().Is<DenseNull>());
+    PERFETTO_CHECK(df->column(kKey).null_storage.nullability().Is<Nullable>());
 
     // Each lookup is of a key its set has.
     struct Key : dataframe::CellCallback {
@@ -301,7 +301,7 @@ struct Wide {
       names.push_back("c" + std::to_string(c));
     }
     dataframe::AdhocDataframeBuilder::Options opts;
-    opts.nullability_type = dataframe::NullabilityType::kSparseNullWithPopcount;
+    opts.nullability_type = dataframe::NullabilityType::kSparseNull;
     dataframe::AdhocDataframeBuilder builder(names, &pool, opts);
     for (uint32_t i = 0; i < kRows; ++i) {
       for (uint32_t c = 0; c < kWideCols; ++c) {

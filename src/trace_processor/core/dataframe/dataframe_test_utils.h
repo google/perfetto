@@ -111,28 +111,29 @@ struct ValueVerifier : CellCallback {
 
 template <typename Callback>
 inline void VisitStorageCell(const Storage& storage,
-                             uint32_t storage_idx,
+                             uint32_t row,
+                             uint32_t chunk,
+                             uint32_t offset,
                              const StringPool* string_pool,
                              Callback& cb) {
-  const Storage::DataPointer ptr = storage.data();
-  switch (ptr.index()) {
+  switch (storage.type().index()) {
     case StorageType::GetTypeIndex<Id>():
-      cb.OnCell(storage_idx);
+      cb.OnCell(row);
       break;
     case StorageType::GetTypeIndex<Uint32>():
-      cb.OnCell(Storage::CastDataPtr<Uint32>(ptr)[storage_idx]);
+      cb.OnCell(storage.unchecked_get<Uint32>().at(chunk, offset));
       break;
     case StorageType::GetTypeIndex<Int32>():
-      cb.OnCell(Storage::CastDataPtr<Int32>(ptr)[storage_idx]);
+      cb.OnCell(storage.unchecked_get<Int32>().at(chunk, offset));
       break;
     case StorageType::GetTypeIndex<Int64>():
-      cb.OnCell(Storage::CastDataPtr<Int64>(ptr)[storage_idx]);
+      cb.OnCell(storage.unchecked_get<Int64>().at(chunk, offset));
       break;
     case StorageType::GetTypeIndex<Double>():
-      cb.OnCell(Storage::CastDataPtr<Double>(ptr)[storage_idx]);
+      cb.OnCell(storage.unchecked_get<Double>().at(chunk, offset));
       break;
     case StorageType::GetTypeIndex<String>(): {
-      auto id = Storage::CastDataPtr<String>(ptr)[storage_idx];
+      auto id = storage.unchecked_get<String>().at(chunk, offset);
       if (id.is_null()) {
         cb.OnCell(nullptr);
       } else {
@@ -160,16 +161,22 @@ inline void VerifyData(
   ASSERT_EQ(df.row_count(), expected.size())
       << "Mismatch in number of rows processed.";
   for (uint32_t row = 0; row < df.row_count(); ++row) {
+    uint32_t chunk = row >> kChunkBits;
+    uint32_t off = row & kChunkMask;
+    if (off == 0) {
+      std::fill(sparse_pos.begin(), sparse_pos.end(), 0);
+    }
     ValueVerifier verifier;
     for (size_t i = 0; i < selected_cols.size(); ++i) {
       const Column& col = df.column(selected_cols[i]);
-      const BitVector* nulls = col.null_storage.MaybeGetNullBitVector();
+      const auto* nulls = col.null_storage.MaybeGetNullBitVector();
       if (nulls && !nulls->is_set(row)) {
         verifier.OnCell(nullptr);
       } else {
         uint32_t pos =
-            IsSparse(col.null_storage.nullability()) ? sparse_pos[i]++ : row;
-        VisitStorageCell(col.storage, pos, df.string_pool(), verifier);
+            (nulls && nulls->is_chunk_sparse(chunk)) ? sparse_pos[i]++ : off;
+        VisitStorageCell(col.storage, row, chunk, pos, df.string_pool(),
+                         verifier);
       }
     }
     EXPECT_THAT(verifier.values, testing::ElementsAreArray(expected[row]))

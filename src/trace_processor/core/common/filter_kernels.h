@@ -383,8 +383,9 @@ inline constexpr bool kCheapCompare =
 // Built once by whoever searches the column, rather than for every search.
 struct SortedColumn {
   StorageType type{Id{}};
-  // The column's storage. Unused for an Id column, whose row is its value.
-  const void* data = nullptr;
+  // The column's chunk pointers (each chunk holds kChunkSize rows, except
+  // possibly the last). Unused for an Id column, whose row is its value.
+  const void* const* chunks = nullptr;
   // Holds the column's strings.
   const StringPool* pool = nullptr;
 };
@@ -419,16 +420,59 @@ inline PERFETTO_ALWAYS_INLINE void IdBound(uint32_t val,
   range.e = std::max(new_b, new_e);
 }
 
+// Random-access iterator over a kChunkSize-chunked column, so the generic
+// search routines in util/sorted_search.h work directly on chunked columns.
+template <typename T>
+struct ChunkedIter {
+  const T* const* chunks;
+  uint32_t i;
+
+  const T& operator*() const { return chunks[i >> kChunkBits][i & kChunkMask]; }
+  const T& operator[](size_t n) const {
+    uint32_t idx = i + static_cast<uint32_t>(n);
+    return chunks[idx >> kChunkBits][idx & kChunkMask];
+  }
+  ChunkedIter operator+(size_t n) const {
+    return {chunks, i + static_cast<uint32_t>(n)};
+  }
+  ChunkedIter& operator+=(size_t n) {
+    i += static_cast<uint32_t>(n);
+    return *this;
+  }
+  ChunkedIter& operator++() {
+    ++i;
+    return *this;
+  }
+  ptrdiff_t operator-(ChunkedIter o) const {
+    return static_cast<ptrdiff_t>(i) - static_cast<ptrdiff_t>(o.i);
+  }
+  bool operator==(ChunkedIter o) const { return i == o.i; }
+  bool operator!=(ChunkedIter o) const { return i != o.i; }
+};
+
+// Finds the first row in [start, range_end) whose value in `chunks` does not
+// equal `val`, assuming values equal to `val` form a contiguous prefix.
+template <typename DataType>
+[[nodiscard]] inline uint32_t ChunkedEqualEnd(const DataType* const* chunks,
+                                              uint32_t start,
+                                              uint32_t range_end,
+                                              const DataType& val) {
+  return GallopingPartitionPoint(
+             ChunkedIter<DataType>{chunks, start},
+             ChunkedIter<DataType>{chunks, range_end},
+             [val](const DataType& v) { return std::equal_to<>()(v, val); })
+      .i;
+}
+
 // Narrows `range` to the rows whose value equals `val`, in a Uint32 column
 // sorted by SetId: the rows of a value start at the row of that number.
-inline PERFETTO_ALWAYS_INLINE void
-SetIdSortedEqualRange(const uint32_t* storage, uint32_t val, Range& range) {
-  const auto* start =
-      std::clamp(storage + val, storage + range.b, storage + range.e);
-  range.b = static_cast<uint32_t>(start - storage);
-  const uint32_t* it = GallopingPartitionPoint(
-      start, storage + range.e, [val](uint32_t v) { return v == val; });
-  range.e = static_cast<uint32_t>(it - storage);
+inline PERFETTO_ALWAYS_INLINE void SetIdSortedEqualRange(
+    const uint32_t* const* chunks,
+    uint32_t val,
+    Range& range) {
+  uint32_t cur = std::clamp(val, range.b, range.e);
+  range.b = cur;
+  range.e = ChunkedEqualEnd(chunks, cur, range.e, val);
 }
 
 // Narrows `range` to the row whose value is `val`, in a column whose values
@@ -451,7 +495,8 @@ inline PERFETTO_ALWAYS_INLINE void SmallValueEqualRange(
 
 // Where the value of row `index` is stored in a column of nullability N, or
 // UINT32_MAX if it is null. `bv` marks the rows with values; `popcount`, the
-// count of set bits before each of its words, is read for SparseNull only.
+// count of set bits before each of its words, is non-null only for sparse
+// chunks.
 template <typename N>
 [[nodiscard]] inline PERFETTO_ALWAYS_INLINE uint32_t
 IndexToStorageIndex(uint32_t index,
@@ -460,16 +505,15 @@ IndexToStorageIndex(uint32_t index,
   if constexpr (std::is_same_v<N, NonNull>) {
     base::ignore_result(bv, popcount);
     return index;
-  } else if constexpr (std::is_same_v<N, SparseNull>) {
+  } else if constexpr (std::is_same_v<N, Nullable>) {
     if (!bv->is_set(index)) {
       // Null values are always less than non-null values.
       return std::numeric_limits<uint32_t>::max();
     }
-    return static_cast<uint32_t>(popcount[index / 64] +
-                                 bv->count_set_bits_until_in_word(index));
-  } else if constexpr (std::is_same_v<N, DenseNull>) {
-    base::ignore_result(popcount);
-    return bv->is_set(index) ? index : std::numeric_limits<uint32_t>::max();
+    return popcount
+               ? static_cast<uint32_t>(popcount[index / 64] +
+                                       bv->count_set_bits_until_in_word(index))
+               : index;
   } else {
     static_assert(std::is_same_v<N, NonNull>, "Unsupported type");
   }
@@ -483,36 +527,41 @@ IndexToStorageIndex(uint32_t index,
 // pre-resolved string_pool->Get result) or the raw value for other types.
 // This avoids repeated string_pool->Get calls inside the comparators.
 template <typename T, typename N, typename Resolved>
-inline PERFETTO_ALWAYS_INLINE std::pair<const uint32_t*, const uint32_t*>
-IndexEqualRange(const uint32_t* begin,
-                const uint32_t* end,
-                const Resolved& target,
-                const typename T::cpp_type* data,
-                const BitVector* bv,
-                const uint32_t* popcount,
-                const StringPool* string_pool) {
+PERFETTO_NO_INLINE std::pair<const uint32_t*, const uint32_t*> IndexEqualRange(
+    const uint32_t* begin,
+    const uint32_t* end,
+    const Resolved& target,
+    const typename T::cpp_type* const* chunks,
+    const BitVector* bv,
+    const uint32_t* const* popcounts,
+    const StringPool* string_pool) {
   auto* lb = LowerBound<kCheapCompare<T>>(
       begin, end, target, [&](uint32_t idx, const Resolved&) {
-        uint32_t si = IndexToStorageIndex<N>(idx, bv, popcount);
+        uint32_t c = idx >> kChunkBits;
+        uint32_t off = idx & kChunkMask;
+        uint32_t si = IndexToStorageIndex<N>(
+            off, bv ? &bv[c] : nullptr, popcounts ? popcounts[c] : nullptr);
         if (si == std::numeric_limits<uint32_t>::max())
           return true;
         if constexpr (std::is_same_v<T, String>) {
-          return string_pool->Get(data[si]) < target;
+          return string_pool->Get(chunks[c][si]) < target;
         } else {
-          return data[si] < target;
+          return chunks[c][si] < target;
         }
       });
-  auto* ub = UpperBound<kCheapCompare<T>>(
-      lb, end, target, [&](const Resolved&, uint32_t idx) {
-        uint32_t si = IndexToStorageIndex<N>(idx, bv, popcount);
-        if (si == std::numeric_limits<uint32_t>::max())
-          return false;
-        if constexpr (std::is_same_v<T, String>) {
-          return target < string_pool->Get(data[si]);
-        } else {
-          return target < data[si];
-        }
-      });
+  auto* ub = GallopingPartitionPoint(lb, end, [&](uint32_t idx) {
+    uint32_t c = idx >> kChunkBits;
+    uint32_t off = idx & kChunkMask;
+    uint32_t si = IndexToStorageIndex<N>(off, bv ? &bv[c] : nullptr,
+                                         popcounts ? popcounts[c] : nullptr);
+    if (si == std::numeric_limits<uint32_t>::max())
+      return false;
+    if constexpr (std::is_same_v<T, String>) {
+      return !(target < string_pool->Get(chunks[c][si]));
+    } else {
+      return !(target < chunks[c][si]);
+    }
+  });
   return {lb, ub};
 }
 
@@ -522,12 +571,11 @@ struct IndexColumn {
   // Any but Id.
   StorageType type{Uint32{}};
   Nullability nullability{NonNull{}};
-  // The column's storage, which rows hold a value, and the bits set before
-  // each word of those, read only for a column storing no value for its
-  // nulls.
-  const void* data = nullptr;
+  // The column's chunk pointers, which rows hold a value, and per-chunk prefix
+  // popcounts (read only for a column storing no value for its nulls).
+  const void* const* chunks = nullptr;
   const BitVector* nulls = nullptr;
-  const uint32_t* popcount = nullptr;
+  const uint32_t* const* popcounts = nullptr;
   // Holds the column's strings.
   const StringPool* pool = nullptr;
 };
@@ -565,9 +613,9 @@ template <typename T, typename N>
 [[nodiscard]] inline PERFETTO_ALWAYS_INLINE bool IndexedFilterInBinarySearch(
     const CastFilterValueListResult& cast_result,
     base::Span<const uint32_t> index,
-    const typename T::cpp_type* data,
+    const typename T::cpp_type* const* chunks,
     const BitVector* bv,
-    const uint32_t* popcount,
+    const uint32_t* const* popcounts,
     const StringPool* string_pool,
     base::Span<uint32_t>& dest) {
   using VL =
@@ -583,11 +631,11 @@ template <typename T, typename N>
     std::pair<const uint32_t*, const uint32_t*> range;
     if constexpr (std::is_same_v<T, String>) {
       auto target = string_pool->Get(cmp_val);
-      range = IndexEqualRange<T, N>(index.b, index.e, target, data, bv,
-                                    popcount, string_pool);
+      range = IndexEqualRange<T, N>(index.b, index.e, target, chunks, bv,
+                                    popcounts, string_pool);
     } else {
-      range = IndexEqualRange<T, N>(index.b, index.e, cmp_val, data, bv,
-                                    popcount, string_pool);
+      range = IndexEqualRange<T, N>(index.b, index.e, cmp_val, chunks, bv,
+                                    popcounts, string_pool);
     }
     auto n = static_cast<size_t>(range.second - range.first);
     memcpy(write, range.first, n * sizeof(uint32_t));
@@ -606,28 +654,31 @@ template <typename T, typename N>
 inline PERFETTO_ALWAYS_INLINE void FilterInRangeScan(
     const CastFilterValueListResult& cast_result,
     Range range,
-    const typename T::cpp_type* data,
+    const typename T::cpp_type* const* chunks,
     const BitVector* bv,
-    const uint32_t* popcount,
+    const uint32_t* const* popcounts,
     base::Span<uint32_t>& dest) {
   using HM =
       StorageType::VariantTypeAtIndex<T,
                                       CastFilterValueListResult::ValueHashMap>;
-  // |data| is unused for Id columns (the storage index IS the value).
-  base::ignore_result(data);
+  // |chunks| is unused for Id columns (the row index IS the value).
+  base::ignore_result(chunks);
   const auto& hm = base::unchecked_get<HM>(cast_result.hash_map);
   uint32_t* write = dest.b;
   for (uint32_t i = range.b; i < range.e; ++i) {
-    uint32_t si = IndexToStorageIndex<N>(i, bv, popcount);
+    uint32_t c = i >> kChunkBits;
+    uint32_t off = i & kChunkMask;
+    uint32_t si = IndexToStorageIndex<N>(off, bv ? &bv[c] : nullptr,
+                                         popcounts ? popcounts[c] : nullptr);
     if (si == std::numeric_limits<uint32_t>::max()) {
       continue;
     }
     if constexpr (std::is_same_v<T, Id>) {
-      if (hm.Find(CastFilterValueResult::Id{si}) != nullptr) {
+      if (hm.Find(CastFilterValueResult::Id{i}) != nullptr) {
         *write++ = i;
       }
     } else {
-      if (hm.Find(data[si]) != nullptr) {
+      if (hm.Find(chunks[c][si]) != nullptr) {
         *write++ = i;
       }
     }

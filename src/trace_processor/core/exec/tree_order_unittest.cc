@@ -216,7 +216,7 @@ inline constexpr auto kCallsiteShaped = dataframe::CreateTypedDataframeSpec(
                                      IdSorted{},
                                      NoDuplicates{}),
     dataframe::CreateTypedColumnSpec(Uint32{},
-                                     SparseNullWithPopcountAlways{},
+                                     Nullable{},
                                      Unsorted{},
                                      HasDuplicates{}));
 
@@ -545,7 +545,7 @@ inline constexpr auto kIdTree = dataframe::CreateTypedDataframeSpec(
                                      NonNull{},
                                      IdSorted{},
                                      NoDuplicates{}),
-    dataframe::CreateTypedColumnSpec(Uint32{}, DenseNull{}, Unsorted{}),
+    dataframe::CreateTypedColumnSpec(Uint32{}, Nullable{}, Unsorted{}),
     dataframe::CreateTypedColumnSpec(Int64{}, NonNull{}, Unsorted{}));
 
 // Passing rows keep an implicit id while released rows carry a gathered one,

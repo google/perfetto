@@ -24,36 +24,12 @@ namespace perfetto::trace_processor::core {
 // Represents a column that doesn't contain NULL values.
 struct NonNull {};
 
-// Represents a column that contains NULL values with the storage only
-// containing data for non-NULL values.
-struct SparseNull {};
-
-// Represents a column that contains NULL values with the storage only
-// containing data for non-NULL values while still needing to access the
-// non-null values in O(1) time at any time.
-struct SparseNullWithPopcountAlways {};
-
-// Represents a column that contains NULL values with the storage only
-// containing data for non-NULL values while still needing to access the
-// non-null values in O(1) time only until the dataframe is finalized.
-struct SparseNullWithPopcountUntilFinalization {};
-
-// Represents a column that contains NULL values with the storage containing
-// data for all values (with undefined values at positions that would be NULL).
-struct DenseNull {};
+// Represents a column that may contain NULL values. Individual 2048-row chunks
+// choose dense or sparse physical storage locally based on null density.
+struct Nullable {};
 
 // TypeSet of all possible column nullability states.
-using Nullability = base::TypeSet<NonNull,
-                                  SparseNull,
-                                  SparseNullWithPopcountAlways,
-                                  SparseNullWithPopcountUntilFinalization,
-                                  DenseNull>;
-
-// Returns whether `n` stores values sparsely (only for non-null rows).
-inline bool IsSparse(Nullability n) {
-  return n.Is<SparseNull>() || n.Is<SparseNullWithPopcountAlways>() ||
-         n.Is<SparseNullWithPopcountUntilFinalization>();
-}
+using Nullability = base::TypeSet<NonNull, Nullable>;
 
 }  // namespace perfetto::trace_processor::core
 
