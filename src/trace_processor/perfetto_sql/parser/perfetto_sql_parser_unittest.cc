@@ -897,6 +897,17 @@ TEST_F(PerfettoSqlParserTest, PipelinePassesOnlyColumnsRead) {
               HasSubstr(R"(__intrinsic_dataframe_agg('id', "id") FROM "q")"));
 }
 
+// A passed source keeps the alias it is read under.
+TEST_F(PerfettoSqlParserTest, PipelinePassedSourceKeepsAlias) {
+  PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+  parser.Reset(SqlSource::FromExecuteQuery(
+      "WITH q AS (SELECT * FROM slice) SELECT * FROM (FROM q AS r |> SELECT "
+      "r.id)"));
+  ASSERT_TRUE(parser.Next()) << parser.status().message();
+  EXPECT_THAT(parser.statement_sql().sql(),
+              HasSubstr(R"(AS "r" |> SELECT r.id')"));
+}
+
 // A source reading a CTE defined inside it can be read where the pipeline is
 // run, so only the pipeline within it is passed a relation.
 TEST_F(PerfettoSqlParserTest, PipelineSourceWithItsOwnCteIsNotPassed) {
