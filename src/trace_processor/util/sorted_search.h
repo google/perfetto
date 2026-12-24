@@ -105,10 +105,10 @@ inline constexpr size_t kGallopingLinearScan = 16;
 
 // std::partition_point over [begin, end), where `pred` holds for a prefix of
 // the range: binary search until few elements are left, then a scan.
-template <typename T, typename Pred>
-const T* PartitionPoint(const T* begin, const T* end, Pred pred) {
+template <typename It, typename Pred>
+It PartitionPoint(It begin, It end, Pred pred) {
   while (static_cast<size_t>(end - begin) > kGallopingLinearScan) {
-    const T* mid = begin + (end - begin) / 2;
+    It mid = begin + static_cast<size_t>(end - begin) / 2;
     if (pred(*mid)) {
       begin = mid + 1;
     } else {
@@ -126,8 +126,8 @@ namespace internal {
 // The rest of GallopingPartitionPoint, once `pred` is known to hold for the
 // first kGallopingLinearScan elements: probes at doubling distances, then
 // searches the last gap. Out of line, so callers inline only the scan.
-template <typename T, typename Pred>
-PERFETTO_NO_INLINE const T* Gallop(const T* begin, const T* end, Pred pred) {
+template <typename It, typename Pred>
+PERFETTO_NO_INLINE It Gallop(It begin, It end, Pred pred) {
   auto size = static_cast<size_t>(end - begin);
   size_t lo = kGallopingLinearScan;
   size_t hi = size;
@@ -146,10 +146,10 @@ PERFETTO_NO_INLINE const T* Gallop(const T* begin, const T* end, Pred pred) {
 // As PartitionPoint, but in O(log d) for a point d elements from `begin`:
 // scans the first few elements, then probes at doubling distances and
 // searches only the last gap. For when the point is likely near `begin`.
-template <typename T, typename Pred>
-PERFETTO_ALWAYS_INLINE inline const T* GallopingPartitionPoint(const T* begin,
-                                                               const T* end,
-                                                               Pred pred) {
+template <typename It, typename Pred>
+PERFETTO_ALWAYS_INLINE inline It GallopingPartitionPoint(It begin,
+                                                         It end,
+                                                         Pred pred) {
   // A fixed trip count, not min(size, kGallopingLinearScan), so the scan
   // unrolls with nothing to compute before it.
   for (size_t i = 0; i < kGallopingLinearScan; ++i) {

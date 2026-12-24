@@ -42,31 +42,10 @@ int64_t DistinctKey(StringPool::Id value) {
   return static_cast<int64_t>(value.raw_id());
 }
 
-}  // namespace
-
-template <typename T>
-uint32_t EstimateDistinctCount(base::FlatHashMapV2<int64_t, uint32_t>* counts,
-                               base::Span<const T> values) {
-  const uint64_t total = values.size();
-  if (total == 0) {
-    return 0;
-  }
-  const uint64_t stride =
-      total <= kDistinctSampleRows ? 1 : total / kDistinctSampleRows;
-  counts->Clear();
-  uint64_t sample = 0;
-  uint64_t singletons = 0;
-  for (uint64_t row = 0; row < total; row += stride) {
-    auto [count, inserted] = counts->Insert(DistinctKey(values.b[row]), 1u);
-    if (inserted) {
-      ++singletons;
-    } else if (++*count == 2) {
-      --singletons;
-    }
-    ++sample;
-  }
-
-  const uint64_t distinct = counts->size();
+uint32_t FinalizeDistinctEstimate(uint64_t distinct,
+                                  uint64_t sample,
+                                  uint64_t singletons,
+                                  uint64_t total) {
   const double denominator = static_cast<double>(sample - singletons) +
                              static_cast<double>(singletons) *
                                  static_cast<double>(sample) /
@@ -75,19 +54,53 @@ uint32_t EstimateDistinctCount(base::FlatHashMapV2<int64_t, uint32_t>* counts,
                               ? static_cast<double>(sample) *
                                     static_cast<double>(distinct) / denominator
                               : static_cast<double>(distinct);
-  uint64_t result = static_cast<uint64_t>(estimate + 0.5);
-  if (result < distinct) {
-    result = distinct;
-  }
-  if (result > total) {
-    result = total;
-  }
-  return static_cast<uint32_t>(result);
+  return static_cast<uint32_t>(std::clamp<uint64_t>(
+      static_cast<uint64_t>(estimate + 0.5), distinct, total));
 }
 
-#define PERFETTO_INSTANTIATE_DISTINCT(type)      \
-  template uint32_t EstimateDistinctCount<type>( \
-      base::FlatHashMapV2<int64_t, uint32_t>*, base::Span<const type>);
+}  // namespace
+
+template <typename T>
+uint32_t EstimateDistinctCount(base::FlatHashMapV2<int64_t, uint32_t>* counts,
+                               base::Span<const GatherSource> sources,
+                               uint32_t row_count) {
+  uint64_t total = 0;
+  for (uint32_t c = 0; c < sources.size(); ++c) {
+    total += sources[c].sparse ? sources[c].validity->CountSetBits()
+                               : std::min(ChunkBits::kBits,
+                                          row_count - (c * ChunkBits::kBits));
+  }
+  if (total == 0) {
+    return 0;
+  }
+  const uint64_t stride =
+      total <= kDistinctSampleRows ? 1 : total / kDistinctSampleRows;
+  counts->Clear();
+  uint64_t sample = 0;
+  uint64_t singletons = 0;
+  uint64_t next = 0;
+  uint64_t seen = 0;
+  for (uint32_t c = 0; c < sources.size(); ++c) {
+    uint64_t len =
+        sources[c].sparse
+            ? sources[c].validity->CountSetBits()
+            : std::min(ChunkBits::kBits, row_count - (c * ChunkBits::kBits));
+    const auto* chunk = static_cast<const T*>(sources[c].data);
+    for (; next < seen + len; next += stride) {
+      auto [count, inserted] =
+          counts->Insert(DistinctKey(chunk[next - seen]), 1u);
+      singletons += inserted ? 1 : (++*count == 2 ? -1ull : 0);
+      ++sample;
+    }
+    seen += len;
+  }
+  return FinalizeDistinctEstimate(counts->size(), sample, singletons, total);
+}
+
+#define PERFETTO_INSTANTIATE_DISTINCT(type)                                    \
+  template uint32_t EstimateDistinctCount<type>(                               \
+      base::FlatHashMapV2<int64_t, uint32_t>*, base::Span<const GatherSource>, \
+      uint32_t);
 PERFETTO_INSTANTIATE_DISTINCT(uint32_t)
 PERFETTO_INSTANTIATE_DISTINCT(int32_t)
 PERFETTO_INSTANTIATE_DISTINCT(int64_t)

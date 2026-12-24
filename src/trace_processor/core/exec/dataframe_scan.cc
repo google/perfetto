@@ -42,155 +42,40 @@
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
-#include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::exec {
-
-namespace {
-
-// Copies `count` bits starting at `from` from a flat `BitVector` into `dst`.
-void CopyWindowBits(const BitVector& src,
-                    uint32_t from,
-                    uint32_t count,
-                    ChunkBits* dst) {
-  dst->ClearAllBits();
-  for (uint32_t i = 0; i < count; ++i) {
-    if (src.is_set(from + i)) {
-      dst->set(i);
-    }
-  }
-}
-
-// Copies the values of `col` at `rows` into `chunk`, as bytes, and returns
-// which are there: the chunk's validity, or null if they all are. A null row's
-// value is zero.
-template <uint32_t kWidth>
-const ChunkBits* GatherColumn(const dataframe::Column& col,
-                              const uint32_t* popcount,
-                              base::Span<const uint32_t> rows,
-                              ColumnChunk& chunk) {
-  uint8_t* values = chunk.Values<uint8_t>();
-  const BitVector* validity = col.null_storage.MaybeGetNullBitVector();
-  bool sparse = popcount != nullptr;
-  bool id = col.storage.type().Is<Id>();
-  const auto* data =
-      id ? nullptr : static_cast<const uint8_t*>(col.storage.untyped_data());
-  if (validity) {
-    chunk.validity.ClearAllBits();
-  }
-  // Locals: the bytes written could otherwise alias them.
-  const uint32_t* begin = rows.b;
-  auto count = static_cast<uint32_t>(rows.size());
-  if (!validity && !sparse && data) {
-    for (uint32_t i = 0; i < count; ++i) {
-      memcpy(values + uint64_t{i} * kWidth, data + uint64_t{begin[i]} * kWidth,
-             kWidth);
-    }
-    return nullptr;
-  }
-  for (uint32_t i = 0; i < count; ++i) {
-    uint32_t row = begin[i];
-    uint8_t* value = values + uint64_t{i} * kWidth;
-    if (validity) {
-      if (!validity->is_set(row)) {
-        memset(value, 0, kWidth);
-        continue;
-      }
-      chunk.validity.set(i);
-    }
-    uint32_t at = sparse ? filter::IndexToStorageIndex<SparseNull>(
-                               row, validity, popcount)
-                         : row;
-    if (data) {
-      memcpy(value, data + uint64_t{at} * kWidth, kWidth);
-    } else {
-      // No storage: the value is where it would be stored.
-      memcpy(value, &at, sizeof(at));
-    }
-  }
-  return validity ? &chunk.validity : nullptr;
-}
-
-}  // namespace
-
-const uint32_t* PrefixPopcountOf(const dataframe::NullStorage& nulls,
-                                 Slab<uint32_t>* built) {
-  const auto& nullability = nulls.nullability();
-  if (nullability.Is<SparseNullWithPopcountAlways>()) {
-    return nulls.unchecked_get<SparseNull>()
-        .prefix_popcount_for_cell_get.data();
-  }
-  if (!nullability.Is<SparseNull>() &&
-      !nullability.Is<SparseNullWithPopcountUntilFinalization>()) {
-    return nullptr;
-  }
-  *built = nulls.GetNullBitVector().PrefixPopcount();
-  return built->data();
-}
-
-void LentWindows::Fill(uint32_t from, uint32_t count, RowBatch& out) {
-  for (uint32_t i = 0; i < columns; ++i) {
-    const dataframe::Column& col = *df_columns[i];
-    const BitVector* nulls = col.null_storage.MaybeGetNullBitVector();
-    if (!nulls) {
-      views[i].set_start(from);
-      continue;
-    }
-    CopyWindowBits(*nulls, from, count, &null_windows[i]);
-    StorageType type = col.storage.type();
-    bool id = type.Is<Id>();
-    const uint32_t* popcount = popcounts[i];
-    if (popcount) {
-      auto base_slot = static_cast<uint32_t>(
-          popcount[from / 64] + nulls->count_set_bits_until_in_word(from));
-      StorageType out_type = id ? StorageType{Uint32{}} : type;
-      const void* ptr = nullptr;
-      if (!id) {
-        uint32_t width = ValueWidth(type);
-        ptr = static_cast<const uint8_t*>(col.storage.untyped_data()) +
-              uint64_t{base_slot} * width;
-      }
-      views[i] = ColumnView::Sparse(out_type, ptr, &null_windows[i]);
-    } else if (id) {
-      views[i] = ColumnView::Sequence(&null_windows[i], from);
-    } else {
-      uint32_t width = ValueWidth(type);
-      const uint8_t* ptr =
-          static_cast<const uint8_t*>(col.storage.untyped_data()) +
-          uint64_t{from} * width;
-      views[i] = ColumnView::Reference(type, ptr, &null_windows[i]);
-    }
-  }
-  out.SetColumns({views, views + columns}, {buffers, buffers + columns});
-  out.SetRowCount(count);
-}
 
 DataframeWindows::DataframeWindows() = default;
 DataframeWindows::~DataframeWindows() = default;
 
 void DataframeWindows::Init(
     base::Span<const dataframe::Column* const> columns) {
-  PERFETTO_DCHECK(lent_.empty());
-  lent_.resize(columns.size());
+  PERFETTO_DCHECK(columns_.empty());
+  columns_ = columns;
+  views_.resize(columns.size());
   buffers_.resize(columns.size());
-  df_columns_.resize(columns.size());
-  popcount_ptrs_.resize(columns.size());
-  null_windows_.resize(columns.size());
-  popcounts_.resize(columns.size());
-  for (uint32_t i = 0; i < columns.size(); ++i) {
-    const dataframe::Column& column = *columns[i];
-    df_columns_[i] = &column;
-    StorageType type = column.storage.type();
-    bool id = type.Is<Id>();
-    const uint32_t* popcount =
-        PrefixPopcountOf(column.null_storage, &popcounts_[i]);
-    popcount_ptrs_[i] = popcount;
-    if (id) {
-      lent_[i] = ColumnView::Sequence(nullptr, 0);
+}
+
+void DataframeWindows::FillChunk(uint32_t chunk,
+                                 uint32_t offset,
+                                 uint32_t count,
+                                 RowBatch& out) {
+  for (uint32_t i = 0; i < columns_.size(); ++i) {
+    const dataframe::Column& col = *columns_[i];
+    const GatherSource& src = col.sources[chunk];
+    StorageType type = col.storage.type();
+    if (src.sparse) {
+      views_[i] =
+          ColumnView::Sparse(type.Is<Id>() ? StorageType{Uint32{}} : type,
+                             src.data, src.validity, offset);
+    } else if (!src.data) {
+      views_[i] = ColumnView::Sequence(src.validity, src.start + offset);
     } else {
-      lent_[i] = ColumnView::Reference(type, column.storage.untyped_data());
+      views_[i] = ColumnView::Reference(type, src.data, src.validity, offset);
     }
   }
+  out.SetColumns(views_.span(), buffers_);
+  out.SetRowCount(count);
 }
 
 bool DataframeWindows::LendRows(base::Span<const uint32_t> rows,
@@ -200,23 +85,24 @@ bool DataframeWindows::LendRows(base::Span<const uint32_t> rows,
   }
   uint32_t first = rows.b[0];
   uint32_t last = rows.e[-1];
-  if (last < first || last - first >= kMaxBatchRows) {
+  uint32_t chunk = first >> kChunkBits;
+  if (last < first || (last >> kChunkBits) != chunk) {
     return false;
   }
   auto count = static_cast<uint32_t>(rows.size());
-  positions_.resize(count);
+  uint32_t positions[kMaxBatchRows];
   uint32_t prev = first;
-  positions_[0] = 0;
+  positions[0] = 0;
   for (uint32_t i = 1; i < count; ++i) {
     uint32_t row = rows.b[i];
     if (row <= prev) {
       return false;
     }
-    positions_[i] = row - first;
+    positions[i] = row - first;
     prev = row;
   }
-  lent().Fill(first, last - first + 1, out);
-  out.mutable_selection().Keep(positions_.span());
+  FillChunk(chunk, first & kChunkMask, last - first + 1, out);
+  out.mutable_selection().Keep({positions, positions + count});
   return true;
 }
 
@@ -224,53 +110,53 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
                               bool rows_outlive_run,
                               Context& context,
                               RowBatch& out) {
-  gathered_.resize(lent_.size());
-  gathered_buffers_.resize(lent_.size());
-  for (uint32_t i = 0; i < lent_.size(); ++i) {
-    const dataframe::Column& col = *df_columns_[i];
+  auto count = static_cast<uint32_t>(rows.size());
+  gathered_buffers_.resize(columns_.size());
+  for (uint32_t i = 0; i < columns_.size(); ++i) {
+    const dataframe::Column& col = *columns_[i];
     StorageType type = col.storage.type();
-    bool id = type.Is<Id>();
-    if (rows_outlive_run && id && !col.null_storage.MaybeGetNullBitVector()) {
+    const auto* null_bv = col.null_storage.MaybeGetNullBitVector();
+    if (rows_outlive_run && type.Is<Id>() && !null_bv) {
       // A non-null id's values are the rows themselves, so they are lent.
-      gathered_[i] = ColumnView::Reference(StorageType{Uint32{}}, rows.b);
+      views_[i] = ColumnView::Reference(StorageType{Uint32{}}, rows.b);
       gathered_buffers_[i] = ColumnBuffer();
       continue;
     }
-    StorageType out_type = id ? StorageType{Uint32{}} : type;
-    uint32_t width = ValueWidth(out_type);
+    StorageType out_type = type.Is<Id>() ? StorageType{Uint32{}} : type;
+    ColumnView like = ColumnView::Reference(out_type, nullptr);
     // A buffer a batch still holds is left to it and a fresh one taken.
     // Otherwise the last one is refilled, as what it lent is now stale.
     ColumnBuffer& buffer = gathered_buffers_[i];
     if (!buffer.unshared()) {
-      buffer = context.TakeBuffer(width);
+      buffer = context.TakeBuffer(ValueWidth(like));
     }
     ColumnChunk& chunk = buffer.chunk();
-    const ChunkBits* kept = width == sizeof(uint32_t)
-                                ? GatherColumn<sizeof(uint32_t)>(
-                                      col, popcount_ptrs_[i], rows, chunk)
-                                : GatherColumn<sizeof(uint64_t)>(
-                                      col, popcount_ptrs_[i], rows, chunk);
-    gathered_[i] =
-        ColumnView::Reference(out_type, chunk.Values<uint8_t>(), kept);
+    bool nullable = null_bv != nullptr;
+    chunk.Gather(like, col.sources.data(), rows.b, /*kept=*/nullptr, count,
+                 count, nullable, /*sequence=*/type.Is<Id>(),
+                 /*sparse=*/col.HasSparseChunks());
+    views_[i] = chunk.View(like, nullable);
   }
-  out.SetColumns(gathered_.span(), gathered_buffers_);
-  out.SetRowCount(static_cast<uint32_t>(rows.size()));
+  out.SetColumns(views_.span(), gathered_buffers_);
+  out.SetRowCount(count);
 }
 
 void RangeReader::Init(base::Span<const dataframe::Column* const> columns,
                        Context& context) {
-  auto& windows = context.NewForState<DataframeWindows>();
-  windows.Init(columns);
-  windows_ = windows.lent();
+  windows_ = &context.NewForState<DataframeWindows>();
+  windows_->Init(columns);
 }
 
 bool RangeReader::ReadBackwards(RowBatch& out) {
   if (next_ == range_.b) {
     return false;
   }
-  uint32_t count = std::min(kMaxBatchRows, next_ - range_.b);
-  next_ -= count;
-  windows_.Fill(next_, count, out);
+  uint32_t last = next_ - 1;
+  uint32_t chunk = last >> kChunkBits;
+  uint32_t from = std::max(range_.b, chunk << kChunkBits);
+  uint32_t count = next_ - from;
+  next_ = from;
+  windows_->FillChunk(chunk, from & kChunkMask, count, out);
   out.mutable_selection().Reverse();
   out.SetLast(next_ == range_.b);
   return true;
@@ -321,7 +207,7 @@ SortedSearches::SortedSearches(FlexVector<Search> searches,
     PERFETTO_CHECK(s.column->null_storage.nullability().Is<NonNull>());
     PERFETTO_CHECK(s.kind.Is<Search::BinarySearch>() || s.op.Is<Eq>());
     StorageType type = s.column->storage.type();
-    sorted_.push_back({{type, s.column->storage.untyped_data(), pool_},
+    sorted_.push_back({{type, s.column->storage.raw_chunks(), pool_},
                        *op,
                        type.Is<String>() && op->Is<Eq>()});
   }
@@ -389,7 +275,7 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
       }
       case Search::Kind::GetTypeIndex<Search::SetIdEq>():
         filter::SetIdSortedEqualRange(
-            static_cast<const uint32_t*>(sorted_[i].column.data),
+            reinterpret_cast<const uint32_t* const*>(sorted_[i].column.chunks),
             base::unchecked_get<uint32_t>(cast.value), range);
         break;
       case Search::Kind::GetTypeIndex<Search::SmallValueEq>(): {
@@ -451,13 +337,9 @@ OperatorState* IndexScan::MakeState(Context& context) const {
   state->reader.Init(columns_, context);
   for (uint32_t i = 0; i < equalities_.size(); ++i) {
     const dataframe::Column& column = *equalities_[i].column;
-    const BitVector* nulls = column.null_storage.MaybeGetNullBitVector();
-    // Built here rather than lazily in Find(), which runs far more often.
-    const uint32_t* popcount = PrefixPopcountOf(
-        column.null_storage, &state->NewForState<Slab<uint32_t>>());
-    state->columns.push_back(
-        {column.storage.type(), column.null_storage.nullability(),
-         column.storage.untyped_data(), nulls, popcount, pool_});
+    state->columns.push_back({column.storage.type(),
+                              column.null_storage.nullability(),
+                              column.sources.data(), pool_});
   }
   return state;
 }

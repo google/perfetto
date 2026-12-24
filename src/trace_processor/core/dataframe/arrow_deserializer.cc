@@ -40,6 +40,7 @@
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/slab.h"
 #include "src/trace_processor/util/decompressor.h"
 #include "src/trace_processor/util/flatbuffer_reader.h"
 #include "src/trace_processor/util/trace_blob_view_reader.h"
@@ -50,11 +51,6 @@ namespace {
 using util::FlatBufferReader;
 
 using namespace arrow_internal;
-
-bool NeedsPopcount(Nullability type) {
-  return type.Is<core::SparseNullWithPopcountAlways>() ||
-         type.Is<core::SparseNullWithPopcountUntilFinalization>();
-}
 
 class BodyReader {
  public:
@@ -253,40 +249,37 @@ class BodyReader {
   uint32_t next_buffer_ = 0;
 };
 
-// Reads a bitmap of |rows| bits straight into a BitVector's words.
-base::StatusOr<BitVector> ReadBitmap(BodyReader* reader, uint32_t rows) {
-  auto words = FlexVector<uint64_t>::CreateWithSize(
-      (static_cast<uint64_t>(rows) + 63) / 64);
-  if (words.size()) {
-    words.back() = 0;
-  }
+// Reads a bitmap of |rows| bits into a internal::ChunkedBits.
+base::StatusOr<internal::ChunkedBits> ReadBitmap(BodyReader* reader,
+                                                 uint32_t rows) {
   auto bytes = static_cast<size_t>(ValidityBufferSize(rows));
-  RETURN_IF_ERROR(
-      reader->ReadInto(reinterpret_cast<uint8_t*>(words.data()), bytes, bytes));
-  if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
-    for (uint64_t& word : words) {
-      word = base::LEToHost(word);
-    }
+  Slab<uint8_t> buf = Slab<uint8_t>::Alloc(bytes);
+  RETURN_IF_ERROR(reader->ReadInto(buf.data(), bytes, bytes));
+  internal::ChunkedBits out;
+  for (uint32_t off = 0; off < rows; off += kChunkSize) {
+    uint32_t len = std::min(kChunkSize, rows - off);
+    out.AppendChunk(ChunkBits::CreateFromBitmap(buf.data() + (off >> 3), len));
   }
-  return BitVector::CreateFromWords(std::move(words), rows);
+  return std::move(out);
 }
 
-base::StatusOr<BitVector> ReadValidityBuffer(BodyReader* reader,
-                                             uint32_t rows,
-                                             int64_t expected_nulls,
-                                             bool nullable) {
+base::StatusOr<internal::ChunkedBits> ReadValidityBuffer(BodyReader* reader,
+                                                         uint32_t rows,
+                                                         int64_t expected_nulls,
+                                                         bool nullable) {
   if (!nullable) {
     RETURN_IF_ERROR(reader->ReadEmpty());
-    return expected_nulls == 0 ? base::StatusOr<BitVector>(BitVector{})
-                               : base::StatusOr<BitVector>(InvalidFile());
+    return expected_nulls == 0
+               ? base::StatusOr<internal::ChunkedBits>(internal::ChunkedBits{})
+               : base::StatusOr<internal::ChunkedBits>(InvalidFile());
   }
 
-  ASSIGN_OR_RETURN(BitVector validity, ReadBitmap(reader, rows));
+  ASSIGN_OR_RETURN(internal::ChunkedBits validity, ReadBitmap(reader, rows));
   int64_t nulls = static_cast<int64_t>(rows) -
                   static_cast<int64_t>(validity.CountSetBits());
   return nulls == expected_nulls
-             ? base::StatusOr<BitVector>(std::move(validity))
-             : base::StatusOr<BitVector>(InvalidFile());
+             ? base::StatusOr<internal::ChunkedBits>(std::move(validity))
+             : base::StatusOr<internal::ChunkedBits>(InvalidFile());
 }
 
 using Dictionary = FlexVector<StringPool::Id>;
@@ -323,145 +316,159 @@ base::StatusOr<Dictionary> ReadDictionaryValues(BodyReader* reader,
 // Reverses ArrowSerializer::WriteDictionaryIndices.
 base::Status ReadDictionaryIndices(BodyReader* reader,
                                    uint32_t rows,
-                                   uint32_t stored_rows,
-                                   bool nullable,
-                                   bool sparse,
-                                   const BitVector& validity,
                                    const Dictionary& dictionary,
-                                   Storage* storage) {
+                                   Column* column) {
   ASSIGN_OR_RETURN(
       TraceBlobView indices,
       reader->ReadExact(static_cast<uint64_t>(rows) * sizeof(DictionaryIndex)));
-  auto& output = storage->unchecked_get<String>();
-  output.reserve(stored_rows);
-  for (uint32_t row = 0; row < rows; ++row) {
-    if (nullable && !validity.is_set(row)) {
-      if (!sparse) {
-        output.push_back({});
+  const auto* validity = column->null_storage.MaybeGetNullBitVector();
+  auto& output = column->storage.unchecked_get<String>();
+  for (uint32_t off = 0; off < rows; off += kChunkSize) {
+    uint32_t c = off >> kChunkBits;
+    uint32_t len = std::min(kChunkSize, rows - off);
+    output.ResizeChunk(c, len);
+    StringPool::Id* dst = output.chunk_data(c);
+    for (uint32_t i = 0; i < len; ++i) {
+      uint32_t row = off + i;
+      if (validity && !validity->is_set(row)) {
+        dst[i] = {};
+        continue;
       }
-      continue;
+      DictionaryIndex index = Load<DictionaryIndex>(indices.data(), row);
+      if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
+        return InvalidFile();
+      }
+      dst[i] = dictionary[static_cast<uint32_t>(index)];
     }
-    DictionaryIndex index = Load<DictionaryIndex>(indices.data(), row);
-    if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
-      return InvalidFile();
-    }
-    output.push_back(dictionary[static_cast<uint32_t>(index)]);
   }
+  column->InitSources(rows);
+  column->CompactSparseChunks(rows);
   return base::OkStatus();
 }
 
 // Reads the indices of a split string column, the first |valid| of |rows|,
-// straight into its storage and maps them to string ids in place.
+// and distributes them into per-chunk sparse storage.
 base::Status ReadPackedDictionaryIndices(BodyReader* reader,
                                          uint32_t rows,
                                          uint32_t valid,
                                          const Dictionary& dictionary,
-                                         Storage* storage) {
-  static_assert(sizeof(StringPool::Id) == sizeof(DictionaryIndex));
-  auto& output = storage->unchecked_get<String>();
-  output.resize(valid);
-  auto* bytes = reinterpret_cast<uint8_t*>(output.data());
-  RETURN_IF_ERROR(reader->ReadInto(
-      bytes, static_cast<uint64_t>(rows) * sizeof(DictionaryIndex),
-      static_cast<size_t>(valid) * sizeof(DictionaryIndex)));
-  for (uint32_t i = 0; i < valid; ++i) {
-    auto index = Load<DictionaryIndex>(bytes, i);
-    if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
-      return InvalidFile();
+                                         Column* column) {
+  Slab<DictionaryIndex> tmp = Slab<DictionaryIndex>::Alloc(valid);
+  RETURN_IF_ERROR(
+      reader->ReadInto(reinterpret_cast<uint8_t*>(tmp.data()),
+                       static_cast<uint64_t>(rows) * sizeof(DictionaryIndex),
+                       static_cast<size_t>(valid) * sizeof(DictionaryIndex)));
+  const auto& validity = column->null_storage.GetNullBitVector();
+  auto& output = column->storage.unchecked_get<String>();
+  column->sources.resize(validity.chunk_count());
+  uint32_t cursor = 0;
+  for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
+    auto c_valid = static_cast<uint32_t>(validity.chunk(c).CountSetBits());
+    output.ResizeChunk(c, c_valid);
+    StringPool::Id* dst = output.chunk_data(c);
+    column->sources[c] = {dst, &validity.chunk(c), 0, true};
+    for (uint32_t i = 0; i < c_valid; ++i) {
+      auto index = Load<DictionaryIndex>(
+          reinterpret_cast<const uint8_t*>(tmp.data()), cursor + i);
+      if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
+        return InvalidFile();
+      }
+      dst[i] = dictionary[static_cast<uint32_t>(index)];
     }
-    output.data()[i] = dictionary[static_cast<uint32_t>(index)];
+    cursor += c_valid;
   }
   return base::OkStatus();
 }
 
-template <typename Fn>
-void VisitNumericStorage(Storage* storage, Fn fn) {
-  if (storage->type().Is<core::Double>()) {
-    fn(&storage->unchecked_get<Double>());
-  } else if (storage->type().Is<core::Int64>()) {
-    fn(&storage->unchecked_get<Int64>());
-  } else if (storage->type().Is<core::Int32>()) {
-    fn(&storage->unchecked_get<Int32>());
-  } else {
-    fn(&storage->unchecked_get<Uint32>());
-  }
-}
-
-// Arrow has one value slot per logical row. Sparse dataframe storage keeps
-// only valid values, so compact the Arrow buffer using its validity bitmap.
 template <typename T>
-void CompactSparseValues(const TraceBlobView& values,
-                         uint32_t rows,
-                         uint32_t stored_rows,
-                         const BitVector& validity,
-                         FlexVector<T>* output) {
-  output->reserve(stored_rows);
-  for (uint32_t row = 0; row < rows; ++row) {
-    if (validity.is_set(row)) {
-      output->push_back(Load<T>(values.data(), row));
+void CopyNumericLE(T* dst, const uint8_t* src, uint32_t count) {
+  if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
+    memcpy(dst, src, static_cast<size_t>(count) * sizeof(T));
+  } else {
+    for (uint32_t i = 0; i < count; ++i) {
+      dst[i] = Load<T>(src, i);
     }
   }
 }
 
+// Arrow has one value slot per logical row. Full nullable chunks with < 50%
+// non-null rows are compacted to sparse storage; denser chunks stay dense.
 base::Status ReadNumericBuffer(BodyReader* reader,
                                uint32_t rows,
-                               uint32_t stored_rows,
-                               bool sparse,
-                               const BitVector& validity,
-                               Storage* storage) {
-  uint64_t size = static_cast<uint64_t>(rows) * NumericSize(storage->type());
-  if (!sparse) {
-    base::Status status;
-    VisitNumericStorage(storage, [&](auto* output) {
-      output->resize(rows);
-      status = reader->ReadInto(reinterpret_cast<uint8_t*>(output->data()),
-                                size, static_cast<size_t>(size));
-      if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
-        for (auto& value : *output) {
-          value = base::LEToHost(value);
+                               Column* column) {
+  uint64_t size =
+      static_cast<uint64_t>(rows) * NumericSize(column->storage.type());
+  ASSIGN_OR_RETURN(TraceBlobView values, reader->ReadExact(size));
+  column->storage.VisitChunked([&](auto& output) {
+    using T = typename std::decay_t<decltype(output)>::value_type;
+    if constexpr (!std::is_same_v<T, StringPool::Id>) {
+      for (uint32_t off = 0; off < rows; off += kChunkSize) {
+        uint32_t c = off >> kChunkBits;
+        uint32_t len = std::min(kChunkSize, rows - off);
+        output.ResizeChunk(c, len);
+        CopyNumericLE(output.chunk_data(c),
+                      values.data() + static_cast<size_t>(off) * sizeof(T),
+                      len);
+      }
+    }
+  });
+  column->InitSources(rows);
+  column->CompactSparseChunks(rows);
+  return base::OkStatus();
+}
+
+// Reads the numeric values of a split sparse column, the first |valid| of
+// |rows|, and distributes them into per-chunk sparse storage.
+base::Status ReadPackedNumericBuffer(BodyReader* reader,
+                                     uint32_t rows,
+                                     uint32_t valid,
+                                     Column* column) {
+  uint32_t width = NumericSize(column->storage.type());
+  Slab<uint8_t> tmp = Slab<uint8_t>::Alloc(static_cast<size_t>(valid) * width);
+  RETURN_IF_ERROR(reader->ReadInto(tmp.data(),
+                                   static_cast<uint64_t>(rows) * width,
+                                   static_cast<size_t>(valid) * width));
+  const auto& validity = column->null_storage.GetNullBitVector();
+  column->sources.resize(validity.chunk_count());
+  column->storage.VisitChunked([&](auto& output) {
+    using T = typename std::decay_t<decltype(output)>::value_type;
+    if constexpr (!std::is_same_v<T, StringPool::Id>) {
+      uint32_t cursor = 0;
+      for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
+        auto c_valid = static_cast<uint32_t>(validity.chunk(c).CountSetBits());
+        output.ResizeChunk(c, c_valid);
+        column->sources[c] = {output.chunk_data(c), &validity.chunk(c), 0,
+                              true};
+        if (c_valid > 0) {
+          CopyNumericLE(output.chunk_data(c),
+                        tmp.data() + static_cast<size_t>(cursor) * sizeof(T),
+                        c_valid);
+          cursor += c_valid;
         }
       }
-    });
-    return status;
-  }
-  ASSIGN_OR_RETURN(TraceBlobView values, reader->ReadExact(size));
-  VisitNumericStorage(storage, [&](auto* output) {
-    CompactSparseValues(values, rows, stored_rows, validity, output);
+    }
   });
   return base::OkStatus();
 }
 
-template <typename T>
-void FillDefault(uint32_t rows, FlexVector<T>* output) {
-  output->resize(rows);
-  std::fill_n(output->data(), rows, T{});
-}
-
-// Sparse storage keeps no values for null rows; dense needs one per row.
-void InstallAllNullStorage(uint32_t rows, bool sparse, Storage* storage) {
-  if (sparse) {
+// All-null columns store zero elements per chunk and mark every chunk sparse.
+void InstallAllNullStorage(uint32_t rows, Column* column) {
+  if (rows == 0) {
     return;
   }
-  if (storage->type().Is<core::String>()) {
-    FillDefault(rows, &storage->unchecked_get<String>());
-    return;
+  uint32_t last_chunk = (rows - 1) >> kChunkBits;
+  column->storage.VisitChunked([&](auto& s) { s.ResizeChunk(last_chunk, 0); });
+  column->InitSources(rows);
+  for (GatherSource& s : column->sources) {
+    s.sparse = true;
   }
-  VisitNumericStorage(storage,
-                      [&](auto* output) { FillDefault(rows, output); });
 }
 
 void InstallValidity(Nullability nullability,
-                     BitVector validity,
+                     internal::ChunkedBits validity,
                      NullStorage* storage) {
-  if (nullability.Is<core::DenseNull>()) {
-    storage->unchecked_get<core::DenseNull>().bit_vector = std::move(validity);
-  } else if (IsSparse(nullability)) {
-    auto& nulls = storage->unchecked_get<core::SparseNull>();
-    nulls.bit_vector = std::move(validity);
-    if (NeedsPopcount(nullability)) {
-      nulls.prefix_popcount_for_cell_get =
-          nulls.bit_vector.PrefixPopcountFlexVector();
-    }
+  if (nullability.Is<core::Nullable>()) {
+    storage->unchecked_get<core::Nullable>().bit_vector = std::move(validity);
   }
 }
 
@@ -771,12 +778,12 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
     uint8_t field_type = located.field_types[expected_nodes++];
     Nullability nullability = column->null_storage.nullability();
     if (field_type == kTypeNull) {
-      if (!IsNullable(nullability)) {
+      if (!nullability.Is<core::Nullable>()) {
         return InvalidFile();
       }
       continue;
     }
-    if (split && IsSparse(nullability)) {
+    if (split && nullability.Is<core::Nullable>()) {
       if (field_type != kTypeBool ||
           expected_nodes >= located.field_types.size() ||
           located.field_types[expected_nodes++] == kTypeNull) {
@@ -822,20 +829,21 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
     bool all_null = located.field_types[serialized_column] == kTypeNull;
     FieldNode node = batch.nodes[serialized_column++];
     Nullability nullability = column.null_storage.nullability();
-    bool nullable = IsNullable(nullability);
-    bool sparse = IsSparse(nullability);
+    bool nullable = nullability.Is<core::Nullable>();
     if (all_null) {
       if (node.null_count != batch.rows) {
         return InvalidFile();
       }
-      InstallAllNullStorage(batch.rows, sparse, &column.storage);
-      InstallValidity(nullability, BitVector::CreateWithSize(batch.rows),
+      InstallValidity(nullability,
+                      internal::ChunkedBits::CreateWithSize(batch.rows),
                       &column.null_storage);
+      InstallAllNullStorage(batch.rows, &column);
       continue;
     }
-    if (split && sparse) {
+    if (split && nullable) {
       RETURN_IF_ERROR(reader.ReadEmpty());
-      ASSIGN_OR_RETURN(BitVector validity, ReadBitmap(&reader, batch.rows));
+      ASSIGN_OR_RETURN(internal::ChunkedBits validity,
+                       ReadBitmap(&reader, batch.rows));
       auto valid = static_cast<uint32_t>(validity.CountSetBits());
       FieldNode values_node = batch.nodes[serialized_column++];
       if (node.null_count != 0 ||
@@ -844,44 +852,27 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
       }
       // The values' validity is implied: the first |valid| rows are set.
       RETURN_IF_ERROR(reader.Skip());
+      InstallValidity(nullability, std::move(validity), &column.null_storage);
       if (column.storage.type().Is<core::String>()) {
         RETURN_IF_ERROR(ReadPackedDictionaryIndices(
             &reader, batch.rows, valid, dictionaries[dictionary_index++],
-            &column.storage));
+            &column));
       } else {
-        uint32_t width = NumericSize(column.storage.type());
-        base::Status status;
-        VisitNumericStorage(&column.storage, [&](auto* output) {
-          output->resize(valid);
-          status = reader.ReadInto(reinterpret_cast<uint8_t*>(output->data()),
-                                   static_cast<uint64_t>(batch.rows) * width,
-                                   static_cast<size_t>(valid) * width);
-          if constexpr (!PERFETTO_IS_LITTLE_ENDIAN()) {
-            for (auto& value : *output) {
-              value = base::LEToHost(value);
-            }
-          }
-        });
-        RETURN_IF_ERROR(status);
+        RETURN_IF_ERROR(
+            ReadPackedNumericBuffer(&reader, batch.rows, valid, &column));
       }
-      InstallValidity(nullability, std::move(validity), &column.null_storage);
       continue;
     }
     ASSIGN_OR_RETURN(
-        BitVector validity,
+        internal::ChunkedBits validity,
         ReadValidityBuffer(&reader, batch.rows, node.null_count, nullable));
-    uint32_t stored_rows =
-        sparse ? batch.rows - static_cast<uint32_t>(node.null_count)
-               : batch.rows;
+    InstallValidity(nullability, std::move(validity), &column.null_storage);
     if (column.storage.type().Is<core::String>()) {
       RETURN_IF_ERROR(ReadDictionaryIndices(
-          &reader, batch.rows, stored_rows, nullable, sparse, validity,
-          dictionaries[dictionary_index++], &column.storage));
+          &reader, batch.rows, dictionaries[dictionary_index++], &column));
     } else {
-      RETURN_IF_ERROR(ReadNumericBuffer(&reader, batch.rows, stored_rows,
-                                        sparse, validity, &column.storage));
+      RETURN_IF_ERROR(ReadNumericBuffer(&reader, batch.rows, &column));
     }
-    InstallValidity(nullability, std::move(validity), &column.null_storage);
   }
   Dataframe dataframe = Dataframe::FromColumns(
       spec.column_names, std::move(columns), batch.rows, pool);

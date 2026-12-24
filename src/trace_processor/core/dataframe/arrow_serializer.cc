@@ -83,20 +83,6 @@ base::StatusOr<ArrowBuffer> AddBuffer(uint64_t length, uint64_t* cursor) {
   return result;
 }
 
-const uint8_t* NumericData(const Storage& storage) {
-  if (storage.type().Is<core::Double>()) {
-    return reinterpret_cast<const uint8_t*>(storage.unchecked_data<Double>());
-  }
-  if (storage.type().Is<core::Int64>()) {
-    return reinterpret_cast<const uint8_t*>(storage.unchecked_data<Int64>());
-  }
-  if (storage.type().Is<core::Int32>()) {
-    return reinterpret_cast<const uint8_t*>(storage.unchecked_data<Int32>());
-  }
-  PERFETTO_CHECK(storage.type().Is<core::Uint32>());
-  return reinterpret_cast<const uint8_t*>(storage.unchecked_data<Uint32>());
-}
-
 void Append(FlexVector<uint8_t>* output, const void* data, size_t size) {
   if (size) {
     const auto* bytes = static_cast<const uint8_t*>(data);
@@ -194,33 +180,9 @@ class BufferedOutput {
   size_t used_ = 0;
 };
 
-int64_t CountNulls(uint32_t rows, const BitVector& validity) {
-  PERFETTO_DCHECK(validity.size() == rows);
+int64_t CountNulls(uint32_t rows, const internal::ChunkedBits& validity) {
   return rows - static_cast<int64_t>(validity.CountSetBits());
 }
-
-// Maps Arrow's logical row index to dataframe's physical storage index. Dense
-// columns use the logical row directly; sparse columns advance only for valid
-// rows because null values have no storage slot.
-class StorageIndexMapper {
- public:
-  StorageIndexMapper(const BitVector* validity, bool sparse)
-      : validity_(validity), sparse_(sparse) {}
-
-  bool HasValue(uint32_t logical_row) const {
-    return !validity_ || validity_->is_set(logical_row);
-  }
-
-  uint32_t Take(uint32_t logical_row) {
-    PERFETTO_DCHECK(HasValue(logical_row));
-    return sparse_ ? sparse_row_++ : logical_row;
-  }
-
- private:
-  const BitVector* validity_;
-  bool sparse_;
-  uint32_t sparse_row_ = 0;
-};
 
 // Small subset of the Arrow flatbuffer schema used by this file.
 W::Offset BuildInt(W& w, int32_t width, bool is_signed) {
@@ -374,23 +336,36 @@ W::Offset BuildFooter(W& w,
 }
 
 // On little-endian hosts BitVector's words are laid out as an Arrow bitmap.
+// Since every non-last chunk has kChunkSize (2048) bits = 256 bytes (a whole
+// multiple of 64-bit words), chunk bitmaps concatenate directly with no
+// bit-shifting.
 base::Status WriteValidityBuffer(uint32_t rows,
-                                 const BitVector& validity,
+                                 const internal::ChunkedBits& validity,
                                  FlexVector<uint8_t>* scratch,
                                  const ArrowSerializer::WriteFn& write) {
-  PERFETTO_DCHECK(validity.size() == rows);
   size_t bytes = static_cast<size_t>(ValidityBufferSize(rows));
   size_t padding = static_cast<size_t>(AlignToArrow(bytes)) - bytes;
   if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
+    for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
+      const ChunkBits& chunk = validity.chunk(c);
+      uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+      size_t chunk_bytes = static_cast<size_t>(ValidityBufferSize(c_rows));
+      RETURN_IF_ERROR(Emit(write, chunk.data(), chunk_bytes));
+    }
     const uint8_t zeros[kArrowAlignment] = {};
-    RETURN_IF_ERROR(Emit(write, validity.data(), bytes));
     return Emit(write, zeros, padding);
   }
   BufferedOutput output(scratch, write);
   using Word = BitVector::Word;
-  for (size_t i = 0; i < bytes; i += sizeof(Word)) {
-    Word word = validity.GetLEWord(i / sizeof(Word));
-    RETURN_IF_ERROR(output.Append(&word, std::min(sizeof(word), bytes - i)));
+  for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
+    const ChunkBits& chunk = validity.chunk(c);
+    uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+    size_t chunk_bytes = static_cast<size_t>(ValidityBufferSize(c_rows));
+    for (size_t i = 0; i < chunk_bytes; i += sizeof(Word)) {
+      Word word = chunk.GetLEWord(i / sizeof(Word));
+      RETURN_IF_ERROR(
+          output.Append(&word, std::min(sizeof(word), chunk_bytes - i)));
+    }
   }
   RETURN_IF_ERROR(output.AppendPadding(padding));
   return output.Finish();
@@ -426,53 +401,56 @@ base::Status WriteIdBuffer(uint32_t rows,
   return output.Finish();
 }
 
-// Writes host-endian |T| storage values as LE logical rows, zeroing nulls.
-template <typename T>
-base::Status ScatterNumeric(uint32_t rows,
-                            const uint8_t* source,
-                            StorageIndexMapper* mapper,
-                            BufferedOutput* output) {
-  for (uint32_t row = 0; row < rows; ++row) {
-    T value{};
-    if (mapper->HasValue(row)) {
-      memcpy(&value,
-             source + static_cast<size_t>(mapper->Take(row)) * sizeof(T),
-             sizeof(T));
+base::Status AppendNumericSlice(const uint8_t* src,
+                                uint32_t count,
+                                size_t width,
+                                BufferedOutput* output) {
+  if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
+    return output->Append(src, static_cast<size_t>(count) * width);
+  } else {
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint8_t* elem = src + static_cast<size_t>(i) * width;
+      if (width == sizeof(uint64_t)) {
+        uint64_t v;
+        memcpy(&v, elem, sizeof(v));
+        RETURN_IF_ERROR(output->AppendLE(v));
+      } else {
+        PERFETTO_DCHECK(width == sizeof(uint32_t));
+        uint32_t v;
+        memcpy(&v, elem, sizeof(v));
+        RETURN_IF_ERROR(output->AppendLE(v));
+      }
     }
-    RETURN_IF_ERROR(output->AppendLE(value));
+    return base::OkStatus();
   }
-  return base::OkStatus();
 }
 
 base::Status WriteNumericBuffer(uint32_t rows,
                                 const Column& column,
-                                bool sparse,
-                                const BitVector* validity,
                                 FlexVector<uint8_t>* scratch,
                                 const ArrowSerializer::WriteFn& write) {
-  size_t element_size = NumericSize(column.storage.type());
-  size_t bytes = static_cast<size_t>(rows) * element_size;
+  size_t width = NumericSize(column.storage.type());
+  size_t bytes = static_cast<size_t>(rows) * width;
   size_t padded = static_cast<size_t>(AlignToArrow(bytes));
-  const uint8_t* source = NumericData(column.storage);
-  if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
-    if (!sparse) {
-      const uint8_t zeros[kArrowAlignment] = {};
-      RETURN_IF_ERROR(Emit(write, source, bytes));
-      return Emit(write, zeros, padded - bytes);
-    }
-  }
-
-  // Sparse dataframe storage omits null rows. Arrow numeric arrays do not, so
-  // scatter values while streaming logical rows through bounded scratch space.
-  // Big-endian hosts also take this path for dense columns to byte-swap.
-  PERFETTO_DCHECK(validity || !sparse);
   BufferedOutput output(scratch, write);
-  StorageIndexMapper mapper(sparse ? validity : nullptr, sparse);
-  if (element_size == sizeof(uint64_t)) {
-    RETURN_IF_ERROR(ScatterNumeric<uint64_t>(rows, source, &mapper, &output));
-  } else {
-    PERFETTO_DCHECK(element_size == sizeof(uint32_t));
-    RETURN_IF_ERROR(ScatterNumeric<uint32_t>(rows, source, &mapper, &output));
+  const uint8_t zeros[sizeof(uint64_t)] = {};
+  for (uint32_t c = 0; c < column.sources.size(); ++c) {
+    const GatherSource& s = column.sources[c];
+    uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+    const auto* src = static_cast<const uint8_t*>(s.data);
+    if (!s.sparse) {
+      RETURN_IF_ERROR(AppendNumericSlice(src, c_rows, width, &output));
+      continue;
+    }
+    uint32_t slot = 0;
+    for (uint32_t row = 0; row < c_rows; ++row) {
+      if (!s.validity->is_set(row)) {
+        RETURN_IF_ERROR(output.Append(zeros, width));
+      } else {
+        RETURN_IF_ERROR(AppendNumericSlice(
+            src + static_cast<size_t>(slot++) * width, 1, width, &output));
+      }
+    }
   }
   RETURN_IF_ERROR(output.AppendPadding(padded - bytes));
   return output.Finish();
@@ -647,36 +625,38 @@ void ArrowSerializer::Reset() {
 // and lays out the dictionary batch which will carry their bytes.
 base::Status ArrowSerializer::PlanDictionary(uint32_t rows,
                                              const Column& column,
-                                             const StringPool& pool,
-                                             const BitVector* validity,
-                                             bool sparse) {
+                                             const StringPool& pool) {
   constexpr uint32_t kMaxData =
       static_cast<uint32_t>(std::numeric_limits<int32_t>::max());
   constexpr size_t kMaxValues =
       static_cast<size_t>(std::numeric_limits<DictionaryIndex>::max());
 
   DictionaryPlan dictionary;
-  const auto* ids = column.storage.unchecked_data<String>();
-  StorageIndexMapper mapper(validity, sparse);
-  for (uint32_t row = 0; row < rows; ++row) {
-    if (!mapper.HasValue(row)) {
-      continue;
+  for (uint32_t c = 0; c < column.sources.size(); ++c) {
+    const GatherSource& s = column.sources[c];
+    uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+    const auto* ids = static_cast<const StringPool::Id*>(s.data);
+    uint32_t slot = 0;
+    for (uint32_t row = 0; row < c_rows; ++row) {
+      if (s.validity && !s.validity->is_set(row)) {
+        continue;
+      }
+      StringPool::Id id = ids[s.sparse ? slot++ : row];
+      auto [index, inserted] = dictionary.index_by_id.Insert(
+          id.raw_id(), static_cast<uint32_t>(dictionary.values.size()));
+      if (!inserted) {
+        continue;
+      }
+      if (dictionary.values.size() == kMaxValues) {
+        return base::ErrStatus("String column has too many distinct values");
+      }
+      size_t size = pool.Get(id).size();
+      if (size > kMaxData - dictionary.data_length) {
+        return base::ErrStatus("String column is too large for Arrow Utf8");
+      }
+      dictionary.data_length += static_cast<uint32_t>(size);
+      dictionary.values.push_back(id);
     }
-    StringPool::Id id = ids[mapper.Take(row)];
-    auto [index, inserted] = dictionary.index_by_id.Insert(
-        id.raw_id(), static_cast<uint32_t>(dictionary.values.size()));
-    if (!inserted) {
-      continue;
-    }
-    if (dictionary.values.size() == kMaxValues) {
-      return base::ErrStatus("String column has too many distinct values");
-    }
-    size_t size = pool.Get(id).size();
-    if (size > kMaxData - dictionary.data_length) {
-      return base::ErrStatus("String column is too large for Arrow Utf8");
-    }
-    dictionary.data_length += static_cast<uint32_t>(size);
-    dictionary.values.push_back(id);
   }
 
   auto values = static_cast<uint32_t>(dictionary.values.size());
@@ -712,8 +692,7 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
                    type.Is<core::Int64>() || type.Is<core::Double>());
 
     Nullability nullability = column.null_storage.nullability();
-    bool nullable = IsNullable(nullability);
-    bool sparse = IsSparse(nullability);
+    bool nullable = nullability.Is<core::Nullable>();
     PreparedColumn prepared{i, dataframe.column_names()[i], nullable, type, 0};
     int64_t null_count = 0;
     if (nullable) {
@@ -726,7 +705,7 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
       prepared_columns_.push_back(std::move(prepared));
       continue;
     }
-    if (sparse && sparse_columns_ == ArrowSparseColumns::kSplit) {
+    if (nullable && sparse_columns_ == ArrowSparseColumns::kSplit) {
       PreparedColumn validity_column = prepared;
       validity_column.name += ".__validity";
       validity_column.nullable = false;
@@ -750,11 +729,8 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
     }
 
     if (type.Is<core::String>()) {
-      const BitVector* validity =
-          nullable ? &column.null_storage.GetNullBitVector() : nullptr;
       prepared.dictionary = static_cast<uint32_t>(dictionaries_.size());
-      RETURN_IF_ERROR(
-          PlanDictionary(plan->rows, column, pool, validity, sparse));
+      RETURN_IF_ERROR(PlanDictionary(plan->rows, column, pool));
       ASSIGN_OR_RETURN(
           auto index_buffer,
           AddBuffer(static_cast<uint64_t>(plan->rows) * sizeof(DictionaryIndex),
@@ -931,22 +907,24 @@ base::Status ArrowSerializer::WriteDictionary(const DictionaryPlan& dictionary,
 base::Status ArrowSerializer::WriteDictionaryIndices(
     uint32_t rows,
     const Column& column,
-    bool sparse,
-    const BitVector* validity,
     const DictionaryPlan& dictionary,
     const WriteFn& write) {
-  const auto* ids = column.storage.unchecked_data<String>();
   BufferedOutput output(&scratch_, write);
-  StorageIndexMapper mapper(validity, sparse);
-  for (uint32_t row = 0; row < rows; ++row) {
-    DictionaryIndex index = 0;
-    if (mapper.HasValue(row)) {
-      const uint32_t* found =
-          dictionary.index_by_id.Find(ids[mapper.Take(row)].raw_id());
-      PERFETTO_CHECK(found);
-      index = static_cast<DictionaryIndex>(*found);
+  for (uint32_t c = 0; c < column.sources.size(); ++c) {
+    const GatherSource& s = column.sources[c];
+    uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+    const auto* ids = static_cast<const StringPool::Id*>(s.data);
+    uint32_t slot = 0;
+    for (uint32_t row = 0; row < c_rows; ++row) {
+      DictionaryIndex index = 0;
+      if (!s.validity || s.validity->is_set(row)) {
+        const uint32_t* found =
+            dictionary.index_by_id.Find(ids[s.sparse ? slot++ : row].raw_id());
+        PERFETTO_CHECK(found);
+        index = static_cast<DictionaryIndex>(*found);
+      }
+      RETURN_IF_ERROR(output.AppendLE(index));
     }
-    RETURN_IF_ERROR(output.AppendLE(index));
   }
   size_t bytes = static_cast<size_t>(rows) * sizeof(DictionaryIndex);
   RETURN_IF_ERROR(
@@ -958,8 +936,9 @@ base::Status ArrowSerializer::WritePackedValues(uint32_t rows,
                                                 const Column& column,
                                                 const PreparedColumn& prepared,
                                                 const WriteFn& write) {
-  uint32_t valid = static_cast<uint32_t>(
-      column.null_storage.GetNullBitVector().CountSetBits());
+  const internal::ChunkedBits& validity =
+      column.null_storage.GetNullBitVector();
+  uint32_t valid = static_cast<uint32_t>(validity.CountSetBits());
   BufferedOutput output(&scratch_, write);
   uint8_t ones[kArrowAlignment];
   memset(ones, 0xFF, sizeof(ones));
@@ -978,29 +957,37 @@ base::Status ArrowSerializer::WritePackedValues(uint32_t rows,
   uint64_t width;
   if (prepared.storage_type.Is<core::String>()) {
     const DictionaryPlan& dictionary = dictionaries_[prepared.dictionary];
-    const auto* ids = column.storage.unchecked_data<String>();
-    for (uint32_t i = 0; i < valid; ++i) {
-      const uint32_t* found = dictionary.index_by_id.Find(ids[i].raw_id());
-      PERFETTO_CHECK(found);
-      auto index = static_cast<DictionaryIndex>(*found);
-      RETURN_IF_ERROR(output.AppendLE(index));
+    for (uint32_t c = 0; c < column.sources.size(); ++c) {
+      const GatherSource& s = column.sources[c];
+      const auto* ids = static_cast<const StringPool::Id*>(s.data);
+      uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+      uint32_t c_size = s.sparse ? s.validity->CountSetBits() : c_rows;
+      for (uint32_t i = 0; i < c_size; ++i) {
+        if (!s.sparse && !s.validity->is_set(i)) {
+          continue;
+        }
+        const uint32_t* found = dictionary.index_by_id.Find(ids[i].raw_id());
+        PERFETTO_CHECK(found);
+        RETURN_IF_ERROR(output.AppendLE(static_cast<DictionaryIndex>(*found)));
+      }
     }
     width = sizeof(DictionaryIndex);
   } else {
     width = NumericSize(prepared.storage_type);
-    const uint8_t* source = NumericData(column.storage);
-    if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
-      RETURN_IF_ERROR(
-          output.Append(source, static_cast<size_t>(valid * width)));
-    } else {
-      StorageIndexMapper mapper(nullptr, false);
-      if (width == sizeof(uint64_t)) {
-        RETURN_IF_ERROR(
-            ScatterNumeric<uint64_t>(valid, source, &mapper, &output));
+    for (uint32_t c = 0; c < column.sources.size(); ++c) {
+      const GatherSource& s = column.sources[c];
+      const auto* src = static_cast<const uint8_t*>(s.data);
+      if (s.sparse) {
+        uint32_t c_valid = s.validity->CountSetBits();
+        RETURN_IF_ERROR(AppendNumericSlice(src, c_valid, width, &output));
       } else {
-        PERFETTO_DCHECK(width == sizeof(uint32_t));
-        RETURN_IF_ERROR(
-            ScatterNumeric<uint32_t>(valid, source, &mapper, &output));
+        uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
+        for (uint32_t i = 0; i < c_rows; ++i) {
+          if (s.validity->is_set(i)) {
+            RETURN_IF_ERROR(AppendNumericSlice(
+                src + static_cast<size_t>(i) * width, 1, width, &output));
+          }
+        }
       }
     }
   }
@@ -1029,22 +1016,17 @@ base::Status ArrowSerializer::WriteBody(const Dataframe& dataframe,
       RETURN_IF_ERROR(WritePackedValues(rows, column, prepared, write));
       continue;
     }
-    Nullability nullability = column.null_storage.nullability();
-    bool sparse = IsSparse(nullability);
-    const BitVector* validity = nullptr;
     if (prepared.nullable) {
-      validity = &column.null_storage.GetNullBitVector();
-      RETURN_IF_ERROR(WriteValidityBuffer(rows, *validity, &scratch_, write));
+      RETURN_IF_ERROR(WriteValidityBuffer(
+          rows, column.null_storage.GetNullBitVector(), &scratch_, write));
     }
     if (prepared.storage_type.Is<core::Id>()) {
       RETURN_IF_ERROR(WriteIdBuffer(rows, &scratch_, write));
     } else if (prepared.storage_type.Is<core::String>()) {
-      RETURN_IF_ERROR(WriteDictionaryIndices(rows, column, sparse, validity,
-                                             dictionaries_[prepared.dictionary],
-                                             write));
+      RETURN_IF_ERROR(WriteDictionaryIndices(
+          rows, column, dictionaries_[prepared.dictionary], write));
     } else {
-      RETURN_IF_ERROR(
-          WriteNumericBuffer(rows, column, sparse, validity, &scratch_, write));
+      RETURN_IF_ERROR(WriteNumericBuffer(rows, column, &scratch_, write));
     }
   }
   return base::OkStatus();
