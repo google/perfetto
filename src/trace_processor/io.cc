@@ -60,4 +60,8 @@ HttpClient::~HttpClient() = default;
 FileSystem::FileSystem() = default;
 FileSystem::~FileSystem() = default;
 
+base::Status FileSystem::CreateTempFile(std::unique_ptr<File>*) {
+  return base::ErrStatus("Temporary files are not supported");
+}
+
 }  // namespace perfetto::trace_processor::io
