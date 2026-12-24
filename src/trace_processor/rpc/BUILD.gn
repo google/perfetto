@@ -46,6 +46,20 @@ source_set("rpc") {
   ]
 }
 
+# The execution thread, for the native servers. Not for WASM, which has one
+# thread.
+source_set("rpc_executor") {
+  sources = [
+    "rpc_executor.cc",
+    "rpc_executor.h",
+  ]
+  deps = [
+    ":rpc",
+    "../../../gn:default_deps",
+    "../../base",
+  ]
+}
+
 if (is_perfetto_build_generator || perfetto_build_standalone) {
   # Static library target for RPC code. Needed for BigTrace in Google3.
   # TODO(b/278208757): remove this when we migrate to using rpc_shell.
@@ -173,6 +187,7 @@ perfetto_unittest_source_set("unittests") {
   deps = [
     ":deserializer",
     ":rpc",
+    ":rpc_executor",
     ":session_util",
     "..:lib",
     "../../../gn:default_deps",
