@@ -259,6 +259,24 @@ TEST(JsonParserIteratorTest, SimpleArray) {
   ASSERT_TRUE(it.eof());
 }
 
+TEST(JsonParserIteratorTest, RawValue) {
+  constexpr std::string_view kJson =
+      R"({"a" : 1797598218263750.123 , "b":"1.50", "c":[-2.50e3]})";
+  Iterator it;
+  it.Reset(kJson.data(), kJson.data() + kJson.size());
+  ASSERT_TRUE(it.ParseStart());
+
+  ASSERT_EQ(it.ParseObjectFieldWithoutRecursing(), ReturnCode::kOk);
+  EXPECT_EQ(it.raw_value(), "1797598218263750.123");
+
+  ASSERT_EQ(it.ParseObjectFieldWithoutRecursing(), ReturnCode::kOk);
+  EXPECT_EQ(it.raw_value(), "\"1.50\"");
+
+  ASSERT_EQ(it.ParseAndRecurse(), ReturnCode::kOk);
+  ASSERT_EQ(it.ParseAndRecurse(), ReturnCode::kOk);
+  EXPECT_EQ(it.raw_value(), "-2.50e3");
+}
+
 TEST(JsonParserUnescapeTest, Unescape) {
   std::string res;
   base::Status status;
