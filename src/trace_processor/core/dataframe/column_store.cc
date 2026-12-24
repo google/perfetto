@@ -20,12 +20,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
+#include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/span.h"
@@ -36,7 +38,10 @@
 #include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
+#include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/disk_spill.h"
+#include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -47,6 +52,8 @@
 
 namespace perfetto::trace_processor::core::dataframe {
 namespace {
+
+constexpr uint64_t kNotSpilled = std::numeric_limits<uint64_t>::max();
 
 Storage MakeEmptyStorage(StorageType type) {
   switch (type.index()) {
@@ -127,39 +134,57 @@ class IdColumnStore final : public ColumnStore {
   void Clear() override {}
 };
 
-class ChunkedColumnStore final : public ColumnStore {
+// Default mutable chunk-backed ColumnStore. Lives purely in memory unless a
+// DiskSpillPool is attached, in which case committed chunks can be evicted to
+// disk once the pool's budget is exceeded and read back transparently via its
+// L1 read cache (or reloaded in place if mutated by SetCell).
+class ChunkedColumnStore final : public ColumnStore, public SpillableStore {
  public:
   ChunkedColumnStore(Storage storage,
                      NullStorage null_storage,
-                     FlexVector<GatherSource> sources)
+                     FlexVector<GatherSource> sources,
+                     std::shared_ptr<DiskSpillPool> spill = nullptr,
+                     bool track_chunk_firsts = false)
       : storage_(std::move(storage)),
         null_storage_(std::move(null_storage)),
         sources_(std::move(sources)),
         elem_size_(StorageWidth(storage_.type())),
         is_id_(storage_.type().Is<Id>()),
-        is_nullable_(null_storage_.nullability().Is<Nullable>()) {}
+        is_nullable_(null_storage_.nullability().Is<Nullable>()),
+        spill_(std::move(spill)),
+        col_id_(spill_ ? spill_->AllocateColumnId() : 0),
+        track_chunk_firsts_(track_chunk_firsts) {}
 
-  bool UsesScratch() const override { return false; }
+  ~ChunkedColumnStore() override {
+    if (spill_) {
+      ReleaseSpillAccounting();
+      if (registered_with_spill_) {
+        spill_->UnregisterOwner(this);
+      }
+    }
+  }
+
+  bool UsesScratch() const override { return spilled_count_ > 0; }
 
   ColumnChunkRef ReadChunk(uint32_t chunk,
                            uint32_t offset,
                            uint32_t,
-                           void*,
-                           ChunkBits*) const override {
+                           void* scratch_values,
+                           ChunkBits* scratch_validity) const override {
+    if (PERFETTO_UNLIKELY(IsSpilled(chunk))) {
+      return ReadSpilledChunk(chunk, offset, scratch_values, scratch_validity);
+    }
     const GatherSource& src = sources_[chunk];
     return ColumnChunkRef{src.data, src.validity,
                           src.data ? offset : src.start + offset, src.sparse};
   }
 
   uint32_t ReadNonNull32(uint32_t row) const override {
-    const GatherSource& src = sources_[row >> kChunkBits];
-    return src.data ? static_cast<const uint32_t*>(src.data)[row & kChunkMask]
-                    : row;
+    return ReadNonNullImpl<uint32_t>(row);
   }
 
   uint64_t ReadNonNull64(uint32_t row) const override {
-    const GatherSource& src = sources_[row >> kChunkBits];
-    return static_cast<const uint64_t*>(src.data)[row & kChunkMask];
+    return ReadNonNullImpl<uint64_t>(row);
   }
 
   std::optional<uint32_t> ReadNullable32(uint32_t row) const override {
@@ -170,9 +195,31 @@ class ChunkedColumnStore final : public ColumnStore {
     return ReadNullableImpl<uint64_t>(row);
   }
 
+  bool ChunkFirstValue(uint32_t chunk, void* dst) const override {
+    if (!track_chunk_firsts_ || chunk >= chunk_firsts_.size()) {
+      return false;
+    }
+    memcpy(dst, &chunk_firsts_[chunk], elem_size_);
+    return true;
+  }
+
   bool HasAnyNonNull() const override {
+    if (!is_nullable_) {
+      return true;
+    }
+    if (any_non_null_spilled_) {
+      return true;
+    }
     const auto* present = null_storage_.MaybeGetNullBitVector();
-    return !present || present->AnyBitSet();
+    if (!present) {
+      return false;
+    }
+    for (uint32_t c = 0; c < present->chunk_count(); ++c) {
+      if (!IsSpilled(c) && present->chunk(c).AnyBitSet()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   TailChunk BeginTailChunk(uint32_t chunk) override {
@@ -188,25 +235,46 @@ class ChunkedColumnStore final : public ColumnStore {
       bv = &bits.chunk(chunk);
     }
     sources_.push_back({data, bv, data ? 0u : (chunk << kChunkBits), false});
+    if (spill_) {
+      spill_slots_.push_back({});
+    }
     return TailChunk{data, bv};
   }
 
   void CommitTailChunk(uint32_t chunk, uint32_t len) override {
-    if (!is_nullable_ || len != kChunkSize) {
-      return;
+    uint32_t stored_elems = len;
+    if (is_nullable_) {
+      const ChunkBits& bv = null_storage_.GetNullBitVector().chunk(chunk);
+      uint32_t set_bits = bv.CountSetBits();
+      if (len == kChunkSize &&
+          set_bits < internal::ChunkedBits::kSparseThreshold) {
+        storage_.VisitChunked(
+            [chunk, &bv, len](auto& s) { s.CompactChunk(chunk, bv, len); });
+        sources_[chunk].data = storage_.chunk_data(chunk);
+        sources_[chunk].sparse = true;
+        stored_elems = set_bits;
+      }
     }
-    const ChunkBits& bv = null_storage_.GetNullBitVector().chunk(chunk);
-    if (bv.CountSetBits() < internal::ChunkedBits::kSparseThreshold) {
-      storage_.VisitChunked(
-          [chunk, &bv, len](auto& s) { s.CompactChunk(chunk, bv, len); });
-      sources_[chunk].data = storage_.chunk_data(chunk);
-      sources_[chunk].sparse = true;
+    if (track_chunk_firsts_ && len > 0) {
+      RecordChunkFirst(chunk);
+    }
+    if (spill_ && len > 0) {
+      uint32_t bytes = ChunkResidentBytes(stored_elems);
+      SpillSlot& slot = spill_slots_[chunk];
+      slot.stored_elems = static_cast<uint16_t>(stored_elems);
+      slot.resident_bytes = bytes;
+      resident_bytes_ += bytes;
+      registered_with_spill_ = true;
+      spill_->TrackResidentChunk(this, chunk, bytes, /*evict_now=*/true);
     }
   }
 
   void SetCell(uint32_t row, const void* value) override {
     uint32_t chunk = row >> kChunkBits;
     uint32_t offset = row & kChunkMask;
+    if (PERFETTO_UNLIKELY(IsSpilled(chunk))) {
+      RestoreChunkForWrite(chunk);
+    }
     if (is_nullable_) {
       if (sources_[chunk].sparse) {
         const ChunkBits& bv = null_storage_.GetNullBitVector().chunk(chunk);
@@ -214,6 +282,9 @@ class ChunkedColumnStore final : public ColumnStore {
             [chunk, &bv](auto& s) { s.ExpandChunk(chunk, bv, kChunkSize); });
         sources_[chunk].data = storage_.chunk_data(chunk);
         sources_[chunk].sparse = false;
+        if (spill_) {
+          UpdateResidentBytes(chunk, kChunkSize);
+        }
       }
       if (value != nullptr) {
         null_storage_.GetNullBitVector().set(row);
@@ -223,10 +294,24 @@ class ChunkedColumnStore final : public ColumnStore {
       }
     } else {
       WriteValue(chunk, offset, value);
+      if (track_chunk_firsts_ && offset == 0) {
+        RecordChunkFirst(chunk);
+      }
     }
   }
 
   void Clear() override {
+    if (spill_) {
+      ReleaseSpillAccounting();
+      if (registered_with_spill_) {
+        spill_->UnregisterOwner(this);
+        registered_with_spill_ = false;
+      }
+      spill_slots_.clear();
+      spilled_count_ = 0;
+      any_non_null_spilled_ = false;
+    }
+    chunk_firsts_.clear();
     if (is_id_) {
       storage_.unchecked_get<Id>().size = 0;
     } else {
@@ -244,18 +329,25 @@ class ChunkedColumnStore final : public ColumnStore {
     if (is_id_) {
       storage_.unchecked_get<Id>().size = row_count;
     }
-    uint32_t tail_len =
-        row_count > 0 ? (((row_count - 1) & kChunkMask) + 1) : 0;
-    bool trim_tail = sources_.empty() || !sources_.back().sparse;
-    storage_.VisitChunked([tail_len, trim_tail](auto& s) {
-      s.shrink_to_fit(trim_tail ? tail_len : kChunkSize);
-    });
-    if (is_nullable_) {
-      null_storage_.GetNullBitVector().shrink_to_fit();
+    if (spilled_count_ == 0) {
+      uint32_t tail_len =
+          row_count > 0 ? (((row_count - 1) & kChunkMask) + 1) : 0;
+      bool trim_tail = sources_.empty() || !sources_.back().sparse;
+      storage_.VisitChunked([tail_len, trim_tail](auto& s) {
+        s.shrink_to_fit(trim_tail ? tail_len : kChunkSize);
+      });
+      if (is_nullable_) {
+        null_storage_.GetNullBitVector().shrink_to_fit();
+      }
     }
     if (!sources_.empty()) {
       auto last = static_cast<uint32_t>(sources_.size()) - 1;
-      sources_[last].data = storage_.chunk_data(last);
+      if (!IsSpilled(last)) {
+        sources_[last].data = storage_.chunk_data(last);
+      }
+    }
+    if (spilled_count_ > 0) {
+      return 0;
     }
     return estimate_distinct
                ? EstimateDistinctChunked(storage_.type(), sources_, row_count,
@@ -263,10 +355,149 @@ class ChunkedColumnStore final : public ColumnStore {
                : 0;
   }
 
+  bool EvictChunk(uint32_t chunk) override {
+    if (chunk >= spill_slots_.size()) {
+      return false;
+    }
+    SpillSlot& slot = spill_slots_[chunk];
+    if (slot.offset != kNotSpilled || slot.resident_bytes == 0) {
+      return false;
+    }
+    const ChunkBits* bv =
+        is_nullable_ ? &null_storage_.GetNullBitVector().chunk(chunk) : nullptr;
+    if (bv && bv->AnyBitSet()) {
+      any_non_null_spilled_ = true;
+    }
+    uint32_t val_bytes = is_id_ ? 0 : slot.stored_elems * elem_size_;
+    uint32_t raw_len = val_bytes + (bv ? DiskSpillPool::kValidityBytes : 0);
+    uint32_t disk_size = 0;
+    bool compressed = false;
+    uint64_t off = spill_->WriteFrame(bv, storage_.chunk_data(chunk), val_bytes,
+                                      &disk_size, &compressed);
+
+    storage_.VisitChunked([chunk](auto& s) { s.ResizeChunk(chunk, 0); });
+    if (is_nullable_) {
+      null_storage_.GetNullBitVector().ReleaseChunk(chunk);
+    }
+    sources_[chunk].data = nullptr;
+    sources_[chunk].validity = nullptr;
+
+    resident_bytes_ -= slot.resident_bytes;
+    spill_->AdjustResidentBytes(-static_cast<int64_t>(slot.resident_bytes));
+    slot.offset = off;
+    slot.disk_size = disk_size;
+    slot.raw_len = raw_len;
+    slot.resident_bytes = 0;
+    slot.compressed = compressed;
+    ++spilled_count_;
+    spill_->NoteEvicted();
+    return true;
+  }
+
  private:
+  struct SpillSlot {
+    uint64_t offset = kNotSpilled;
+    uint32_t disk_size = 0;
+    uint32_t raw_len = 0;
+    uint32_t resident_bytes = 0;
+    uint16_t stored_elems = 0;
+    bool compressed = false;
+  };
+
+  bool IsSpilled(uint32_t chunk) const {
+    return spilled_count_ > 0 && spill_slots_[chunk].offset != kNotSpilled;
+  }
+
+  uint32_t ChunkResidentBytes(uint32_t elems) const {
+    return (is_id_ ? 0u : elems * elem_size_) +
+           (is_nullable_ ? DiskSpillPool::kValidityBytes : 0u);
+  }
+
+  void ReleaseSpillAccounting() {
+    if (resident_bytes_ > 0) {
+      spill_->AdjustResidentBytes(-static_cast<int64_t>(resident_bytes_));
+      resident_bytes_ = 0;
+    }
+    for (uint32_t c = 0; c < spill_slots_.size(); ++c) {
+      if (spill_slots_[c].offset != kNotSpilled) {
+        spill_->InvalidateCache(col_id_, c);
+      }
+    }
+  }
+
+  void UpdateResidentBytes(uint32_t chunk, uint32_t new_elems) {
+    SpillSlot& slot = spill_slots_[chunk];
+    slot.stored_elems = static_cast<uint16_t>(new_elems);
+    uint32_t new_bytes = ChunkResidentBytes(new_elems);
+    if (slot.resident_bytes > 0) {
+      int64_t delta = static_cast<int64_t>(new_bytes) -
+                      static_cast<int64_t>(slot.resident_bytes);
+      resident_bytes_ =
+          static_cast<uint64_t>(static_cast<int64_t>(resident_bytes_) + delta);
+      slot.resident_bytes = new_bytes;
+      spill_->AdjustResidentBytes(delta);
+    }
+  }
+
+  void RecordChunkFirst(uint32_t chunk) {
+    if (chunk >= chunk_firsts_.size()) {
+      chunk_firsts_.resize(chunk + 1, 0);
+    }
+    uint64_t v = 0;
+    memcpy(&v, storage_.chunk_data(chunk), elem_size_);
+    chunk_firsts_[chunk] = v;
+  }
+
+  const CachedSpilledChunk* GetOrLoadCached(uint32_t chunk) const {
+    const SpillSlot& slot = spill_slots_[chunk];
+    return spill_->GetOrLoadCached(col_id_, chunk, slot.offset, slot.disk_size,
+                                   slot.compressed, slot.raw_len, is_nullable_,
+                                   sources_[chunk].sparse);
+  }
+
+  PERFETTO_NO_INLINE ColumnChunkRef
+  ReadSpilledChunk(uint32_t chunk,
+                   uint32_t offset,
+                   void* scratch_values,
+                   ChunkBits* scratch_validity) const {
+    const CachedSpilledChunk* cached = GetOrLoadCached(chunk);
+    if (cached->has_validity) {
+      *scratch_validity = *cached->validity();
+    }
+    const void* out_data = nullptr;
+    if (!is_id_) {
+      if (cached->value_bytes() > 0) {
+        memcpy(scratch_values, cached->values(), cached->value_bytes());
+      }
+      out_data = scratch_values;
+    }
+    return ColumnChunkRef{
+        out_data, cached->has_validity ? scratch_validity : nullptr,
+        out_data ? offset : (chunk << kChunkBits) + offset, cached->sparse};
+  }
+
+  template <typename T>
+  T ReadNonNullImpl(uint32_t row) const {
+    uint32_t chunk = row >> kChunkBits;
+    if (PERFETTO_UNLIKELY(IsSpilled(chunk))) {
+      return ReadSpilledNonNull<T>(chunk, row);
+    }
+    const GatherSource& src = sources_[chunk];
+    if constexpr (sizeof(T) == sizeof(uint32_t)) {
+      if (!src.data) {
+        return row;
+      }
+    }
+    return static_cast<const T*>(src.data)[row & kChunkMask];
+  }
+
   template <typename T>
   std::optional<T> ReadNullableImpl(uint32_t row) const {
-    const GatherSource& src = sources_[row >> kChunkBits];
+    uint32_t chunk = row >> kChunkBits;
+    if (PERFETTO_UNLIKELY(IsSpilled(chunk))) {
+      return ReadSpilledNullable<T>(chunk, row);
+    }
+    const GatherSource& src = sources_[chunk];
     uint32_t off = row & kChunkMask;
     if (src.validity && !src.validity->is_set(off)) {
       return std::nullopt;
@@ -278,6 +509,88 @@ class ChunkedColumnStore final : public ColumnStore {
     }
     uint32_t idx = src.sparse ? src.validity->CountSetBitsBefore(off) : off;
     return static_cast<const T*>(src.data)[idx];
+  }
+
+  template <typename T>
+  PERFETTO_NO_INLINE T ReadSpilledNonNull(uint32_t chunk, uint32_t row) const {
+    if constexpr (sizeof(T) == sizeof(uint32_t)) {
+      if (is_id_) {
+        return row;
+      }
+    }
+    const CachedSpilledChunk* cached = GetOrLoadCached(chunk);
+    T out;
+    memcpy(&out,
+           cached->values() + static_cast<size_t>(row & kChunkMask) * sizeof(T),
+           sizeof(T));
+    return out;
+  }
+
+  template <typename T>
+  PERFETTO_NO_INLINE std::optional<T> ReadSpilledNullable(uint32_t chunk,
+                                                          uint32_t row) const {
+    const CachedSpilledChunk* cached = GetOrLoadCached(chunk);
+    uint32_t off = row & kChunkMask;
+    if (cached->has_validity && !cached->validity()->is_set(off)) {
+      return std::nullopt;
+    }
+    if constexpr (sizeof(T) == sizeof(uint32_t)) {
+      if (is_id_) {
+        return row;
+      }
+    }
+    uint32_t idx =
+        cached->sparse ? cached->validity()->CountSetBitsBefore(off) : off;
+    T out;
+    memcpy(&out, cached->values() + static_cast<size_t>(idx) * sizeof(T),
+           sizeof(T));
+    return out;
+  }
+
+  PERFETTO_NO_INLINE void RestoreChunkForWrite(uint32_t chunk) {
+    SpillSlot& slot = spill_slots_[chunk];
+    const CachedSpilledChunk* cached = GetOrLoadCached(chunk);
+    bool sparse = cached->sparse;
+    uint32_t elems = static_cast<uint32_t>(cached->value_bytes() / elem_size_);
+    uint32_t need_bytes = ChunkResidentBytes(elems);
+
+    // Copy out before EvictForReload, which could perturb the spill pool.
+    ChunkBits restored_bv;
+    if (is_nullable_) {
+      restored_bv = *cached->validity();
+    }
+    std::vector<uint8_t> restored_vals(
+        cached->values(), cached->values() + cached->value_bytes());
+    spill_->InvalidateCache(col_id_, chunk);
+    spill_->EvictForReload(need_bytes);
+
+    if (is_nullable_) {
+      ChunkBits* dst_bv = null_storage_.GetNullBitVector().RestoreChunk(chunk);
+      *dst_bv = restored_bv;
+      sources_[chunk].validity = dst_bv;
+    }
+    if (!is_id_) {
+      storage_.VisitChunked(
+          [chunk, elems](auto& s) { s.ResizeChunk(chunk, elems); });
+      if (!restored_vals.empty()) {
+        memcpy(const_cast<void*>(storage_.chunk_data(chunk)),
+               restored_vals.data(), restored_vals.size());
+      }
+      sources_[chunk].data = storage_.chunk_data(chunk);
+    }
+    sources_[chunk].sparse = sparse;
+
+    slot.offset = kNotSpilled;
+    slot.disk_size = 0;
+    slot.raw_len = 0;
+    slot.stored_elems = static_cast<uint16_t>(elems);
+    slot.resident_bytes = need_bytes;
+    slot.compressed = false;
+    --spilled_count_;
+    resident_bytes_ += need_bytes;
+    registered_with_spill_ = true;
+    spill_->TrackResidentChunk(this, chunk, need_bytes, /*evict_now=*/false);
+    spill_->NoteReloaded();
   }
 
   void WriteValue(uint32_t chunk, uint32_t offset, const void* value) {
@@ -292,6 +605,16 @@ class ChunkedColumnStore final : public ColumnStore {
   uint32_t elem_size_;
   bool is_id_;
   bool is_nullable_;
+
+  std::shared_ptr<DiskSpillPool> spill_;
+  uint32_t col_id_ = 0;
+  bool track_chunk_firsts_ = false;
+  bool any_non_null_spilled_ = false;
+  bool registered_with_spill_ = false;
+  uint32_t spilled_count_ = 0;
+  uint64_t resident_bytes_ = 0;
+  std::vector<SpillSlot> spill_slots_;
+  std::vector<uint64_t> chunk_firsts_;
 };
 
 }  // namespace
@@ -702,6 +1025,22 @@ void ColumnStore::Gather(StorageType type,
   } else {
     GatherColumnImpl<uint64_t>(*this, rows, dst_values, dst_validity);
   }
+}
+
+ColumnStoreFactory MakeDiskSpillColumnStoreFactory(
+    std::shared_ptr<DiskSpillPool> pool) {
+  return [pool = std::move(pool)](
+             const ColumnSpec& spec) -> std::unique_ptr<ColumnStore> {
+    if (spec.type.Is<Id>() && spec.nullability.Is<NonNull>()) {
+      return std::make_unique<IdColumnStore>();
+    }
+    bool track_firsts =
+        spec.nullability.Is<NonNull>() && !spec.type.Is<String>() &&
+        (spec.sort_state.Is<Sorted>() || spec.sort_state.Is<SetIdSorted>());
+    return std::make_unique<ChunkedColumnStore>(
+        MakeEmptyStorage(spec.type), MakeEmptyNullStorage(spec.nullability),
+        FlexVector<GatherSource>{}, pool, track_firsts);
+  };
 }
 
 }  // namespace perfetto::trace_processor::core::dataframe

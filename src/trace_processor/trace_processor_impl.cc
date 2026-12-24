@@ -614,6 +614,9 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
   TraceProcessorStorageImpl::DestroyContext();
   for (const auto& df : plugin_dataframes_) {
     df.dataframe->Finalize();
+    if (config_.dataframe_memory_limit_bytes > 0) {
+      continue;
+    }
     for (const auto& idx_col_names : df.indexes) {
       std::vector<uint32_t> col_idxs;
       col_idxs.reserve(idx_col_names.size());

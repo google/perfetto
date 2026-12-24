@@ -173,7 +173,7 @@ void InitGlobalState(TraceProcessorContext* context,
   context->config = config;
   context->platform = platform;
   context->file_system = platform ? platform->GetFileSystem() : nullptr;
-  context->storage = Ptr<TraceStorage>::MakeRoot(config);
+  context->storage = Ptr<TraceStorage>::MakeRoot(config, context->file_system);
   context->global_stats_tracker =
       Ptr<GlobalStatsTracker>::MakeRoot(context->storage.get());
   context->sorter = CreateSorter(context, config);

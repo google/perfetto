@@ -137,6 +137,13 @@ class ChunkedBits {
   uint32_t chunk_count() const { return static_cast<uint32_t>(chunks_.size()); }
   ChunkBits& chunk(uint32_t c) { return *chunks_[c]; }
   const ChunkBits& chunk(uint32_t c) const { return *chunks_[c]; }
+  void ReleaseChunk(uint32_t c) { chunks_[c].reset(); }
+  ChunkBits* RestoreChunk(uint32_t c) {
+    if (!chunks_[c]) {
+      chunks_[c] = std::make_unique<ChunkBits>();
+    }
+    return chunks_[c].get();
+  }
 
  private:
   FlexVector<std::unique_ptr<ChunkBits>> chunks_;

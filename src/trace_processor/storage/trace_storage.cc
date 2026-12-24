@@ -25,7 +25,9 @@
 
 #include "perfetto/base/logging.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/disk_spill.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/tables/all_tables_fwd.h"
 #include "src/trace_processor/tables/android_tables_py.h"   // IWYU pragma: keep
@@ -80,13 +82,27 @@ static_assert(
 
 }  // namespace
 
-TraceStorage::TraceStorage(const Config&) {
+TraceStorage::TraceStorage(const Config& config, io::FileSystem* file_system) {
+  dataframe::ColumnStoreFactory store_factory;
+  if (config.dataframe_memory_limit_bytes > 0) {
+    if (file_system != nullptr) {
+      auto spill_pool = dataframe::DiskSpillPool::Create(
+          config.dataframe_memory_limit_bytes, file_system);
+      store_factory =
+          dataframe::MakeDiskSpillColumnStoreFactory(std::move(spill_pool));
+    } else {
+      PERFETTO_ELOG(
+          "dataframe_memory_limit_bytes is set, but no io::FileSystem was "
+          "provided by PlatformInterface; disk spilling disabled.");
+    }
+  }
   // Initialize all tables using placement new in a simple loop.
   for (size_t i = 0; i < tables::kTableCount; ++i) {
     const auto& params = kTableInitParams[i];
     new (&tables_storage_[i * sizeof(dataframe::Dataframe)])
         dataframe::Dataframe(&string_pool_, params.column_count,
-                             params.column_names, params.column_specs);
+                             params.column_names, params.column_specs,
+                             store_factory);
   }
   for (uint32_t i = 0; i < variadic_type_ids_.size(); ++i) {
     variadic_type_ids_[i] = InternString(Variadic::kTypeNames[i]);

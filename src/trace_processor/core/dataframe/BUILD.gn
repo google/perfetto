@@ -28,6 +28,8 @@ source_set("storage") {
     "column_store.h",
     "dataframe.cc",
     "dataframe.h",
+    "disk_spill.cc",
+    "disk_spill.h",
     "runtime_dataframe_builder.h",
     "specs.h",
     "types.cc",
@@ -35,6 +37,7 @@ source_set("storage") {
   ]
   deps = [
     "../../../../gn:default_deps",
+    "../../../../include/perfetto/trace_processor:io",
     "../../../../include/perfetto/trace_processor:util",
     "../../../base",
     "../../../base/regex",
@@ -85,10 +88,13 @@ perfetto_unittest_source_set("unittests") {
     "dataframe_concurrency_unittest.cc",
     "dataframe_test_utils.h",
     "dataframe_unittest.cc",
+    "disk_spill_unittest.cc",
     "runtime_dataframe_builder_unittest.cc",
   ]
   deps = [
     ":dataframe",
+    "../..:io",
+    "../..:local_file_system",
     "../../../../gn:default_deps",
     "../../../../gn:gtest_and_gmock",
     "../../../../include/perfetto/trace_processor:util",

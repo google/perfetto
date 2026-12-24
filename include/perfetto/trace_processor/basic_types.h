@@ -221,6 +221,11 @@ struct PERFETTO_EXPORT_COMPONENT Config {
   // executing untrusted SQL.
   bool enable_sql_file_access = false;
 
+  // Maximum memory (in bytes) kept resident across all dataframe column chunks
+  // before older chunks are compressed and spilled to a temporary file via
+  // io::FileSystem. 0 (the default) keeps all chunks in memory.
+  uint64_t dataframe_memory_limit_bytes = 0;
+
   // DO NOT SET: for internal use only, by trace_processor_shell and BigTrace.
   //
   // If true, InterruptQuery() also stops a running INCLUDE PERFETTO MODULE,

@@ -97,12 +97,17 @@ static const TrackId kInvalidTrackId =
 
 static constexpr uint32_t kDefaultMachineId = 0;
 
+namespace io {
+class FileSystem;
+}  // namespace io
+
 // Stores a data inside a trace file in a columnar form. This makes it efficient
 // to read or search across a single field of the trace (e.g. all the thread
 // names for a given CPU).
 class TraceStorage {
  public:
-  explicit TraceStorage(const Config& = Config());
+  explicit TraceStorage(const Config& = Config(),
+                        io::FileSystem* file_system = nullptr);
 
   virtual ~TraceStorage();
 
