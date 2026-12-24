@@ -66,10 +66,9 @@ struct CellCallback {
 // - Memory-efficient storage with support for specialized column types
 //
 // A finalized Dataframe is safe for concurrent reads from multiple threads as
-// long as each thread uses its own cursor: PlanQueryLogicalForTesting,
-// TypedCursor and exec scans touch no shared mutable state. Mutating operations
-// (Insert*, SetCell*, Clear, Finalize) are not thread-safe and must not race
-// with reads.
+// long as each thread uses its own cursor: TypedCursor and exec scans touch no
+// shared mutable state. Mutating operations (Insert*, SetCell*, Clear,
+// Finalize) are not thread-safe and must not race with reads.
 class Dataframe {
  public:
   // Constructs a Dataframe with the specified column names and types.
@@ -118,15 +117,6 @@ class Dataframe {
 
   // The indexes added to the dataframe (see AddIndex).
   const std::vector<Index>& indexes() const { return indexes_; }
-
-  // Returns the dataframe planner's plan for a query, for tests which assert
-  // on its choices.
-  base::StatusOr<LogicalPlan> PlanQueryLogicalForTesting(
-      std::vector<FilterSpec>& filter_specs,
-      base::Span<const DistinctSpec> distinct_specs,
-      base::Span<const SortSpec> sort_specs,
-      const LimitSpec& limit_spec,
-      uint64_t cols_used_bitmap) const;
 
   // Given a typed spec, a column index and a row index, returns the value
   // stored in the dataframe at that position.

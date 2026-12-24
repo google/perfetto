@@ -41,7 +41,6 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/dataframe_test_utils.h"
-#include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/util/concurrency_stress_test_util.h"
@@ -74,10 +73,6 @@ constexpr int64_t kFilterValue = 1000;
 
 // The Eq query matches int_col == kEqValue, one row since values are unique.
 constexpr int64_t kEqValue = 2000;
-
-// Leaves out the _auto_id column the builder appends.
-constexpr uint64_t kColsBitmap =
-    (1ull << kIntCol) | (1ull << kDoubleCol) | (1ull << kStrCol);
 
 // A permutation of [0, kRowCount): 7919 is prime and coprime with kRowCount.
 // The column must be unsorted, otherwise it is classified as an Id column and
@@ -169,20 +164,6 @@ class DataframeConcurrencyTest : public ::testing::Test {
                              {}, kEqValue);
   }
 
-  // Guards against the Eq query silently falling back to a scan, which would
-  // leave the index read path untested.
-  void AssertIndexedQueryUsesIndex(const Dataframe& df) {
-    std::vector<FilterSpec> filters = {
-        FilterSpec{kIntCol, 0, Eq{}, std::nullopt}};
-    base::StatusOr<LogicalPlan> plan_or =
-        df.PlanQueryLogicalForTesting(filters, {}, {}, {}, kColsBitmap);
-    ASSERT_OK(plan_or.status());
-    std::string text = plan_or.value().ToString();
-    ASSERT_NE(text.find("IndexFilter"), std::string::npos)
-        << "Eq query did not engage the index:\n"
-        << text;
-  }
-
   StringPool pool_;
   std::unique_ptr<Dataframe> df_;
 };
@@ -204,7 +185,6 @@ TEST_F(DataframeConcurrencyTest, IndependentCursorsAgreeWithGolden) {
   std::vector<GoldenRow> indexed_golden = RunIndexedQuery(*df_);
   ASSERT_EQ(indexed_golden.size(), 1u);
   ASSERT_EQ(indexed_golden[0].int_val, kEqValue);
-  ASSERT_NO_FATAL_FAILURE(AssertIndexedQueryUsesIndex(*df_));
 
   constexpr uint32_t kThreads = 8;
   constexpr uint32_t kIterations = 16;

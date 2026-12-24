@@ -36,7 +36,6 @@
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
-#include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
@@ -238,18 +237,6 @@ class SearchScansDiffTest : public ::testing::Test {
     return type.Is<Id>() ? StorageType{Uint32{}} : type;
   }
 
-  base::StatusOr<dataframe::LogicalPlan> PlanLogical(
-      std::vector<dataframe::FilterSpec>* specs) {
-    std::vector<std::shared_ptr<dataframe::Column>> columns;
-    for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
-      columns.push_back(
-          std::const_pointer_cast<dataframe::Column>(df_->shared_column(i)));
-    }
-    return dataframe::LogicalPlanner::Plan(df_->row_count(), columns,
-                                           df_->indexes(), *specs, {}, {}, {},
-                                           uint64_t{1} << kMaybe);
-  }
-
   // Reference plan: a DataframeScan and a Filter testing every row, with no
   // sorted or index search.
   ExecPlan BuildReferenceScan(base::Span<const dataframe::FilterSpec> specs) {
@@ -273,7 +260,7 @@ class SearchScansDiffTest : public ::testing::Test {
       conditions.push_back({s.col, s.op, i});
     }
     out.scan = arena_.New<DataframeScan>(std::move(columns), df_->row_count(),
-                                         ReadDirection::kForwards);
+                                         Forwards{});
     FlexVector<Pipeline::Step> steps;
     if (!sparse.empty()) {
       steps.push_back(arena_.New<Expand>(std::move(sparse)));
@@ -311,78 +298,84 @@ class SearchScansDiffTest : public ::testing::Test {
     return rows;
   }
 
-  std::optional<ExecPlan> Lower(const dataframe::LogicalPlan& plan,
-                                ReadDirection direction) {
+  std::optional<ExecPlan> BuildExecPlan(
+      base::Span<const dataframe::FilterSpec> specs,
+      ReadDirection direction) {
     FlexVector<const dataframe::Column*> columns;
     for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
       columns.push_back(&df_->column(i));
     }
     ExecPlan out;
-    out.casters.resize(plan.filter_value_count);
+    out.casters.resize(specs.size());
+    std::vector<bool> handled(specs.size(), false);
     FlexVector<SortedScan::Search> searches;
     FlexVector<Filter::Condition> conditions;
     FlexVector<IndexScan::Equality> equalities;
     const dataframe::Index* index = nullptr;
-    bool empty = false;
-    for (const auto& op : plan.ops) {
-      if (const auto* f = std::get_if<dataframe::logical::Filter>(&op)) {
-        if (!f->op.IsAnyOf<NonStringOp>() && !f->op.IsAnyOf<NullOp>()) {
-          return std::nullopt;
-        }
-        if (f->value_index && !f->op.IsAnyOf<NullOp>()) {
-          out.casters[*f->value_index] =
-              GetParamCaster<Values>(ReadAs(f->storage), f->op);
-        }
+    for (uint32_t i = 0; i < specs.size(); ++i) {
+      const auto& s = specs[i];
+      const dataframe::Column& col = df_->column(s.col);
+      if (!s.op.IsAnyOf<NullOp>()) {
+        out.casters[i] =
+            GetParamCaster<Values>(ReadAs(col.storage.type()), s.op);
+      }
+      auto non_null = s.op.TryDowncast<NonNullOp>();
+      if (non_null && non_null->TryDowncast<RangeOp>() &&
+          col.null_storage.nullability().Is<NonNull>() &&
+          !col.sort_state.Is<Unsorted>()) {
         using K = SortedScan::Search::Kind;
-        std::optional<K> kind;
-        switch (f->strategy.index()) {
-          case base::variant_index<dataframe::logical::FilterStrategy,
-                                   dataframe::logical::BinarySearch>():
-            kind = K(SortedScan::Search::BinarySearch{});
-            ++binary_searches_;
-            break;
-          case base::variant_index<dataframe::logical::FilterStrategy,
-                                   dataframe::logical::SetIdSortedSearch>():
-            kind = K(SortedScan::Search::SetIdEq{});
-            ++setid_searches_;
-            break;
-          case base::variant_index<dataframe::logical::FilterStrategy,
-                                   dataframe::logical::SmallValueLookup>():
-            kind = K(SortedScan::Search::SmallValueEq{});
-            ++small_value_searches_;
-            break;
-          default:
-            break;
-        }
-        if (kind) {
-          searches.push_back(
-              {&df_->column(f->col), *kind, f->op, *f->value_index});
+        K kind = SortedScan::Search::BinarySearch{};
+        if (col.storage.type().Is<Uint32>() &&
+            col.sort_state.Is<SetIdSorted>() && non_null->Is<Eq>()) {
+          kind = SortedScan::Search::SetIdEq{};
+          ++setid_searches_;
+        } else if (col.specialized_storage
+                       .Is<dataframe::SpecializedStorage::SmallValueEq>() &&
+                   non_null->Is<Eq>()) {
+          kind = SortedScan::Search::SmallValueEq{};
+          ++small_value_searches_;
         } else {
-          conditions.push_back({f->col, f->op, f->value_index.value_or(0)});
+          ++binary_searches_;
         }
-      } else if (const auto* idx =
-                     std::get_if<dataframe::logical::IndexFilter>(&op)) {
-        for (const auto& p : idx->predicates) {
-          if (!p.op.Is<Eq>()) {
-            return std::nullopt;
-          }
-          out.casters[*p.value_index] =
-              GetParamCaster<Values>(ReadAs(p.storage), p.op);
-          equalities.push_back({&df_->column(p.col), *p.value_index});
-        }
-        index = &df_->indexes()[idx->index];
-      } else if (std::holds_alternative<dataframe::logical::Empty>(op)) {
-        empty = true;
-      } else if (!std::holds_alternative<dataframe::logical::Scan>(op) &&
-                 !std::holds_alternative<dataframe::logical::Output>(op)) {
-        return std::nullopt;
+        searches.push_back({&col, kind, s.op, i});
+        handled[i] = true;
       }
     }
-    uint32_t rows = empty ? 0 : df_->row_count();
-    if (empty) {
-      // Provably empty, whatever else the plan does.
-      out.scan = arena_.New<DataframeScan>(std::move(columns), 0u, direction);
-    } else if (index) {
+    if (!df_->indexes().empty() && df_->row_count() > 1) {
+      std::vector<uint32_t> best_specs;
+      for (const dataframe::Index& idx : df_->indexes()) {
+        std::vector<uint32_t> matched;
+        for (uint32_t col : idx.columns()) {
+          bool found = false;
+          for (uint32_t i = 0; i < specs.size(); ++i) {
+            if (!handled[i] && specs[i].col == col && specs[i].op.Is<Eq>() &&
+                !df_->column(col).storage.type().Is<Id>()) {
+              matched.push_back(i);
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
+            break;
+          }
+        }
+        if (matched.size() > best_specs.size()) {
+          best_specs = std::move(matched);
+          index = &idx;
+        }
+      }
+      for (uint32_t i : best_specs) {
+        equalities.push_back({&df_->column(specs[i].col), i});
+        handled[i] = true;
+      }
+    }
+    for (uint32_t i = 0; i < specs.size(); ++i) {
+      if (!handled[i]) {
+        conditions.push_back({specs[i].col, specs[i].op, i});
+      }
+    }
+    uint32_t rows = df_->row_count();
+    if (index) {
       if (direction.Is<Backwards>()) {
         return std::nullopt;
       }
@@ -468,34 +461,24 @@ TEST_F(SearchScansDiffTest, FindsWhatLinearScanFinds) {
         specs.push_back({col, i, op, std::nullopt});
         shape.emplace_back(col, op);
       }
-      std::vector<dataframe::FilterSpec> planned = specs;
-      auto logical = PlanLogical(&planned);
-      ASSERT_TRUE(logical.ok());
-      std::optional<ExecPlan> exec = Lower(*logical, Forwards{});
+      std::optional<ExecPlan> exec = BuildExecPlan(specs, Forwards{});
       if (!exec) {
         continue;
       }
       // Reuse one cursor across runs, as a query does.
       RowCursor cursor(*exec->pipeline);
       // Read backwards, the same rows come out in reverse.
-      std::optional<ExecPlan> backwards = Lower(*logical, Backwards{});
+      std::optional<ExecPlan> backwards = BuildExecPlan(specs, Backwards{});
       std::unique_ptr<RowCursor> backwards_cursor;
       if (backwards) {
         backwards_cursor = std::make_unique<RowCursor>(*backwards->pipeline);
       }
       for (uint32_t run = 0; run < 3; ++run) {
-        std::vector<Value> by_source;
+        std::vector<Value> slots;
         for (const auto& [col, op] : shape) {
-          by_source.push_back(RandomValue(col));
+          slots.push_back(RandomValue(col));
         }
-        std::vector<uint32_t> expected = RunReference(specs, by_source);
-        // The planner numbers the values in the order it applies them.
-        std::vector<Value> slots(logical->filter_value_count);
-        for (const auto& spec : planned) {
-          if (spec.value_index) {
-            slots[*spec.value_index] = by_source[spec.source_index];
-          }
-        }
+        std::vector<uint32_t> expected = RunReference(specs, slots);
 
         Values fetcher;
         fetcher.values = slots;
@@ -528,7 +511,7 @@ TEST_F(SearchScansDiffTest, FindsWhatLinearScanFinds) {
           // IndexScan returns rows in index order rather than row-id order.
           std::sort(actual.begin(), actual.end());
         }
-        ASSERT_EQ(actual, expected) << logical->ToString();
+        ASSERT_EQ(actual, expected);
         ++compared;
         found += !expected.empty();
         if (!backwards_cursor) {
@@ -542,7 +525,7 @@ TEST_F(SearchScansDiffTest, FindsWhatLinearScanFinds) {
         }
         ASSERT_TRUE(backwards_cursor->status().ok());
         std::reverse(reversed.begin(), reversed.end());
-        ASSERT_EQ(reversed, expected) << "backwards " << logical->ToString();
+        ASSERT_EQ(reversed, expected) << "backwards";
         ++compared_backwards;
       }
     }

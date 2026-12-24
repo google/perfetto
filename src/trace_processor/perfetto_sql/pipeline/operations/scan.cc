@@ -42,7 +42,6 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
-#include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
@@ -75,6 +74,31 @@ std::vector<uint32_t> SparseColumns(const Bindings::Dataframe& data) {
   return sparse;
 }
 
+// Returns the sorted search kind if `op` can narrow `column` by its sort order.
+std::optional<ex::SortedScan::Search::Kind> SortedSearchKind(
+    const dataframe::Column& column,
+    core::Op op) {
+  auto non_null_op = op.TryDowncast<core::NonNullOp>();
+  if (!non_null_op || !non_null_op->TryDowncast<core::RangeOp>()) {
+    return std::nullopt;
+  }
+  if (!column.null_storage.nullability().Is<core::NonNull>() ||
+      column.sort_state.Is<core::Unsorted>()) {
+    return std::nullopt;
+  }
+  if (column.storage.type().Is<core::Uint32>() &&
+      column.sort_state.Is<core::SetIdSorted>() &&
+      non_null_op->Is<core::Eq>()) {
+    return ex::SortedScan::Search::SetIdEq{};
+  }
+  if (column.specialized_storage
+          .Is<dataframe::SpecializedStorage::SmallValueEq>() &&
+      non_null_op->Is<core::Eq>()) {
+    return ex::SortedScan::Search::SmallValueEq{};
+  }
+  return ex::SortedScan::Search::BinarySearch{};
+}
+
 // The cost of searching `rows` rows for `op` on `column`: by its sort order if
 // `sorted`, else by an index.
 double SearchCost(const dataframe::Column& column,
@@ -84,14 +108,12 @@ double SearchCost(const dataframe::Column& column,
   if (!sorted) {
     return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
   }
-  std::optional<dataframe::logical::FilterStrategy> strategy =
-      dataframe::SortedFilterStrategy(column, op);
-  if (strategy && std::holds_alternative<dataframe::logical::SetIdSortedSearch>(
-                      *strategy)) {
+  std::optional<ex::SortedScan::Search::Kind> kind =
+      SortedSearchKind(column, op);
+  if (kind && kind->Is<ex::SortedScan::Search::SetIdEq>()) {
     return cost::kFixed + cost::kIdOrSetIdLookup;
   }
-  if (strategy &&
-      std::holds_alternative<dataframe::logical::SmallValueLookup>(*strategy)) {
+  if (kind && kind->Is<ex::SortedScan::Search::SmallValueEq>()) {
     return cost::kFixed + cost::kSmallValueLookup;
   }
   if (column.storage.type().Is<core::Id>()) {
@@ -335,20 +357,10 @@ void Scan::LowerSearch(Lowering* c,
     ex::SortedScan::Search search;
     search.column = columns[i];
     search.op = search_->predicates[i].op;
-    std::optional<dataframe::logical::FilterStrategy> strategy =
-        dataframe::SortedFilterStrategy(*columns[i], search.op);
-    PERFETTO_CHECK(strategy);
-    if (std::holds_alternative<dataframe::logical::SetIdSortedSearch>(
-            *strategy)) {
-      search.kind = ex::SortedScan::Search::SetIdEq{};
-    } else if (std::holds_alternative<dataframe::logical::SmallValueLookup>(
-                   *strategy)) {
-      search.kind = ex::SortedScan::Search::SmallValueEq{};
-    } else {
-      PERFETTO_DCHECK(
-          std::holds_alternative<dataframe::logical::BinarySearch>(*strategy));
-      search.kind = ex::SortedScan::Search::BinarySearch{};
-    }
+    std::optional<ex::SortedScan::Search::Kind> kind =
+        SortedSearchKind(*columns[i], search.op);
+    PERFETTO_CHECK(kind);
+    search.kind = *kind;
     search.param = values[i];
     searches.push_back(std::move(search));
   }
@@ -410,7 +422,7 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
   for (uint32_t i = 0; i < conditions.size(); ++i) {
     const dataframe::Column& column =
         *data.columns[Position(conditions[i].column)];
-    if (!dataframe::SortedFilterStrategy(column, conditions[i].op)) {
+    if (!SortedSearchKind(column, conditions[i].op)) {
       continue;
     }
     plan.answered.push_back(i);
@@ -424,24 +436,47 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
 
   // An index then finds equalities on its leading columns, in index order
   // rather than the dataframe's.
-  if (!data.indexes.empty()) {
-    std::vector<dataframe::FilterSpec> specs;
-    for (uint32_t i = 0; i < conditions.size(); ++i) {
-      uint32_t position = Position(conditions[i].column);
-      specs.push_back({data.column_indices[position], i, conditions[i].op, {}});
-      bool id = data.columns[position]->storage.type().Is<core::Id>();
-      bool eq_or_in =
-          conditions[i].op.Is<core::Eq>() || conditions[i].op.Is<core::In>();
-      unsearchable[i] |= !eq_or_in || id;
+  if (!data.indexes.empty() && rows.rows().max > 1) {
+    uint32_t best_index = std::numeric_limits<uint32_t>::max();
+    std::vector<uint32_t> best_specs;
+    for (uint32_t idx = 0; idx < data.indexes.size(); ++idx) {
+      std::vector<uint32_t> matched;
+      for (uint32_t col : data.indexes[idx].columns()) {
+        bool found = false;
+        for (uint32_t i = 0; i < conditions.size(); ++i) {
+          if (unsearchable[i]) {
+            continue;
+          }
+          uint32_t pos = Position(conditions[i].column);
+          if (data.column_indices[pos] != col ||
+              data.columns[pos]->storage.type().Is<core::Id>()) {
+            continue;
+          }
+          // An IN is only taken on the leading column and stops matching
+          // further index columns because its output is non-contiguous.
+          bool usable = conditions[i].op.Is<core::Eq>() ||
+                        (conditions[i].op.Is<core::In>() && matched.empty());
+          if (usable) {
+            matched.push_back(i);
+            found = true;
+            break;
+          }
+        }
+        if (!found || conditions[matched.back()].op.Is<core::In>()) {
+          break;
+        }
+      }
+      if (matched.size() > best_specs.size()) {
+        best_index = idx;
+        best_specs = std::move(matched);
+      }
     }
-    if (std::optional<dataframe::BestIndex> best =
-            dataframe::GetBestIndexForFilterSpecs(rows.rows().max, specs,
-                                                  unsearchable, data.indexes)) {
+    if (best_index != std::numeric_limits<uint32_t>::max()) {
       plan.kind = ScanSearch::IndexSearch{};
-      plan.index = best->best_index_idx;
+      plan.index = best_index;
       plan.sorted = sorted;
-      plan.answered.insert(plan.answered.end(), best->best_index_specs.begin(),
-                           best->best_index_specs.end());
+      plan.answered.insert(plan.answered.end(), best_specs.begin(),
+                           best_specs.end());
       return plan;
     }
   }

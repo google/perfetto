@@ -25,8 +25,6 @@ source_set("storage") {
     "arrow_serializer.h",
     "dataframe.cc",
     "dataframe.h",
-    "logical_plan.cc",
-    "logical_plan.h",
     "runtime_dataframe_builder.h",
     "specs.h",
     "types.h",

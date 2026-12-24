@@ -30,7 +30,6 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/ops.h"
@@ -124,17 +123,6 @@ Dataframe& Dataframe::operator=(const Dataframe& other) {
     *this = Dataframe(other);
   }
   return *this;
-}
-
-base::StatusOr<LogicalPlan> Dataframe::PlanQueryLogicalForTesting(
-    std::vector<FilterSpec>& filter_specs,
-    base::Span<const DistinctSpec> distinct_specs,
-    base::Span<const SortSpec> sort_specs,
-    const LimitSpec& limit_spec,
-    uint64_t cols_used) const {
-  return LogicalPlanner::Plan(row_count_, columns_, indexes_, filter_specs,
-                              distinct_specs, sort_specs, limit_spec,
-                              cols_used);
 }
 
 void Dataframe::Clear() {
