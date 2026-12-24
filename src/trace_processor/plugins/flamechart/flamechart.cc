@@ -63,8 +63,7 @@ base::StatusOr<dataframe::Dataframe> Build(const core::Tree& tree,
   // O(open segments) plus the output.
   dataframe::AdhocDataframeBuilder builder(
       {"ts", "dur", "depth", "id", "sample_count"}, pool,
-      dataframe::AdhocDataframeBuilder::Options{
-          {}, dataframe::NullabilityType::kDenseNull, /*emit_auto_id=*/false});
+      dataframe::AdhocDataframeBuilder::Options{{}, /*emit_auto_id=*/false});
   const auto emit = [&](const OpenSegment& seg, size_t depth, int64_t dur) {
     // Equal-timestamp stack transitions can close a frame immediately.
     if (dur == 0) {

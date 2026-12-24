@@ -49,7 +49,7 @@ inline constexpr auto kSlices = dataframe::CreateTypedDataframeSpec(
     dataframe::CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}),
     dataframe::CreateTypedColumnSpec(Int64{}, NonNull{}, Unsorted{}),
     dataframe::CreateTypedColumnSpec(Uint32{}, NonNull{}, Unsorted{}),
-    dataframe::CreateTypedColumnSpec(Uint32{}, DenseNull{}, Unsorted{}),
+    dataframe::CreateTypedColumnSpec(Uint32{}, Nullable{}, Unsorted{}),
     dataframe::CreateTypedColumnSpec(String{}, NonNull{}, Unsorted{}));
 
 constexpr uint32_t kRows = 1u << 20;

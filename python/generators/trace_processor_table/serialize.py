@@ -19,7 +19,6 @@ from python.generators.trace_processor_table.public import ColumnFlag
 from python.generators.trace_processor_table.public import CppAccess
 from python.generators.trace_processor_table.public import CppAccessDuration
 from python.generators.trace_processor_table.public import Purpose
-from python.generators.trace_processor_table.public import SqlAccess
 from python.generators.trace_processor_table.util import ParsedTable
 from python.generators.trace_processor_table.util import ParsedColumn
 from python.generators.trace_processor_table.util import parse_type
@@ -44,7 +43,6 @@ class ColumnSerializer:
     self.is_no_transform_id = parsed_type.is_no_transform_id()
 
     self.is_implicit_id = self.parsed_col.is_implicit_id
-    self.table_purpose = table.table.purpose
 
   def row_field(self) -> Optional[str]:
     if self.is_implicit_id:
@@ -247,32 +245,7 @@ class ColumnSerializer:
 
   def _get_nullability_tag(self) -> str:
     if self.is_optional or self.is_string:
-      # StaticTableFunction outputs are read by random access (GetCell), which
-      # the scan-only SparseNull layout does not support. Force DenseNull for
-      # all nullable columns regardless of cpp_access.
-      if self.table_purpose == Purpose.STATIC_TABLE_FUNCTION:
-        return 'dataframe::DenseNull'
-      if self.col.sql_access == SqlAccess.HIGH_PERF:
-        return 'dataframe::DenseNull'
-      if self.col.cpp_access == CppAccess.NONE:
-        return 'dataframe::SparseNull'
-      if self.col.cpp_access == CppAccess.READ_AND_HIGH_PERF_WRITE:
-        return 'dataframe::DenseNull'
-      assert self.col.cpp_access in (
-          CppAccess.READ,
-          CppAccess.READ_AND_LOW_PERF_WRITE,
-      )
-      # TODO(lalitm): we force this to dense for strings because in the
-      # pre-dataframe days, string nullability was just represented by
-      # StringPool::Id::Null(). There are hidden dependencies everywhere in the
-      # codebase that expect O(1) writes to string columns. Fixing this is
-      # non-trivial, so we just keep it dense for now.
-      if self.is_string and self.col.cpp_access == CppAccess.READ_AND_LOW_PERF_WRITE:
-        return 'dataframe::DenseNull'
-      if self.col.cpp_access_duration == CppAccessDuration.PRE_FINALIZATION_ONLY:
-        return 'dataframe::SparseNullWithPopcountUntilFinalization'
-      assert self.col.cpp_access_duration == CppAccessDuration.POST_FINALIZATION
-      return 'dataframe::SparseNullWithPopcountAlways'
+      return 'dataframe::Nullable'
     return 'dataframe::NonNull'
 
   def _get_sort_state_tag(self) -> str:

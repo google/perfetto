@@ -34,8 +34,6 @@ namespace perfetto::trace_processor {
 
 struct SqliteDataframeBuilderOptions {
   std::vector<dataframe::AdhocDataframeBuilder::ColumnType> column_types;
-  dataframe::NullabilityType nullability =
-      dataframe::NullabilityType::kSparseNull;
   bool blobs_as_null = false;
 };
 

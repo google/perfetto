@@ -46,16 +46,8 @@ void WriteArgSetId(dataframe::Dataframe* df,
   if (n.Is<dataframe::NonNull>()) {
     df->SetCellUncheckedLegacy<dataframe::Uint32, dataframe::NonNull>(col, row,
                                                                       set_id);
-  } else if (n.Is<dataframe::DenseNull>()) {
-    df->SetCellUncheckedLegacy<dataframe::Uint32, dataframe::DenseNull>(
-        col, row, std::make_optional(set_id));
-  } else if (n.Is<dataframe::SparseNullWithPopcountAlways>()) {
-    df->SetCellUncheckedLegacy<dataframe::Uint32,
-                               dataframe::SparseNullWithPopcountAlways>(
-        col, row, std::make_optional(set_id));
-  } else if (n.Is<dataframe::SparseNullWithPopcountUntilFinalization>()) {
-    df->SetCellUncheckedLegacy<
-        dataframe::Uint32, dataframe::SparseNullWithPopcountUntilFinalization>(
+  } else if (n.Is<dataframe::Nullable>()) {
+    df->SetCellUncheckedLegacy<dataframe::Uint32, dataframe::Nullable>(
         col, row, std::make_optional(set_id));
   } else {
     PERFETTO_FATAL("Unsupported nullability type for args.");
