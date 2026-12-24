@@ -47,6 +47,33 @@ class PerfettoPipeline(TestSuite):
         "root",10,100,10
         """))
 
+  # Each node gives the id of the heaviest node below it, or on its path.
+  def test_tree_accumulate_arg_max(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE tree AS
+        SELECT 0 AS id, NULL AS parent_id, 'root' AS name, 10 AS self
+        UNION ALL SELECT 1, 0, 'a', 20
+        UNION ALL SELECT 2, 0, 'b', 30
+        UNION ALL SELECT 3, 1, 'c', 40;
+
+        CREATE PERFETTO TABLE heaviest AS
+        FROM tree
+        |> TREE ACCUMULATE UP ARG_MAX(id, self) AS below
+        |> TREE ACCUMULATE DOWN ARG_MAX(id, self) AS path;
+
+        SELECT name, below, path FROM heaviest ORDER BY name;
+        """,
+        out=Csv("""
+        "name","below","path"
+        "a",3,1
+        "b",2,2
+        "c",3,3
+        "root",3,0
+        """))
+
   def test_tree_key_paths(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -490,7 +517,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 'a' AS s;
         FROM t |> AGGREGATE SUM(s) AS x;
         """,
-        out=ExpectedError('expected a number to sum, not a string'))
+        out=ExpectedError('expected a number for SUM, not a string'))
 
   # Keys come out as the types they went in as, nulls included.
   def test_aggregate_keys_keep_their_types(self):
@@ -553,6 +580,225 @@ class PerfettoPipeline(TestSuite):
         "aggregated","flattened","intersected","filled"
         "1:2 2:1",4,5,5
         """))
+
+  # Must give, for each track, the id of its longest slice, the first by id
+  # when several tie.
+  def test_arg_max_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM (SELECT id, track_id, dur FROM slice ORDER BY id)
+        |> AGGREGATE ARG_MAX(id, dur) AS longest GROUP BY track_id;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT track_id, (
+          SELECT id FROM slice AS s
+          WHERE s.track_id = t.track_id
+          ORDER BY dur DESC, id LIMIT 1) AS longest
+        FROM (SELECT DISTINCT track_id FROM slice) AS t;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS tracks,
+          (
+            SELECT count(*) FROM (
+              SELECT track_id, longest FROM piped
+              EXCEPT SELECT track_id, longest FROM expected
+            )
+          ) + (
+            SELECT count(*) FROM (
+              SELECT track_id, longest FROM expected
+              EXCEPT SELECT track_id, longest FROM piped
+            )
+          ) AS mismatches;
+        """,
+        out=Csv("""
+        "tracks","mismatches"
+        67,0
+        """))
+
+  # The arg can be of any type, and gives the result's; the value is a number.
+  def test_arg_max_types(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS k, 'a' AS name, 1.5 AS d, 1 AS n
+        UNION ALL SELECT 1, 'b', -2.25, 7
+        UNION ALL SELECT 2, 'c', -3.5, 5
+        UNION ALL SELECT 2, NULL, -1.25, 4
+        UNION ALL SELECT 3, 'e', NULL, NULL;
+
+        FROM t
+        |> AGGREGATE ARG_MAX(name, n) AS s, ARG_MAX(name, d) AS s_by_d,
+             ARG_MAX(d, n) AS d, ARG_MAX(n, d) AS n GROUP BY k
+        |> ORDER BY k;
+        """,
+        out=Csv("""
+        "k","s","s_by_d","d","n"
+        1,"b","a",-2.250000,1
+        2,"c","[NULL]",-3.500000,4
+        3,"[NULL]","[NULL]","[NULL]","[NULL]"
+        """))
+
+  def test_arg_max_refuses_a_string_value(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'a' AS s, 1 AS n;
+        FROM t |> AGGREGATE ARG_MAX(n, s) AS x;
+        """,
+        out=ExpectedError('expected a number for ARG_MAX, not a string'))
+
+  def test_arg_max_needs_two_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n;
+        FROM t |> AGGREGATE ARG_MAX(n) AS x;
+        """,
+        out=ExpectedError('ARG_MAX to have 2 arguments'))
+
+  # In INTERVAL FLATTEN, each segment gives the arg of the row covering it
+  # with the largest value.
+  def test_arg_max_in_interval_flatten(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 0 AS ts, 10 AS dur, 1 AS id, 5 AS prio
+          UNION ALL SELECT 5, 10, 2, 8
+          UNION ALL SELECT 12, 5, 3, 1)
+        |> INTERVAL FLATTEN AGGREGATE ARG_MAX(id, prio) AS top
+        |> SELECT ts, dur, top;
+        """,
+        out=Csv("""
+        "ts","dur","top"
+        0,5,1
+        5,5,2
+        10,2,2
+        12,3,2
+        15,2,3
+        """))
+
+  def test_percentile_disc_matches_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE s AS
+        SELECT id, track_id, depth, dur, IIF(id % 5 = 0, NULL, dur / 3.0) AS d
+        FROM slice;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM s
+        |> AGGREGATE COUNT(*) AS n, PERCENTILE_DISC(dur, 0.5) AS p50,
+             PERCENTILE_DISC(dur, 0.99) AS p99, PERCENTILE_DISC(d, 0.9) AS p90,
+             PERCENTILE_DISC(d, 0) AS lo, PERCENTILE_DISC(d, 1) AS hi
+           GROUP BY track_id;
+        CREATE PERFETTO TABLE plain AS
+        SELECT track_id, count(*) AS n, percentile_disc(dur, 0.5) AS p50,
+          percentile_disc(dur, 0.99) AS p99, percentile_disc(d, 0.9) AS p90,
+          percentile_disc(d, 0) AS lo, percentile_disc(d, 1) AS hi
+        FROM s GROUP BY track_id;
+
+        CREATE PERFETTO TABLE piped_over AS
+        FROM s
+        |> SELECT id,
+             PERCENTILE_DISC(dur, 0.9) OVER (PARTITION BY track_id) AS part,
+             PERCENTILE_DISC(d, 0.5)
+               OVER (PARTITION BY track_id ORDER BY depth) AS running;
+        CREATE PERFETTO TABLE plain_over AS
+        SELECT id, percentile_disc(dur, 0.9) OVER (PARTITION BY track_id) AS part,
+          percentile_disc(d, 0.5)
+            OVER (PARTITION BY track_id ORDER BY depth) AS running
+        FROM s;
+
+        SELECT
+          (SELECT count(*) FROM piped) AS tracks,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches,
+          (SELECT count(*) FROM (
+            SELECT * FROM piped_over EXCEPT SELECT * FROM plain_over))
+          + (SELECT count(*) FROM (
+            SELECT * FROM plain_over EXCEPT SELECT * FROM piped_over))
+            AS over_mismatches;
+        """,
+        out=Csv("""
+        "tracks","mismatches","over_mismatches"
+        67,0,0
+        """))
+
+  # Each segment gives the percentile of the rows covering it.
+  def test_percentile_disc_in_interval_flatten(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 0 AS ts, 10 AS dur, 5 AS v
+          UNION ALL SELECT 5, 10, 8
+          UNION ALL SELECT 7, 2, 1)
+        |> INTERVAL FLATTEN AGGREGATE PERCENTILE_DISC(v, 0.5) AS p
+        |> SELECT ts, dur, p;
+        """,
+        out=Csv("""
+        "ts","dur","p"
+        0,5,5
+        5,2,5
+        7,2,5
+        9,1,5
+        10,5,8
+        """))
+
+  # Each node gives the percentile of its subtree.
+  def test_percentile_disc_in_tree_accumulate(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE o AS
+        FROM (
+          SELECT 1 AS id, NULL AS parent_id, 4 AS v
+          UNION ALL SELECT 2, 1, 9
+          UNION ALL SELECT 3, 1, 1
+          UNION ALL SELECT 4, 2, 6)
+        |> TREE ACCUMULATE UP PERCENTILE_DISC(v, 0.5) AS p;
+        SELECT id, p FROM o ORDER BY id;
+        """,
+        out=Csv("""
+        "id","p"
+        1,4
+        2,6
+        3,1
+        4,6
+        """))
+
+  def test_percentile_disc_refuses_a_fraction_out_of_range(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n;
+        FROM t |> AGGREGATE PERCENTILE_DISC(n, 90) AS x;
+        """,
+        out=ExpectedError('expected a fraction from 0 to 1'))
+
+  def test_percentile_disc_refuses_a_column_fraction(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS n, 0.5 AS f;
+        FROM t |> AGGREGATE PERCENTILE_DISC(n, f) AS x;
+        """,
+        out=ExpectedError('a value other than a literal'))
 
   def test_aggregate_matches_group_by(self):
     return DiffTestBlueprint(
@@ -3115,6 +3361,60 @@ class PerfettoPipeline(TestSuite):
         4,0
         """))
 
+  def test_computed_max_and_min_match_sqlite(self):
+    query = """
+        id, max(n, m) AS a, min(n, m, id) AS b, max(d, 1.0, 0.25) AS c,
+        MIN(n, d) AS e, max(n * 2, m + 1) AS f, max(min(n, 3), id) AS g,
+        max(n, NULL) AS h, max(coalesce(n, 0), id) AS i,
+        coalesce(max(n, m), -1) AS j, max(n, m) > 5 AS k,
+        iif(max(n, id) = id, 'id', 'n') AS l
+        """
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query=f"""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 5 AS n, 6 AS m, 2.5 AS d
+        UNION ALL SELECT 2, NULL, 6, 0.0
+        UNION ALL SELECT 3, -4, NULL, NULL
+        UNION ALL SELECT 4, 9, 7, -0.5;
+
+        CREATE PERFETTO TABLE plain AS
+        SELECT {query} FROM t WHERE max(id, n) > 1;
+        CREATE PERFETTO TABLE piped AS
+        FROM t |> WHERE max(id, n) > 1 |> SELECT {query};
+
+        SELECT
+          (SELECT count(*) FROM piped) AS n,
+          (SELECT count(*) FROM (SELECT * FROM piped EXCEPT SELECT * FROM plain))
+          + (SELECT count(*) FROM (SELECT * FROM plain EXCEPT SELECT * FROM piped))
+            AS mismatches;
+        """,
+        out=Csv("""
+        "n","mismatches"
+        3,0
+        """))
+
+  def test_computed_max_refuses_strings(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n, 'a' AS s;
+        FROM t |> EXTEND max(n, s) AS a;
+        """,
+        out=ExpectedError('expected arguments of types MAX takes'))
+
+  def test_computed_max_needs_two_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 5 AS n;
+        FROM t |> EXTEND max(n) AS a;
+        """,
+        out=ExpectedError('MAX to have at least 2 arguments'))
+
   # More rows than one word of validity holds, with nulls on both sides and not
   # lined up with a word, so the choice between them crosses words.
   def test_computed_coalesce_and_iif_match_sqlite_across_words(self):
@@ -3304,7 +3604,7 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 5 AS n;
         FROM t |> EXTEND coalesce(n) AS a;
         """,
-        out=ExpectedError('coalesce to have at least 2 arguments'))
+        out=ExpectedError('COALESCE to have at least 2 arguments'))
 
   # A computed column's type is only known once the source's is, so later
   # stages must see it then.
@@ -3628,6 +3928,97 @@ class PerfettoPipeline(TestSuite):
         5000,10685734,6854857,4280,4714
         """))
 
+  # With ORDER BY an aggregate runs over the rows so far, with tied rows added
+  # together, and without it covers the partition.
+  def test_window_aggregates(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS id, 'a' AS k, 10 AS ts, 5 AS v, 1.5 AS d, 'x' AS s, 1 AS w
+        UNION ALL SELECT 2, 'a', 20, NULL, 2.5, 'b', 1
+        UNION ALL SELECT 3, 'a', 20, 7, NULL, NULL, 1
+        UNION ALL SELECT 4, 'a', 30, -1, 0.5, 'c', 1
+        UNION ALL SELECT 5, 'b', 10, NULL, NULL, NULL, 1
+        UNION ALL SELECT 6, 'b', 15, 4, 4.0, 'z', 1;
+
+        CREATE PERFETTO TABLE o AS
+        FROM t
+        |> SELECT id,
+             COUNT(*) OVER (PARTITION BY k ORDER BY ts) AS n,
+             COUNT(v) OVER (PARTITION BY k ORDER BY ts) AS c,
+             SUM(v) OVER (PARTITION BY k ORDER BY ts) AS total,
+             SUM(v) OVER (PARTITION BY k) AS part,
+             SUM(d) OVER (PARTITION BY k ORDER BY ts) AS dbl,
+             MIN(s) OVER (PARTITION BY k ORDER BY ts) AS lo,
+             MAX(s) OVER () AS hi,
+             ARG_MAX(id, v) OVER (PARTITION BY k ORDER BY ts) AS top,
+             ARG_MAX(id, w) OVER (PARTITION BY k ORDER BY ts) AS top_tied;
+
+        SELECT * FROM o ORDER BY id;
+        """,
+        out=Csv("""
+        "id","n","c","total","part","dbl","lo","hi","top","top_tied"
+        1,1,1,5,11,1.500000,"x","z",1,1
+        2,3,2,12,11,4.000000,"b","z",3,1
+        3,3,2,12,11,4.000000,"b","z",3,1
+        4,4,3,11,11,4.500000,"b","z",3,1
+        5,1,0,"[NULL]",4,"[NULL]","[NULL]","z","[NULL]",5
+        6,2,1,4,4,4.000000,"z","z",6,5
+        """))
+
+  def test_window_aggregates_match_sql(self):
+    return DiffTestBlueprint(
+        trace=DataPath('chrome_input_with_frame_view.pftrace'),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE s AS
+        SELECT id, track_id, depth, dur, name FROM slice;
+
+        CREATE PERFETTO TABLE piped AS
+        FROM s
+        |> SELECT id,
+             COUNT(*) OVER (PARTITION BY track_id ORDER BY depth) AS n,
+             SUM(dur) OVER (PARTITION BY track_id ORDER BY depth) AS total,
+             MIN(name) OVER (PARTITION BY track_id ORDER BY depth DESC) AS lo,
+             MAX(dur) OVER (PARTITION BY name ORDER BY track_id, depth) AS hi,
+             SUM(dur) OVER (ORDER BY depth) AS by_depth,
+             MAX(dur) OVER () AS longest;
+
+        CREATE PERFETTO TABLE expected AS
+        SELECT id,
+          COUNT(*) OVER (PARTITION BY track_id ORDER BY depth) AS n,
+          SUM(dur) OVER (PARTITION BY track_id ORDER BY depth) AS total,
+          MIN(name) OVER (PARTITION BY track_id ORDER BY depth DESC) AS lo,
+          MAX(dur) OVER (PARTITION BY name ORDER BY track_id, depth) AS hi,
+          SUM(dur) OVER (ORDER BY depth) AS by_depth,
+          MAX(dur) OVER () AS longest
+        FROM s;
+
+        SELECT
+          (SELECT count(*) FROM piped) = (SELECT count(*) FROM s) AS all_rows,
+          (SELECT count(*) FROM (
+            SELECT * FROM piped EXCEPT SELECT * FROM expected)) AS wrong,
+          (SELECT count(*) FROM (
+            SELECT * FROM expected EXCEPT SELECT * FROM piped)) AS missing;
+        """,
+        out=Csv("""
+        "all_rows","wrong","missing"
+        1,0,0
+        """))
+
+  def test_window_aggregate_overflow(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+        SELECT 1 AS ts, 9223372036854775807 AS v UNION ALL SELECT 2, 1;
+        FROM t |> EXTEND SUM(v) OVER (ORDER BY ts) AS total;
+        """,
+        out=ExpectedError('OVER: integer overflow'))
+
   def test_order_by_negative_zero_equals_zero(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -3737,6 +4128,36 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError('more than 64 key columns'))
 
+  def test_lag_refuses_a_negative_offset(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> EXTEND LAG(x, -1) OVER (ORDER BY x) AS p;
+        """,
+        out=ExpectedError('LAG: expected an offset'))
+
+  def test_lag_refuses_a_column_offset(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> EXTEND LAG(x, x) OVER (ORDER BY x) AS p;
+        """,
+        out=ExpectedError('a value other than a literal'))
+
+  def test_lead_takes_at_most_three_arguments(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS x;
+        FROM t |> EXTEND LEAD(x, 1, 2, 3) OVER (ORDER BY x) AS p;
+        """,
+        out=ExpectedError('expected LEAD to have 1 to 3 arguments'))
+
   def test_aggregate_without_arguments(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),
@@ -3745,4 +4166,4 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS SELECT 1 AS x;
         FROM t |> AGGREGATE SUM() AS s;
         """,
-        out=ExpectedError('expected exactly one argument'))
+        out=ExpectedError('expected SUM to have 1 argument'))

@@ -103,7 +103,7 @@ double EstimateJoinRows(const Graph& graph,
       rows *= std::max(1.0, p.product / cap);
     }
   }
-  return kind == JoinKind::kLeft ? std::max(rows, left) : rows;
+  return kind.Is<core::exec::JoinSpec::Left>() ? std::max(rows, left) : rows;
 }
 
 double SetRows(const Graph& graph, uint64_t set) {
@@ -117,14 +117,14 @@ double SetRows(const Graph& graph, uint64_t set) {
       rows = next;
       continue;
     }
-    JoinKind kind = JoinKind::kInner;
+    JoinKind kind = core::exec::JoinSpec::Inner{};
     std::vector<JoinEquality> equalities;
     for (const Graph::Edge& e : graph.edges) {
       uint64_t all = e.ses[0] | e.ses[1];
       if ((all & ~(joined | bit)) || !(all & bit) || !(all & joined)) {
         continue;
       }
-      kind = e.kind == JoinKind::kInner ? kind : e.kind;
+      kind = e.kind.Is<core::exec::JoinSpec::Inner>() ? kind : e.kind;
       equalities.insert(equalities.end(), e.equalities.begin(),
                         e.equalities.end());
     }
@@ -138,7 +138,7 @@ namespace {
 
 // How joining trees `a` and `b` would go, if the graph allows it.
 struct Split {
-  JoinKind kind = JoinKind::kInner;
+  JoinKind kind = core::exec::JoinSpec::Inner{};
   bool swap = false;
   std::vector<JoinEquality> equalities;
 };
@@ -153,7 +153,7 @@ std::optional<Split> SplitOf(const Graph& graph, uint64_t a, uint64_t b) {
       continue;
     }
     auto within = [](uint64_t x, uint64_t of) { return (x & ~of) == 0; };
-    if (e.kind == JoinKind::kInner) {
+    if (e.kind.Is<core::exec::JoinSpec::Inner>()) {
       if (!(within(e.tes[0], a) && within(e.tes[1], b)) &&
           !(within(e.tes[0], b) && within(e.tes[1], a))) {
         return std::nullopt;
@@ -228,8 +228,9 @@ std::optional<PricedTree> PriceJoin(const Graph& graph,
   JoinSide sides[2] = {SideOf(graph, first, split->equalities),
                        SideOf(graph, second, split->equalities)};
   // Only an inner join chooses: any other builds its second side.
-  out.build =
-      split->kind == JoinKind::kInner ? ChooseBuildSide(sides[0], sides[1]) : 1;
+  out.build = split->kind.Is<core::exec::JoinSpec::Inner>()
+                  ? ChooseBuildSide(sides[0], sides[1])
+                  : 1;
   out.cost =
       a.cost + b.cost + std::max(out.rows, 1.0) + BuildCost(sides[out.build]);
   return out;

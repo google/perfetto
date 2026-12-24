@@ -33,7 +33,9 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
+#include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -44,6 +46,22 @@ using pipeline::NamedColumn;
 using pipeline::NameId;
 using pipeline::PlanType;
 using pipeline::PreparedStatement;
+
+namespace {
+
+// The type an aggregate reads a column of `type` as. One of a type not yet
+// known is checked to hold integers when the query runs.
+core::StorageType AggregateInputType(const PlanType& type) {
+  if (type.Is<core::Double>()) {
+    return core::Double{};
+  }
+  if (type.Is<core::String>()) {
+    return core::String{};
+  }
+  return core::Int64{};
+}
+
+}  // namespace
 
 Catalog::~Catalog() = default;
 
@@ -134,6 +152,7 @@ SqlSource Translator::SourceForNode(uint32_t node) const {
 
 void Translator::SetOperation(const char* operation) {
   scope_.operation = operation;
+  scope_.window_functions = false;
 }
 
 void Translator::ReplaceRow(std::vector<RowColumn> row) {
@@ -456,9 +475,49 @@ base::StatusOr<ColumnId> Translator::ResolveColumnExpr(uint32_t expr) {
   return Resolve(table, Name(ref.column), expr);
 }
 
+base::StatusOr<Builder::AggregateItem> Translator::TranslateAggregateCall(
+    uint32_t expr,
+    const SyntaqliteFunctionCall& call,
+    NameId name) {
+  std::string function = base::ToUpper(SpanText(p_, call.func_name));
+  // Any of the functions of this name, which read as many columns.
+  const core::exec::AggregateFunction* like = core::exec::FindAggregateFunction(
+      function, /*reads_columns=*/!call.flags.bits.star);
+  if (!like) {
+    return core::exec::FindAggregateFunction(function, /*reads_columns=*/true)
+               ? Expected(expr, "a column name, not *")
+               : Unsupported(expr, "aggregate " + function);
+  }
+  ASSIGN_OR_RETURN(
+      base::Span<const uint32_t> args,
+      CallArguments(this, expr, call, function, like->arguments()));
+  std::optional<uint32_t> constant = like->arguments().constant;
+  Builder::AggregateItem item;
+  item.name = name;
+  std::vector<core::StorageType> types;
+  uint32_t string_arg = expr;
+  for (uint32_t i = 0; i < args.size(); ++i) {
+    uint32_t arg = args[i];
+    if (i == constant) {
+      ASSIGN_OR_RETURN(item.constant, TranslateLiteral(this, arg));
+      continue;
+    }
+    ASSIGN_OR_RETURN(ColumnId column, ResolveColumnExpr(arg));
+    item.columns.push_back(column);
+    types.push_back(AggregateInputType(ColumnType(column)));
+    if (types.back().Is<core::String>()) {
+      string_arg = arg;
+    }
+  }
+  item.function = core::exec::FindAggregateOverload(function, types);
+  if (!item.function) {
+    return Expected(string_arg, "a number for " + function + ", not a string");
+  }
+  return item;
+}
+
 base::StatusOr<Translator::TranslatedAggregates>
 Translator::TranslateAggregateList(uint32_t list_id) {
-  using Function = Builder::AggregateItem::Function;
   const auto* list = Node<SyntaqlitePerfettoAggregateList>(p_, list_id);
   uint32_t count = syntaqlite_list_count(list);
   TranslatedAggregates out;
@@ -472,55 +531,12 @@ Translator::TranslateAggregateList(uint32_t list_id) {
       return Expected(agg->expr, "an aggregate like SUM(column)");
     }
     const SyntaqliteFunctionCall& call = node->function_call;
-    std::string function = base::ToUpper(SpanText(p_, call.func_name));
-    if (call.flags.bits.distinct) {
-      return Unsupported(agg->expr, "DISTINCT");
-    }
-    if (syntaqlite_node_is_present(call.filter_clause)) {
-      return Unsupported(call.filter_clause, "FILTER");
-    }
     if (syntaqlite_node_is_present(call.over_clause)) {
       return Unsupported(call.over_clause, "OVER");
     }
-    Builder::AggregateItem item;
-    item.name = Name(agg->name);
-    if (function == "COUNT" && call.flags.bits.star) {
-      item.function = Function::kCountStar;
-    } else {
-      if (function == "COUNT") {
-        item.function = Function::kCount;
-      } else if (function == "SUM") {
-        item.function = Function::kSum;
-      } else if (function == "MIN") {
-        item.function = Function::kMin;
-      } else if (function == "MAX") {
-        item.function = Function::kMax;
-      } else {
-        return Unsupported(agg->expr, "aggregate " + function);
-      }
-      if (call.flags.bits.star) {
-        return Expected(agg->expr, "a column name, not *");
-      }
-      if (!syntaqlite_node_is_present(call.args)) {
-        return Expected(agg->expr, "exactly one argument");
-      }
-      const auto* args = Node<SyntaqliteExprList>(p_, call.args);
-      if (syntaqlite_list_count(args) != 1) {
-        return Expected(agg->expr, "exactly one argument");
-      }
-      uint32_t arg_id = syntaqlite_list_child_id(args, 0);
-      ASSIGN_OR_RETURN(item.column, ResolveColumnExpr(arg_id));
-      PlanType type = ColumnType(item.column);
-      if (type.Is<core::Double>()) {
-        item.input = Builder::AggregateItem::Input::kDouble;
-      } else if (type.Is<core::String>()) {
-        item.input = Builder::AggregateItem::Input::kString;
-      }
-      if (!core::exec::CanAggregate(item.function, item.input)) {
-        return Expected(arg_id, "a number to sum, not a string");
-      }
-    }
-    out.items.push_back(item);
+    ASSIGN_OR_RETURN(Builder::AggregateItem item,
+                     TranslateAggregateCall(agg->expr, call, Name(agg->name)));
+    out.items.push_back(std::move(item));
     out.nodes.push_back(agg_id);
   }
   return out;

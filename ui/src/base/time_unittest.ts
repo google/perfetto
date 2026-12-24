@@ -17,8 +17,10 @@ import {
   Time,
   Timecode,
   TimeSpan,
+  absTimeStrToIso8601,
   formatDate,
   formatTimezone,
+  formatTimezoneOffset,
 } from '../base/time';
 
 const t = Time.fromRaw;
@@ -203,6 +205,16 @@ describe('Time.clamp', () => {
   });
 });
 
+test('formatTimezoneOffset', () => {
+  expect(formatTimezoneOffset(0)).toEqual('+00:00');
+  expect(formatTimezoneOffset(60)).toEqual('+01:00');
+  expect(formatTimezoneOffset(-60)).toEqual('-01:00');
+  expect(formatTimezoneOffset(330)).toEqual('+05:30');
+  expect(formatTimezoneOffset(-420)).toEqual('-07:00');
+  expect(formatTimezoneOffset(14 * 60)).toEqual('+14:00');
+  expect(formatTimezoneOffset(-12 * 60)).toEqual('-12:00');
+});
+
 test('formatTimezone', () => {
   expect(formatTimezone(0)).toEqual('UTC+00:00');
   expect(formatTimezone(60)).toEqual('UTC+01:00');
@@ -211,6 +223,16 @@ test('formatTimezone', () => {
   expect(formatTimezone(-420)).toEqual('UTC-07:00');
   expect(formatTimezone(14 * 60)).toEqual('UTC+14:00');
   expect(formatTimezone(-12 * 60)).toEqual('UTC-12:00');
+});
+
+test('absTimeStrToIso8601', () => {
+  expect(absTimeStrToIso8601('2026-10-01T14:23:05.123456789')).toBe(
+    '2026-10-01T14:23:05.123456789Z',
+  );
+  expect(absTimeStrToIso8601('2026-10-01T14:23:05.123456789Z')).toBe(
+    '2026-10-01T14:23:05.123456789Z',
+  );
+  expect(absTimeStrToIso8601('')).toBe('');
 });
 
 test('formatDate', () => {

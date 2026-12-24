@@ -2387,6 +2387,108 @@ class GraphicsVulkanMemory(TestSuite):
           1800,"vulkan.mem.app.usage.general_buffer",0
         """))
 
+  def test_vulkan_memory_events_without_counters_extend_trace_bounds(self):
+    # The block is created at 2000 and destroyed at 3000, which updates the
+    # vulkan.mem.* counters. The buffer metadata at 1000 and the unmatched
+    # destroy at 4000 change no counter, so only vulkan_memory_allocations
+    # holds their timestamps.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          vulkan_memory_event {
+            source: SOURCE_BUFFER
+            operation: OP_CREATE
+            timestamp: 1000
+            pid: 42
+            object_handle: 0x2000
+            memory_size: 256
+            usage_flags: 0x80
+          }
+        }
+        packet {
+          timestamp: 2000
+          vulkan_memory_event {
+            source: SOURCE_DEVICE_MEMORY
+            operation: OP_CREATE
+            timestamp: 2000
+            pid: 42
+            device_memory: 0x1000
+            object_handle: 0x1000
+            memory_size: 1000
+            memory_type: 1
+          }
+        }
+        packet {
+          timestamp: 3000
+          vulkan_memory_event {
+            source: SOURCE_DEVICE_MEMORY
+            operation: OP_DESTROY
+            timestamp: 3000
+            pid: 42
+            device_memory: 0x1000
+            object_handle: 0x1000
+            memory_size: 1000
+            memory_type: 1
+          }
+        }
+        packet {
+          timestamp: 4000
+          vulkan_memory_event {
+            source: SOURCE_DEVICE_MEMORY
+            operation: OP_DESTROY
+            timestamp: 4000
+            pid: 42
+            device_memory: 0x9999
+            object_handle: 0x9999
+            memory_size: 500
+            memory_type: 1
+          }
+        }
+        """),
+        query="""
+        SELECT
+          (SELECT MIN(ts) FROM counter) AS counter_start_ts,
+          (SELECT MAX(ts) FROM counter) AS counter_end_ts,
+          start_ts,
+          end_ts
+        FROM trace_bounds;
+        """,
+        out=Csv("""
+          "counter_start_ts","counter_end_ts","start_ts","end_ts"
+          2000,3000,1000,4000
+        """))
+
+  def test_vulkan_memory_events_only_without_counters_set_trace_bounds(self):
+    # The trace holds a single event that changes no counter, so only the
+    # vulkan_memory_allocations mutation count tells trace_bounds to update.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 1000
+          vulkan_memory_event {
+            source: SOURCE_BUFFER
+            operation: OP_CREATE
+            timestamp: 1000
+            pid: 42
+            object_handle: 0x2000
+            memory_size: 256
+            usage_flags: 0x80
+          }
+        }
+        """),
+        query="""
+        SELECT
+          (SELECT COUNT(*) FROM counter) AS counters,
+          start_ts,
+          end_ts
+        FROM trace_bounds;
+        """,
+        out=Csv("""
+          "counters","start_ts","end_ts"
+          0,1000,1001
+        """))
+
   def test_vulkan_memory_invalid_enums_fallback_to_unspecified(self):
     pkt1 = _make_vulkan_packet(
         1000,

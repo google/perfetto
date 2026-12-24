@@ -29,9 +29,9 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/graph_tree.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/join.h"
-#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/exec/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -88,16 +88,12 @@ class Builder {
   };
 
   struct AggregateItem {
-    using Function = core::exec::AggregateCall::Function;
     NameId name = 0;
-    using Input = core::exec::AggregateCall::Input;
-    Function function = Function::kCountStar;
-    // Ignored for kCountStar.
-    ColumnId column = 0;
-    Input input = Input::kInt64;
-    // The values carried with the rows, for a function which reads them.
-    std::optional<ColumnId> arg = std::nullopt;
-    Input arg_input = Input::kInt64;
+    const core::exec::AggregateFunction* function = nullptr;
+    // Those `function` reads, in its order.
+    std::vector<ColumnId> columns;
+    // The constant given to `function`, if it takes one.
+    std::optional<Literal> constant = std::nullopt;
   };
 
   struct IntervalOperand {
@@ -243,7 +239,15 @@ class Builder {
       base::Span<const ColumnId> partition,
       base::Span<const SortKey> order,
       NameId name,
-      const core::exec::WindowCall& call);
+      const core::exec::WindowCall& call,
+      const std::optional<Literal>& constant);
+  // Every row with `items` of the rows of its partition, up to and including
+  // those which tie with it on `order`: of all of them if that is empty.
+  base::StatusOr<RelationWithColumns> WindowAggregate(
+      Relation input,
+      base::Span<const ColumnId> partition,
+      base::Span<const SortKey> order,
+      base::Span<const AggregateItem> items);
 
   // Consumes this builder into a PreparedStatement outputting `outputs`.
   PreparedStatement Finish(Relation root,

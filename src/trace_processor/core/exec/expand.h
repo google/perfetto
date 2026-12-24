@@ -19,14 +19,13 @@
 
 #include <cstdint>
 
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
-// Lays sparse columns (see ColumnView::Kind::kSparse) out with a slot per row,
+// Lays sparse columns (see ColumnView::SparseColumn) out with a slot per row,
 // so that later steps read them as flat columns. Only the rows the batch keeps
 // are given their values; the others read as zero. A column already flat in a
 // batch is left as it is.

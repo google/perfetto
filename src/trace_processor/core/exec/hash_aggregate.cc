@@ -18,17 +18,424 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <numeric>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
+#include "perfetto/base/bits.h"
+#include "perfetto/base/compiler.h"
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/murmur_hash.h"
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/utils.h"
+#include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
+namespace {
+
+constexpr uint32_t kSaltShift = 48;
+constexpr uint64_t kGroupMask = (uint64_t{1} << kSaltShift) - 1;
+constexpr uint64_t kSaltMask = ~kGroupMask;
+
+uint64_t Salt(uint64_t hash) {
+  return hash & kSaltMask;
+}
+
+uint32_t GroupFromSlot(uint64_t slot) {
+  return static_cast<uint32_t>(slot & kGroupMask) - 1;
+}
+
+// Calls `fn(row)` for each row in [0, count) that is null in `validity`,
+// reading the bits from `start` 64 at a time.
+template <typename Fn>
+PERFETTO_ALWAYS_INLINE inline void ForEachNull(const BitVector& validity,
+                                               uint32_t start,
+                                               uint32_t count,
+                                               Fn fn) {
+  for (uint32_t row = 0; row < count; row += 64) {
+    uint32_t n = std::min(64u, count - row);
+    uint64_t nulls = ~validity.ReadBits(start + row, n) & LowBits(n);
+    for (; nulls; nulls &= nulls - 1) {
+      fn(row + base::CountTrailZeros64(nulls));
+    }
+  }
+}
+
+// Copies the column's values for the selected rows into `out` as int64.
+template <typename T>
+void Gather(const ColumnView& column,
+            const Selection& selection,
+            uint32_t count,
+            int64_t* out) {
+  const auto* data = column.Values<T>();
+  if (selection.prefix()) {
+    if constexpr (std::is_same_v<T, int64_t>) {
+      memcpy(out, data, count * sizeof(int64_t));
+    } else {
+      for (uint32_t row = 0; row < count; ++row) {
+        out[row] = data[row];
+      }
+    }
+    return;
+  }
+  // A gather, which vector instructions do not speed up.
+  PERFETTO_NO_VECTORIZE_LOOP
+  for (uint32_t row = 0; row < count; ++row) {
+    out[row] = data[selection[row]];
+  }
+}
+
+}  // namespace
+
+std::optional<ValueType> GroupTable::Load(const ColumnView& column,
+                                          const Selection& selection,
+                                          uint32_t k,
+                                          uint32_t count) {
+  int64_t* keys = Keys(k);
+  std::optional<ValueType> kind;
+  if (column.kind().Is<ColumnView::SequenceColumn>()) {
+    kind = Int64{};
+    if (selection.prefix()) {
+      uint32_t start = column.start();
+      for (uint32_t row = 0; row < count; ++row) {
+        keys[row] = start + row;
+      }
+    } else {
+      for (uint32_t row = 0; row < count; ++row) {
+        keys[row] = column.Index(selection[row]);
+      }
+    }
+  } else if (!column.kind().Is<ColumnView::FlatColumn>()) {
+    return std::nullopt;
+  } else if (column.type().Is<Uint32>()) {
+    kind = Int64{};
+    Gather<uint32_t>(column, selection, count, keys);
+  } else if (column.type().Is<Int32>()) {
+    kind = Int64{};
+    Gather<int32_t>(column, selection, count, keys);
+  } else if (column.type().Is<Int64>()) {
+    kind = Int64{};
+    Gather<int64_t>(column, selection, count, keys);
+  } else if (column.type().Is<Double>()) {
+    // A double is compared by its bits, made the same for equal values such
+    // as 0.0 and -0.0.
+    kind = Double{};
+    const auto* data = static_cast<const double*>(column.data());
+    if (selection.prefix()) {
+      const auto* src = data + column.start();
+      for (uint32_t row = 0; row < count; ++row) {
+        keys[row] = static_cast<int64_t>(base::CanonicalFloatBits(src[row]));
+      }
+    } else {
+      for (uint32_t row = 0; row < count; ++row) {
+        keys[row] = static_cast<int64_t>(
+            base::CanonicalFloatBits(data[column.Index(selection[row])]));
+      }
+    }
+  } else if (column.type().Is<String>()) {
+    // A string is compared by its interned id, and the null id is null.
+    kind = String{};
+    Gather<uint32_t>(column, selection, count, keys);
+    uint64_t null_bit = uint64_t{1} << k;
+    for (uint32_t row = 0; row < count; ++row) {
+      nulls_[row] |= keys[row] == 0 ? null_bit : 0;
+    }
+  } else {
+    return std::nullopt;
+  }
+  if (const BitVector* validity = column.validity()) {
+    if (selection.prefix()) {
+      uint64_t null_bit = uint64_t{1} << k;
+      uint64_t* nulls = nulls_.data();
+      ForEachNull(*validity, column.start(), count, [&](uint32_t row) {
+        keys[row] = 0;
+        nulls[row] |= null_bit;
+      });
+    } else {
+      for (uint32_t row = 0; row < count; ++row) {
+        bool valid = validity->is_set(column.Index(selection[row]));
+        keys[row] = valid ? keys[row] : 0;
+        nulls_[row] |= uint64_t{!valid} << k;
+      }
+    }
+  }
+  return kind;
+}
+
+std::optional<uint32_t> GroupTable::FindOrCreate(
+    const RowBatch& batch,
+    base::Span<const uint32_t> columns,
+    uint32_t* groups) {
+  return Lookup<true>(batch, batch.selection(), columns, groups);
+}
+
+std::optional<uint32_t> GroupTable::FindOrCreate(
+    const RowBatch& batch,
+    const Selection& rows,
+    base::Span<const uint32_t> columns,
+    uint32_t* groups) {
+  return Lookup<true>(batch, rows, columns, groups);
+}
+
+std::optional<uint32_t> GroupTable::Find(const RowBatch& batch,
+                                         base::Span<const uint32_t> columns,
+                                         uint32_t* groups) {
+  PERFETTO_DCHECK(!slots_.empty());
+  return Lookup<false>(batch, batch.selection(), columns, groups);
+}
+
+template <bool kCreate>
+std::optional<uint32_t> GroupTable::Lookup(const RowBatch& batch,
+                                           const Selection& rows,
+                                           base::Span<const uint32_t> columns,
+                                           uint32_t* groups) {
+  PERFETTO_CHECK(columns.size() <= kMaxKeys);
+  PERFETTO_DCHECK(kinds_.empty() || kinds_.size() == columns.size());
+  uint32_t count = rows.size();
+  PERFETTO_DCHECK(count <= kMaxBatchRows);
+  key_count_ = static_cast<uint32_t>(columns.size());
+  keys_.resize(uint64_t{key_count_} * kMaxBatchRows);
+  nulls_.resize(count);
+  memset(nulls_.data(), 0, count * sizeof(uint64_t));
+  bool first = kinds_.empty();
+  for (uint32_t k = 0; k < columns.size(); ++k) {
+    std::optional<ValueType> kind =
+        Load(batch.column(columns[k]), rows, k, count);
+    if (!kind || (!first && kinds_[k] != *kind)) {
+      // Only keep the first batch's kinds if every column is a valid key.
+      if (first) {
+        kinds_.clear();
+      }
+      return k;
+    }
+    if (first) {
+      kinds_.push_back(*kind);
+    }
+  }
+  stride_ = static_cast<uint32_t>(columns.size()) + 1 + payload_words_;
+
+  if constexpr (kCreate) {
+    Grow(size() + count);
+  }
+  bool any_null = false;
+  for (uint32_t row = 0; row < count; ++row) {
+    any_null |= nulls_[row] != 0;
+  }
+  if (key_count_ == 1 && !any_null) {
+    FindValues<kCreate>(count, groups);
+    return std::nullopt;
+  }
+  uint64_t mask = slots_.size() - 1;
+  const int64_t* stored_base = group_rows_.data();
+  for (uint32_t row = 0; row < count; ++row) {
+    uint64_t hash = Hash(row);
+    uint64_t salt = Salt(hash);
+    for (uint64_t at = hash & mask;; at = (at + 1) & mask) {
+      uint64_t slot = slots_[at];
+      if (slot == 0) {
+        if constexpr (!kCreate) {
+          groups[row] = kNoGroup;
+          break;
+        }
+        uint32_t group = Add(row, hash);
+        slots_[at] = salt | (group + 1);
+        groups[row] = group;
+        stored_base = group_rows_.data();
+        break;
+      }
+      if (Salt(slot) == salt) {
+        uint32_t group = GroupFromSlot(slot);
+        if (Equal(stored_base, group, row)) {
+          groups[row] = group;
+          break;
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+template <bool kCreate>
+void GroupTable::FindValues(uint32_t count, uint32_t* groups) {
+  const int64_t* keys = Keys(0);
+  uint64_t mask = slots_.size() - 1;
+  const int64_t* stored_base = group_rows_.data();
+  uint32_t stride = stride_;
+  for (uint32_t row = 0; row < count; ++row) {
+    int64_t key = keys[row];
+    uint64_t hash = base::MurmurHashValue(key);
+    uint64_t salt = Salt(hash);
+    uint32_t group;
+    for (uint64_t at = hash & mask;; at = (at + 1) & mask) {
+      uint64_t slot = slots_[at];
+      if (slot == 0) {
+        if constexpr (!kCreate) {
+          group = kNoGroup;
+          break;
+        }
+        group = Add(row, hash);
+        slots_[at] = salt | (group + 1);
+        stored_base = group_rows_.data();
+        break;
+      }
+      if (Salt(slot) == salt) {
+        uint32_t candidate = GroupFromSlot(slot);
+        const int64_t* stored = stored_base + uint64_t{candidate} * stride;
+        // A null group's salt never matches key 0's, the only key it stores.
+        if (stored[1] == key) {
+          group = candidate;
+          break;
+        }
+      }
+    }
+    groups[row] = group;
+  }
+}
+
+uint32_t GroupTable::Add(uint32_t row, uint64_t hash) {
+  uint32_t group = size();
+  hashes_.push_back(hash);
+  group_rows_.push_back(static_cast<int64_t>(nulls_[row]));
+  for (uint32_t k = 0; k < key_count_; ++k) {
+    group_rows_.push_back(Keys(k)[row]);
+  }
+  group_rows_.push_back_multiple(0, payload_words_);
+  return group;
+}
+
+uint64_t GroupTable::Hash(uint32_t row) const {
+  if (key_count_ == 1 && !nulls_[row]) {
+    return base::MurmurHashValue(Keys(0)[row]);
+  }
+  if (key_count_ == 2 && !nulls_[row]) {
+    return base::MurmurHashCombine(Keys(0)[row], Keys(1)[row]);
+  }
+  base::MurmurHashCombiner hasher;
+  for (uint32_t k = 0; k < key_count_; ++k) {
+    hasher.Combine(Keys(k)[row]);
+  }
+  if (nulls_[row]) {
+    hasher.Combine(nulls_[row]);
+  }
+  return hasher.digest();
+}
+
+bool GroupTable::Equal(const int64_t* stored_base,
+                       uint32_t group,
+                       uint32_t row) const {
+  const int64_t* stored = stored_base + uint64_t{group} * stride_;
+  if (static_cast<uint64_t>(stored[0]) != nulls_[row]) {
+    return false;
+  }
+  switch (key_count_) {
+    case 1:
+      return stored[1] == Keys(0)[row];
+    case 2:
+      return stored[1] == Keys(0)[row] && stored[2] == Keys(1)[row];
+    default:
+      for (uint32_t k = 0; k < key_count_; ++k) {
+        if (stored[k + 1] != Keys(k)[row]) {
+          return false;
+        }
+      }
+      return true;
+  }
+}
+
+void GroupTable::Place(uint32_t group) {
+  uint64_t mask = slots_.size() - 1;
+  uint64_t hash = hashes_[group];
+  uint64_t salt = Salt(hash);
+  uint64_t at = hash & mask;
+  while (slots_[at] != 0) {
+    at = (at + 1) & mask;
+  }
+  slots_[at] = salt | (group + 1);
+}
+
+// Doubles the slot count until at most two thirds of the slots are used.
+void GroupTable::Grow(uint32_t groups) {
+  uint64_t capacity = slots_.empty() ? 2 * kMaxBatchRows : slots_.size();
+  while (uint64_t{groups} * 3 > capacity * 2) {
+    capacity *= 2;
+  }
+  if (capacity == slots_.size()) {
+    return;
+  }
+  slots_.clear();
+  slots_.push_back_multiple(0, capacity);
+  for (uint32_t group = 0; group < size(); ++group) {
+    Place(group);
+  }
+}
+
+void GroupTable::EndRun(uint64_t kept) {
+  Clear();
+  Empty(&slots_, kept);
+  Empty(&hashes_, kept);
+  Empty(&group_rows_, kept);
+  Empty(&kinds_, kept);
+  Empty(&keys_, kept);
+  Empty(&nulls_, kept);
+}
+
+void GroupTable::Clear() {
+  slots_.clear();
+  hashes_.clear();
+  group_rows_.clear();
+  stride_ = 0;
+  kinds_.clear();
+}
+
+Distinct::Distinct(FlexVector<uint32_t> columns)
+    : columns_(std::move(columns)) {
+  PERFETTO_CHECK(!columns_.empty() && columns_.size() <= GroupTable::kMaxKeys);
+}
+
+OperatorState* Distinct::MakeState(Context& context) const {
+  return context.NewState<State>();
+}
+
+bool Distinct::Process(RowBatch& batch, OperatorState& state) const {
+  State& s = state.Cast<State>();
+  uint32_t count = batch.size();
+  if (count == 0) {
+    return true;
+  }
+  s.row_keys.resize(count);
+  uint32_t next = s.keys.size();
+  if (std::optional<uint32_t> bad =
+          s.keys.FindOrCreate(batch, columns_, s.row_keys.data())) {
+    s.Fail(KeyTypeError("DISTINCT", *bad));
+    return false;
+  }
+  if (s.keys.size() == next + count) {
+    return true;
+  }
+  // Keys are numbered in the order first seen, so a row is the first with
+  // its key exactly when it got the next number.
+  s.kept.resize(count);
+  uint32_t* kept = s.kept.data();
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    kept[n] = i;
+    bool first = s.row_keys[i] == next;
+    n += first;
+    next += first;
+  }
+  batch.mutable_selection().Keep(base::Span<const uint32_t>(kept, kept + n));
+  return true;
+}
+
 namespace {
 
 template <typename T>
@@ -78,35 +485,23 @@ ColumnView WriteKeys(const GroupTable& groups,
 
 }  // namespace
 
-HashAggregate::HashAggregate(HashAggregateSpec spec) : spec_(std::move(spec)) {
-  for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call));
-    offsets_.push_back(state_words_);
-    state_words_ += functions_.back()->state_words();
-  }
-}
+HashAggregate::HashAggregate(HashAggregateSpec spec)
+    : spec_(std::move(spec)), aggregates_(spec_.aggregates) {}
 
 Breaker::State* HashAggregate::CreateState(Context& context) const {
-  auto state = context.NewState<State>();
-  state->groups.set_payload_words(state_words_);
-  for (size_t a = 0; a < functions_.size(); ++a) {
-    state->seen.push_back(&state->NewForRun<SeenBytes>());
-  }
-  state->total.push_back_multiple(0, state_words_);
+  auto state = context.NewState<State>(aggregates_);
+  state->groups.set_payload_words(aggregates_.state_words());
+  state->total.push_back_multiple(0, aggregates_.state_words());
   return state;
 }
 
-int64_t* HashAggregate::StateBase(State& s, uint64_t* stride) const {
+GroupWords HashAggregate::Groups(State& s) const {
   if (spec_.key_columns.empty()) {
-    *stride = state_words_;
-    return s.total.data();
+    return {s.total.data(), aggregates_.state_words(), 1};
   }
-  *stride = s.groups.row_stride();
-  return s.groups.payload(0);
-}
-
-uint32_t HashAggregate::GroupCount(const State& s) const {
-  return spec_.key_columns.empty() ? 1 : s.groups.size();
+  uint32_t groups = s.groups.size();
+  return {groups ? s.groups.payload(0) : nullptr, s.groups.row_stride(),
+          groups};
 }
 
 bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
@@ -125,8 +520,7 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     row_groups = s.row_groups.data();
     if (std::optional<uint32_t> bad =
             s.groups.FindOrCreate(in, spec_.key_columns, row_groups)) {
-      s.Fail(base::ErrStatus(
-          "AGGREGATE: key %u must be a column holding one type", *bad + 1));
+      s.Fail(KeyTypeError("AGGREGATE", *bad));
       return false;
     }
     if (s.key_types.empty()) {
@@ -136,34 +530,11 @@ bool HashAggregate::Consume(const RowBatch& in, Breaker::State& state) const {
     }
   }
 
-  uint64_t stride;
-  int64_t* payloads = StateBase(s, &stride);
   bool overflow = false;
-  for (uint32_t a = 0; a < functions_.size(); ++a) {
-    const AggregateFunction& function = *functions_[a];
-    AggregateInput input;
-    input.rows = rows;
-    if (function.reads_input()) {
-      s.input.Load(in.column(spec_.aggregates[a].column), in.selection(),
-                   nullptr, rows, &input);
-    }
-    if (const std::optional<uint32_t>& arg = spec_.aggregates[a].arg_column) {
-      s.arg_input.LoadArgs(in.column(*arg), in.selection(), nullptr, rows,
-                           &input);
-    }
-    GroupStates states{payloads + offsets_[a], stride};
-    states.pool = spec_.aggregates[a].pool;
-    if (function.tracks_seen()) {
-      states.seen = s.seen[a]->For(GroupCount(s), input.valid != nullptr);
-    }
-    if (row_groups) {
-      function.Update(input, row_groups, states, &overflow);
-    } else {
-      function.UpdateGroup(input, 0, states, &overflow);
-    }
-  }
+  s.aggregates.Update(in, /*rows=*/nullptr, rows, row_groups, Groups(s),
+                      /*reused=*/false, &overflow);
   if (overflow) {
-    s.Fail(base::ErrStatus("AGGREGATE: integer overflow"));
+    s.Fail(OverflowError("AGGREGATE"));
     return false;
   }
 
@@ -176,39 +547,24 @@ bool HashAggregate::Finalize(Breaker::State&) const {
 
 bool HashAggregate::Serve(RowBatch& out, Breaker::State& state) const {
   auto& s = static_cast<State&>(state);
-  uint32_t groups = GroupCount(s);
-  if (s.emitted == groups) {
+  GroupWords groups = Groups(s);
+  if (s.emitted == groups.groups) {
     return false;
   }
   // Output up to a full batch of groups.
-  uint32_t count = std::min(kMaxBatchRows, groups - s.emitted);
+  uint32_t count = std::min(kMaxBatchRows, groups.groups - s.emitted);
   s.served_rows.resize(count);
   std::iota(s.served_rows.begin(), s.served_rows.end(), s.emitted);
-  const uint32_t* rows = s.served_rows.data();
+  out.SetRowCount(count);
   for (uint32_t k = 0; k < spec_.key_columns.size(); ++k) {
     ColumnBuffer buffer = s.context().TakeBuffer(ValueWidth(s.key_types[k]));
     ColumnView view =
         WriteKeys(s.groups, k, s.emitted, count, s.key_types[k], buffer);
     out.AddColumn(view, std::move(buffer));
   }
-  uint64_t stride;
-  int64_t* payloads = StateBase(s, &stride);
-  for (uint32_t a = 0; a < functions_.size(); ++a) {
-    GroupStates states{payloads + offsets_[a], stride};
-    states.pool = spec_.aggregates[a].pool;
-    if (functions_[a]->tracks_seen()) {
-      // Without keys there is always one group, even with no rows. In that
-      // case it has no value.
-      states.seen = s.seen[a]->For(groups, !s.consumed);
-    }
-    ColumnBuffer buffer =
-        FinalizeToBuffer(s.context(), *functions_[a], states, rows, count);
-    // Take the view before moving the buffer, since argument evaluation order
-    // is unspecified.
-    ColumnView view = ResultView(*functions_[a], buffer);
-    out.AddColumn(view, std::move(buffer));
-  }
-  out.SetRowCount(count);
+  // Without keys there is always one group, even with no rows.
+  s.aggregates.AddResults(s.served_rows.data(), groups,
+                          /*no_rows=*/!s.consumed, s.context(), &out);
   s.emitted += count;
   return true;
 }

@@ -26,13 +26,10 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -120,8 +117,8 @@ std::vector<Row> Rows(JoinSpec::Kind kind,
   return result.rows;
 }
 
-constexpr JoinSpec::Kind kInner = JoinSpec::Kind::kInner;
-constexpr JoinSpec::Kind kLeft = JoinSpec::Kind::kLeft;
+constexpr JoinSpec::Kind kInner = JoinSpec::Inner{};
+constexpr JoinSpec::Kind kLeft = JoinSpec::Left{};
 
 // A key with several build rows is output once with each. A left join
 // outputs a row without a match once.

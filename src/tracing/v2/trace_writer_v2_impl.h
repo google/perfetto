@@ -163,7 +163,7 @@ class TraceWriterV2Impl : public TraceWriter,
   //   This publishes it.
   // - Raw stream callers skip finalization. They must call
   //   FinishTracePacket() first, or the CHECK fails.
-  void EnsurePacketClosed();
+  PERFETTO_ALWAYS_INLINE void EnsurePacketClosed();
 
   // Obtains storage for the next fragment of the current packet: a new
   // fragment in the ring buffer, or the drop buffer. NewTracePacket() calls it

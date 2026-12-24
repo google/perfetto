@@ -34,14 +34,11 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
-#include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "test/gtest_and_gmock.h"
@@ -597,20 +594,20 @@ TEST_F(FilterProgramTest, KeepsWhatSqlDoesWithNulls) {
   auto gt2 = [](uint32_t column) {
     return [column](B& p) {
       uint32_t c = p.Column(column);
-      return p.Binary(ExprOp::kGt, c, p.Int(2), ExprType::kInt64);
+      return p.Binary(ExprOp::kGt, c, p.Int(2), Int64{});
     };
   };
   auto op = [](ExprOp o, Build x, Build y) {
     return [o, x, y](B& p) {
       uint32_t l = x(p);
-      return p.Binary(o, l, y ? y(p) : 0, ExprType::kInt64);
+      return p.Binary(o, l, y ? y(p) : 0, Int64{});
     };
   };
   auto negate = [&](Build x) { return Build(op(ExprOp::kNot, x, nullptr)); };
   Build a2 = gt2(0);
   Build b2 = gt2(1);
   Build a_null = [](B& p) {
-    return p.Binary(ExprOp::kIsNull, p.Column(0), 0, ExprType::kInt64);
+    return p.Binary(ExprOp::kIsNull, p.Column(0), 0, Int64{});
   };
   Build both = op(ExprOp::kAnd, a2, b2);
   Build either = op(ExprOp::kOr, a2, b2);

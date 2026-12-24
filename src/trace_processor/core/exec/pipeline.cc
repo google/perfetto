@@ -26,11 +26,11 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/variant.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -335,5 +335,206 @@ const RowsInPlace* Pipeline::InPlace(const OperatorState& state) const {
   return last.start_op->InPlace(
       *s.operators[static_cast<uint32_t>(last.start)]);
 }
+
+// Defined out of line so that Sink's vtable is emitted in one object file.
+base::Status Sink::FinalizeSink(OperatorState&) const {
+  return base::OkStatus();
+}
+
+Pipelines::Pipelines() = default;
+Pipelines::~Pipelines() = default;
+
+uint32_t Pipelines::Add(const Pipeline* pipeline, const Sink* sink) {
+  auto id = static_cast<uint32_t>(entries_.size());
+  entries_.push_back({pipeline, sink});
+  return id;
+}
+
+PipelineUse::PipelineUse(OperatorState& owner, uint32_t id)
+    : context_(&owner.context()), id_(id) {
+  context_->AddUse(id);
+}
+
+base::StatusOr<OperatorState*> PipelineUse::Built() {
+  return context_->BuildSink(id_);
+}
+
+RowBatch* PipelineUse::Next() {
+  return context_->NextBatch(id_);
+}
+
+OperatorState* PipelineUse::IfBuilt() const {
+  return context_->IfBuilt(id_);
+}
+
+void PipelineUse::End() {
+  context_->EndPipelineRun(id_);
+}
+
+struct Served::State : OperatorState {
+  State(Context& c, uint32_t id) : OperatorState(c), use(*this, id) {}
+
+  PipelineUse use;
+  // Reset by Rewind().
+  bool done = false;
+};
+
+Served::Served(uint32_t id, const Breaker& breaker)
+    : id_(id), breaker_(breaker) {}
+
+OperatorState* Served::MakeState(Context& context) const {
+  return context.NewState<State>(id_);
+}
+
+bool Served::GetData(RowBatch& out, OperatorState& state) const {
+  State& s = state.Cast<State>();
+  out.Reset();
+  if (s.done) {
+    return false;
+  }
+  // Built the first time, and then only looked up.
+  base::StatusOr<OperatorState*> sink = s.use.Built();
+  if (!sink.ok()) {
+    s.Fail(sink.status());
+    s.done = true;
+    return false;
+  }
+  if (breaker_.Serve(out, (*sink)->Cast<Breaker::State>())) {
+    return true;
+  }
+  // Served whole: what the breaker holds goes now, not when the run ends.
+  s.done = true;
+  s.use.End();
+  return false;
+}
+
+void Served::Rewind(OperatorState& state) const {
+  state.Cast<State>().done = false;
+}
+
+const RowsInPlace* Served::InPlace(const OperatorState& state) const {
+  const State& s = state.Cast<const State>();
+  OperatorState* built = s.use.IfBuilt();
+  return built ? breaker_.InPlace(*built) : nullptr;
+}
+
+OperatorState* Breaker::MakeSinkState(Context& context) const {
+  return CreateState(context);
+}
+
+base::Status Breaker::ConsumeBatch(const RowBatch& in,
+                                   OperatorState& state) const {
+  auto& s = state.Cast<State>();
+  if (!s.context().failed() && Consume(in, s)) {
+    return base::OkStatus();
+  }
+  return s.context().error();
+}
+
+base::Status Breaker::FinalizeSink(OperatorState& state) const {
+  auto& s = state.Cast<State>();
+  if (Finalize(s)) {
+    return base::OkStatus();
+  }
+  return s.context().error();
+}
+
+RowCursor::RowCursor(const Source& source)
+    : source_(source),
+      state_(source.MakeState(context_)),
+      may_be_in_place_(source.HasInPlace()) {}
+
+RowCursor::RowCursor(const Source& source, const Pipelines& pipelines)
+    : source_(source), may_be_in_place_(source.HasInPlace()) {
+  context_.SetPipelines(&pipelines);
+  state_ = source.MakeState(context_);
+}
+
+RowCursor::~RowCursor() = default;
+
+bool RowCursor::Pull() {
+  placed_ += size_;
+  for (;;) {
+    batch_ = source_.Next(scratch_, *state_);
+    if (!batch_) {
+      break;
+    }
+    exhausted_ = batch_->last();
+    if (batch_->size()) {
+      index_ = 0;
+      size_ = batch_->size();
+      if (PERFETTO_UNLIKELY(may_be_in_place_)) {
+        in_place_ = source_.InPlace(*state_);
+      }
+      // Locate() moves these only for rows read in place.
+      current_ = batch_;
+      columns_ = batch_->columns();
+      Locate();
+      return true;
+    }
+    if (exhausted_) {
+      break;
+    }
+  }
+  index_ = 0;
+  size_ = 0;
+  current_ = nullptr;
+  context_.EndRun();
+  return false;
+}
+
+CombineBatches::CombineBatches() = default;
+
+OperatorState* CombineBatches::MakeState(Context& context) const {
+  return context.NewState<State>();
+}
+
+OpResult CombineBatches::Execute(const RowBatch& in,
+                                 RowBatch& out,
+                                 OperatorState& state) const {
+  State& s = state.Cast<State>();
+  bool large = in.size() > kSmallBatchRows;
+  if (large || s.buffered.size() + in.size() > kTargetBatchRows) {
+    // Output the buffered rows first to keep the row order.
+    if (s.buffered.size()) {
+      s.buffered.Take(out);
+      return OpResult::kHaveMoreOutput;
+    }
+    if (large) {
+      out.CopyFrom(in);
+      return OpResult::kNeedMoreInput;
+    }
+  }
+  s.buffered.Append(in, s.context());
+  if (s.buffered.size() >= kTargetBatchRows) {
+    s.buffered.Take(out);
+  } else {
+    out.Reset();
+  }
+  return OpResult::kNeedMoreInput;
+}
+
+OpResult CombineBatches::Finish(RowBatch& out, OperatorState& state) const {
+  State& s = state.Cast<State>();
+  if (s.buffered.size()) {
+    s.buffered.Take(out);
+  } else {
+    out.Reset();
+  }
+  return OpResult::kNeedMoreInput;
+}
+
+EmptySource::EmptySource() = default;
+
+OperatorState* EmptySource::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
+}
+
+bool EmptySource::GetData(RowBatch& out, OperatorState&) const {
+  out.Reset();
+  return false;
+}
+
+void EmptySource::Rewind(OperatorState&) const {}
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -59,6 +59,8 @@ class I2cTracker : public Destructible {
   void Exit(int64_t ts, UniqueTid utid, uint32_t adapter_nr, uint32_t nr_msgs);
 
  private:
+  StringId GetAdapterName(uint32_t adapter_nr);
+
   TraceProcessorContext* const context_;
   std::array<StringId, kMaxI2cAdapters> i2c_adapter_to_string_id_{};
 

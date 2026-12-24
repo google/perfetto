@@ -117,6 +117,12 @@ class Translator {
                                pipeline::NameId name,
                                uint32_t at) const;
 
+  // The aggregate `call`, at AST node `expr`, without what follows its
+  // arguments.
+  base::StatusOr<pipeline::Builder::AggregateItem> TranslateAggregateCall(
+      uint32_t expr,
+      const SyntaqliteFunctionCall& call,
+      pipeline::NameId name);
   base::StatusOr<TranslatedAggregates> TranslateAggregateList(uint32_t list_id);
   base::StatusOr<pipeline::ColumnId> ResolveColumnExpr(uint32_t expr);
   base::StatusOr<pipeline::ColumnId> Resolve(pipeline::NameId name,
@@ -148,6 +154,8 @@ class Translator {
       base::Span<const RowColumn* const> matches) const;
 
   void SetOperation(const char* operation);
+  // Lets the stage now being translated call window functions.
+  void AllowWindowFunctions() { scope_.window_functions = true; }
   void ReplaceRow(std::vector<RowColumn> row);
   void ExtendRow(std::vector<RowColumn> columns);
   void DropColumn(pipeline::NameId name);
@@ -171,10 +179,12 @@ class Translator {
   const Catalog& catalog() const { return catalog_; }
   base::Span<const RowColumn> row() const { return scope_.row; }
   const char* operation() const { return scope_.operation; }
+  bool window_functions_allowed() const { return scope_.window_functions; }
 
  private:
   struct Scope {
     const char* operation = "FROM";
+    bool window_functions = false;
     std::vector<RowColumn> row;
     std::vector<Alias> aliases;
   };

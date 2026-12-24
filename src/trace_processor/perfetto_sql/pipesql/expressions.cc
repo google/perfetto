@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/perfetto_sql/pipesql/expressions.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -33,8 +34,9 @@
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/string_view.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipesql/stages.h"
 
@@ -174,24 +176,25 @@ base::StatusOr<ColumnId> ColumnFor(Translator* t,
   return computed.columns[0];
 }
 
-// Adds the Window stage computing `item` for each row, partitioned and sorted
-// as `over` says, and reads its value.
-base::Status AddWindow(Translator* t,
-                       const SyntaqliteWindowDef* over,
-                       pipeline::NameId value,
-                       const ex::WindowCall& item,
-                       Draft* e) {
-  SyntaqliteParser* p = t->parser();
+// The rows an OVER reads, and their order.
+struct WindowRows {
   std::vector<ColumnId> partition;
+  std::vector<pipeline::SortKey> order;
+};
+
+base::StatusOr<WindowRows> TranslateWindowRows(
+    Translator* t,
+    const SyntaqliteWindowDef* over) {
+  SyntaqliteParser* p = t->parser();
+  WindowRows rows;
   if (syntaqlite_node_is_present(over->partition_by)) {
     const auto* keys = Node<SyntaqliteExprList>(p, over->partition_by);
     for (uint32_t i = 0; i < keys->count; ++i) {
       ASSIGN_OR_RETURN(ColumnId key,
                        t->ResolveColumnExpr(syntaqlite_list_child_id(keys, i)));
-      partition.push_back(key);
+      rows.partition.push_back(key);
     }
   }
-  std::vector<pipeline::SortKey> order;
   if (syntaqlite_node_is_present(over->orderby)) {
     const auto* terms = Node<SyntaqliteOrderByList>(p, over->orderby);
     for (uint32_t i = 0; i < terms->count; ++i) {
@@ -201,14 +204,19 @@ base::Status AddWindow(Translator* t,
         return t->Unsupported(id, "NULLS FIRST or LAST");
       }
       ASSIGN_OR_RETURN(ColumnId key, t->ResolveColumnExpr(term->expr));
-      order.push_back({key, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
+      rows.order.push_back(
+          {key, term->sort_order == SYNTAQLITE_SORT_ORDER_DESC});
     }
   }
-  ASSIGN_OR_RETURN(auto window, t->builder().Window(t->root(), partition, order,
-                                                    value, item));
+  return rows;
+}
+
+// Reads the column a window stage added.
+void PushWindow(Translator* t,
+                const pipeline::Builder::RelationWithColumns& window,
+                Draft* e) {
   t->SetRoot(window.relation);
   Push(e, ex::MakeStep(Op::kColumn, window.columns[0], 0));
-  return base::OkStatus();
 }
 
 uint32_t PushNot(Draft* e, uint32_t a) {
@@ -287,28 +295,6 @@ base::StatusOr<bool> TranslateIsNull(Translator* t,
   }
 }
 
-// A branch of a CASE: its condition, or ExprStep::kPresent to take the rows
-// where its value is not null, and its value.
-struct Branch {
-  uint32_t condition;
-  uint32_t value;
-};
-
-// The CASE of `branches`, else `otherwise`. Its kWhens come together, before
-// it.
-uint32_t PushCase(Draft* e,
-                  base::Span<const Branch> branches,
-                  uint32_t otherwise) {
-  auto first = static_cast<uint32_t>(e->nodes.size());
-  for (const Branch& branch : branches) {
-    Push(e, ex::MakeStep(Op::kWhen, branch.condition, branch.value));
-  }
-  ex::ExprStep node =
-      ex::MakeStep(Op::kCase, first, static_cast<uint32_t>(branches.size()));
-  node.c = otherwise;
-  return Push(e, node);
-}
-
 // `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
 // SQL: null where it is not true.
 base::Status TranslateIn(Translator* t,
@@ -361,8 +347,8 @@ base::Status TranslateIn(Translator* t,
   return base::OkStatus();
 }
 
-// `NAME(value, arguments...) OVER (...)` for a registered window function,
-// with arguments as it declares them, read from a Window stage.
+// `NAME(arguments...) OVER (...)` for a window function, with arguments as it
+// declares them, or an aggregate, read from a stage of its own.
 base::Status TranslateWindowCall(Translator* t,
                                  uint32_t at,
                                  const SyntaqliteFunctionCall& n,
@@ -370,16 +356,16 @@ base::Status TranslateWindowCall(Translator* t,
   SyntaqliteParser* p = t->parser();
   std::string name = base::ToUpper(SpanText(p, n.func_name));
   const auto* over = Node<SyntaqliteWindowDef>(p, n.over_clause);
-  std::string_view stage = t->operation();
-  if (stage != "SELECT" && stage != "EXTEND") {
+  if (!t->window_functions_allowed()) {
     return t->Unsupported(at, "a window function outside SELECT and EXTEND");
   }
-  const ex::WindowFunction* function = ex::FindWindowFunction(name);
-  if (!function) {
+  const ex::WindowFunction* function =
+      ex::FindFunction(ex::WindowFunctions(), name);
+  // Every aggregate has a form which reads a column.
+  bool aggregate = !function && ex::FindAggregateFunction(
+                                    name, /*reads_columns=*/true) != nullptr;
+  if (!function && !aggregate) {
     return t->Unsupported(at, "window function " + name);
-  }
-  if (syntaqlite_node_is_present(n.filter_clause)) {
-    return t->Unsupported(n.filter_clause, "FILTER on a window function");
   }
   if (IsSpanPresent(over->ref_window_name) ||
       IsSpanPresent(over->base_window_name)) {
@@ -388,51 +374,45 @@ base::Status TranslateWindowCall(Translator* t,
   if (syntaqlite_node_is_present(over->frame)) {
     return t->Unsupported(over->frame, "a window frame");
   }
-  const auto* args = syntaqlite_node_is_present(n.args)
-                         ? Node<SyntaqliteExprList>(p, n.args)
-                         : nullptr;
-  base::Span<const ex::WindowArgument> arguments = function->arguments();
-  uint32_t min = 1 + function->required_arguments();
-  auto max = static_cast<uint32_t>(1 + arguments.size());
-  if (n.flags.bits.distinct || !args || args->count < min ||
-      args->count > max) {
-    std::string counts = std::to_string(min);
-    if (min != max) {
-      counts += " to " + std::to_string(max);
-    }
-    return t->Expected(at, name + " with " + counts + " arguments");
-  }
   pipeline::NameId value = t->Name(base::ToLower(name));
+  if (aggregate) {
+    ASSIGN_OR_RETURN(pipeline::Builder::AggregateItem item,
+                     t->TranslateAggregateCall(at, n, value));
+    ASSIGN_OR_RETURN(WindowRows rows, TranslateWindowRows(t, over));
+    ASSIGN_OR_RETURN(
+        auto window,
+        t->builder().WindowAggregate(t->root(), rows.partition, rows.order,
+                                     {&item, &item + 1}));
+    PushWindow(t, window, e);
+    return base::OkStatus();
+  }
+  const ex::FunctionArguments& takes = function->arguments();
+  ASSIGN_OR_RETURN(base::Span<const uint32_t> args,
+                   CallArguments(t, at, n, name, takes));
+  std::optional<Literal> constant;
+  std::vector<uint32_t> values;
+  for (uint32_t i = 0; i < args.size(); ++i) {
+    if (i == takes.constant) {
+      ASSIGN_OR_RETURN(constant, TranslateLiteral(t, args[i]));
+    } else {
+      values.push_back(args[i]);
+    }
+  }
+  // A default is converted to a type in common with the value, so both copy.
+  bool copy = values.size() > 1;
   ex::WindowCall item;
   item.function = function;
-  // A default is converted to a type in common with the value, so both copy.
-  bool copy = false;
-  for (uint32_t i = 1; i < args->count; ++i) {
-    copy = copy || arguments[i - 1] == ex::WindowArgument::kDefault;
+  ASSIGN_OR_RETURN(item.column, ColumnFor(t, values[0], value, copy));
+  if (copy) {
+    ASSIGN_OR_RETURN(item.default_column,
+                     ColumnFor(t, values[1], t->Name("default"), copy));
   }
-  ASSIGN_OR_RETURN(item.column, ColumnFor(t, syntaqlite_list_child_id(args, 0),
-                                          value, copy));
-  for (uint32_t i = 1; i < args->count; ++i) {
-    uint32_t arg = syntaqlite_list_child_id(args, i);
-    switch (arguments[i - 1]) {
-      case ex::WindowArgument::kOffset: {
-        base::StatusOr<int64_t> offset = TranslateInt64Literal(t, arg);
-        if (!offset.ok() || *offset < 0 || *offset > UINT32_MAX) {
-          return t->Expected(
-              arg,
-              "an offset which is an integer literal from 0 to 4294967295");
-        }
-        item.offset = static_cast<uint32_t>(*offset);
-        break;
-      }
-      case ex::WindowArgument::kDefault: {
-        ASSIGN_OR_RETURN(item.default_column,
-                         ColumnFor(t, arg, t->Name("default"), copy));
-        break;
-      }
-    }
-  }
-  return AddWindow(t, over, value, item, e);
+  ASSIGN_OR_RETURN(WindowRows rows, TranslateWindowRows(t, over));
+  ASSIGN_OR_RETURN(auto window,
+                   t->builder().Window(t->root(), rows.partition, rows.order,
+                                       value, item, constant));
+  PushWindow(t, window, e);
+  return base::OkStatus();
 }
 
 base::Status TranslateFunction(Translator* t,
@@ -443,44 +423,34 @@ base::Status TranslateFunction(Translator* t,
   if (syntaqlite_node_is_present(n.over_clause)) {
     return TranslateWindowCall(t, at, n, e);
   }
-  std::string name = base::ToLower(SpanText(t->parser(), n.func_name));
-  bool iif = name == "iif";
-  bool ifnull = name == "ifnull";
-  if (!iif && !ifnull && name != "coalesce") {
+  std::string name = base::ToUpper(SpanText(t->parser(), n.func_name));
+  const auto* builtin = ex::FindFunction(BuiltinFunctions(), name);
+  const auto* scalar = ex::FindFunction(ex::ScalarFunctions(), name);
+  if (!builtin && !scalar) {
     return t->Unsupported(at, "calling this function");
   }
-  if (n.flags.bits.distinct || n.flags.bits.star ||
-      syntaqlite_node_is_present(n.filter_clause) ||
-      !syntaqlite_node_is_present(n.args)) {
-    return t->Unsupported(at, "this form of " + name);
-  }
-  const auto& args = Node<SyntaqliteNode>(t->parser(), n.args)->expr_list;
-  if (iif && args.count != 3) {
-    return t->Expected(at, "iif to have 3 arguments");
-  }
-  if (ifnull && args.count != 2) {
-    return t->Expected(at, "ifnull to have 2 arguments");
-  }
-  if (args.count < 2) {
-    return t->Expected(at, "coalesce to have at least 2 arguments");
-  }
+  ASSIGN_OR_RETURN(
+      base::Span<const uint32_t> args,
+      CallArguments(t, at, n, name,
+                    builtin ? builtin->arguments() : scalar->arguments()));
   std::vector<uint32_t> values;
-  for (uint32_t i = 0; i < args.count; ++i) {
-    ASSIGN_OR_RETURN(uint32_t value,
-                     TranslateOperand(t, args.children[i], depth, e));
+  for (uint32_t arg : args) {
+    ASSIGN_OR_RETURN(uint32_t value, TranslateOperand(t, arg, depth, e));
     values.push_back(value);
   }
-  // They choose between their arguments, so are CASEs, as in SQL: iif's
-  // value after its condition, else the first argument which is not null.
-  std::vector<Branch> branches;
-  if (iif) {
-    branches.push_back({values[0], values[1]});
-  } else {
-    for (uint32_t i = 0; i + 1 < args.count; ++i) {
-      branches.push_back({ex::ExprStep::kPresent, values[i]});
-    }
+  if (builtin) {
+    builtin->Expand(values, &e->nodes);
+    return base::OkStatus();
   }
-  PushCase(e, branches, values.back());
+  // A kCall reads its kArguments from consecutive steps.
+  auto first = static_cast<uint32_t>(e->nodes.size());
+  for (uint32_t value : values) {
+    Push(e, ex::MakeStep(Op::kArgument, value, 0));
+  }
+  ex::ExprStep call =
+      ex::MakeStep(Op::kCall, first, static_cast<uint32_t>(values.size()));
+  call.function = scalar;
+  Push(e, call);
   return base::OkStatus();
 }
 
@@ -496,7 +466,7 @@ base::Status TranslateCase(Translator* t,
   }
   const auto& whens =
       Node<SyntaqliteNode>(t->parser(), n.whens)->case_when_list;
-  std::vector<Branch> branches;
+  std::vector<CaseBranch> branches;
   for (uint32_t i = 0; i < whens.count; ++i) {
     const auto& when =
         Node<SyntaqliteNode>(t->parser(), whens.children[i])->case_when;
@@ -515,8 +485,24 @@ base::Status TranslateCase(Translator* t,
   } else {
     otherwise = PushNull(e);
   }
-  PushCase(e, branches, otherwise);
+  AddCase(branches, otherwise, &e->nodes);
   return base::OkStatus();
+}
+
+// TRUE or FALSE, which parse as a column's name. None for a column.
+std::optional<bool> BoolConstant(Translator* t,
+                                 const SyntaqliteColumnRef& ref) {
+  if (IsSpanPresent(ref.table) || IsSpanPresent(ref.schema)) {
+    return std::nullopt;
+  }
+  std::string word = base::ToLower(SpanText(t->parser(), ref.column));
+  if (word == "true") {
+    return true;
+  }
+  if (word == "false") {
+    return false;
+  }
+  return std::nullopt;
 }
 
 base::Status TranslateExprNode(Translator* t,
@@ -530,10 +516,8 @@ base::Status TranslateExprNode(Translator* t,
   switch (static_cast<int>(node->tag)) {
     case SYNTAQLITE_NODE_COLUMN_REF: {
       // TRUE and FALSE are 1 and 0, as comparisons make them.
-      if (!IsColumnRef(t, at)) {
-        std::string name =
-            base::ToLower(SpanText(t->parser(), node->column_ref.column));
-        PushConstant(e, Literal::Int64(name == "true"));
+      if (std::optional<bool> value = BoolConstant(t, node->column_ref)) {
+        PushConstant(e, Literal::Int64(*value));
         return base::OkStatus();
       }
       ASSIGN_OR_RETURN(ColumnId column, t->ResolveColumnExpr(at));
@@ -664,23 +648,51 @@ base::Status TranslateExprNode(Translator* t,
 
 base::StatusOr<int64_t> TranslateInt64Literal(Translator* t, uint32_t expr) {
   ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
-  if (!value || value->type != Literal::Type::kInt64) {
+  if (!value || !value->type.Is<core::Int64>()) {
     return t->Unsupported(expr, "a value other than an integer literal");
   }
   return value->int_value;
 }
 
+base::StatusOr<Literal> TranslateLiteral(Translator* t, uint32_t expr) {
+  ASSIGN_OR_RETURN(std::optional<Literal> value, TranslateConstant(t, expr, 0));
+  if (!value) {
+    return t->Unsupported(expr, "NULL here");
+  }
+  return *value;
+}
+
+base::StatusOr<base::Span<const uint32_t>> CallArguments(
+    Translator* t,
+    uint32_t at,
+    const SyntaqliteFunctionCall& call,
+    const std::string& name,
+    const ex::FunctionArguments& takes) {
+  if (call.flags.bits.distinct) {
+    return t->Unsupported(at, "DISTINCT");
+  }
+  if (syntaqlite_node_is_present(call.filter_clause)) {
+    return t->Unsupported(call.filter_clause, "FILTER");
+  }
+  if (call.flags.bits.star != takes.star) {
+    return t->Expected(at, takes.star ? name + "(*)"
+                                      : name + " to have " + takes.ToString());
+  }
+  base::Span<const uint32_t> args;
+  if (syntaqlite_node_is_present(call.args)) {
+    const auto& list = Node<SyntaqliteNode>(t->parser(), call.args)->expr_list;
+    args = {list.children, list.children + list.count};
+  }
+  if (!takes.Allows(static_cast<uint32_t>(args.size()))) {
+    return t->Expected(at, name + " to have " + takes.ToString());
+  }
+  return args;
+}
+
 bool IsColumnRef(Translator* t, uint32_t expr) {
   const auto* node = Node<SyntaqliteNode>(t->parser(), expr);
-  if (node->tag != SYNTAQLITE_NODE_COLUMN_REF) {
-    return false;
-  }
-  const SyntaqliteColumnRef& ref = node->column_ref;
-  if (IsSpanPresent(ref.table) || IsSpanPresent(ref.schema)) {
-    return true;
-  }
-  std::string name = base::ToLower(SpanText(t->parser(), ref.column));
-  return name != "true" && name != "false";
+  return node->tag == SYNTAQLITE_NODE_COLUMN_REF &&
+         !BoolConstant(t, node->column_ref);
 }
 
 base::Status TranslateExpr(Translator* t, uint32_t expr, pipeline::Expr* out) {
@@ -688,6 +700,66 @@ base::Status TranslateExpr(Translator* t, uint32_t expr, pipeline::Expr* out) {
   RETURN_IF_ERROR(TranslateExprNode(t, expr, 0, &draft));
   *out = t->builder().MakeExpr(draft.nodes, draft.literals);
   return base::OkStatus();
+}
+
+namespace {
+
+using core::exec::ExprStep;
+
+// IIF: a CASE of its condition and two values.
+class Iif final : public BuiltinFunction {
+ public:
+  Iif() : BuiltinFunction("IIF", {3, 3, std::nullopt}) {}
+
+  void Expand(base::Span<const uint32_t> arguments,
+              std::vector<ExprStep>* steps) const override {
+    const CaseBranch branches[] = {{arguments[0], arguments[1]}};
+    AddCase(branches, arguments[2], steps);
+  }
+};
+
+// COALESCE and IFNULL: a CASE giving the first argument which is not null.
+class Coalesce final : public BuiltinFunction {
+ public:
+  Coalesce(std::string_view name, std::optional<uint32_t> max_arguments)
+      : BuiltinFunction(name, {2, max_arguments, std::nullopt}) {}
+
+  void Expand(base::Span<const uint32_t> arguments,
+              std::vector<ExprStep>* steps) const override {
+    size_t last = arguments.size() - 1;
+    std::vector<CaseBranch> branches;
+    for (size_t i = 0; i < last; ++i) {
+      branches.push_back({ExprStep::kPresent, arguments[i]});
+    }
+    AddCase(branches, arguments[last], steps);
+  }
+};
+
+}  // namespace
+
+void AddCase(base::Span<const CaseBranch> branches,
+             uint32_t otherwise,
+             std::vector<ExprStep>* steps) {
+  // A kCase reads its kWhens from consecutive steps.
+  auto first = static_cast<uint32_t>(steps->size());
+  for (const CaseBranch& branch : branches) {
+    steps->push_back(core::exec::MakeStep(ExprStep::Op::kWhen, branch.condition,
+                                          branch.value));
+  }
+  ExprStep step = core::exec::MakeStep(ExprStep::Op::kCase, first,
+                                       static_cast<uint32_t>(branches.size()));
+  step.c = otherwise;
+  steps->push_back(step);
+}
+
+void BuiltinFunction::Anchor() const {}
+
+base::Span<const BuiltinFunction* const> BuiltinFunctions() {
+  static const Coalesce kCoalesce("COALESCE", std::nullopt);
+  static const Coalesce kIfnull("IFNULL", 2);
+  static const Iif kIif{};
+  static const BuiltinFunction* const kAll[] = {&kCoalesce, &kIfnull, &kIif};
+  return kAll;
 }
 
 }  // namespace perfetto::trace_processor::pipesql

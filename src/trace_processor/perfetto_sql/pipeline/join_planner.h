@@ -76,7 +76,7 @@ struct Graph {
 
   // An edge per inner equality; any other join is one edge, side 0 preserved.
   struct Edge {
-    JoinKind kind = JoinKind::kInner;
+    JoinKind kind = core::exec::JoinSpec::Inner{};
     // The relations each side's columns come from.
     uint64_t ses[2] = {0, 0};
     // The relations each side must hold when the edge applies: more than
@@ -108,7 +108,7 @@ struct JoinTree {
     uint32_t relation = kNoRelation;
     // For a join, its sides: for a non-inner join, the preserved one first.
     uint32_t children[2] = {0, 0};
-    JoinKind kind = JoinKind::kInner;
+    JoinKind kind = core::exec::JoinSpec::Inner{};
     // Which child (0 or 1) this join builds.
     uint32_t build = 1;
   };

@@ -28,7 +28,7 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
-#include "src/trace_processor/core/exec/graph_tree.h"
+#include "src/trace_processor/core/exec/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 
 namespace perfetto::trace_processor::pipesql {
@@ -62,8 +62,8 @@ base::Status TranslateTreeAccumulate(Translator* t, uint32_t stage) {
 
   TreeDirection direction =
       n->direction == SYNTAQLITE_PERFETTO_TREE_DIRECTION_DOWN
-          ? TreeDirection::kDown
-          : TreeDirection::kUp;
+          ? TreeDirection(pipeline::TreeDown{})
+          : TreeDirection(pipeline::TreeUp{});
   ASSIGN_OR_RETURN(ColumnId node_column, t->Resolve(t->Name("id"), stage));
   ASSIGN_OR_RETURN(ColumnId parent_column,
                    t->Resolve(t->Name("parent_id"), stage));
@@ -150,19 +150,19 @@ base::Status TranslateTreeMergePaths(Translator* t, uint32_t stage) {
 base::Status TranslateGraphTree(Translator* t, uint32_t node) {
   using Kind = core::exec::GraphTreeSpec::Kind;
   const auto* n = Node<SyntaqlitePerfettoGraphTree>(t->parser(), node);
-  Kind kind = Kind::kBfs;
+  Kind kind = core::exec::GraphTreeSpec::Bfs{};
   switch (n->kind) {
     case SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_BFS:
       t->SetOperation("GRAPH BFS TREE");
-      kind = Kind::kBfs;
+      kind = core::exec::GraphTreeSpec::Bfs{};
       break;
     case SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_DFS:
       t->SetOperation("GRAPH DFS TREE");
-      kind = Kind::kDfs;
+      kind = core::exec::GraphTreeSpec::Dfs{};
       break;
     case SYNTAQLITE_PERFETTO_GRAPH_TREE_KIND_DOMINATOR:
       t->SetOperation("GRAPH DOMINATOR TREE");
-      kind = Kind::kDominator;
+      kind = core::exec::GraphTreeSpec::Dominator{};
       break;
   }
 

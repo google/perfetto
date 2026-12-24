@@ -95,7 +95,7 @@ StatusOr<void> RoCursor::EnterRepeatedFieldAt(uint32_t field_id,
     }
 
     if (current_index == index) {
-      data_ = field.as_bytes();
+      data_ = field;
       return StatusOr<void>::Ok();
     }
 
