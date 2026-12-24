@@ -77,9 +77,11 @@ void ThreadStateTracker::PushWakingEvent(int64_t event_ts,
 
   // Occasionally, it is possible to get a waking event for a thread
   // which is already in a runnable state. When this happens (or if the thread
-  // is running), we just ignore the waking event. See b/186509316 for details
-  // and an example on when this happens. Only blocked events can be waken up.
-  if (!IsBlocked(last_row_ref.state())) {
+  // is running, including after a skipped compact sched_switch closed the
+  // prior state), we just ignore the waking event. See b/186509316 for details
+  // and an example on when this happens. Only open blocked events can be woken
+  // up.
+  if (!IsBlocked(last_row_ref.state()) || last_row_ref.dur() != -1) {
     // If we receive a waking event while we are not blocked, we ignore this
     // in the |thread_state| table but we track in the |sched_wakeup| table.
     // The |thread_state_id| in |sched_wakeup| is the current running/runnable
@@ -164,7 +166,7 @@ void ThreadStateTracker::AddOpenState(int64_t ts,
     // 1. At the start of a trace the 'waker CPU' has not yet started
     // emitting events.
     // 2. Data loss.
-    if (IsRunning(waker_row.state())) {
+    if (IsRunning(waker_row.state()) && waker_row.dur() == -1) {
       row.waker_id = std::make_optional(waker_row.id());
     }
   }
@@ -199,6 +201,15 @@ uint32_t ThreadStateTracker::CommonFlagsToIrqContext(uint32_t common_flags) {
   return common_flags & (0x08 | 0x10) ? 1 : 0;
 }
 
+void ThreadStateTracker::ClosePendingStateIfOpen(int64_t event_ts,
+                                                 UniqueTid utid) {
+  auto row_ref = GetLastRowRef(utid);
+  if (row_ref && row_ref->dur() == -1) {
+    row_ref->set_dur(event_ts - row_ref->ts());
+    prev_row_numbers_for_thread_[utid]->last_blocked_row = std::nullopt;
+  }
+}
+
 void ThreadStateTracker::ClosePendingState(int64_t end_ts,
                                            UniqueTid utid,
                                            bool data_loss) {
@@ -207,8 +218,8 @@ void ThreadStateTracker::ClosePendingState(int64_t end_ts,
   if (!row_ref)
     return;
 
-  // Update the duration only for states without data loss.
-  if (!data_loss) {
+  // Update the duration only for open states without data loss.
+  if (!data_loss && row_ref->dur() == -1) {
     row_ref->set_dur(end_ts - row_ref->ts());
   }
 }

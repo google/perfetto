@@ -156,7 +156,12 @@ void FtraceSchedEventTracker::PushSchedSwitchCompact(uint32_t cpu,
     pending_sched->last_utid = next_utid;
     pending_sched->last_prio = next_prio;
     // Note: no pending slice, so leave |pending_slice_storage_idx| in its
-    // invalid state.
+    // invalid state. Close any open pending state (such as 'R' from
+    // sched_waking) for next_utid so it does not stay stranded at dur = -1.
+    if (PERFETTO_LIKELY(!parse_only_into_raw)) {
+      ThreadStateTracker::GetOrCreate(context_)->ClosePendingStateIfOpen(
+          ts, next_utid);
+    }
     return;
   }
 
