@@ -3403,6 +3403,122 @@ class AndroidStdlib(TestSuite):
         100000000000,8000000000,"awake",0
         """))
 
+  def test_android_suspend_state_unclosed_minimal(self):
+    # An unclosed minimal suspend lasts until the trace end, unless a later
+    # suspend follows it.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 100000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 1
+              }
+            }
+            event {
+              timestamp: 103000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 1
+              }
+            }
+            event {
+              timestamp: 105000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 0
+              }
+            }
+            event {
+              timestamp: 108000000000
+              pid: 1
+              suspend_resume_minimal {
+                start: 1
+              }
+            }
+            event {
+              timestamp: 110000000000
+              pid: 1
+              print {
+                buf: "later event\n"
+              }
+            }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.suspend;
+        SELECT ts, dur, power_state, machine_id FROM android_suspend_state ORDER BY machine_id, ts;
+        """,
+        out=Csv("""
+        "ts","dur","power_state","machine_id"
+        100000000000,3000000000,"awake",0
+        103000000000,2000000000,"suspended",0
+        105000000000,3000000000,"awake",0
+        108000000000,2000000000,"suspended",0
+        """))
+
+  def test_android_suspend_state_unclosed_latency(self):
+    # Drop an unclosed latency suspend.
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 100000000000
+              pid: 1
+              suspend_resume {
+                action: "syscore_resume"
+                val: 0
+                start: 1
+              }
+            }
+            event {
+              timestamp: 102000000000
+              pid: 1
+              suspend_resume {
+                action: "syscore_resume"
+                val: 0
+                start: 0
+              }
+            }
+            event {
+              timestamp: 104000000000
+              pid: 1
+              suspend_resume {
+                action: "syscore_resume"
+                val: 0
+                start: 1
+              }
+            }
+            event {
+              timestamp: 110000000000
+              pid: 1
+              print {
+                buf: "later event\n"
+              }
+            }
+          }
+          trusted_uid: 9999
+          trusted_packet_sequence_id: 1
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE android.suspend;
+        SELECT ts, dur, power_state, machine_id FROM android_suspend_state ORDER BY machine_id, ts;
+        """,
+        out=Csv("""
+        "ts","dur","power_state","machine_id"
+        100000000000,2000000000,"suspended",0
+        102000000000,8000000000,"awake",0
+        """))
+
   def test_android_redacted_startup_has_cold_startup_data(self):
     return DiffTestBlueprint(
         trace=DataPath('redacted-startup.pb'),

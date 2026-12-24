@@ -18,13 +18,18 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_LITERAL_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
-#include <optional>
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor {
 class StringPool;
@@ -34,29 +39,38 @@ namespace perfetto::trace_processor::pipeline {
 
 class PlanCodec;
 
+// A value given for a statement's whole execution by its caller.
+struct ExternalLiteral {};
+// A value bound for each run.
+struct BoundLiteral {};
+
 // A value written in a query: a number or a string; an external literal, a
 // value fixed for a whole execution of the statement which its caller gives; or
 // a bound param, which stands for one of the values a run binds.
 struct Literal {
-  enum class Type : uint8_t { kInt64, kDouble, kString, kExternal, kBound };
+  using Type = base::TypeSet<core::Int64,
+                             core::Double,
+                             core::String,
+                             ExternalLiteral,
+                             BoundLiteral>;
 
   static Literal Int64(int64_t value) {
     Literal literal;
-    literal.type = Type::kInt64;
+    literal.type = core::Int64{};
     literal.int_value = value;
     return literal;
   }
 
   static Literal Double(double value) {
     Literal literal;
-    literal.type = Type::kDouble;
+    literal.type = core::Double{};
     literal.double_value = value;
     return literal;
   }
 
   static Literal String(std::string_view value) {
     Literal literal;
-    literal.type = Type::kString;
+    literal.type = core::String{};
     literal.text = value;
     return literal;
   }
@@ -65,7 +79,7 @@ struct Literal {
   // external literals (see ParamBindings::SetExternalLiterals).
   static Literal External(uint32_t index) {
     Literal literal;
-    literal.type = Type::kExternal;
+    literal.type = ExternalLiteral{};
     literal.bound = index;
     return literal;
   }
@@ -73,20 +87,20 @@ struct Literal {
   // Value `index` of those bound per execution run (see ParamBindings::Bind).
   static Literal Bound(uint32_t index) {
     Literal literal;
-    literal.type = Type::kBound;
+    literal.type = BoundLiteral{};
     literal.bound = index;
     return literal;
   }
 
-  bool is_double() const { return type == Type::kDouble; }
-  bool is_string() const { return type == Type::kString; }
-  bool is_external() const { return type == Type::kExternal; }
-  bool is_bound() const { return type == Type::kBound; }
+  bool is_double() const { return type.Is<core::Double>(); }
+  bool is_string() const { return type.Is<core::String>(); }
+  bool is_external() const { return type.Is<ExternalLiteral>(); }
+  bool is_bound() const { return type.Is<BoundLiteral>(); }
   // Whether the value is given by whoever runs the plan.
   bool is_given() const { return is_external() || is_bound(); }
 
-  Type type = Type::kInt64;
-  // For kExternal and kBound, which of the given values it is.
+  Type type{core::Int64{}};
+  // For an external or bound literal, which of the given values it is.
   uint32_t bound = 0;
   int64_t int_value = 0;
   double double_value = 0;
@@ -112,14 +126,13 @@ core::exec::ParamValue CastLiterals(const core::Op& op,
 // value's type. Comparing an integer with 2.5, say, is decided without 2.5: `n
 // = 2.5` is never true, and `n > 2.5` is `n > 2`.
 struct ResolvedComparison {
-  enum class Kind : uint8_t {
-    // Compare with `literal`.
-    kCompare,
-    // True or false for every value which is not null.
-    kAlwaysTrue,
-    kAlwaysFalse,
-  };
-  Kind kind = Kind::kCompare;
+  // Compare with `literal`.
+  struct Compare {};
+  // True or false for every value which is not null.
+  struct AlwaysTrue {};
+  struct AlwaysFalse {};
+  using Kind = base::TypeSet<Compare, AlwaysTrue, AlwaysFalse>;
+  Kind kind{Compare{}};
   Literal literal;
 };
 
@@ -133,6 +146,30 @@ ResolvedComparison ResolveLiteralComparison(const core::Op& op,
 
 // Writes or reads `literal`.
 void SerializeLiteral(PlanCodec&, Literal* literal);
+void SerializeLiteral(PlanCodec&, std::optional<Literal>* literal);
+
+// `literal` as a function is given it. It must be written in the query, and
+// outlive the result.
+core::exec::FunctionConstant ToFunctionConstant(const Literal& literal);
+
+// The function to run for a call to `function` with `constant`, if it gives
+// one. `arena` owns the function if it is not `function` itself.
+template <typename T>
+base::StatusOr<const T*> BindFunction(const T* function,
+                                      const std::optional<Literal>& constant,
+                                      core::ObjectArena* arena) {
+  if (!constant) {
+    return function;
+  }
+  base::StatusOr<const T*> bound =
+      function->Bind(ToFunctionConstant(*constant), arena);
+  if (!bound.ok()) {
+    return base::ErrStatus("%s: expected %s",
+                           std::string(function->name()).c_str(),
+                           bound.status().c_message());
+  }
+  return bound;
+}
 
 }  // namespace perfetto::trace_processor::pipeline
 

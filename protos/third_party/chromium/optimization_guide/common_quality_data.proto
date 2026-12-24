@@ -196,7 +196,7 @@ message PageContext {
 
 // The page content represented as a tree of semantic chunks and (in the
 // future) annotated with additional information about the page.
-// Next ID: 11
+// Next ID: 12
 message AnnotatedPageContent {
   // The version of the proto. Each time a backwards incompatible change is made
   // to the proto, the version should be incremented.
@@ -251,6 +251,14 @@ message AnnotatedPageContent {
     deprecated = true,
     features = { field_presence: EXPLICIT }
   ];
+
+  // When true, `TextInfo.text_content` across this tree already reflects
+  // layout-rendered whitespace (collapsed inline whitespace, inter-element
+  // `" "` separators, `<br>` as `"\n"`, and preserved whitespace where CSS
+  // requires it), so downstream consumers can trust whitespace instead of
+  // stripping and guessing spaces. Left unset (default false) on legacy clients
+  // or when rendered-whitespace extraction is disabled.
+  bool emits_rendered_whitespace = 11 [features = { field_presence: EXPLICIT }];
 }
 
 // The ContentNode tree is a sparse representation of the DOM tree for a web
@@ -624,6 +632,13 @@ message TextStyle {
 
   // The color of the text in RGBA format.
   uint32 color = 3 [features = { field_presence: EXPLICIT }];
+
+  // Whether CSS `white-space` preserves spaces, tabs, and line breaks (`pre`,
+  // `pre-wrap`, or `break-spaces`, matching Blink's
+  // `ShouldPreserveWhiteSpaces()`). False for `normal`, `nowrap`, and
+  // `pre-line`, which collapse spaces and tabs. `pre-line` line breaks still
+  // appear as `\n` in `text_content`. The default is false.
+  bool preserves_whitespace = 4 [features = { field_presence: EXPLICIT }];
 }
 
 // Information about the image. In the future, this may include a pixmap.
@@ -819,7 +834,7 @@ message IframeData {
 
 // The data for a frame in the web page. This is the common data structure for
 // both the root frame and embedded iframes.
-// Next ID: 13
+// Next ID: 14
 message FrameData {
   // The security origin of the frame.
   SecurityOrigin security_origin = 1 [features = { field_presence: EXPLICIT }];
@@ -850,13 +865,18 @@ message FrameData {
   repeated ScriptTool script_tools = 9;
 
   // The results of executing script tools.
-  // TODO: crbug.com/489841640 - Remove this field once all consumers move to using
+  // TODO(crbug.com/489841640): Remove this field once all consumers move to using
   // the field in ActionsResult.
   repeated ScriptToolResult script_tool_results = 11;
 
   // Positive used line height in CSS px. Needed for scaling-proof
   // geometry rules (e.g. menu popup heuristics expecting a minimum size).
   uint32 default_line_height_px = 12 [features = { field_presence: EXPLICIT }];
+
+  // Default text color for the frame in RGBA format (matching
+  // `TextStyle.color`), read from the frame's `<body>` (or root element)
+  // computed style. Text nodes with this color may omit `TextStyle.color`.
+  uint32 default_text_color = 13 [features = { field_presence: EXPLICIT }];
 
   reserved 7, 10;
 }
@@ -988,7 +1008,7 @@ message ScriptToolAnnotations {
 
 // Result of executing a script tool.
 // Next ID: 6
-// TODO: crbug.com/489841640 - Move this to actions_data.proto.
+// TODO(crbug.com/489841640): Move this to actions_data.proto.
 message ScriptToolResult {
   // The index of the ScriptToolAction in the Actions proto. This is used to
   // match the result to the corresponding action.

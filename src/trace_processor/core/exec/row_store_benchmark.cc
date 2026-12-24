@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_store.h"
 
 #include <benchmark/benchmark.h>
@@ -25,9 +24,8 @@
 
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 
 // Retaining borrowed batches of Int64 columns and reading them back in another
 // order, as an operator holding its input does: two columns over 16 full

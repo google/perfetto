@@ -25,7 +25,6 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/assert_type.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -34,8 +33,7 @@
 #include "src/trace_processor/core/exec/sort.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/exec/tree_accumulate.h"
-#include "src/trace_processor/core/exec/tree_key_paths.h"
-#include "src/trace_processor/core/exec/tree_number_nodes.h"
+#include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 // What each step costs run through a pipeline, as a plan runs it: over many
@@ -140,16 +138,16 @@ void Sizes(benchmark::internal::Benchmark* b) {
 
 void BM_StepsScanOnly(benchmark::State& state) {
   Run(
-      state, false, ReadDirection::kForwards,
-      [] { return FlexVector<Pipeline::Step>(); }, nullptr);
+      state, false, Forwards{}, [] { return FlexVector<Pipeline::Step>(); },
+      nullptr);
 }
 BENCHMARK(BM_StepsScanOnly)->Apply(Sizes);
 
 // Rows in ascending id order, read in descending id order.
 void BM_StepsScanBackwards(benchmark::State& state) {
   Run(
-      state, false, ReadDirection::kBackwards,
-      [] { return FlexVector<Pipeline::Step>(); }, nullptr);
+      state, false, Backwards{}, [] { return FlexVector<Pipeline::Step>(); },
+      nullptr);
 }
 BENCHMARK(BM_StepsScanBackwards)->Apply(Sizes);
 
@@ -157,8 +155,7 @@ BENCHMARK(BM_StepsScanBackwards)->Apply(Sizes);
 void BM_StepsSortDescending(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
-      [] { return FlexVector<Pipeline::Step>(); },
+      state, false, Forwards{}, [] { return FlexVector<Pipeline::Step>(); },
       arena.New<Sort>(SortSpec{{{kId, true}}}));
 }
 BENCHMARK(BM_StepsSortDescending)->Apply(Sizes);
@@ -166,7 +163,7 @@ BENCHMARK(BM_StepsSortDescending)->Apply(Sizes);
 void BM_StepsTreeNumberNodes(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
@@ -179,12 +176,12 @@ BENCHMARK(BM_StepsTreeNumberNodes)->Apply(Sizes);
 void BM_StepsTreeAccumulateDown(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeAccumulateDown>(TreeAccumulateSpec{
-            kNode, kParentNode, {{AggregateCall::Function::kSum, kValue}}}));
+            kNode, kParentNode, {test::IntAggregate("SUM", kValue)}}));
         return steps;
       },
       nullptr);
@@ -194,12 +191,12 @@ BENCHMARK(BM_StepsTreeAccumulateDown)->Apply(Sizes);
 void BM_StepsTreeAccumulateUp(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, true, ReadDirection::kForwards,
+      state, true, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
         steps.push_back(arena.New<TreeAccumulateUp>(TreeAccumulateSpec{
-            kNode, kParentNode, {{AggregateCall::Function::kSum, kValue}}}));
+            kNode, kParentNode, {test::IntAggregate("SUM", kValue)}}));
         return steps;
       },
       nullptr);
@@ -209,7 +206,7 @@ BENCHMARK(BM_StepsTreeAccumulateUp)->Apply(Sizes);
 void BM_StepsTreeKeyPaths(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(arena.New<TreeNumberNodes>(kId, kParent, "TREE"));
@@ -225,7 +222,7 @@ BENCHMARK(BM_StepsTreeKeyPaths)->Apply(Sizes);
 void BM_StepsAssertTypeAsIs(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(
@@ -240,7 +237,7 @@ BENCHMARK(BM_StepsAssertTypeAsIs)->Apply(Sizes);
 void BM_StepsAssertTypeWiden(benchmark::State& state) {
   ObjectArena arena;
   Run(
-      state, false, ReadDirection::kForwards,
+      state, false, Forwards{},
       [&arena] {
         FlexVector<Pipeline::Step> steps;
         steps.push_back(

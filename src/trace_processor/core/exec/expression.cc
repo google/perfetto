@@ -40,12 +40,10 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
-#include "src/trace_processor/core/exec/match.h"
+#include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -208,6 +206,8 @@ bool IntArithmetic(Op op,
     case Op::kIn:
     case Op::kWhen:
     case Op::kCase:
+    case Op::kArgument:
+    case Op::kCall:
       break;
   }
   PERFETTO_FATAL("Not arithmetic");
@@ -265,6 +265,8 @@ void DoubleArithmetic(Op op,
     case Op::kIn:
     case Op::kWhen:
     case Op::kCase:
+    case Op::kArgument:
+    case Op::kCall:
       break;
   }
   PERFETTO_FATAL("Not double arithmetic");
@@ -352,18 +354,6 @@ uint64_t NonZeroBits(const int64_t* x, uint32_t r, uint32_t n) {
   return bits;
 }
 
-StorageType StorageFor(ExprType type) {
-  switch (type) {
-    case ExprType::kInt64:
-      return Int64{};
-    case ExprType::kDouble:
-      return Double{};
-    case ExprType::kString:
-      return String{};
-  }
-  PERFETTO_FATAL("For GCC");
-}
-
 using InSet = base::FlatHashMapV2<int64_t, bool>;
 
 // Whether each row's key is one of `values`, looked up in `set` if given.
@@ -424,9 +414,9 @@ class ExprEvaluator {
         continue;
       }
       Register& out = constants_[i];
-      if (step.type == ExprType::kDouble) {
+      if (step.type.Is<Double>()) {
         Fill(Alloc<double>(out), step.double_value);
-      } else if (step.type == ExprType::kString) {
+      } else if (step.type.Is<String>()) {
         Fill(Alloc<StringPool::Id>(out),
              StringPool::Id::Raw(static_cast<uint32_t>(step.int_value)));
       } else {
@@ -475,7 +465,7 @@ class ExprEvaluator {
       reg = Register();
     }
   }
-  ExprType result_type() const { return program_->steps.back().type; }
+  StorageType result_type() const { return program_->steps.back().type; }
 
  private:
   // A buffer for `out` to hold its values in, with no validity yet.
@@ -553,9 +543,9 @@ class ExprEvaluator {
   PERFETTO_NO_INLINE void LoadColumn(const ColumnView& column,
                                      const ColumnBuffer& buffer,
                                      Register& out) {
-    PERFETTO_CHECK(column.kind() != ColumnView::Kind::kVariant);
+    PERFETTO_CHECK(!column.kind().Is<ColumnView::VariantColumn>());
     StorageType type = column.type();
-    if (column.kind() == ColumnView::Kind::kFlat &&
+    if (column.kind().Is<ColumnView::FlatColumn>() &&
         (type.Is<Int64>() || type.Is<Double>() || type.Is<String>())) {
       out.data = column.data();
       out.validity = column.validity();
@@ -564,15 +554,13 @@ class ExprEvaluator {
       return;
     }
     int64_t* o = Alloc<int64_t>(out);
-    if (column.kind() == ColumnView::Kind::kSequence) {
+    if (column.kind().Is<ColumnView::SequenceColumn>()) {
       Sequence(column.start(), o, rows_);
     } else if (type.Is<Uint32>()) {
-      Convert(static_cast<const uint32_t*>(column.data()) + column.start(), o,
-              rows_);
+      Convert(column.Values<uint32_t>(), o, rows_);
     } else {
       PERFETTO_CHECK(type.Is<Int32>());
-      Convert(static_cast<const int32_t*>(column.data()) + column.start(), o,
-              rows_);
+      Convert(column.Values<int32_t>(), o, rows_);
     }
     Register in;
     in.validity = column.validity();
@@ -608,7 +596,7 @@ class ExprEvaluator {
     const Register& a = regs_[step.a];
     const Register& b = regs_[step.b];
     bool division = step.op == Op::kDiv || step.op == Op::kMod;
-    bool doubles = step.type == ExprType::kDouble;
+    bool doubles = step.type.Is<Double>();
     if (doubles) {
       double* o = Alloc<double>(out);
       Validity(a, &b, division, doubles, out);
@@ -687,16 +675,18 @@ class ExprEvaluator {
                                  : step.op;
     int64_t* o = Alloc<int64_t>(out);
     Validity(a, &b, false, false, out);
-    switch (program_->steps[step.a].type) {
-      case ExprType::kInt64:
+    switch (program_->steps[step.a].type.index()) {
+      case StorageType::GetTypeIndex<Int64>():
         CompareNumbers(op, a.Values<int64_t>(), b.Values<int64_t>(), o, rows_);
         break;
-      case ExprType::kDouble:
+      case StorageType::GetTypeIndex<Double>():
         CompareNumbers(op, a.Values<double>(), b.Values<double>(), o, rows_);
         break;
-      case ExprType::kString:
+      case StorageType::GetTypeIndex<String>():
         CompareStrings(op, a, b, o);
         break;
+      default:
+        PERFETTO_FATAL("Not a type steps compute");
     }
     if (step.op == Op::kNe) {
       FlipBools(o, rows_);
@@ -704,27 +694,28 @@ class ExprEvaluator {
   }
 
   // Sets the values of `out` from `x` where `take_x` is 1, else from `y`.
-  PERFETTO_NO_INLINE void BlendValues(ExprType type,
+  PERFETTO_NO_INLINE void BlendValues(StorageType type,
                                       const Register& x,
                                       const Register& y,
                                       const int64_t* take_x,
                                       Register& out) {
-    switch (type) {
-      case ExprType::kInt64:
+    switch (type.index()) {
+      case StorageType::GetTypeIndex<Int64>():
         return Blend(x.Values<int64_t>(), y.Values<int64_t>(), take_x,
                      Alloc<int64_t>(out), rows_);
-      case ExprType::kDouble:
+      case StorageType::GetTypeIndex<Double>():
         return Blend(x.Values<double>(), y.Values<double>(), take_x,
                      Alloc<double>(out), rows_);
-      case ExprType::kString:
+      case StorageType::GetTypeIndex<String>():
         static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
         return Blend(
             reinterpret_cast<const uint32_t*>(x.Values<StringPool::Id>()),
             reinterpret_cast<const uint32_t*>(y.Values<StringPool::Id>()),
             take_x, reinterpret_cast<uint32_t*>(Alloc<StringPool::Id>(out)),
             rows_);
+      default:
+        PERFETTO_FATAL("Not a type steps compute");
     }
-    PERFETTO_FATAL("For GCC");
   }
 
   // Going through the branches from the last, each overwrites the rows it
@@ -785,13 +776,13 @@ class ExprEvaluator {
     const int64_t* values = program_->values.data() + step.b;
     const InSet* set =
         sets_[static_cast<size_t>(&step - program_->steps.data())].get();
-    switch (program_->steps[step.a].type) {
-      case ExprType::kInt64: {
+    switch (program_->steps[step.a].type.index()) {
+      case StorageType::GetTypeIndex<Int64>(): {
         const int64_t* x = a.Values<int64_t>();
         InList([x](uint32_t r) { return x[r]; }, values, step.c, set, o, rows_);
         return;
       }
-      case ExprType::kDouble: {
+      case StorageType::GetTypeIndex<Double>(): {
         const double* x = a.Values<double>();
         InList(
             [x](uint32_t r) {
@@ -800,12 +791,14 @@ class ExprEvaluator {
             values, step.c, set, o, rows_);
         return;
       }
-      case ExprType::kString: {
+      case StorageType::GetTypeIndex<String>(): {
         const StringPool::Id* x = a.Values<StringPool::Id>();
         InList([x](uint32_t r) { return int64_t{x[r].raw_id()}; }, values,
                step.c, set, o, rows_);
         return;
       }
+      default:
+        PERFETTO_FATAL("Not a type steps compute");
     }
   }
 
@@ -887,6 +880,59 @@ class ExprEvaluator {
     }
   }
 
+  PERFETTO_NO_INLINE void Call(const ExprStep& step, Register& out) {
+    void* o = AllocValues(step.type, out);
+    call_arguments_.clear();
+    BitVector* v = nullptr;
+    for (uint32_t k = 0; k < step.b; ++k) {
+      const Register& argument = regs_[step.a + k];
+      call_arguments_.push_back(
+          ValuesOf(program_->steps[step.a + k].type, argument));
+      if (!argument.validity) {
+        continue;
+      }
+      if (!v) {
+        v = AllocValidity(out);
+        v->FillBits(0, rows_, true);
+      }
+      v->AndBitsFrom(0, *argument.validity, argument.start, rows_);
+    }
+    ScalarInput in;
+    in.rows = rows_;
+    in.arguments = call_arguments_;
+    in.pool = pool_;
+    step.function->Compute(in, o);
+    if (step.type.Is<Double>()) {
+      NullNans(static_cast<const double*>(o), out);
+    }
+  }
+
+  void* AllocValues(StorageType type, Register& out) {
+    switch (type.index()) {
+      case StorageType::GetTypeIndex<Int64>():
+        return Alloc<int64_t>(out);
+      case StorageType::GetTypeIndex<Double>():
+        return Alloc<double>(out);
+      case StorageType::GetTypeIndex<String>():
+        return Alloc<StringPool::Id>(out);
+      default:
+        PERFETTO_FATAL("Not a type steps compute");
+    }
+  }
+
+  static const void* ValuesOf(StorageType type, const Register& reg) {
+    switch (type.index()) {
+      case StorageType::GetTypeIndex<Int64>():
+        return reg.Values<int64_t>();
+      case StorageType::GetTypeIndex<Double>():
+        return reg.Values<double>();
+      case StorageType::GetTypeIndex<String>():
+        return reg.Values<StringPool::Id>();
+      default:
+        PERFETTO_FATAL("Not a type steps compute");
+    }
+  }
+
   // False if the step failed.
   bool RunStep(const ExprStep& step, const RowBatch& batch, Register& out) {
     switch (step.op) {
@@ -944,6 +990,12 @@ class ExprEvaluator {
       case Op::kConstantWherePresent:
         ConstantWherePresent(step, out);
         return true;
+      case Op::kArgument:
+        out = regs_[step.a];
+        return true;
+      case Op::kCall:
+        Call(step, out);
+        return true;
     }
     PERFETTO_FATAL("For GCC");
   }
@@ -959,6 +1011,8 @@ class ExprEvaluator {
   std::vector<Register> constants_;
   // By step, the values of each kIn step too long to scan.
   std::vector<std::unique_ptr<InSet>> sets_;
+  // The arguments of the kCall being run.
+  std::vector<const void*> call_arguments_;
   // The number of rows of the batch being run.
   uint32_t rows_ = 0;
 };
@@ -1024,10 +1078,9 @@ bool Compute::Process(RowBatch& batch, OperatorState& state) const {
   // Added only once all have run: each reads the batch as it came.
   for (ExprEvaluator* evaluator : s.evaluators) {
     const Register& result = evaluator->result();
-    batch.AddColumn(
-        ColumnView::Reference(StorageFor(evaluator->result_type()), result.data,
-                              result.validity, result.start),
-        result.buffer);
+    batch.AddColumn(ColumnView::Reference(evaluator->result_type(), result.data,
+                                          result.validity, result.start),
+                    result.buffer);
   }
   return true;
 }

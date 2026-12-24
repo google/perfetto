@@ -46,17 +46,19 @@ double Estimate(JoinKind kind,
 TEST(JoinPlannerTest, CompositeKeysDivideByTheSmallerSide) {
   // As a key, the 800 rows' pairs of values: each of the 6000 matches one,
   // not one in 200 x 10 of them.
-  EXPECT_THAT(Estimate(JoinKind::kInner, 6000, 800, {200, 10}), DoubleEq(6000));
+  EXPECT_THAT(Estimate(core::exec::JoinSpec::Inner{}, 6000, 800, {200, 10}),
+              DoubleEq(6000));
   // Its 200 x 2 values are fewer than the smaller side's rows.
-  EXPECT_THAT(Estimate(JoinKind::kInner, 6000, 1500, {200, 2}),
+  EXPECT_THAT(Estimate(core::exec::JoinSpec::Inner{}, 6000, 1500, {200, 2}),
               DoubleEq(6000.0 * 1500 / 400));
   // Past 8 times the larger domain, the keys are taken as independent.
-  EXPECT_THAT(Estimate(JoinKind::kInner, 6000, 800, {50, 2}),
+  EXPECT_THAT(Estimate(core::exec::JoinSpec::Inner{}, 6000, 800, {50, 2}),
               DoubleEq(6000.0 * 800 / 100));
 }
 
 TEST(JoinPlannerTest, LeftJoinsKeepTheirLeftRows) {
-  EXPECT_THAT(Estimate(JoinKind::kLeft, 1000, 10, {1e6}), DoubleEq(1000));
+  EXPECT_THAT(Estimate(core::exec::JoinSpec::Left{}, 1000, 10, {1e6}),
+              DoubleEq(1000));
 }
 
 TEST(JoinPlannerTest, BuildsTheCheaperSide) {

@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/variant.h"
@@ -26,7 +27,8 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
-#include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -45,18 +47,11 @@ struct LiteralFetcher : core::ValueFetcher {
   LiteralFetcher(const Literal* l, uint32_t n) : literals(l), count(n) {}
 
   Type GetValueType(uint32_t) const {
-    switch (literals[at].type) {
-      case Literal::Type::kInt64:
-        return kInt64;
-      case Literal::Type::kDouble:
-        return kDouble;
-      case Literal::Type::kString:
-        return kString;
-      case Literal::Type::kExternal:
-      case Literal::Type::kBound:
-        PERFETTO_FATAL("A given value has none until the caller gives it");
-    }
-    PERFETTO_FATAL("Unknown literal type");
+    const Literal& literal = literals[at];
+    PERFETTO_CHECK(!literal.is_given());
+    return literal.is_double()   ? kDouble
+           : literal.is_string() ? kString
+                                 : kInt64;
   }
   int64_t GetInt64Value(uint32_t) const { return literals[at].int_value; }
   double GetDoubleValue(uint32_t) const { return literals[at].double_value; }
@@ -129,16 +124,16 @@ ResolvedComparison ResolveLiteralComparison(const core::Op& op,
   ResolvedComparison resolved;
   switch (cast.validity) {
     case core::filter::CastFilterValueResult::kAllMatch:
-      resolved.kind = ResolvedComparison::Kind::kAlwaysTrue;
+      resolved.kind = ResolvedComparison::AlwaysTrue{};
       return resolved;
     case core::filter::CastFilterValueResult::kNoneMatch:
-      resolved.kind = ResolvedComparison::Kind::kAlwaysFalse;
+      resolved.kind = ResolvedComparison::AlwaysFalse{};
       return resolved;
     case core::filter::CastFilterValueResult::kValid:
       break;
   }
   if (double_value) {
-    resolved.literal.type = Literal::Type::kDouble;
+    resolved.literal.type = core::Double{};
     resolved.literal.double_value = base::unchecked_get<double>(cast.value);
   } else {
     resolved.literal.int_value = base::unchecked_get<int64_t>(cast.value);
@@ -148,21 +143,38 @@ ResolvedComparison ResolveLiteralComparison(const core::Op& op,
 
 void SerializeLiteral(PlanCodec& c, Literal* literal) {
   c.Pod(&literal->type);
-  switch (literal->type) {
-    case Literal::Type::kInt64:
-      c.Pod(&literal->int_value);
-      break;
-    case Literal::Type::kDouble:
-      c.Pod(&literal->double_value);
-      break;
-    case Literal::Type::kString:
-      c.Str(&literal->text);
-      break;
-    case Literal::Type::kExternal:
-    case Literal::Type::kBound:
-      c.Pod(&literal->bound);
-      break;
+  if (literal->is_given()) {
+    c.Pod(&literal->bound);
+  } else if (literal->is_double()) {
+    c.Pod(&literal->double_value);
+  } else if (literal->is_string()) {
+    c.Str(&literal->text);
+  } else {
+    c.Pod(&literal->int_value);
   }
+}
+
+void SerializeLiteral(PlanCodec& c, std::optional<Literal>* literal) {
+  bool present = literal->has_value();
+  c.Pod(&present);
+  if (!present) {
+    return;
+  }
+  if (!*literal) {
+    literal->emplace();
+  }
+  SerializeLiteral(c, &**literal);
+}
+
+core::exec::FunctionConstant ToFunctionConstant(const Literal& literal) {
+  PERFETTO_CHECK(!literal.is_given());
+  if (literal.is_string()) {
+    return std::string_view(literal.text);
+  }
+  if (literal.is_double()) {
+    return literal.double_value;
+  }
+  return literal.int_value;
 }
 
 }  // namespace perfetto::trace_processor::pipeline

@@ -30,9 +30,9 @@
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
+#include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/heap.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -74,24 +74,16 @@ const uint32_t* GroupsUpTo(FlexVector<uint32_t>& groups, uint32_t count) {
 }  // namespace
 
 IntervalFlatten::IntervalFlatten(IntervalFlattenSpec spec)
-    : spec_(std::move(spec)), keyed_(!spec_.lanes.key_columns.empty()) {
-  subtract_ = true;
-  for (const AggregateCall& call : spec_.aggregates) {
-    functions_.push_back(&GetAggregateFunction(call));
-    subtract_ &= functions_.back()->can_subtract();
-    offsets_.push_back(stride_);
-    stride_ += functions_.back()->state_words();
-  }
-}
+    : spec_(std::move(spec)),
+      keyed_(!spec_.lanes.key_columns.empty()),
+      aggregates_(spec_.aggregates) {}
 
 OperatorState* IntervalFlatten::MakeState(Context& context) const {
-  auto state = context.NewState<State>(spec_.lanes);
-  for (size_t i = 0; i < functions_.size(); ++i) {
-    state->seen_bytes.push_back(&state->NewForRun<SeenBytes>());
+  auto state = context.NewState<State>(spec_.lanes, aggregates_);
+  for (size_t i = 0; i < aggregates_.size(); ++i) {
     state->outputs.push_back(&state->NewForRun<ColumnBuffer>());
   }
-  state->stride = stride_;
-  state->states.first = uint64_t{kFirstSlot} * stride_;
+  state->states.first = uint64_t{kFirstSlot} * aggregates_.state_words();
   state->states.resize(state->states.first);
   return state;
 }
@@ -187,7 +179,7 @@ PERFETTO_ALWAYS_INLINE void IntervalFlatten::AddInterval(State& s,
 
 PERFETTO_ALWAYS_INLINE uint32_t IntervalFlatten::TakeSlot(State& s) const {
   if (s.free_slots.empty()) {
-    s.states.push_back_multiple(0, stride_);
+    s.states.push_back_multiple(0, aggregates_.state_words());
     return kFirstSlot + s.slots++;
   }
   uint32_t slot = s.free_slots.back();
@@ -294,39 +286,22 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
   }
   auto rows = static_cast<uint32_t>(s.rows.size());
   bool overflow = false;
-  bool nulls = false;
-  for (uint32_t i = 0; i < functions_.size(); ++i) {
-    const AggregateFunction& function = *functions_[i];
-    AggregateInput input;
-    input.rows = rows;
-    if (rows && function.reads_input()) {
-      s.input.Load(in->column(spec_.aggregates[i].column), in->selection(),
-                   s.rows.data(), rows, &input);
-    }
-    const std::optional<uint32_t>& arg = spec_.aggregates[i].arg_column;
-    if (rows && arg) {
-      s.arg_input.LoadArgs(in->column(*arg), in->selection(), s.rows.data(),
-                           rows, &input);
-    }
-    GroupStates states = States(s, i, input.valid != nullptr);
-    if (states.seen) {
-      nulls = true;
-      for (uint32_t slot : s.row_slots) {
-        states.seen[slot] = 0;
-      }
-    }
-    function.Update(input, s.row_slots.data(), states, &overflow);
+  if (rows) {
+    // Slots are zeroed for reuse once their interval ends.
+    s.aggregates.Update(*in, s.rows.data(), rows, s.row_slots.data(), Groups(s),
+                        /*reused=*/true, &overflow);
   }
   // Running totals are exact, but their deltas can overflow where the totals
   // don't: the tree then decides.
-  if (overflow || !subtract_ || nulls || !AggregateDeltas(s)) {
+  if (overflow || !aggregates_.can_subtract() || s.aggregates.given_nulls() ||
+      !AggregateDeltas(s)) {
     AggregateTree(s, &overflow);
   }
   // Ended intervals' slots are zeroed for reuse, a word at a time: a few
   // words a slot would otherwise be a memset call each.
-  for (uint32_t w = 0; w < stride_; ++w) {
+  for (uint32_t w = 0; w < aggregates_.state_words(); ++w) {
     for (uint32_t r = 0; r < ended; ++r) {
-      s.states[uint64_t{s.ranges[r].slot} * stride_ + w] = 0;
+      s.states[uint64_t{s.ranges[r].slot} * aggregates_.state_words() + w] = 0;
     }
   }
   for (uint32_t r = 0; r < ended; ++r) {
@@ -336,21 +311,14 @@ bool IntervalFlatten::Apply(State& s, const RowBatch* in) const {
   s.rows.clear();
   s.row_slots.clear();
   if (overflow) {
-    s.Fail(base::ErrStatus("INTERVAL FLATTEN: integer overflow"));
+    s.Fail(OverflowError("INTERVAL FLATTEN"));
     return false;
   }
   return true;
 }
 
-// Function i's states, with its `seen` bytes if its input has held nulls, as
-// it has if `nulls`.
-GroupStates IntervalFlatten::States(State& s, uint32_t i, bool nulls) const {
-  GroupStates states{s.states.data() + offsets_[i], stride_};
-  states.pool = spec_.aggregates[i].pool;
-  if (functions_[i]->tracks_seen()) {
-    states.seen = s.seen_bytes[i]->For(kFirstSlot + s.slots, nulls);
-  }
-  return states;
+GroupWords IntervalFlatten::Groups(State& s) const {
+  return {s.states.data(), aggregates_.state_words(), kFirstSlot + s.slots};
 }
 
 // For functions which can subtract, while no input has held nulls (so every
@@ -360,7 +328,8 @@ GroupStates IntervalFlatten::States(State& s, uint32_t i, bool nulls) const {
 // leaving nothing written, if the arithmetic overflowed.
 bool IntervalFlatten::AggregateDeltas(State& s) const {
   uint32_t count = s.segments;
-  std::fill_n(s.states.data(), uint64_t{count + 1} * stride_, 0);
+  std::fill_n(s.states.data(), uint64_t{count + 1} * aggregates_.state_words(),
+              0);
   s.merges.clear();
   s.subtracts.clear();
   for (const Range& range : s.ranges) {
@@ -370,23 +339,18 @@ bool IntervalFlatten::AggregateDeltas(State& s) const {
     }
   }
   bool overflow = false;
-  for (uint32_t i = 0; i < functions_.size(); ++i) {
-    const AggregateFunction& function = *functions_[i];
-    GroupStates states = States(s, i, false);
-    function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
-                     states, &overflow);
-    function.Subtract(s.subtracts.data(),
-                      static_cast<uint32_t>(s.subtracts.size()), states,
-                      &overflow);
-    function.Prefix(count, states, &overflow);
-  }
+  GroupWords words = Groups(s);
+  s.aggregates.Combine(s.merges.span(), words, &overflow);
+  s.aggregates.Subtract(s.subtracts.span(), words, &overflow);
+  s.aggregates.Prefix(count, words, &overflow);
   if (overflow) {
     return false;
   }
   const uint32_t* groups = GroupsUpTo(s.groups, count);
-  for (uint32_t i = 0; i < functions_.size(); ++i) {
-    *s.outputs[i] = FinalizeToBuffer(s.context(), *functions_[i],
-                                     States(s, i, false), groups, count);
+  for (uint32_t i = 0; i < aggregates_.size(); ++i) {
+    *s.outputs[i] = FinalizeToBuffer(
+        s.context(), aggregates_.function(i),
+        s.aggregates.Of(i, words, /*nulls=*/false), groups, count);
   }
   return true;
 }
@@ -399,7 +363,8 @@ bool IntervalFlatten::AggregateDeltas(State& s) const {
 void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
   uint32_t count = s.segments;
   uint32_t leaves = base::RoundUpToPowerOfTwo(std::max(count, 1u));
-  std::fill_n(s.states.data(), uint64_t{2 * leaves} * stride_, 0);
+  std::fill_n(s.states.data(), uint64_t{2 * leaves} * aggregates_.state_words(),
+              0);
   // An interval is merged into at most two nodes a level. Written without
   // branches: whether a node is taken is unpredictable.
   uint32_t levels = static_cast<uint32_t>(base::CountTrailZeros(leaves)) + 1;
@@ -425,17 +390,20 @@ void IntervalFlatten::AggregateTree(State& s, bool* overflow) const {
     s.pushes[k - 2] = GroupMerge{k, k / 2};
   }
   const uint32_t* leaf_groups = GroupsUpTo(s.groups, 2 * leaves) + leaves;
-  for (uint32_t i = 0; i < functions_.size(); ++i) {
-    const AggregateFunction& function = *functions_[i];
-    GroupStates states = States(s, i, false);
+  for (uint32_t i = 0; i < aggregates_.size(); ++i) {
+    const AggregateFunction& function = aggregates_.function(i);
+    GroupStates states = s.aggregates.Of(i, Groups(s), /*nulls=*/false);
     if (states.seen) {
       memset(states.seen, 0, 2 * leaves);
     }
+    uint64_t lists = states.lists->size();
     function.Combine(s.merges.data(), static_cast<uint32_t>(s.merges.size()),
                      states, overflow);
     function.Combine(s.pushes.data(), 2 * leaves - 2, states, overflow);
     *s.outputs[i] =
         FinalizeToBuffer(s.context(), function, states, leaf_groups, count);
+    // The next batch reads only the slots, whose lists are older.
+    states.lists->Truncate(lists);
   }
 }
 
@@ -469,16 +437,10 @@ OpResult IntervalFlatten::Yield(RowBatch& out,
   if (keyed_) {
     const uint32_t* rows = s.segment_key_rows.data();
     s.keys.Gather(&s.served_keys, {rows, rows + count}, s.context());
-    for (uint32_t k = 0; k < s.served_keys.column_count(); ++k) {
-      out.AddColumn(s.served_keys.column(k), s.served_keys.buffer(k));
-    }
+    out.AddColumns(s.served_keys);
   }
   for (uint32_t i = 0; i < s.outputs.size(); ++i) {
-    ColumnBuffer& buffer = *s.outputs[i];
-    // Take the view before moving the buffer, since argument evaluation order
-    // is unspecified.
-    ColumnView view = ResultView(*functions_[i], buffer);
-    out.AddColumn(view, std::move(buffer));
+    AddResultColumn(aggregates_.function(i), std::move(*s.outputs[i]), &out);
   }
   out.AddColumn(ColumnView::Reference(StorageType{Uint32{}}, s.segment_groups),
                 std::move(s.group_buffer));

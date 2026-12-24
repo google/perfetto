@@ -33,35 +33,22 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/graph_tree.h"
-#include "src/trace_processor/core/exec/group_table.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/core/exec/hash_aggregate.h"
 #include "src/trace_processor/core/exec/join.h"
-#include "src/trace_processor/core/exec/window_function.h"
+#include "src/trace_processor/core/exec/tree_accumulate.h"
 #include "src/trace_processor/perfetto_sql/pipeline/aggregate.h"
-#include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/filter_placement.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/aggregate_stage.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/compute.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/distinct.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/graph_tree.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_fill_gaps.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_flatten.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_intersect.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/interval_key_overlapping.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/intervals_from_events.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/interval.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/join.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/limit.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/limit_per.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/tree_accumulate.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/tree_key_paths.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/tree.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/window.h"
-#include "src/trace_processor/perfetto_sql/pipeline/outer_join_simplification.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_passes.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
@@ -77,14 +64,14 @@ std::vector<ColumnId> AddAggregates(
   out_cols.reserve(count);
   for (uint32_t i = 0; i < count; ++i) {
     const Builder::AggregateItem& item = items[i];
+    PERFETTO_CHECK(item.function->columns().size() == item.columns.size());
+    PERFETTO_CHECK(item.function->arguments().constant.has_value() ==
+                   item.constant.has_value());
     Aggregate agg;
-    agg.column = item.column;
     agg.function = item.function;
-    agg.input = item.input;
-    agg.has_arg = item.arg.has_value();
-    agg.arg = item.arg.value_or(0);
-    agg.arg_input = item.arg_input;
-    agg.output = plan->AddColumn(item.name, AggregateOutputType(agg));
+    agg.columns = item.columns;
+    agg.constant = item.constant;
+    agg.output = plan->AddColumn(item.name, item.function->output());
     (*out_aggs)[i] = agg;
     out_cols.push_back(agg.output);
   }
@@ -519,17 +506,34 @@ base::StatusOr<Builder::RelationWithColumns> Builder::Window(
     base::Span<const ColumnId> partition,
     base::Span<const SortKey> order,
     NameId name,
-    const core::exec::WindowCall& call) {
+    const core::exec::WindowCall& call,
+    const std::optional<Literal>& constant) {
   PERFETTO_CHECK(plan_ != nullptr);
   RETURN_IF_ERROR(CheckKeyCount(partition.size()));
   pipeline::Window window;
   window.partition_.assign(partition.begin(), partition.end());
   window.order_.assign(order.begin(), order.end());
   ColumnId value = plan_->AddColumn(name, ColumnType(call.column));
-  window.call_ = call;
-  window.value_ = value;
+  window.calls_.push_back({call, constant, value});
   PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
   return RelationWithColumns{Relation{node_id}, {value}};
+}
+
+base::StatusOr<Builder::RelationWithColumns> Builder::WindowAggregate(
+    Relation input,
+    base::Span<const ColumnId> partition,
+    base::Span<const SortKey> order,
+    base::Span<const AggregateItem> items) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  RETURN_IF_ERROR(CheckKeyCount(partition.size()));
+  RETURN_IF_ERROR(CheckKeyCount(order.size()));
+  pipeline::Window window;
+  window.partition_.assign(partition.begin(), partition.end());
+  window.order_.assign(order.begin(), order.end());
+  std::vector<ColumnId> columns =
+      AddAggregates(plan_.get(), items, &window.aggregates_);
+  PlanNodeId node_id = plan_->AddNode(std::move(window), {input.id});
+  return RelationWithColumns{Relation{node_id}, std::move(columns)};
 }
 
 base::StatusOr<Builder::RelationWithColumns> Builder::IntervalsFromEvents(
