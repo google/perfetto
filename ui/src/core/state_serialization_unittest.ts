@@ -213,6 +213,60 @@ describe('state serialization', () => {
     expect(trace2.selection.getDetailsPanelForSelection()).toBeUndefined();
   });
 
+  test('round-trips default workspace expansion on the plugin-created tree', () => {
+    function createTree() {
+      const trace = createFakeTraceImpl();
+      const process = new TrackNode({uri: '/process'});
+      const gpu = new TrackNode({name: 'GPU'});
+      const other = new TrackNode({name: 'GPU', collapsed: false});
+      gpu.addChildLast(new TrackNode({uri: '/queue'}));
+      other.addChildLast(new TrackNode({uri: '/other'}));
+      process.addChildLast(gpu);
+      process.addChildLast(other);
+      trace.defaultWorkspace.addChildLast(process);
+      return {trace, process, gpu, other};
+    }
+
+    const source = createTree();
+    source.process.expand();
+    source.gpu.expand();
+    source.other.collapse();
+    const json = JsonSerialize(serializeAppState(source.trace));
+    const state = parseAppState(JSON.parse(json));
+    expect(state.ok).toBe(true);
+    if (!state.ok) return;
+
+    const target = createTree();
+    const inserted = new TrackNode({name: 'New group'});
+    inserted.addChildLast(new TrackNode({uri: '/new'}));
+    target.process.addChildFirst(inserted);
+    deserializeAppStatePhase2(state.value, target.trace);
+    expect(target.process.expanded).toBe(true);
+    expect(target.gpu.expanded).toBe(true);
+    expect(target.other.collapsed).toBe(true);
+    expect(inserted.collapsed).toBe(true);
+  });
+
+  test('reveals legacy selections but respects an explicitly collapsed group', async () => {
+    const trace = createFakeTraceImpl({allowQueries: true});
+    trace.tracks.registerTrack(createMockTrack('test_track'));
+    const group = new TrackNode({name: 'Group'});
+    group.addChildLast(new TrackNode({uri: 'test_track'}));
+    trace.defaultWorkspace.addChildLast(group);
+    await trace.selection.selectTrackEvent('test_track', 123);
+    const state = serializeAppState(trace);
+
+    group.expand();
+    deserializeAppStatePhase2(state, trace);
+    expect(group.collapsed).toBe(true);
+
+    const legacy = parseAppState({version: 1, selection: state.selection});
+    expect(legacy.ok).toBe(true);
+    if (!legacy.ok) return;
+    deserializeAppStatePhase2(legacy.value, trace);
+    expect(group.expanded).toBe(true);
+  });
+
   test('serialize and deserialize TrackNode', () => {
     const root = new TrackNode({
       name: 'Group A',

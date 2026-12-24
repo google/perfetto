@@ -24,7 +24,7 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {

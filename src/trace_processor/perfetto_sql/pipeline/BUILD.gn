@@ -48,8 +48,6 @@ source_set("plan") {
     "aggregate.h",
     "catalog.cc",
     "catalog.h",
-    "column_pruning.cc",
-    "column_pruning.h",
     "cost.h",
     "expression.cc",
     "expression.h",
@@ -64,8 +62,6 @@ source_set("plan") {
     "logical_plan.cc",
     "logical_plan.h",
     "operation_registry.h",
-    "outer_join_simplification.cc",
-    "outer_join_simplification.h",
     "output_properties.cc",
     "output_properties.h",
     "physical_plan.cc",
@@ -74,6 +70,8 @@ source_set("plan") {
     "pipeline_sql.h",
     "plan_key.cc",
     "plan_key.h",
+    "plan_passes.cc",
+    "plan_passes.h",
     "plan_serialization.cc",
     "plan_serialization.h",
     "plan_types.h",
@@ -99,10 +97,8 @@ source_set("plan") {
 source_set("test_utils") {
   testonly = true
   sources = [
-    "logical_plan_test_utils.cc",
-    "logical_plan_test_utils.h",
-    "physical_plan_test_utils.cc",
-    "physical_plan_test_utils.h",
+    "plan_test_utils.cc",
+    "plan_test_utils.h",
   ]
   deps = [
     ":pipeline",
@@ -112,6 +108,7 @@ source_set("test_utils") {
     "../../core/common",
     "../../core/exec",
     "../../core/exec:test_utils",
+    "../../core/util",
     "operations",
   ]
 }

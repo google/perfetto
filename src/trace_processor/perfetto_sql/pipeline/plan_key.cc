@@ -76,7 +76,7 @@ PlanKey PlanKey::Random() {
 }
 
 uint64_t PlanKey::Stamp(Use use, std::string_view data) const {
-  std::string in(1, static_cast<char>(use));
+  std::string in(1, static_cast<char>(use.index()));
   in.append(data);
   return SipHash(k0_, k1_, in);
 }

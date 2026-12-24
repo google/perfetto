@@ -30,16 +30,11 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/assert_type.h"
-#include "src/trace_processor/core/exec/breaker.h"
-#include "src/trace_processor/core/exec/combine_batches.h"
 #include "src/trace_processor/core/exec/expand.h"
-#include "src/trace_processor/core/exec/grouped_sort.h"
+#include "src/trace_processor/core/exec/limit.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
-#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/exec/sort.h"
-#include "src/trace_processor/core/exec/top_k.h"
-#include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
@@ -100,7 +95,7 @@ void PlaceExpands(core::ObjectArena& arena,
     }
     placed.push_back(step);
   }
-  if (outputs && mode == LoweringContext::SparseOutputs::kLend) {
+  if (outputs && mode.Is<LoweringContext::LendSparse>()) {
     *steps = std::move(placed);
     return;
   }
@@ -129,7 +124,7 @@ void SetUnreadColumns(uint32_t source_columns,
   std::vector<uint32_t> widths = {source_columns};
   for (size_t i = 0; i < steps->size(); ++i) {
     Describe((*steps)[i], &columns[i]);
-    widths.push_back(columns[i].keeps == ex::StepColumns::Keeps::kNone
+    widths.push_back(columns[i].keeps.Is<ex::StepColumns::KeepNone>()
                          ? columns[i].added
                          : widths[i] + columns[i].added);
   }
@@ -143,7 +138,7 @@ void SetUnreadColumns(uint32_t source_columns,
   }
   for (size_t i = steps->size(); i-- > 0;) {
     const ex::StepColumns& step = columns[i];
-    bool keeps_all = step.keeps == ex::StepColumns::Keeps::kAll;
+    bool keeps_all = step.keeps.Is<ex::StepColumns::KeepAll>();
     LoweredStep& held = (*steps)[i];
     // Now by column of the step's input.
     if (keeps_all) {
@@ -269,7 +264,7 @@ void Lowering::Apply(const input_step::WalkTree& step) {
   }
   uint32_t node = QueryPosition(step.node_number);
   uint32_t parent = QueryPosition(step.parent_number);
-  if (step.direction == TreeDirection::kUp) {
+  if (step.direction.Is<TreeUp>()) {
     AddOperator(New<ex::TreeChildFirst>(node, parent, step.stage));
   } else {
     AddOperator(New<ex::TreeParentFirst>(node, parent, step.stage));
@@ -369,21 +364,21 @@ std::optional<uint32_t> Lowering::TakeParam(const PlanNode& node,
                                             uint32_t condition) {
   PlannedParam& value =
       plan_->bound_.planned[plan().IdOf(node)].params[condition];
-  PERFETTO_CHECK(value.state != PlannedParam::State::kUnplanned &&
-                 value.state != PlannedParam::State::kTaken);
-  if (value.state == PlannedParam::State::kNone) {
+  PERFETTO_CHECK(!value.state.Is<PlannedParam::UnplannedParam>() &&
+                 !value.state.Is<PlannedParam::TakenParam>());
+  if (value.state.Is<PlannedParam::NoParam>()) {
     return std::nullopt;
   }
   PhysicalPlan& out = *plan_->out_;
   auto index = static_cast<uint32_t>(out.params_.size());
-  if (value.state == PlannedParam::State::kConstant &&
+  if (value.state.Is<PlannedParam::ConstantParam>() &&
       value.op.Is<core::Glob>()) {
     ex::AttachGlob(&value.value, *context().pool, value.match_pool);
   }
   out.params_.push_back(std::move(value.value));
   out.param_sources_.push_back({value.state, std::move(value.literals),
                                 value.type, value.op, value.match_pool});
-  value.state = PlannedParam::State::kTaken;
+  value.state = PlannedParam::TakenParam{};
   return index;
 }
 
@@ -412,7 +407,7 @@ const Bindings::Dataframe& Lowering::QueryDataframe(
 const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {
   // Chosen first: a sort serving in place keeps sparse columns unexpanded.
   if (outputs && !operators_.empty() &&
-      context().sorted_outputs == LoweringContext::SortedOutputs::kInPlace) {
+      context().sorted_outputs.Is<LoweringContext::SortedInPlace>()) {
     auto* last = std::get_if<ex::Breaker*>(&operators_.back());
     if (last && (*last)->Is<ex::Sort>()) {
       static_cast<ex::Sort&>(**last).ServeInPlace();

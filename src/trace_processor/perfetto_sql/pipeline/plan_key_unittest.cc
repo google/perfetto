@@ -43,10 +43,10 @@ TEST(PlanKeyTest, SipHashMatchesReferenceVectors) {
 
 TEST(PlanKeyTest, StampsDependOnUseAndKey) {
   PlanKey key(kK0, kK1);
-  EXPECT_NE(key.Stamp(PlanKey::Use::kPlan, "x"),
-            key.Stamp(PlanKey::Use::kTable, "x"));
-  EXPECT_NE(key.Stamp(PlanKey::Use::kPlan, "x"),
-            PlanKey(kK0, kK1 + 1).Stamp(PlanKey::Use::kPlan, "x"));
+  EXPECT_NE(key.Stamp(PlanKey::PlanStamp{}, "x"),
+            key.Stamp(PlanKey::TableStamp{}, "x"));
+  EXPECT_NE(key.Stamp(PlanKey::PlanStamp{}, "x"),
+            PlanKey(kK0, kK1 + 1).Stamp(PlanKey::PlanStamp{}, "x"));
 }
 
 }  // namespace

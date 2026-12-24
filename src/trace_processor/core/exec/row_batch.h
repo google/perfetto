@@ -19,19 +19,196 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
-#include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/object_arena.h"
+#include "src/trace_processor/core/util/run_arenas.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// What one run of a pipeline holds, beyond the states of its steps: the
+// arenas its steps' run members are made in, which ending the run clears, and
+// the other pipelines it used, whose runs end with it.
+struct RunMemory {
+  // Whether ending a run has anything to do.
+  bool empty() const {
+    return run.empty() && scratch.empty() && values.empty() && uses.empty();
+  }
+
+  RunArena run;
+  ScratchArena scratch;
+  ValueArena values;
+  FlexVector<uint32_t> uses;
+};
+
+struct ParamValue;
+class OperatorState;
+class RowBatch;
+class Pipelines;
+
+// What one execution of a plan shares as it runs: the storage the batches'
+// own columns are in, the states of its steps, what each pipeline's run holds,
+// and the run's first failure.
+//
+// A step takes a buffer for each column it fills, sized for the column's
+// values, and hands it to the batch; once no batch holds it, the buffer comes
+// back to be taken again (see BufferPool). States are made once and kept for
+// every run (see OperatorState); each pipeline has its own RunMemory, which
+// ending its run clears.
+//
+// Must outlive every batch holding one of its buffers.
+class Context {
+ public:
+  Context();
+  ~Context();
+  Context(const Context&) = delete;
+  Context& operator=(const Context&) = delete;
+
+  // A buffer no batch holds, for values `width` bytes wide (see ValueWidth),
+  // holding whatever it last held.
+  ColumnBuffer TakeBuffer(uint32_t width) { return buffers_.Take(width); }
+
+  // The bytes of value storage taken for buffers so far, held or free.
+  uint64_t allocated_buffer_bytes() const { return buffers_.allocated_bytes(); }
+
+  // A shared buffer for columns with no values: every row is null and every
+  // value is zero.
+  const ColumnBuffer& NullBuffer();
+
+  // The next run's params: the values its operators compare with, already
+  // cast (see ParamValue). Nothing is copied: the caller keeps them alive and
+  // unchanged until the run ends.
+  void SetParams(base::Span<const ParamValue> params) { params_ = params; }
+  base::Span<const ParamValue> params() const { return params_; }
+
+  // The plan's pipelines besides its main one, which its steps read by id
+  // (see Pipelines). Set before any state of the plan is made.
+  void SetPipelines(const Pipelines* pipelines);
+
+  // What pipeline `id`'s sink built: built by running the pipeline to its end
+  // the first time it is asked for in a run. When to build is decided here
+  // alone, so an executor could build sinks first instead.
+  base::StatusOr<OperatorState*> BuildSink(uint32_t id);
+
+  // What pipeline `id`'s sink built, or null if it is not built in this run.
+  OperatorState* IfBuilt(uint32_t id) const;
+
+  // The next batch of pipeline `id`, streamed, started the first time it is
+  // asked for in a run. Null at its end or on failure (see failed()).
+  RowBatch* NextBatch(uint32_t id);
+
+  // Ends the run of pipeline `id` and of what its sink built, so the next asks
+  // for them afresh.
+  void EndPipelineRun(uint32_t id);
+
+  // Ends the run of the plan's main pipeline: clears its RunMemory and ends
+  // the runs of the pipelines it used, once a run. The failure stays until
+  // the next run starts (see StartRun()).
+  void EndRun() {
+    if (!main_ended_) {
+      main_ended_ = true;
+      if (!main_.empty()) {
+        EndRun(main_);
+      }
+    }
+  }
+
+  // Starts a run of the plan's main pipeline, whose last run has ended.
+  void StartRun() {
+    main_ended_ = false;
+    ClearFailure();
+  }
+
+  // Records why the run failed. Only the first failure is kept.
+  void Fail(base::Status status);
+  void ClearFailure() {
+    if (!error_.ok()) {
+      error_ = base::OkStatus();
+    }
+  }
+  // The run's first failure, or ok.
+  const base::Status& error() const { return error_; }
+  bool failed() const { return !error_.ok(); }
+
+  // Makes a step's state, passing `this` first. It lives as long as the
+  // context.
+  template <typename T, typename... Args>
+  T* NewState(Args&&... args) {
+    static_assert(std::is_trivially_destructible_v<T>,
+                  "a state is plain data: anything with storage of its own "
+                  "lives in an arena");
+    return states_.New<T>(*this, std::forward<Args>(args)...);
+  }
+
+  // What a state being made keeps, in its pipeline's memory (see operator.h).
+  template <typename T, typename... Args>
+  T& NewForRun(Args&&... args) {
+    return *making().run.New<T>(std::forward<Args>(args)...);
+  }
+  template <typename T, typename... Args>
+  T& NewScratch(Args&&... args) {
+    return *making().scratch.New<T>(std::forward<Args>(args)...);
+  }
+  template <typename T>
+  T& NewValue(T initial = T()) {
+    return *making().values.New<T>(initial);
+  }
+  template <typename T, typename... Args>
+  T& NewForState(Args&&... args) {
+    return *states_.New<T>(std::forward<Args>(args)...);
+  }
+
+  // Ends pipeline `id`'s run with the run of the pipeline being made.
+  void AddUse(uint32_t id) { making().uses.push_back(id); }
+
+ private:
+  RunMemory& making() {
+    PERFETTO_DCHECK(making_);
+    return *making_;
+  }
+
+  // A pipeline's states, made the first time it runs and kept for the next
+  // runs, which end them instead.
+  struct Slot {
+    OperatorState* pipeline = nullptr;
+    OperatorState* state = nullptr;
+    RunMemory memory;
+    bool running = false;
+    bool built = false;
+  };
+
+  // Starts a run of pipeline `id`.
+  Slot& Start(uint32_t id);
+  void EndRun(RunMemory& memory);
+
+  // Declared before `nulls_` and the pipelines' states, so it outlives them.
+  BufferPool buffers_;
+  ColumnBuffer nulls_;
+  base::Span<const ParamValue> params_;
+  const Pipelines* pipelines_ = nullptr;
+  // By pipeline, sized once, as running a pipeline can run another within it.
+  std::unique_ptr<Slot[]> slots_;
+  uint32_t slot_count_ = 0;
+  base::Status error_;
+  // Declared after `buffers_` and `nulls_`, so what holds their buffers goes
+  // first.
+  RunMemory main_;
+  bool main_ended_ = false;
+  RunMemory* making_ = &main_;
+  ObjectArena states_;
+};
 
 // A batch of columns, all with the same rows, and which of those rows are
 // kept.
@@ -112,6 +289,8 @@ class RowBatch {
   // Adds `view`, which is onto `buffer`: one filled for this batch, or one
   // another batch is onto, null if that borrows its storage.
   void AddColumn(const ColumnView& view, ColumnBuffer buffer);
+  // Adds every column of `other`, whose rows must be laid out as this one's.
+  void AddColumns(const RowBatch& other);
   // Adds `view`, onto storage which outlives the run, such as a dataframe's.
   // Storage refilled before then must be in a buffer instead.
   void AddBorrowedColumn(const ColumnView& view) {
@@ -210,7 +389,7 @@ class FlatColumnReader {
         start_(column.start()),
         validity_(column.validity()),
         indices_(selection.prefix() ? nullptr : selection.indices()) {
-    PERFETTO_DCHECK(column.kind() == ColumnView::Kind::kFlat);
+    PERFETTO_DCHECK(column.kind().Is<ColumnView::FlatColumn>());
     PERFETTO_DCHECK(column.type().Is<typename TypeTagFor<T>::type>());
   }
 
@@ -231,6 +410,40 @@ class FlatColumnReader {
   // The selection's rows, or null when they are its first: read once, not
   // through the selection for every row.
   const uint16_t* indices_;
+};
+
+// Combines small batches column by column, copying the rows each keeps into
+// one buffer per column. Copying preserves duplicates, nulls and
+// floating-point bits. String IDs refer to the process-lifetime pool; string
+// payloads are not copied.
+class BatchBuffer {
+ public:
+  uint32_t size() const { return size_; }
+  // Copies the rows `in` keeps, into buffers taken from `context`.
+  void Append(const RowBatch& in, Context& context);
+  // Fills `out` with the rows combined, and empties the buffer.
+  void Take(RowBatch& out);
+  void Clear() {
+    size_ = 0;
+    for (auto& column : columns_) {
+      column.packed = ColumnBuffer();
+      column.nullable = false;
+    }
+  }
+  // Ends a run (see NewForRun()): the buffers go back to the
+  // pool.
+  void EndRun(uint64_t) { Clear(); }
+
+ private:
+  struct Column {
+    // The rows combined so far.
+    ColumnBuffer packed;
+    // The first batch's view, saying what the column holds.
+    ColumnView view;
+    bool nullable = false;
+  };
+  uint32_t size_ = 0;
+  std::vector<Column> columns_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

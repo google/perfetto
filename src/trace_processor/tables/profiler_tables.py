@@ -1513,7 +1513,7 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
         ),
         C('source', CppString()),
         C('operation', CppString()),
-        C('timestamp', CppInt64()),
+        C('timestamp', CppInt64(), cpp_access=CppAccess.READ),
         C('upid', CppOptional(CppUint32())),
         C(
             'utid',

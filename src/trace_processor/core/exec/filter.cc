@@ -38,15 +38,9 @@
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/match.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/variant.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -82,14 +76,13 @@ PERFETTO_ALWAYS_INLINE inline Rows MaybeMaterialize(Rows r) {
 // are not otherwise.
 Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
   r = MaybeMaterialize(r);
-  const auto* data =
-      static_cast<const Variant*>(column.data()) + column.start();
+  const auto* data = column.Values<Variant>();
   uint32_t* rows = r.rows;
   uint32_t kept = 0;
   for (uint32_t i = 0; i < r.count; ++i) {
     uint32_t row = rows[i];
     rows[kept] = row;
-    kept += (data[row].type == Variant::Type::kNull) == nulls;
+    kept += data[row].type.Is<Null>() == nulls;
   }
   r.count = kept;
   return r;
@@ -122,7 +115,7 @@ Rows KeepFlatNulls(const BitVector& validity,
 PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
                                   bool nulls,
                                   Rows r) {
-  if (column.kind() == ColumnView::Kind::kVariant) {
+  if (column.kind().Is<ColumnView::VariantColumn>()) {
     return KeepVariantNulls(column, nulls, r);
   }
   if (const BitVector* validity = column.validity()) {
@@ -176,8 +169,7 @@ Rows Compare(const ColumnView& column,
     // The rows are a run, so the values are read in order with no list.
     if constexpr (std::is_same_v<T, String>) {
       if constexpr (std::is_same_v<O, Eq> || std::is_same_v<O, Ne>) {
-        const auto* data =
-            static_cast<const uint32_t*>(column.data()) + column.start();
+        const auto* data = column.Values<uint32_t>();
         using Cmp = std::conditional_t<std::is_same_v<O, Eq>, std::equal_to<>,
                                        std::not_equal_to<>>;
         r.count = static_cast<uint32_t>(
@@ -191,7 +183,7 @@ Rows Compare(const ColumnView& column,
       using M =
           StorageType::VariantTypeAtIndex<T,
                                           filter::CastFilterValueResult::Value>;
-      const auto* data = static_cast<const M*>(column.data()) + column.start();
+      const auto* data = column.Values<M>();
       // A local, not to be reloaded after every row written.
       M value = base::unchecked_get<M>(cast.value);
       r.count = static_cast<uint32_t>(
@@ -213,8 +205,7 @@ Rows Compare(const ColumnView& column,
         return KeepGlobMatches(column, *glob, pool, r);
       }
     }
-    const auto* data =
-        static_cast<const StringPool::Id*>(column.data()) + column.start();
+    const auto* data = column.Values<StringPool::Id>();
     if constexpr (std::is_same_v<O, Eq> || std::is_same_v<O, Ne>) {
       // Equal strings are the same string in the pool.
       static_assert(sizeof(StringPool::Id) == sizeof(uint32_t));
@@ -233,7 +224,7 @@ Rows Compare(const ColumnView& column,
     using M =
         StorageType::VariantTypeAtIndex<T,
                                         filter::CastFilterValueResult::Value>;
-    const auto* data = static_cast<const M*>(column.data()) + column.start();
+    const auto* data = column.Values<M>();
     M value = base::unchecked_get<M>(cast.value);
     kept =
         filter::Filter(data, begin, end, begin, value,
@@ -253,7 +244,7 @@ Rows KeepIn(const ColumnView& column,
   using M =
       StorageType::VariantTypeAtIndex<T,
                                       filter::CastFilterValueListResult::Value>;
-  const auto* data = static_cast<const M*>(column.data()) + column.start();
+  const auto* data = column.Values<M>();
   r = MaybeMaterialize(r);
   base::Span<uint32_t> rows(r.rows, r.rows + r.count);
   base::Span<uint32_t> dest = rows;
@@ -300,8 +291,7 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
                                         const StringPool& pool,
                                         Rows r) {
   r = MaybeMaterialize(r);
-  const auto* data =
-      static_cast<const StringPool::Id*>(column.data()) + column.start();
+  const auto* data = column.Values<StringPool::Id>();
   uint32_t* rows = r.rows;
   uint32_t count = r.count;
   uint32_t kept = 0;
@@ -382,21 +372,22 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
     r.count = 0;
     return r;
   }
-  if (lent.kind() == ColumnView::Kind::kVariant || lent.validity() != nullptr) {
+  if (lent.kind().Is<ColumnView::VariantColumn>() ||
+      lent.validity() != nullptr) {
     r = KeepNulls(lent, /*nulls=*/false, r);
   }
   if (cast.validity != filter::CastFilterValueResult::kValid || r.count == 0) {
     return r;
   }
   ColumnView column = lent;
-  if (lent.kind() == ColumnView::Kind::kSparse) {
+  if (lent.kind().Is<ColumnView::SparseColumn>()) {
     auto* values = reinterpret_cast<uint8_t*>(sparse_values);
     auto gathered = ValueWidth(lent.type()) == sizeof(uint32_t)
                         ? GatherSparse<sizeof(uint32_t)>(lent, r, values)
                         : GatherSparse<sizeof(uint64_t)>(lent, r, values);
     column = gathered.first;
     r = gathered.second;
-  } else if (lent.kind() == ColumnView::Kind::kSequence) {
+  } else if (lent.kind().Is<ColumnView::SequenceColumn>()) {
     column =
         GatherSequence(lent, r, reinterpret_cast<uint32_t*>(sparse_values));
   }
@@ -463,7 +454,7 @@ PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
     if (PERFETTO_UNLIKELY(c.op.IsAnyOf<NullOp>())) {
       r = KeepNulls(column, c.op.Is<IsNull>(), r);
     } else {
-      PERFETTO_DCHECK(column.kind() != ColumnView::Kind::kVariant);
+      PERFETTO_DCHECK(!column.kind().Is<ColumnView::VariantColumn>());
       PERFETTO_DCHECK(c.param < s.context().params().size());
       const ParamValue& cast = values[c.param];
       // A dense nullable flat column's null slots hold values, so a number
@@ -475,7 +466,7 @@ PERFETTO_ALWAYS_INLINE void Filter::KeepConditions(RowBatch& batch,
                          !c.op.Is<Ne>();
       if (PERFETTO_UNLIKELY(
               cast.validity != filter::CastFilterValueResult::kValid ||
-              column.kind() != ColumnView::Kind::kFlat || nulls_first)) {
+              !column.kind().Is<ColumnView::FlatColumn>() || nulls_first)) {
         r = ApplySlow(column, c.op, cast, *pool_, s.sparse_values.data(), r);
       } else {
         CompareFn fn = kCompareTable[c.op.index()][column.type().index()];

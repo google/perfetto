@@ -36,59 +36,50 @@ AS
 FROM (
   WITH
     suspend_slice_from_minimal AS (
-      SELECT
-        ts,
-        dur,
-        coalesce(
-          lead(ts) OVER (PARTITION BY t.machine_id ORDER BY ts),
-          trace_end()
-        )
-        - ts
-        - dur AS duration_gap,
-        t.machine_id
+      SELECT s.ts, s.dur, t.machine_id
       FROM track AS t
-      JOIN slice AS s
-        ON s.track_id = t.id
+      JOIN slice AS s ON s.track_id = t.id
       WHERE
         t.name = 'Suspend/Resume Minimal'
     ),
     suspend_slice_latency AS (
+      SELECT s.ts, s.dur, t.machine_id
+      FROM slice AS s
+      JOIN track AS t ON s.track_id = t.id
+      WHERE
+        t.name = 'Suspend/Resume Latency'
+        AND (s.name = 'syscore_resume(0)' OR s.name = 'timekeeping_freeze(0)')
+        AND s.dur != -1
+        AND NOT EXISTS (
+          SELECT 1
+          FROM suspend_slice_from_minimal AS m
+          WHERE
+            m.machine_id = t.machine_id
+        )
+    ),
+    suspend_slice AS (
       SELECT
         ts,
         dur,
-        coalesce(
-          lead(ts) OVER (PARTITION BY track.machine_id ORDER BY ts),
-          trace_end()
-        )
-        - ts
-        - dur AS duration_gap,
-        track.machine_id
-      FROM slice
-      JOIN track
-        ON slice.track_id = track.id
-      WHERE
-        track.name = 'Suspend/Resume Latency'
-        AND (slice.name = 'syscore_resume(0)'
-        OR slice.name = 'timekeeping_freeze(0)')
-        AND dur != -1
-        AND NOT EXISTS (
-          SELECT *
-          FROM suspend_slice_from_minimal
-          WHERE
-            suspend_slice_from_minimal.machine_id = track.machine_id
-        )
-    ),
-    suspend_slice_pre_filter AS (
-      SELECT ts, dur, duration_gap, machine_id FROM suspend_slice_from_minimal
-      UNION ALL
-      SELECT ts, dur, duration_gap, machine_id FROM suspend_slice_latency
+        machine_id,
+        lead(ts) OVER (PARTITION BY machine_id ORDER BY ts) AS next_ts
+      FROM (
+        SELECT ts, dur, machine_id FROM suspend_slice_from_minimal
+        UNION ALL
+        SELECT ts, dur, machine_id FROM suspend_slice_latency
+      )
     )
-  -- Filter out all the slices that overlapped with the following slices.
-  -- This happens with data loss where we lose start and end slices for suspends.
-  SELECT ts, dur, machine_id, 'suspended' AS power_state
-  FROM suspend_slice_pre_filter
+  -- Drop a suspend that overlaps the next one, which happens with data loss.
+  -- An unclosed suspend lasts until the trace ends, so keep it only if it is
+  -- the last one.
+  SELECT
+    ts,
+    iif(dur = -1, trace_end() - ts, dur) AS dur,
+    machine_id,
+    'suspended' AS power_state
+  FROM suspend_slice
   WHERE
-    duration_gap >= 0
+    iif(dur = -1, next_ts IS NULL, ts + dur <= coalesce(next_ts, trace_end()))
 )
 |> INTERVAL FILL GAPS WITH (
   SELECT trace_start() AS ts, trace_dur() AS dur, 'awake' AS power_state

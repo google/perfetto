@@ -235,7 +235,8 @@ class StorageTablesPlugin : public Plugin<StorageTablesPlugin> {
            s.thread_state_table().mutations() + s.log_table().mutations() +
            s.heap_graph_object_table().mutations() +
            s.heap_graph_table().mutations() + s.state_table().mutations() +
-           s.profiler_sample_table().mutations();
+           s.profiler_sample_table().mutations() +
+           s.vulkan_memory_allocations_table().mutations();
   }
 
   std::pair<int64_t, int64_t> GetTimestampBounds() override {
@@ -291,6 +292,14 @@ class StorageTablesPlugin : public Plugin<StorageTablesPlugin> {
     if (const auto& ps = s.profiler_sample_table(); ps.row_count() > 0) {
       start_ns = std::min(ps[0].ts(), start_ns);
       end_ns = std::max(ps[ps.row_count() - 1].ts(), end_ns);
+    }
+    // Vulkan memory events that change no vulkan.mem.* counter (e.g. buffer and
+    // image metadata, unmatched destroys or zero-size allocations) are in no
+    // other table.
+    for (auto it = s.vulkan_memory_allocations_table().IterateRows(); it;
+         ++it) {
+      start_ns = std::min(it.timestamp(), start_ns);
+      end_ns = std::max(it.timestamp(), end_ns);
     }
     return {start_ns, end_ns};
   }

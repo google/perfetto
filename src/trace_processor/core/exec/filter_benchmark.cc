@@ -37,10 +37,8 @@
 #include "src/trace_processor/core/dataframe/cursor_impl.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -124,7 +122,7 @@ void RunExecutor(benchmark::State& state,
   const dataframe::Dataframe& df = s.df();
   Filter filter({{1, op, 0}}, &s.pool(), {});
   DataframeScan scan({&df.column(kId), &df.column(column)}, df.row_count(),
-                     ReadDirection::kForwards);
+                     Forwards{});
   ParamCaster<OneValue> caster =
       GetParamCaster<OneValue>(df.column_type(column), op);
   OneValue fetcher(value);

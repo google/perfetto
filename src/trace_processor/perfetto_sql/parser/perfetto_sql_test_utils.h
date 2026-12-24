@@ -28,7 +28,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
-#include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_test_utils.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/util/sql_argument.h"
 #include "test/gtest_and_gmock.h"

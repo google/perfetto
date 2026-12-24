@@ -40,7 +40,7 @@ import {
   type Row,
   STR_NULL,
 } from '../../trace_processor/query_result';
-import {Time} from '../../base/time';
+import {absTimeStrToIso8601, Time} from '../../base/time';
 import {type Dataset, UnionDataset} from '../../trace_processor/dataset';
 
 export type DistributionScope = 'track' | 'all';
@@ -195,7 +195,11 @@ export function renderDetails(
         right: m(Timestamp, {trace, ts: slice.ts}),
       }),
       exists(slice.absTime) &&
-        m(TreeNode, {left: 'Absolute Time', right: slice.absTime}),
+        slice.absTime.length > 0 &&
+        m(TreeNode, {
+          left: 'Absolute Time',
+          right: absTimeStrToIso8601(slice.absTime),
+        }),
       m(
         TreeNode,
         {

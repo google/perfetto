@@ -28,51 +28,43 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
-#include "src/trace_processor/core/exec/group_table.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/hash_aggregate.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
 
-// A flat column's values, starting at the column's first row.
-template <typename T>
-const T* Values(const ColumnView& column) {
-  return static_cast<const T*>(column.data()) + column.start();
-}
-
 constexpr uint32_t kNoBuildRow = GroupTable::kNoGroup;
 
 bool IsInteger(const ColumnView& column) {
-  return column.kind() == ColumnView::Kind::kSequence ||
-         (column.kind() == ColumnView::Kind::kFlat &&
+  return column.kind().Is<ColumnView::SequenceColumn>() ||
+         (column.kind().Is<ColumnView::FlatColumn>() &&
           column.type().IsAnyOf<IntegerType>());
 }
 
 // Calls `fn` with a reader of `column`'s rows as int64_t, specialized per type.
 template <typename Fn>
 PERFETTO_ALWAYS_INLINE auto WithIntegerReader(const ColumnView& column, Fn fn) {
-  if (column.kind() == ColumnView::Kind::kSequence) {
+  if (column.kind().Is<ColumnView::SequenceColumn>()) {
     return fn([&column](uint32_t row) { return int64_t{column.Index(row)}; });
   }
   auto read = [&fn](const auto* values) {
     return fn([values](uint32_t row) { return int64_t{values[row]}; });
   };
   if (column.type().Is<Int64>()) {
-    return read(Values<int64_t>(column));
+    return read(column.Values<int64_t>());
   }
   if (column.type().Is<Int32>()) {
-    return read(Values<int32_t>(column));
+    return read(column.Values<int32_t>());
   }
   PERFETTO_DCHECK((column.type().IsAnyOf<base::TypeSet<Id, Uint32>>()));
-  return read(Values<uint32_t>(column));
+  return read(column.Values<uint32_t>());
 }
 
 int64_t IntegerAt(const ColumnView& column, uint32_t row) {
@@ -255,9 +247,7 @@ base::Status JoinBuild::Hash(const RowBatch& in,
   b.groups.resize(in.size());
   if (std::optional<uint32_t> bad =
           FindGroups(b.table, true, in, keys, b.groups.data())) {
-    return base::ErrStatus(
-        "JOIN: key %u of the right side must be a column holding one type",
-        *bad + 1);
+    return KeyTypeError("JOIN", *bad);
   }
   Chain(b.table, b.groups.data(), in.size(), first, &b.before, &b.repeats);
   return base::OkStatus();
@@ -319,7 +309,7 @@ Join::Join(JoinSpec spec) : spec_(std::move(spec)) {
 }
 
 void Join::DescribeColumns(StepColumns* out) const {
-  out->keeps = StepColumns::Keeps::kAll;
+  out->keeps = StepColumns::KeepAll{};
   out->added = static_cast<uint32_t>(spec_.outputs.size());
   out->reads = FlexVector<uint32_t>::CopyOf(spec_.probe_keys);
   // Batches are passed on as they are, so sparse columns needn't be expanded.
@@ -349,7 +339,7 @@ OpResult Join::Execute(const RowBatch& in,
     // An inner join, or a left join with every row matched, has nothing to
     // add once no row has a build row left.
     if (!*more &&
-        (spec_.kind == JoinSpec::Kind::kInner || s.matched == in.size())) {
+        (spec_.kind.Is<JoinSpec::Inner>() || s.matched == in.size())) {
       s.started = false;
       return OpResult::kNeedMoreInput;
     }
@@ -445,7 +435,7 @@ void Join::FinishInput(const JoinBuild::Built& b,
                        RowBatch& out) const {
   s.started = false;
   out.CopyFrom(in);
-  if (spec_.kind == JoinSpec::Kind::kLeft) {
+  if (spec_.kind.Is<JoinSpec::Left>()) {
     out.mutable_selection().KeepMatching(s.paired, kNoBuildRow,
                                          /*equal=*/true);
   } else {

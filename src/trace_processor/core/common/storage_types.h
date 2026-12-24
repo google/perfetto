@@ -63,6 +63,9 @@ struct Null {
   using cpp_type = void;
 };
 
+// The type of one value: Null first, so zeroed memory holds nulls.
+using ValueType = base::TypeSet<Null, Int64, Double, String>;
+
 // TypeSet of all possible storage value types.
 using StorageType = base::TypeSet<Id, Uint32, Int32, Int64, Double, String>;
 
