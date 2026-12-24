@@ -178,19 +178,19 @@ class TypedCursor {
   // Calls `Dataframe:GetCellUnchecked` for the current row and specified
   // column.
   template <size_t C, typename D>
-  PERFETTO_ALWAYS_INLINE auto GetCellUnchecked(const D&) const {
-    return dataframe_->GetCellUncheckedInternal<C, D>(RowIndex());
+  PERFETTO_ALWAYS_INLINE auto GetCellUnchecked(const D& spec) const {
+    return dataframe_->GetCellUnchecked<C>(spec, RowIndex());
   }
 
   // Calls `Dataframe:SetCellUnchecked` for the current row, specified column
   // and the given `value`.
   template <size_t C, typename D>
   PERFETTO_ALWAYS_INLINE void SetCellUnchecked(
-      const D&,
+      const D& spec,
       const typename D::template column_spec<C>::mutate_type& value) {
     PERFETTO_DCHECK(mutable_);
     const_cast<Dataframe*>(dataframe_)
-        ->SetCellUncheckedInternal<C, D>(RowIndex(), value);
+        ->SetCellUnchecked<C>(spec, RowIndex(), value);
   }
 
  private:
@@ -231,7 +231,7 @@ class TypedCursor {
 
   bool NeedsPrepareCursor() const {
     if (PERFETTO_UNLIKELY(last_execution_generation_ !=
-                          dataframe_->replacement_generation_)) {
+                          dataframe_->replacement_generation())) {
       return true;
     }
     return PERFETTO_UNLIKELY(!prepared_finalized_ &&
@@ -239,9 +239,9 @@ class TypedCursor {
   }
 
   uint64_t GetMutations() const {
-    uint64_t mutations = dataframe_->non_column_mutations_;
+    uint64_t mutations = dataframe_->non_column_mutations();
     for (uint32_t col : mutation_columns_) {
-      mutations += dataframe_->column_ptrs_[col]->mutations;
+      mutations += dataframe_->column(col).mutations;
     }
     return mutations;
   }

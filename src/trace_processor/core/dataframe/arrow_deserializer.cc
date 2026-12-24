@@ -750,13 +750,8 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
       spec.column_names.size() > std::numeric_limits<uint32_t>::max()) {
     return base::ErrStatus("Invalid dataframe spec");
   }
-  FlexVector<const char*> column_names;
-  column_names.reserve(spec.column_names.size());
-  for (const std::string& name : spec.column_names) {
-    column_names.push_back(name.c_str());
-  }
-  Dataframe dataframe(pool, static_cast<uint32_t>(column_names.size()),
-                      column_names.data(), spec.column_specs.data());
+  std::vector<std::shared_ptr<Column>> columns =
+      Dataframe::CreateColumns(spec.column_specs);
 
   ASSIGN_OR_RETURN(LocatedBatches located, LocateBatches(data));
   std::unique_ptr<util::Decompressor> zstd;
@@ -766,7 +761,7 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   uint32_t expected_nodes = 0;
   uint32_t expected_buffers = 0;
   uint32_t expected_dictionaries = 0;
-  for (const auto& column : dataframe.columns_) {
+  for (const auto& column : columns) {
     if (column->storage.type().Is<core::Id>()) {
       continue;
     }
@@ -817,9 +812,9 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
                     DecompressorFor(batch.compressed, &zstd));
   uint32_t serialized_column = 0;
   uint32_t dictionary_index = 0;
-  for (uint32_t column_index = 0; column_index < dataframe.column_count();
+  for (uint32_t column_index = 0; column_index < columns.size();
        ++column_index) {
-    auto& column = *dataframe.columns_[column_index];
+    auto& column = *columns[column_index];
     if (column.storage.type().Is<core::Id>()) {
       column.storage.unchecked_get<Id>().size = batch.rows;
       continue;
@@ -888,8 +883,8 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
     }
     InstallValidity(nullability, std::move(validity), &column.null_storage);
   }
-  dataframe.row_count_ = batch.rows;
-  ++dataframe.non_column_mutations_;
+  Dataframe dataframe = Dataframe::FromColumns(
+      spec.column_names, std::move(columns), batch.rows, pool);
   dataframe.Finalize();
   return dataframe;
 }
