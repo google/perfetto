@@ -26,24 +26,40 @@
 
 namespace perfetto::trace_processor::core::internal {
 
+void* AllocExactFlexVector(uint64_t count, size_t width, size_t align) {
+  if (count == 0) {
+    return nullptr;
+  }
+  uint64_t bytes = count * width;
+  size_t alignment = SlabAlignment(bytes, align);
+  return base::AlignedAlloc(alignment, bytes);
+}
+
+GrownFlexVector AllocFlexVector(uint64_t capacity,
+                                uint64_t min_capacity,
+                                size_t width,
+                                size_t align) {
+  auto grown = static_cast<uint64_t>(static_cast<double>(capacity) *
+                                     kFlexVectorGrowthFactor);
+  uint64_t min_growth =
+      std::max<uint64_t>(1, kFlexVectorMinGrowthBytes / width);
+  uint64_t target = std::max({min_capacity, grown, min_growth});
+  void* out = AllocExactFlexVector(target, width, align);
+  return {out, target};
+}
+
 GrownFlexVector GrowFlexVector(void* data,
                                uint64_t used_bytes,
                                uint64_t capacity,
                                uint64_t min_capacity,
                                size_t width,
                                size_t align) {
-  auto grown = static_cast<uint64_t>(static_cast<double>(capacity) *
-                                     kFlexVectorGrowthFactor);
-  uint64_t target =
-      base::AlignUp(std::max(min_capacity, grown), kFlexVectorCapacityMultiple);
-  uint64_t bytes = target * width;
-  size_t alignment = SlabAlignment(bytes, align);
-  void* out = base::AlignedAlloc(alignment, bytes);
+  GrownFlexVector grown = AllocFlexVector(capacity, min_capacity, width, align);
   if (used_bytes) {
-    memcpy(out, data, used_bytes);
+    memcpy(grown.data, data, used_bytes);
   }
   base::AlignedFree(data);
-  return {out, target};
+  return grown;
 }
 
 }  // namespace perfetto::trace_processor::core::internal
