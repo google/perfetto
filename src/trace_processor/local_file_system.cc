@@ -26,6 +26,7 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
+#include "perfetto/ext/base/temp_file.h"
 
 namespace perfetto::trace_processor::io {
 namespace {
@@ -171,6 +172,15 @@ class LocalFileSystem final : public FileSystem {
 
   base::Status FileExists(const std::string& path, bool* exists) override {
     *exists = base::FileExists(path);
+    return base::OkStatus();
+  }
+
+  base::Status CreateTempFile(std::unique_ptr<File>* file) override {
+    auto tf = base::TempFile::Create(base::TempFile::LinkMode::kUnlinked);
+    if (!tf.ok()) {
+      return tf.status();
+    }
+    file->reset(new LocalFile("<temp>", tf->ReleaseFD()));
     return base::OkStatus();
   }
 };

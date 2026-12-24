@@ -25,6 +25,28 @@ import {
 // lands in one write; if that stops holding, writes are simply split.
 const MAX_WRITE_SIZE = 33 * 1024 * 1024;
 
+interface SyncAccessHandle {
+  read(buffer: ArrayBufferView, options?: {at?: number}): number;
+  write(buffer: ArrayBufferView, options?: {at?: number}): number;
+  truncate(newSize: number): void;
+  getSize(): number;
+  flush(): void;
+  close(): void;
+}
+
+interface PerfettoWasmHost {
+  opfsAvailable(): boolean;
+  opfsRead(offset: number, ptr: number | bigint, len: number): number;
+  opfsWrite(offset: number, ptr: number | bigint, len: number): number;
+  opfsTruncate(size: number): number;
+  opfsGetSize(): number;
+  opfsFlush(): number;
+}
+
+declare global {
+  var __perfettoHost: PerfettoWasmHost | undefined;
+}
+
 // The end-to-end interaction between JS and Wasm is as follows:
 // - [JS] Inbound data received by the worker (onmessage() in engine/index.ts).
 //   - [JS] onRpcDataReceived() (this file) writes the bytes straight into the
@@ -71,6 +93,7 @@ export class WasmBridge {
       },
     });
     const fn = connection.addFunction(this.onReply.bind(this), 'vpi');
+    await this.initHostBridge(connection);
     const init = connection.cwrap(
       'trace_processor_rpc_init',
       /* return=*/ 'pointer',
@@ -158,5 +181,63 @@ export class WasmBridge {
     // behaviour when used as an offset on HEAP8U.
     assertTrue(typeof val === 'number');
     return Number(val) >>> 0; // static_cast<uint32_t>
+  }
+
+  private async initHostBridge(
+    connection: TraceProcessor64.Module,
+  ): Promise<void> {
+    let handle: SyncAccessHandle | null = null;
+    try {
+      const storage = navigator.storage as
+        {getDirectory?: () => Promise<FileSystemDirectoryHandle>} | undefined;
+      const root = await storage?.getDirectory?.();
+      if (root !== undefined) {
+        const name = `perfetto_spill_${Math.random().toString(36).slice(2)}.bin`;
+        const fh = await root.getFileHandle(name, {create: true});
+        const createSync = (
+          fh as unknown as {
+            createSyncAccessHandle?: () => Promise<SyncAccessHandle>;
+          }
+        ).createSyncAccessHandle;
+        if (createSync !== undefined) {
+          handle = await createSync.call(fh);
+          handle.truncate(0);
+        }
+      }
+    } catch {
+      handle = null;
+    }
+
+    const withHandle = (fn: (h: SyncAccessHandle) => number): number => {
+      if (handle === null) return -1;
+      try {
+        return fn(handle);
+      } catch {
+        return -1;
+      }
+    };
+    const heapSlice = (ptr: number | bigint, len: number) => {
+      const addr = this.wasmPtrCast(ptr);
+      return connection.HEAPU8.subarray(addr, addr + len);
+    };
+
+    globalThis.__perfettoHost = {
+      opfsAvailable: () => handle !== null,
+      opfsRead: (offset, ptr, len) =>
+        withHandle((h) => h.read(heapSlice(ptr, len), {at: offset})),
+      opfsWrite: (offset, ptr, len) =>
+        withHandle((h) => h.write(heapSlice(ptr, len), {at: offset})),
+      opfsTruncate: (size) =>
+        withHandle((h) => {
+          h.truncate(size);
+          return 0;
+        }),
+      opfsGetSize: () => withHandle((h) => h.getSize()),
+      opfsFlush: () =>
+        withHandle((h) => {
+          h.flush();
+          return 0;
+        }),
+    };
   }
 }
