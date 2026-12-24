@@ -81,6 +81,34 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
     }
   }
 
+  bool ShouldMaterializeDescriptor(
+      const TrackDescriptorMaterializationContext& desc) override {
+    if (desc.utid()) {
+      return false;
+    }
+    auto ugpu_val = desc.GetDimension(ugpu_dim_);
+    if (!ugpu_val) {
+      return false;
+    }
+    tables::GpuTable::Id ugpu(static_cast<uint32_t>(*ugpu_val));
+    const auto& gpu_tracker = *trace_context_->gpu_tracker;
+    if (auto upid = desc.upid()) {
+      return !desc.GetDimension(gpu_hw_queue_dim_) &&
+             !desc.GetDimension(gpu_domain_dim_) &&
+             gpu_tracker.IsProcessGpuActive(*upid, ugpu);
+    }
+    if (auto hw_queue = desc.GetDimension(gpu_hw_queue_dim_)) {
+      return !desc.GetDimension(gpu_domain_dim_) &&
+             gpu_tracker.IsGpuHwQueueActive(ugpu,
+                                            static_cast<uint64_t>(*hw_queue));
+    }
+    if (auto domain = desc.GetDimension(gpu_domain_dim_)) {
+      return gpu_tracker.IsGpuDomainActive(ugpu,
+                                           static_cast<uint32_t>(*domain));
+    }
+    return gpu_tracker.IsGpuActive(ugpu);
+  }
+
  private:
   TraceProcessorContext* const trace_context_;
   const WellKnownDimensionId ugpu_dim_;

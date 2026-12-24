@@ -374,15 +374,20 @@ TrackId GpuEventParser::InternGpuCounterTrack(
               static_cast<StandardCounter>(spec.standard_counter())));
     }
   };
-  if (gpu_domain_id) {
-    return context_->track_tracker->InternTrack(
-        tracks::kGpuDomainCounterBlueprint,
-        tracks::Dimensions(ugpu.value, gpu, *gpu_domain_id, name),
-        tracks::DynamicName(name_id), args, tracks::DynamicUnit(unit_id));
-  }
-  return context_->track_tracker->InternTrack(
-      tracks::kGpuCounterBlueprint, tracks::Dimensions(ugpu.value, gpu, name),
-      tracks::DynamicName(name_id), args, tracks::DynamicUnit(unit_id));
+  TrackId track_id =
+      gpu_domain_id
+          ? context_->track_tracker->InternTrack(
+                tracks::kGpuDomainCounterBlueprint,
+                tracks::Dimensions(ugpu.value, gpu, *gpu_domain_id, name),
+                tracks::DynamicName(name_id), args,
+                tracks::DynamicUnit(unit_id))
+          : context_->track_tracker->InternTrack(
+                tracks::kGpuCounterBlueprint,
+                tracks::Dimensions(ugpu.value, gpu, name),
+                tracks::DynamicName(name_id), args,
+                tracks::DynamicUnit(unit_id));
+  gpu_counter_scopes_.Insert(track_id, CounterScope{ugpu, gpu_domain_id});
+  return track_id;
 }
 
 GpuEventParser::GroupMetadataMap GpuEventParser::BuildGroupMetadata(
@@ -512,6 +517,16 @@ void GpuEventParser::PushGpuCounterValues(
                              : counter.double_value();
     auto [last_it, inserted] =
         gpu_counter_last_id_.Insert(info->track_id, std::nullopt);
+    if (inserted) {
+      if (const auto* scope = gpu_counter_scopes_.Find(info->track_id)) {
+        if (scope->gpu_domain_id) {
+          context_->gpu_tracker->MarkGpuDomainActive(scope->ugpu,
+                                                     *scope->gpu_domain_id);
+        } else {
+          context_->gpu_tracker->MarkGpuActive(scope->ugpu);
+        }
+      }
+    }
     PushGpuCounterValue(ts, counter_val, info->track_id, info->forwards_looking,
                         &*last_it);
   }
@@ -806,6 +821,7 @@ void GpuEventParser::ParseGpuRenderStageEvent(
     StringId track_description = kNullStringId;
     StringId dimension_name = kNullStringId;
     uint64_t hw_queue_id = 0;
+    bool has_explicit_hw_queue_id = false;
     const char* source = nullptr;
 
     if (event.has_hw_queue_iid()) {
@@ -823,6 +839,7 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       }
       if (decoder->has_hw_queue_id()) {
         hw_queue_id = decoder->hw_queue_id();
+        has_explicit_hw_queue_id = true;
         if (decoder->name().size > 0) {
           track_name = context_->storage->InternString(decoder->name());
         }
@@ -1029,6 +1046,12 @@ void GpuEventParser::ParseGpuRenderStageEvent(
 
     if (opt_slice_id) {
       SliceId slice_id = *opt_slice_id;
+      auto ugpu = context_->gpu_tracker->GetOrCreateGpu(gpu_id);
+      if (has_explicit_hw_queue_id) {
+        context_->gpu_tracker->MarkGpuHwQueueActive(ugpu, hw_queue_id);
+      } else {
+        context_->gpu_tracker->MarkGpuActive(ugpu);
+      }
 
       if (event.has_event_id()) {
         context_->gpu_tracker->AddGpuRenderStageSlice(event.event_id(),
@@ -1165,6 +1188,7 @@ void GpuEventParser::ParseGpuMemTotalEvent(int64_t ts, ConstBytes blob) {
     track = context_->track_tracker->InternTrack(
         tracks::kGlobalGpuMemoryBlueprint,
         tracks::Dimensions(ugpu.value, gpu_id));
+    context_->gpu_tracker->MarkGpuActive(ugpu);
   } else {
     // Process emitting the packet can be different from the pid in the event.
     UniqueTid utid = context_->process_tracker->UpdateThread(pid, pid);
@@ -1172,6 +1196,7 @@ void GpuEventParser::ParseGpuMemTotalEvent(int64_t ts, ConstBytes blob) {
     track = context_->track_tracker->InternTrack(
         tracks::kProcessGpuMemoryBlueprint,
         tracks::Dimensions(ugpu.value, gpu_id, upid));
+    context_->gpu_tracker->MarkProcessGpuActive(upid, ugpu);
   }
   context_->event_tracker->PushCounter(
       ts, static_cast<double>(gpu_mem_total.size()), track);

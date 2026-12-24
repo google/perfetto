@@ -665,3 +665,69 @@ class Viz(TestSuite):
           "C","Track C's description"
         """),
     )
+
+  def test_track_event_gpu_hierarchy_summary_with_gpu_events(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { trusted_packet_sequence_id: 1 timestamp: 0 incremental_state_cleared: true
+          track_descriptor { uuid: 1 name: "NVIDIA H100"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 2 parent_uuid: 1 name: "Channels"
+            child_ordering: EXPLICIT } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 3 parent_uuid: 2 name: "Channel #1"
+            sibling_order_rank: 20
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 4 parent_uuid: 2 name: "Channel #0"
+            sibling_order_rank: 10
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 5 parent_uuid: 2 name: "Channel #2 (idle)"
+            sibling_order_rank: 30
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 2 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 6 parent_uuid: 1 name: "SM #0"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 0 } } }
+        packet { trusted_packet_sequence_id: 2 sequence_flags: 1
+          interned_data {
+            gpu_specifications { iid: 1 hw_queue_id: 0 name: "hw queue 0" }
+            gpu_specifications { iid: 2 hw_queue_id: 1 name: "hw queue 1" }
+            gpu_specifications { iid: 3 name: "kernel" category: COMPUTE }
+            gpu_counter_descriptors {
+              iid: 1 gpu_id: 0 gpu_domain_id: 0
+              counter_descriptor { specs { counter_id: 1 name: "Power" } }
+            }
+          } }
+        packet { trusted_packet_sequence_id: 2 sequence_flags: 2 timestamp: 50
+          gpu_render_stage_event {
+            event_id: 1 duration: 10 gpu_id: 0 hw_queue_iid: 1 stage_iid: 3 } }
+        packet { trusted_packet_sequence_id: 2 timestamp: 60
+          gpu_render_stage_event {
+            event_id: 2 duration: 10 gpu_id: 0 hw_queue_iid: 2 stage_iid: 3 } }
+        packet { trusted_packet_sequence_id: 2 timestamp: 70
+          gpu_counter_event { counter_descriptor_iid: 1
+            counters { counter_id: 1 int_value: 10 } } }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE viz.summary.track_event;
+        SELECT
+          g.name,
+          p.name AS parent_name,
+          g.has_data,
+          g.has_children,
+          g.order_id
+        FROM _track_event_tracks_ordered_groups AS g
+        LEFT JOIN track AS p ON p.id = g.parent_id
+        ORDER BY g.name;
+        """,
+        out=Csv("""
+          "name","parent_name","has_data","has_children","order_id"
+          "Channel #0","Channels",0,0,1
+          "Channel #1","Channels",0,0,2
+          "Channels","NVIDIA H100",0,1,1
+          "NVIDIA H100","[NULL]",0,1,1
+          "SM #0","NVIDIA H100",0,0,2
+        """),
+    )

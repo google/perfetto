@@ -36,6 +36,11 @@ void TrackEventExtensionParser::OnTrackDescriptorField(
     const TypedProtoField&,
     TrackDescriptorFieldContext*) {}
 
+bool TrackEventExtensionParser::ShouldMaterializeDescriptor(
+    const TrackDescriptorMaterializationContext&) {
+  return false;
+}
+
 void TrackEventExtensionParser::RegisterTrackEventExtension(uint32_t field_id) {
   PERFETTO_CHECK(!context_->parsers_by_field.Find(field_id));
   context_->parsers_by_field.Insert(field_id, this);

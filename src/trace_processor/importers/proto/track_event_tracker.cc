@@ -41,6 +41,7 @@
 #include "src/trace_processor/importers/common/tracks_common.h"
 #include "src/trace_processor/importers/common/tracks_internal.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
+#include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/importers/proto/track_event_sequence_state.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -222,7 +223,8 @@ uint64_t TrackEventTracker::DescriptorTrackReservation::HashDimensions(
 
 bool TrackEventTracker::ReserveDescriptorTrack(
     uint64_t uuid,
-    const DescriptorTrackReservation& reservation) {
+    const DescriptorTrackReservation& reservation,
+    std::optional<uint32_t> packet_sequence_id) {
   if (uuid == kDefaultDescriptorTrackUuid && reservation.parent_uuid) {
     context_->import_logs_tracker->RecordAnalysisLog(
         stats::track_descriptor_default_track_with_parent,
@@ -236,6 +238,14 @@ bool TrackEventTracker::ReserveDescriptorTrack(
   auto [it, inserted] = descriptor_tracks_state_.Insert(uuid, {reservation});
   if (inserted) {
     has_dimensions_ |= !reservation.dimensions.empty();
+    bool has_well_known_dimension = std::any_of(
+        reservation.dimensions.begin(), reservation.dimensions.end(),
+        [](const DescriptorTrackReservation::Dimension& d) {
+          return d.arg_key == d.name;
+        });
+    if (has_well_known_dimension) {
+      well_known_dimension_tracks_.push_back({uuid, packet_sequence_id});
+    }
     return true;
   }
   if (!it->reservation.IsForSameTrack(reservation)) {
@@ -706,6 +716,45 @@ void TrackEventTracker::OnFirstPacketOnSequence(uint32_t packet_sequence_id) {
   sequences_with_first_packet_.insert(packet_sequence_id);
 }
 
+void TrackEventTracker::OnEventsFullyExtracted(
+    const TrackEventExtensionParserContext& extension_parsers) {
+  std::vector<TrackDescriptorMaterializationContext::WellKnownDimension>
+      well_known_dims;
+  for (const auto& entry : well_known_dimension_tracks_) {
+    State* s = descriptor_tracks_state_.Find(entry.uuid);
+    if (!s || !s->resolved || s->track_id_or_factory) {
+      continue;
+    }
+    const DimensionVec& dims = ResolveDimensions(entry.uuid);
+    if (s->has_conflicting_dimensions) {
+      continue;
+    }
+    well_known_dims.clear();
+    for (const auto& d : dims) {
+      if (d.arg_key == d.name && d.int_value) {
+        well_known_dims.push_back({d.name, *d.int_value});
+      }
+    }
+    std::optional<UniquePid> upid;
+    std::optional<UniqueTid> utid;
+    if (s->resolved->scope() == ResolvedDescriptorTrack::Scope::kProcess) {
+      upid = s->resolved->upid();
+    } else if (s->resolved->scope() ==
+               ResolvedDescriptorTrack::Scope::kThread) {
+      utid = s->resolved->utid();
+    }
+    TrackDescriptorMaterializationContext ctx(
+        upid, utid, well_known_dims.data(), well_known_dims.size());
+    for (const auto& parser : extension_parsers.parsers) {
+      if (parser->ShouldMaterializeDescriptor(ctx)) {
+        InternDescriptorTrackForParent(entry.uuid, kNullStringId,
+                                       entry.packet_sequence_id);
+        break;
+      }
+    }
+  }
+}
+
 void TrackEventTracker::AddTrackArgs(
     uint64_t uuid,
     std::optional<uint32_t> packet_sequence_id,
@@ -814,6 +863,7 @@ const TrackEventTracker::DimensionVec& TrackEventTracker::ResolveDimensions(
   // Once per descriptor: a TrackDescriptor extension can contribute several
   // dimensions for one value (e.g. both the gpu and its ugpu).
   if (conflicting) {
+    state->has_conflicting_dimensions = true;
     RecordTrackError(stats::track_dimension_conflicting_value, uuid);
   }
   std::sort(dims.begin(), dims.end(), [](const auto& a, const auto& b) {
