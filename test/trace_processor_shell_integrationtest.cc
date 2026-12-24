@@ -641,6 +641,157 @@ TEST(TraceProcessorShellIntegrationTest, RemoteQueryRoundTrip) {
   EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
 }
 
+// Takes a few seconds in a debug build: long enough for a server's idle reaper
+// to tick while it runs. A release build may finish it sooner.
+constexpr char kLongQuery[] =
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c "
+    "WHERE x < 5000000) SELECT COUNT(*) AS n FROM c";
+
+TEST(TraceProcessorShellIntegrationTest,
+     ServerUnixIdleReapWaitsForARunningQuery) {
+  // A query longer than the idle timeout isn't cut short by the idle reaper,
+  // which reaps the server once the query is done.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server({ShellPath(), "server", "unix", "--path", sock,
+                           "--idle-start", "last-query", "--idle-timeout", "1s",
+                           trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  // Sent from here, so that it arrives well within the first second.
+  TraceProcessorRpcStream req;
+  auto* rpc = req.add_msg();
+  rpc->set_request(TraceProcessorRpc::TPM_QUERY_STREAMING);
+  rpc->mutable_query_args()->set_sql_query(kLongQuery);
+  std::string bytes = req.SerializeAsString();
+  auto client = base::UnixSocketRaw::CreateMayFail(base::SockFamily::kUnix,
+                                                   base::SockType::kStream);
+  ASSERT_TRUE(client && client.Connect(sock));
+  ASSERT_TRUE(client.SetRxTimeout(kDefaultTestTimeoutMs));
+  ASSERT_EQ(client.Send(bytes.data(), bytes.size()),
+            static_cast<ssize_t>(bytes.size()));
+
+  // Read until the server hangs up, once it's idle again.
+  std::string received;
+  char buf[4096];
+  for (;;) {
+    ssize_t n = client.Receive(buf, sizeof(buf));
+    if (n <= 0)
+      break;
+    received.append(buf, static_cast<size_t>(n));
+  }
+
+  // The whole result arrived: the server didn't reap itself mid-query.
+  TraceProcessorRpcStream resp;
+  ASSERT_TRUE(resp.ParseFromString(received));
+  bool last_batch = false;
+  for (const auto& msg : resp.msg()) {
+    if (msg.response() != TraceProcessorRpc::TPM_QUERY_STREAMING)
+      continue;
+    EXPECT_FALSE(msg.query_result().has_error());
+    for (const auto& batch : msg.query_result().batch())
+      last_batch |= batch.is_last_batch();
+  }
+  EXPECT_TRUE(last_batch);
+
+  EXPECT_TRUE(server.Wait(/*timeout_ms=*/15000));
+  EXPECT_EQ(server.status(), base::Subprocess::kTerminated);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixClientClosingMidQuery) {
+  // A client sends a long query and hangs up before its reply. The server
+  // goes on serving the next client.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server({ShellPath(), "server", "unix", "--path", sock,
+                           "--idle-timeout", "never", trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  TraceProcessorRpcStream req;
+  auto* rpc = req.add_msg();
+  rpc->set_request(TraceProcessorRpc::TPM_QUERY_STREAMING);
+  rpc->mutable_query_args()->set_sql_query(kLongQuery);
+  std::string bytes = req.SerializeAsString();
+  {
+    auto client = base::UnixSocketRaw::CreateMayFail(base::SockFamily::kUnix,
+                                                     base::SockType::kStream);
+    ASSERT_TRUE(client && client.Connect(sock));
+    ASSERT_EQ(client.Send(bytes.data(), bytes.size()),
+              static_cast<ssize_t>(bytes.size()));
+  }  // Hangs up.
+
+  auto result = RunShell({"query", "--remote", sock, "SELECT 200 + 61 AS v"});
+  EXPECT_EQ(result.exit_code, 0) << result.out;
+  EXPECT_THAT(result.out, HasSubstr("261"));
+  EXPECT_EQ(server.Poll(), base::Subprocess::kRunning);
+
+  server.KillAndWaitForTermination(SIGTERM);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixDaemonize) {
+  // --daemonize forks: the daemon serves queries, and `server kill` stops it.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  // The idle timeout ends the daemon even if the kill below never runs.
+  base::Subprocess launcher({ShellPath(), "server", "unix", "--daemonize",
+                             "--path", sock, "--idle-start", "last-query",
+                             "--idle-timeout", "30s", trace.path()});
+  launcher.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  launcher.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  launcher.Start();
+  // The parent exits once the daemon is up.
+  ASSERT_TRUE(launcher.Wait(kDefaultTestTimeoutMs));
+  ASSERT_EQ(launcher.returncode(), 0);
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  auto result = RunShell({"query", "--remote", sock, "SELECT 200 + 61 AS v"});
+  EXPECT_EQ(result.exit_code, 0) << result.out;
+  EXPECT_THAT(result.out, HasSubstr("261"));
+
+  auto kill = RunShell({"server", "kill", sock});
+  EXPECT_EQ(kill.exit_code, 0) << kill.out;
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
+TEST(TraceProcessorShellIntegrationTest, ServerUnixReapsWithAClientConnected) {
+  // An idle client doesn't keep the server up, and the server shuts down
+  // cleanly while the client is still connected.
+  auto trace = WriteSimpleSystrace();
+  base::TempDir dir = base::TempDir::Create();
+  std::string sock = dir.path() + "/s.sock";
+
+  base::Subprocess server({ShellPath(), "server", "unix", "--path", sock,
+                           "--idle-start", "last-query", "--idle-timeout", "2s",
+                           trace.path()});
+  server.args.stdout_mode = base::Subprocess::OutputMode::kDevNull;
+  server.args.stderr_mode = base::Subprocess::OutputMode::kDevNull;
+  server.Start();
+  ASSERT_TRUE(WaitForSocketBound(sock));
+
+  auto client = base::UnixSocketRaw::CreateMayFail(base::SockFamily::kUnix,
+                                                   base::SockType::kStream);
+  ASSERT_TRUE(client && client.Connect(sock));
+
+  EXPECT_TRUE(server.Wait(/*timeout_ms=*/15000));
+  EXPECT_EQ(server.status(), base::Subprocess::kTerminated);
+  EXPECT_EQ(server.returncode(), 0);
+  EXPECT_TRUE(WaitForFileState(sock, /*want_exists=*/false));
+}
+
 TEST(TraceProcessorShellIntegrationTest, ServerKill) {
   // `server kill` shuts down a running session and unlinks its socket.
   auto trace = WriteSimpleSystrace();
