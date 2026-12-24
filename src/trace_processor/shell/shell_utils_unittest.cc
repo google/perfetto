@@ -182,6 +182,31 @@ TEST(ShellUtilsTest, DisableFuchsia(ExportTraceToSqliteWritesToDisk)) {
   reloaded.reset();
 }
 
+// Verifies that SQL which reaches the export through a table name cannot attach
+// files other than the export's own output.
+TEST(ShellUtilsTest, DisableFuchsia(ExportTraceToSqliteOnlyAttachesOutput)) {
+  base::TempFile output = base::TempFile::Create().ValueOrDie();
+  base::TempDir temp_dir = base::TempDir::Create();
+  std::string other = temp_dir.path() + "/other.db";
+
+  FileSystemPlatform platform;
+  auto tp = TraceProcessor::CreateInstance(Config(), &platform);
+  {
+    auto it = tp->ExecuteQuery(
+        "INSERT INTO perfetto_tables(name) VALUES('a AS SELECT 1; "
+        "ATTACH DATABASE \"" +
+        MakeAttachUri(other) + "\" AS other; --')");
+    EXPECT_FALSE(it.Next());
+    ASSERT_TRUE(it.Status().ok()) << it.Status().c_message();
+  }
+
+  base::Status export_status = ExportTrace(
+      tp.get(), TraceProcessor::ExportFormat::kSqlite, output.path());
+  EXPECT_FALSE(export_status.ok());
+  EXPECT_FALSE(base::FileExists(other));
+  std::remove(other.c_str());
+}
+
 // Verifies SQL-only metric extension directories (empty protos/) succeed on
 // all builds, including Android-tree device builds without libprotobuf-full.
 TEST(ShellMetricsTest, LoadMetricExtensionProtosEmptyDirSucceeds) {
