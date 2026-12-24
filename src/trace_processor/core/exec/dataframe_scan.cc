@@ -24,6 +24,7 @@
 #include <utility>
 #include <variant>
 
+#include "perfetto/base/bits.h"
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
@@ -45,6 +46,44 @@
 
 namespace perfetto::trace_processor::core::exec {
 
+namespace {
+
+template <uint32_t kWidth>
+void ExpandSparseSlice(const void* data,
+                       const ChunkBits& bits,
+                       uint32_t offset,
+                       uint32_t count,
+                       uint8_t* dst) {
+  const auto* packed = static_cast<const uint8_t*>(data);
+  uint32_t slot = bits.CountSetBitsBefore(offset);
+  uint32_t end = offset + count;
+  uint32_t first_word = offset >> 6;
+  uint32_t last_word = (end - 1) >> 6;
+  for (uint32_t w = first_word; w <= last_word; ++w) {
+    uint64_t word = bits.data()[w];
+    if (w == first_word) {
+      word &= ~uint64_t{0} << (offset & 63);
+    }
+    if (w == last_word && (end & 63) != 0) {
+      word &= (uint64_t{1} << (end & 63)) - 1;
+    }
+    uint32_t base = w << 6;
+    while (word != 0) {
+      uint32_t bit = base + base::CountTrailZeros64(word);
+      if (packed) {
+        memcpy(dst + uint64_t{bit} * kWidth, packed + uint64_t{slot} * kWidth,
+               kWidth);
+      } else {
+        memcpy(dst + uint64_t{bit} * kWidth, &slot, sizeof(slot));
+      }
+      ++slot;
+      word &= word - 1;
+    }
+  }
+}
+
+}  // namespace
+
 DataframeWindows::DataframeWindows() = default;
 DataframeWindows::~DataframeWindows() = default;
 
@@ -59,19 +98,37 @@ void DataframeWindows::Init(
 void DataframeWindows::FillChunk(uint32_t chunk,
                                  uint32_t offset,
                                  uint32_t count,
+                                 Context& context,
                                  RowBatch& out) {
   for (uint32_t i = 0; i < columns_.size(); ++i) {
     const dataframe::Column& col = *columns_[i];
     const GatherSource& src = col.sources[chunk];
     StorageType type = col.storage.type();
     if (src.sparse) {
-      views_[i] =
-          ColumnView::Sparse(type.Is<Id>() ? StorageType{Uint32{}} : type,
-                             src.data, src.validity, offset);
-    } else if (!src.data) {
-      views_[i] = ColumnView::Sequence(src.validity, src.start + offset);
+      StorageType out_type = type.Is<Id>() ? StorageType{Uint32{}} : type;
+      uint32_t width = ValueWidth(out_type);
+      ColumnBuffer& buffer = buffers_[i];
+      if (!buffer.unshared()) {
+        buffer = context.TakeBuffer(width);
+      }
+      uint8_t* dst = buffer.chunk().Values<uint8_t>();
+      if (width == sizeof(uint32_t)) {
+        ExpandSparseSlice<sizeof(uint32_t)>(src.data, *src.validity, offset,
+                                            count, dst);
+      } else {
+        ExpandSparseSlice<sizeof(uint64_t)>(src.data, *src.validity, offset,
+                                            count, dst);
+      }
+      views_[i] = ColumnView::Reference(out_type, dst, src.validity, offset);
     } else {
-      views_[i] = ColumnView::Reference(type, src.data, src.validity, offset);
+      if (buffers_[i].unshared()) {
+        buffers_[i] = ColumnBuffer();
+      }
+      if (!src.data) {
+        views_[i] = ColumnView::Sequence(src.validity, src.start + offset);
+      } else {
+        views_[i] = ColumnView::Reference(type, src.data, src.validity, offset);
+      }
     }
   }
   out.SetColumns(views_.span(), buffers_);
@@ -79,6 +136,7 @@ void DataframeWindows::FillChunk(uint32_t chunk,
 }
 
 bool DataframeWindows::LendRows(base::Span<const uint32_t> rows,
+                                Context& context,
                                 RowBatch& out) {
   if (rows.empty()) {
     return false;
@@ -101,7 +159,7 @@ bool DataframeWindows::LendRows(base::Span<const uint32_t> rows,
     positions[i] = row - first;
     prev = row;
   }
-  FillChunk(chunk, first & kChunkMask, last - first + 1, out);
+  FillChunk(chunk, first & kChunkMask, last - first + 1, context, out);
   out.mutable_selection().Keep({positions, positions + count});
   return true;
 }
@@ -145,6 +203,7 @@ void RangeReader::Init(base::Span<const dataframe::Column* const> columns,
                        Context& context) {
   windows_ = &context.NewForState<DataframeWindows>();
   windows_->Init(columns);
+  context_ = &context;
 }
 
 bool RangeReader::ReadBackwards(RowBatch& out) {
@@ -156,7 +215,7 @@ bool RangeReader::ReadBackwards(RowBatch& out) {
   uint32_t from = std::max(range_.b, chunk << kChunkBits);
   uint32_t count = next_ - from;
   next_ = from;
-  windows_->FillChunk(chunk, from & kChunkMask, count, out);
+  windows_->FillChunk(chunk, from & kChunkMask, count, *context_, out);
   out.mutable_selection().Reverse();
   out.SetLast(next_ == range_.b);
   return true;

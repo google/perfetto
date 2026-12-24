@@ -51,12 +51,6 @@ struct StepColumns {
   FlexVector<uint32_t> reads;
   // Columns it reads back from rows it holds, so must hold even if unread.
   FlexVector<uint32_t> held_reads;
-  // The columns of `reads` the step reads as a scan lends them, sparse (see
-  // ColumnView::SparseColumn), so that they need no Expand before it.
-  FlexVector<uint32_t> reads_sparse;
-  // Whether an operator holds the columns a scan lends sparse as they are, so
-  // that only those it reads otherwise need an Expand before it.
-  bool keeps_sparse = false;
 };
 
 // The mutable state of one step (Source, Transform or Operator) for one run

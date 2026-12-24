@@ -209,8 +209,6 @@ class RowStore {
   FlexVector<uint32_t> stored_column_;
   // Whether any rows were packed.
   bool packed_ = false;
-  // Whether a column held is sparse, which only Place() can read.
-  bool holds_sparse_ = false;
   // When columns are not held: each batch held, viewed with every column.
   std::vector<std::unique_ptr<RowBatch>> views_;
   // Scratch: the columns held of a batch appended.

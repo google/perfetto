@@ -28,7 +28,6 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -239,7 +238,6 @@ void BM_TreeOrderNumberOnly(benchmark::State& state) {
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      Forwards{});
   FlexVector<Pipeline::Step> ops;
-  ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   Pipeline pipeline(scan, std::move(ops));
   Run(state, pipeline, rows, nullptr);
@@ -254,7 +252,6 @@ void BM_TreeParentFirst(benchmark::State& state) {
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      Forwards{});
   FlexVector<Pipeline::Step> ops;
-  ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   ops.push_back(arena.New<TreeParentFirst>(2u, 3u, "TREE"));
   Pipeline pipeline(scan, std::move(ops));
@@ -270,7 +267,6 @@ void BM_TreeChildFirst(benchmark::State& state) {
   DataframeScan scan({&df.column(0), &df.column(1)}, df.row_count(),
                      Forwards{});
   FlexVector<Pipeline::Step> ops;
-  ops.push_back(arena.New<Expand>(FlexVector<uint32_t>{1}));
   ops.push_back(arena.New<TreeNumberNodes>(0u, 1u, "TREE"));
   // A plan ends the pipeline in the breaker, and serves it to the next.
   Pipelines pipelines;

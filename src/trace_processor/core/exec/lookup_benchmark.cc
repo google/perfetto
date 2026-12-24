@@ -40,7 +40,6 @@
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -322,20 +321,6 @@ struct Wide {
   std::vector<uint32_t> rows;
 };
 
-// The scan lends the nullable columns of the first `k` sparse: lay them out,
-// as lowering would.
-FlexVector<Pipeline::Step> SparseExpands(ObjectArena& arena, uint32_t k) {
-  FlexVector<uint32_t> sparse;
-  for (uint32_t c = 1; c < k; c += 2) {
-    sparse.push_back(c);
-  }
-  FlexVector<Pipeline::Step> steps;
-  if (!sparse.empty()) {
-    steps.push_back(arena.New<Expand>(std::move(sparse)));
-  }
-  return steps;
-}
-
 struct SumCells : dataframe::CellCallback {
   void OnCell(int64_t v) { sum += v; }
   void OnCell(double) {}
@@ -380,7 +365,7 @@ void BM_IdEq_SortedScan(benchmark::State& state) {
                                 {&w.df->column(kWideCols),
                                  SortedScan::Search::BinarySearch{}, Eq{}, 0}},
                             &w.pool, Forwards{}),
-      SparseExpands(arena, k), {{Uint32{}, Eq{}}}, &w.pool);
+      FlexVector<Pipeline::Step>{}, {{Uint32{}, Eq{}}}, &w.pool);
   uint32_t i = 0;
   int64_t sum = 0;
   for (auto _ : state) {

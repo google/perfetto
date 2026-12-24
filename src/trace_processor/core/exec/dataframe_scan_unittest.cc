@@ -31,7 +31,6 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -63,26 +62,11 @@ class DataframeScanTest : public ::testing::Test {
     return std::move(*df);
   }
 
-  // Lays out every sparse column of `batch`, as the Expand lowering puts after
-  // a scan would.
-  void ExpandSparse(RowBatch& batch) {
-    FlexVector<uint32_t> sparse;
-    for (uint32_t c = 0; c < batch.column_count(); ++c) {
-      if (batch.column(c).kind().Is<ColumnView::SparseColumn>()) {
-        sparse.push_back(c);
-      }
-    }
-    Expand expand(std::move(sparse));
-    OperatorState* state = expand.MakeState(context_);
-    ASSERT_TRUE(expand.Process(batch, *state));
-  }
-
   std::vector<int64_t> Drain(const DataframeScan& scan, uint32_t column) {
     OperatorState* state = scan.MakeState(context_);
     RowBatch batch;
     std::vector<int64_t> out;
     while (scan.GetData(batch, *state)) {
-      ExpandSparse(batch);
       std::vector<int64_t> values = test::ReadColumn<int64_t>(batch, column);
       out.insert(out.end(), values.begin(), values.end());
     }
@@ -245,11 +229,9 @@ TEST_F(DataframeScanTest, ContractRetainedSparseExpansionSurvivesAdvance) {
   auto state = scan.MakeState(context_);
   RowBatch output, retained;
   ASSERT_TRUE(scan.GetData(output, *state));
-  ExpandSparse(output);
   auto expected = test::ReadNullableColumn<int64_t>(output, 0);
   retained.CopyFrom(output);
   ASSERT_TRUE(scan.GetData(output, *state));
-  ExpandSparse(output);
   EXPECT_EQ(test::ReadNullableColumn<int64_t>(retained, 0), expected);
   output.Reset();
   test::NewRun(state->context());
