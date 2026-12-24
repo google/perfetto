@@ -269,7 +269,13 @@ Diagram(Choice(0,
   Sequence(
     Choice(0, Terminal('COUNT'), Terminal('SUM'), Terminal('MIN'),
            Terminal('MAX')),
-    Terminal('('), NonTerminal('column'), Terminal(')'))))
+    Terminal('('), NonTerminal('column'), Terminal(')')),
+  Sequence(
+    Terminal('ARG_MAX'), Terminal('('), NonTerminal('arg'), Terminal(','),
+    NonTerminal('value'), Terminal(')')),
+  Sequence(
+    Terminal('PERCENTILE_DISC'), Terminal('('), NonTerminal('column'),
+    Terminal(','), NonTerminal('fraction'), Terminal(')'))))
 ```
 
 - **Forms:** Each aggregate needs an `AS` name. Expressions, `DISTINCT`,
@@ -278,13 +284,27 @@ Diagram(Choice(0,
   is not `NULL`.
 - **`SUM`, `MIN` and `MAX`** skip `NULL`s and return `NULL` if every value is
   `NULL`.
-- **Types:** `COUNT`, `MIN` and `MAX` take any column, and `SUM` a numeric one.
-  A column from a SQL source whose type is not known in advance is read as
-  integers, checked when the query runs.
-- **Results:** Counts are `LONG`. `SUM`, `MIN` and `MAX` give the type of their
-  column: `MIN` and `MAX` compare strings by their bytes, and doubles with
-  `-0.0` equal to `0.0`. An integer `SUM` which overflows is an error; a double
-  `SUM` adds its values in the order they arrive.
+- **`ARG_MAX(arg, value)`** gives `arg` on the row with the largest `value`,
+  such as the name of the longest slice. Rows whose `value` is `NULL` are
+  skipped, and it returns `NULL` if every `value` is. Of rows tied for the
+  largest, the first to arrive wins in `AGGREGATE`; elsewhere which one wins is
+  not defined. ClickHouse calls it `argMax`, DuckDB `arg_max`, and Trino, Spark
+  and Snowflake `max_by`.
+- **`PERCENTILE_DISC(column, fraction)`** gives the value that `fraction` of the
+  way through the column's values in order, so 0.5 for the median and 0.99 for
+  the 99th percentile. As in SQLite it rounds down to one of the values, and
+  skips `NULL`s. `fraction` is a number from 0 to 1 written in the query. It
+  keeps every value in memory. `OVER` with `ORDER BY` reads all the values so far
+  again for each new row, so is slow for partitions of many thousands of rows.
+- **Types:** `COUNT`, `MIN` and `MAX` take any column, and `SUM` and
+  `PERCENTILE_DISC` a numeric one. `ARG_MAX` takes any `arg` and a numeric
+  `value`. A column from a SQL source whose type is not known in advance is read
+  as integers, checked when the query runs.
+- **Results:** Counts are `LONG`. `SUM`, `MIN`, `MAX` and `PERCENTILE_DISC` give
+  the type of their column, and `ARG_MAX` that of its `arg`. `MIN` and `MAX`
+  compare strings by their bytes, and doubles with `-0.0` equal to `0.0`. An
+  integer `SUM` which overflows is an error; a double `SUM` adds its values in
+  the order they arrive.
 - **Scope:** Every aggregate reads the row from before the stage, so one
   aggregate cannot read another.
 - **Names:** An aggregate can take a name another column has. That name is then
@@ -331,17 +351,26 @@ Diagram(Choice(0,
   type. A condition is true if it is a number other than zero. Every branch is
   computed for every row, so integer arithmetic in a branch can overflow and fail
   the query on a row which does not take it.
+- `max(<expr>, <expr>, ...)` and `min(<expr>, <expr>, ...)`, the largest and
+  smallest of two or more numbers on one row, or null if any of them is. If any
+  is a floating-point value so is the result. Strings are not supported yet. With
+  one argument they are aggregates, for [`AGGREGATE`](#aggregate) and
+  [`OVER`](#window-functions).
 
 Anything else, such as calling another function, is not supported yet.
 
 ### Window functions {#window-functions}
 
 `SELECT` and `EXTEND` items can read values from other rows with `LEAD` and
-`LAG`:
+`LAG`, and aggregate them with any function of [`AGGREGATE`](#aggregate):
 
 ```
-LEAD|LAG(<expr> [, <offset> [, <default>]])
-  OVER ([PARTITION BY <column>, ...] [ORDER BY <column> [ASC|DESC], ...])
+LEAD|LAG(<expr> [, <offset> [, <default>]]) OVER (<window>)
+<function>(<column>, ...) OVER (<window>)
+COUNT(*) OVER (<window>)
+
+<window>:
+  [PARTITION BY <column>, ...] [ORDER BY <column> [ASC|DESC], ...]
 ```
 
 - `LEAD` gives `<expr>` on the row `<offset>` rows after the current one in its
@@ -350,6 +379,10 @@ LEAD|LAG(<expr> [, <offset> [, <default>]])
 - Where that row is outside the partition, the call gives `<default>`,
   computed on the current row, or `NULL` without one. `<default>` must have a
   type in common with `<expr>`, and both are converted to it.
+- An aggregate without `ORDER BY` gives each row the result for its whole
+  partition. With `ORDER BY` it gives a running result, of the rows up to and
+  including the current one. Rows which tie on `ORDER BY` are added together, so
+  they get the same result. This matches SQLite.
 - A call is an expression like any other, so `ts - LAG(ts) OVER (...)` works.
 - Without `PARTITION BY` all rows are one partition, and without `ORDER BY`
   rows keep the order they reach the stage in. Rows which tie on `ORDER BY`
@@ -361,8 +394,8 @@ LEAD|LAG(<expr> [, <offset> [, <default>]])
   calls read.
 
 Frames (`ROWS`, `RANGE`, `GROUPS`, `BETWEEN`, `EXCLUDE`), `FILTER`, named
-windows, other window functions, aggregates with `OVER`, `NULLS FIRST` and
-`NULLS LAST`, keys other than columns and offsets other than integer literals
+windows, other window functions, `NULLS FIRST` and `NULLS LAST`, keys and
+aggregate arguments other than columns, and offsets other than integer literals
 are not supported yet.
 
 ---

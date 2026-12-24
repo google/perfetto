@@ -19,6 +19,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "perfetto/base/export.h"
 #include "perfetto/base/status.h"
@@ -34,6 +38,16 @@ base::Status PERFETTO_EXPORT_COMPONENT ReadTraceUnfinalized(
     const char* filename,
     const std::function<void(uint64_t parsed_size)>& progress_callback = {},
     const ReadTraceArgs& args = {});
+
+// Returns true if `url` is an allowed target for the `traceUrl` field of a
+// resolved Perfetto UI permalink. Exposed for testing.
+bool PERFETTO_EXPORT_COMPONENT IsAllowedPermalinkTraceUrl(std::string_view url);
+
+// Builds the argv passed to `curl` when downloading a trace or permalink.
+// Exposed for testing.
+std::vector<std::string> PERFETTO_EXPORT_COMPONENT
+BuildCurlArgs(const std::string& url,
+              const std::optional<std::string>& if_modified_since_file);
 
 }  // namespace perfetto::trace_processor
 

@@ -15,9 +15,10 @@
 import m from 'mithril';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {assertUnreachable} from '../../base/assert';
-import {searchSegment} from '../../base/binary_search';
+import {search, searchSegment} from '../../base/binary_search';
 import {HSLColor} from '../../base/color';
 import type {Point2D} from '../../base/geom';
+import {clamp} from '../../base/math_utils';
 import {formatNumber} from '../../base/number_format';
 import {
   type CancellationSignal,
@@ -26,8 +27,10 @@ import {
   AtomicTaskQueue,
 } from '../../base/async_memo';
 import {Icons} from '../../base/semantic_icons';
-import {type duration, type time, Time} from '../../base/time';
+import {Duration, type duration, type time, Time} from '../../base/time';
 import type {TimeScale} from '../../base/time_scale';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
+import type {TrackEventDetails} from '../../public/selection';
 import type {Trace} from '../../public/trace';
 import type {
   TrackMouseEvent,
@@ -36,7 +39,13 @@ import type {
   TrackSetting,
   TrackSettingDescriptor,
 } from '../../public/track';
-import {NUM, NUM_NULL} from '../../trace_processor/query_result';
+import {SourceDataset} from '../../trace_processor/dataset';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+} from '../../trace_processor/query_result';
 import {
   createPerfettoTable,
   createVirtualTable,
@@ -44,6 +53,7 @@ import {
 import {MenuItem} from '../../widgets/menu';
 import {checkerboardExcept} from '../checkerboard';
 import {BufferedBounds} from './buffered_bounds';
+import {CounterDetailsPanel} from './counter_details_panel';
 import {RangeSharer} from './range_sharer';
 
 export type ChartHeightSize = 1 | 2 | 4 | 8 | 16 | 32;
@@ -84,6 +94,8 @@ interface HoverState {
 const BUCKETS_PER_PIXEL = 2;
 const TRACK_HEIGHT_PX = 40;
 const TRACK_PADDING = 2; // px gap between waveform peak/trough and track edge
+const SELECTION_LINE_WIDTH = 3;
+const SELECTION_DOT_RADIUS = 3;
 
 const CHART_HEIGHT_LABELS: [string, ChartHeightSize][] = [
   ['Small (1x)', 1],
@@ -300,6 +312,12 @@ export interface CounterTrackAttrs {
   /** Optional end timestamp past which the counter stops rendering. */
   readonly endTs?: time;
 
+  /**
+   * Set if sqlSource also exposes a unique `id` for each sample. Samples can
+   * then be selected by clicking them, and stepped through with ',' and '.'.
+   */
+  readonly selectable?: boolean;
+
   /** Optional lifecycle callback, called once before the first render. */
   onInit?(): Promise<void>;
 }
@@ -319,6 +337,7 @@ export class CounterTrack implements TrackRenderer {
   private readonly getSqlSource: () => string;
   private readonly rangeSharer: RangeSharer;
   private readonly onInitFn?: () => Promise<void>;
+  private readonly selectable: boolean;
 
   // Mutable display settings (changed via the settings menu)
   protected yMode: YMode;
@@ -358,6 +377,7 @@ export class CounterTrack implements TrackRenderer {
       yOverrideMinimum,
       yRangeSharingKey,
       endTs,
+      selectable = false,
       onInit,
     } = attrs;
     this.trace = trace;
@@ -377,6 +397,7 @@ export class CounterTrack implements TrackRenderer {
     this.endTs = endTs;
     this.rangeSharer = RangeSharer.getRangeSharer(trace);
     this.onInitFn = onInit;
+    this.selectable = selectable;
   }
 
   // -- Static factory methods --
@@ -612,6 +633,10 @@ export class CounterTrack implements TrackRenderer {
       }
     }
 
+    this.drawSelection(trackCtx, data, (value) =>
+      Math.round(padTop + drawHeight - ((value - yMin) / yRange) * drawHeight),
+    );
+
     // Write the Y range labels.
     ctx.font = '10px Roboto Condensed';
     ctx.textAlign = 'left';
@@ -675,6 +700,117 @@ export class CounterTrack implements TrackRenderer {
     return m('.pf-track__tooltip', text);
   }
 
+  // The samples with their ids (`id`, `ts` and `value`), for selection and
+  // ',' / '.'. Subclasses override this to provide their own.
+  getDataset(): SourceDataset | undefined {
+    if (!this.selectable) return undefined;
+    return new SourceDataset({
+      schema: {id: NUM, ts: LONG, value: NUM},
+      src: this.sqlSource,
+    });
+  }
+
+  onMouseClick({x, timescale}: TrackMouseEvent): boolean {
+    const dataset = this.getDataset();
+    const schema = {id: NUM, ts: LONG, value: NUM_NULL};
+    if (dataset === undefined || !dataset.implements(schema)) {
+      return false;
+    }
+    const time = timescale.pxToHpTime(x).toTime('floor');
+    if (this.endTs !== undefined && time >= this.endTs) {
+      return false;
+    }
+    this.engine
+      .query(
+        `
+        SELECT id, value
+        FROM (${dataset.query(schema)})
+        WHERE ts <= ${time}
+        ORDER BY ts DESC
+        LIMIT 1
+      `,
+      )
+      .then((result) => {
+        const row = result.maybeFirstRow({id: NUM, value: NUM_NULL});
+        // Before the first sample or in a NULL gap, there's nothing to select.
+        if (row === undefined || row.value === null) {
+          this.trace.selection.clearSelection();
+          return;
+        }
+        this.trace.selection.selectTrackEvent(this.uri, row.id);
+      });
+    return true;
+  }
+
+  async getSelectionDetails(
+    id: number,
+  ): Promise<TrackEventDetails | undefined> {
+    const dataset = this.getDataset();
+    if (dataset === undefined || !dataset.implements({id: NUM, ts: LONG})) {
+      return undefined;
+    }
+
+    if (dataset.implements({dur: LONG})) {
+      const res = await this.engine.query(`
+        SELECT ts, dur
+        FROM (${dataset.query({id: NUM, ts: LONG, dur: LONG})})
+        WHERE id = ${id}
+      `);
+      const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+      if (row === undefined) return undefined;
+      return {ts: Time.fromRaw(row.ts), dur: Duration.fromRaw(row.dur)};
+    }
+
+    // Without a dur column, a sample lasts until the next one.
+    const res = await this.engine.query(`
+      WITH
+        src AS (${dataset.query({id: NUM, ts: LONG})}),
+        cur AS (SELECT ts AS leftTs FROM src WHERE id = ${id})
+      SELECT
+        leftTs,
+        (
+          SELECT ts
+          FROM src
+          WHERE ts > cur.leftTs
+          ORDER BY ts ASC
+          LIMIT 1
+        ) AS rightTs
+      FROM cur
+    `);
+    const row = res.maybeFirstRow({leftTs: LONG, rightTs: LONG_NULL});
+    if (row === undefined) return undefined;
+    const ts = Time.fromRaw(row.leftTs);
+    // The last sample lasts until endTs, if any; otherwise it did not end.
+    const end = row.rightTs !== null ? Time.fromRaw(row.rightTs) : this.endTs;
+    return {ts, dur: end !== undefined ? end - ts : -1n};
+  }
+
+  detailsPanel(): TrackEventDetailsPanel | undefined {
+    const dataset = this.getDataset();
+    const schema = {id: NUM, ts: LONG, value: NUM};
+    if (dataset === undefined || !dataset.implements(schema)) {
+      return undefined;
+    }
+    const query = dataset.implements({arg_set_id: NUM_NULL})
+      ? dataset.query({...schema, arg_set_id: NUM_NULL})
+      : `SELECT *, NULL AS arg_set_id FROM (${dataset.query(schema)})`;
+    return new CounterDetailsPanel(
+      this.trace,
+      this.getTrackName(),
+      this.unit,
+      this.rateUnit,
+      query,
+    );
+  }
+
+  protected getTrackName(): string {
+    // Some tracks, like debug tracks, exist only as pinned tracks.
+    const ws = this.trace.currentWorkspace;
+    const node =
+      ws.getTrackByUri(this.uri) ?? ws.pinnedTracksNode.getTrackByUri(this.uri);
+    return node?.name ?? this.uri;
+  }
+
   // -- Private methods --
 
   private findSampleAtPos(
@@ -714,6 +850,69 @@ export class CounterTrack implements TrackRenderer {
           : data.timestampsRel[right],
       lastDisplayValue,
     };
+  }
+
+  // Highlights the selected sample if the track draws it.
+  private drawSelection(
+    {ctx, size, timescale, colors}: TrackRenderContext,
+    data: DataFrame,
+    valueToY: (value: number) => number,
+  ): void {
+    const selection = this.trace.selection.selection;
+    if (selection.kind !== 'track_event' || selection.trackUri !== this.uri) {
+      return;
+    }
+
+    const {ts, dur = 0n} = selection;
+    let end = dur > 0n ? Time.add(ts, dur) : this.endTs;
+    if (end !== undefined && this.endTs !== undefined) {
+      end = Time.min(end, this.endTs);
+    }
+
+    // Not in the loaded data, e.g. while it loads after a jump.
+    const from = Time.max(ts, data.start);
+    const to = end !== undefined ? Time.min(end, data.end) : data.end;
+    if (from >= to) return;
+
+    // A step starts at the last sample of its bucket, so the sample is drawn
+    // only if a step starts exactly at it (zoomed out, it can be merged with
+    // the samples after it). Round like the float32 timestampsRel to compare.
+    const tsRel = Math.fround(Number(from - data.start));
+    const i = search(data.timestampsRel, tsRel);
+    if (i === -1 || data.timestampsRel[i] !== tsRel) return;
+
+    const xStart = Math.floor(timescale.timeToPx(ts));
+    const xEnd =
+      end !== undefined ? Math.floor(timescale.timeToPx(end)) : size.width;
+    // Keep the line inside the track when the value is at its top or bottom.
+    const y = clamp(
+      valueToY(data.lastDisplayValuesF64[i]!),
+      SELECTION_LINE_WIDTH / 2,
+      this.getHeight() - SELECTION_LINE_WIDTH / 2,
+    );
+
+    ctx.strokeStyle = colors.COLOR_TIMELINE_OVERLAY;
+    ctx.fillStyle = colors.COLOR_TIMELINE_OVERLAY;
+
+    const left = Math.max(0, xStart);
+    const right = Math.min(size.width, xEnd);
+    if (right > left) {
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(right, y);
+      ctx.lineWidth = SELECTION_LINE_WIDTH;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+
+    if (
+      xStart >= -SELECTION_DOT_RADIUS &&
+      xStart <= size.width + SELECTION_DOT_RADIUS
+    ) {
+      ctx.beginPath();
+      ctx.arc(xStart, y, SELECTION_DOT_RADIUS, 0, 2 * Math.PI);
+      ctx.fill();
+    }
   }
 
   private useData(

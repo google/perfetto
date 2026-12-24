@@ -63,6 +63,7 @@
       "fetch",
       "--tags",
       "--force",
+      "--",
       "https://chromium.googlesource.com/external/github.com/google/perfetto",
       "refs/tags/upstream/v50.1"
     ],

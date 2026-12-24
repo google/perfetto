@@ -22,13 +22,10 @@
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
-#include "src/trace_processor/core/exec/variant.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -74,7 +71,7 @@ TEST(AssertTypeTest, TurnsVariantsIntoAFlatColumn) {
   run.input.mutable_selection().Keep(kept);
   ASSERT_TRUE(run.Process());
 
-  EXPECT_EQ(run.batch.column(0).kind(), ColumnView::Kind::kFlat);
+  EXPECT_TRUE(run.batch.column(0).kind().Is<ColumnView::FlatColumn>());
   EXPECT_TRUE(run.batch.column(0).type().Is<Int64>());
   EXPECT_THAT(
       test::ReadNullableColumn<int64_t>(run.batch, 0),

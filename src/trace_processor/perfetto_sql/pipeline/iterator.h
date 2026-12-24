@@ -34,14 +34,11 @@
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/row_cursor.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/variant.h"
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -111,8 +108,9 @@ template <typename Callback>
 PERFETTO_NO_INLINE void ReadCellSlow(const core::exec::ColumnView& view,
                                      uint32_t row,
                                      const StringPool* pool,
-                                     Callback cb) {
-  if (PERFETTO_LIKELY(view.kind() == core::exec::ColumnView::Kind::kFlat)) {
+                                     Callback&& cb) {
+  using core::exec::ColumnView;
+  if (PERFETTO_LIKELY(view.kind().Is<ColumnView::FlatColumn>())) {
     if (!view.IsValid(row)) {
       cb.OnCell(nullptr);
       return;
@@ -120,15 +118,15 @@ PERFETTO_NO_INLINE void ReadCellSlow(const core::exec::ColumnView& view,
     DispatchStored(view.type(), view.data(), view.Index(row), pool, cb);
     return;
   }
-  switch (view.kind()) {
-    case core::exec::ColumnView::Kind::kSequence:
+  switch (view.kind().index()) {
+    case ColumnView::Kind::GetTypeIndex<ColumnView::SequenceColumn>():
       if (!view.IsValid(row)) {
         cb.OnCell(nullptr);
         return;
       }
       cb.OnCell(view.Index(row));
       return;
-    case core::exec::ColumnView::Kind::kSparse: {
+    case ColumnView::Kind::GetTypeIndex<ColumnView::SparseColumn>(): {
       uint32_t slot = core::filter::IndexToStorageIndex<core::SparseNull>(
           view.Index(row), view.validity(), view.popcount());
       if (slot == std::numeric_limits<uint32_t>::max()) {
@@ -142,26 +140,28 @@ PERFETTO_NO_INLINE void ReadCellSlow(const core::exec::ColumnView& view,
       DispatchStored(view.type(), view.sparse_data(), slot, pool, cb);
       return;
     }
-    case core::exec::ColumnView::Kind::kVariant: {
+    case ColumnView::Kind::GetTypeIndex<ColumnView::VariantColumn>(): {
       using core::exec::Variant;
       Variant cell = view.At<Variant>(row);
-      switch (cell.type) {
-        case Variant::Type::kNull:
+      using core::ValueType;
+      switch (cell.type.index()) {
+        case ValueType::GetTypeIndex<core::Null>():
           cb.OnCell(nullptr);
           return;
-        case Variant::Type::kInt64:
+        case ValueType::GetTypeIndex<core::Int64>():
           cb.OnCell(cell.AsInt64());
           return;
-        case Variant::Type::kDouble:
+        case ValueType::GetTypeIndex<core::Double>():
           cb.OnCell(cell.AsDouble());
           return;
-        case Variant::Type::kString:
+        case ValueType::GetTypeIndex<core::String>():
           EmitString(pool, cell.AsString(), cb);
           return;
+        default:
+          PERFETTO_FATAL("Unexpected variant type");
       }
-      PERFETTO_FATAL("Unexpected variant type");
     }
-    case core::exec::ColumnView::Kind::kFlat:
+    default:
       PERFETTO_FATAL("Unreachable");
   }
 }

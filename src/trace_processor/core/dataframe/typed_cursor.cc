@@ -31,8 +31,7 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/specs.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/util/slab.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
@@ -73,11 +72,11 @@ void TypedCursor::NextBatch() {
   const core::exec::ColumnView& ids = batch_->column(0);
   const core::exec::Selection& sel = batch_->selection();
   kept_ = sel.prefix() ? nullptr : sel.indices();
-  if (ids.kind() == core::exec::ColumnView::Kind::kSequence) {
+  if (ids.kind().Is<core::exec::ColumnView::SequenceColumn>()) {
     ids_ = nullptr;
     first_id_ = ids.start();
   } else {
-    PERFETTO_DCHECK(ids.kind() == core::exec::ColumnView::Kind::kFlat);
+    PERFETTO_DCHECK(ids.kind().Is<core::exec::ColumnView::FlatColumn>());
     ids_ = static_cast<const uint32_t*>(ids.data()) + ids.start();
   }
   size_ = sel.size();

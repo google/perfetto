@@ -13,14 +13,64 @@
 // limitations under the License.
 
 import './popup.scss';
-import {createPopper, type Instance, type OptionsGeneric} from '@popperjs/core';
-import type {Modifier} from '@popperjs/core';
+import {
+  createPopper,
+  detectOverflow,
+  type Instance,
+  type Modifier,
+  type OptionsGeneric,
+} from '@popperjs/core';
 import m from 'mithril';
 import {type MountOptions, Portal, type PortalAttrs} from './portal';
 import {classNames} from '../base/classnames';
 import {findRef, isOrContains, toHTMLElement} from '../base/dom_utils';
 import {ensureExists, ensureDefined} from '../base/assert';
 import type {ExtendedModifiers} from './popper_utils';
+
+const POPUP_VIEWPORT_PADDING_PX = 8;
+
+// Constrains the popup's max-height to the available space between its
+// placement edge and the overflow boundary (viewport or clipping parent) so
+// tall popups scroll instead of clipping off-screen.
+const maxSizeModifier: Modifier<'maxSize', {}> = {
+  name: 'maxSize',
+  enabled: true,
+  phase: 'main',
+  requiresIfExists: ['offset', 'preventOverflow', 'flip'],
+  fn({state, instance}) {
+    const overflow = detectOverflow(state, {
+      padding: POPUP_VIEWPORT_PADDING_PX,
+    });
+    const basePlacement = state.placement.split('-')[0];
+    const popperHeight = state.rects.popper.height;
+
+    let maxHeight: number;
+    if (basePlacement === 'top') {
+      maxHeight = popperHeight - overflow.top;
+    } else if (basePlacement === 'bottom') {
+      maxHeight = popperHeight - overflow.bottom;
+    } else {
+      // detectOverflow() measures against the unshifted placement rect rather
+      // than preventOverflow's shifted position. Subtracting both signed
+      // overflows yields the full vertical space inside the clipping boundary
+      // minus padding: (clipBottom - pad) - (clipTop + pad).
+      maxHeight = popperHeight - overflow.top - overflow.bottom;
+    }
+
+    const clampedPx = Math.max(0, Math.floor(maxHeight + 1e-6));
+    const value = `${clampedPx}px`;
+    const popperEl = state.elements.popper;
+    if (popperEl.style.getPropertyValue('--pf-popup-max-height') !== value) {
+      popperEl.style.setProperty('--pf-popup-max-height', value);
+      // Re-run Popper whenever the cap changes (growing or shrinking) so
+      // preventOverflow, top-anchored positions, and arrows recompute using
+      // the updated height. Because maxHeight depends only on the clipping
+      // boundary and trigger rect (not popperHeight), the follow-up pass sees
+      // the same `value` and stops immediately.
+      instance.update();
+    }
+  },
+};
 
 // Note: We could just use the Placement type from popper.js instead, which is a
 // union of string literals corresponding to the values in this enum, but having
@@ -426,7 +476,11 @@ export class Popup implements m.ClassComponent<PopupAttrs> {
           },
         },
         // Don't let the popup touch the edge of the viewport
-        {name: 'preventOverflow', options: {padding: 8}},
+        {
+          name: 'preventOverflow',
+          options: {padding: POPUP_VIEWPORT_PADDING_PX},
+        },
+        maxSizeModifier,
         // Don't let the arrow reach the end of the popup, which looks odd when
         // the popup has rounded corners
         {name: 'arrow', options: {padding: 4}},

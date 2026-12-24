@@ -162,5 +162,14 @@ TEST(TraceBlobViewReader, PopRemovesData) {
                   expected_data.size() - expected_size, expected_size))));
 }
 
+TEST(TraceBlobViewReader, SliceOffBeforeStartOffsetDies) {
+  TraceBlobViewReader buffer =
+      CreateTraceBlobViewReader(Slice(CreateExpectedData(256), 64));
+  ASSERT_TRUE(buffer.PopFrontUntil(96));
+
+  EXPECT_DEATH_IF_SUPPORTED(buffer.SliceOff(95, 1), "");
+  EXPECT_DEATH_IF_SUPPORTED(buffer.MultiSliceOff(95, 1), "");
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::util
