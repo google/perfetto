@@ -19,18 +19,18 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_memory.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/object_arena.h"
 
 namespace perfetto::trace_processor::core::exec {
 
-class Context;
 struct RowsInPlace;
 
 // How a step uses the columns of the batches it is given: what every
@@ -38,14 +38,13 @@ struct RowsInPlace;
 // tell which columns are read after each step.
 struct StepColumns {
   // What a step's output keeps of its input's columns.
-  enum class Keeps : uint8_t {
-    // Every column, where it was, followed by `added` new ones.
-    kAll,
-    // None: the output is `added` new columns.
-    kNone,
-  };
+  // Every column, where it was, followed by `added` new ones.
+  struct KeepAll {};
+  // None: the output is `added` new columns.
+  struct KeepNone {};
+  using Keeps = base::TypeSet<KeepAll, KeepNone>;
 
-  Keeps keeps = Keeps::kAll;
+  Keeps keeps{KeepAll{}};
   // The columns the step adds.
   uint32_t added = 0;
   // Every column of its input the step reads.
@@ -53,7 +52,7 @@ struct StepColumns {
   // Columns it reads back from rows it holds, so must hold even if unread.
   FlexVector<uint32_t> held_reads;
   // The columns of `reads` the step reads as a scan lends them, sparse (see
-  // ColumnView::Kind::kSparse), so that they need no Expand before it.
+  // ColumnView::SparseColumn), so that they need no Expand before it.
   FlexVector<uint32_t> reads_sparse;
   // Whether an operator holds the columns a scan lends sparse as they are, so
   // that only those it reads otherwise need an Expand before it.
@@ -217,7 +216,7 @@ class Transform {
   Transform& operator=(const Transform&) = delete;
 
   // How the step uses the batch's columns (see StepColumns). A Transform keeps
-  // every column (StepColumns::Keeps::kAll).
+  // every column (StepColumns::KeepAll{}).
   virtual void DescribeColumns(StepColumns* out) const = 0;
 
   virtual OperatorState* MakeState(Context& context) const;
@@ -308,6 +307,12 @@ class Operator {
   Operator() = default;
   ~Operator() = default;
 };
+
+// The errors several stages fail with, each naming the `stage` as in SQL.
+
+// Key `key`, counted from 0, is one GroupTable cannot take.
+base::Status KeyTypeError(std::string_view stage, uint32_t key);
+base::Status OverflowError(std::string_view stage);
 
 }  // namespace perfetto::trace_processor::core::exec
 

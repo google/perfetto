@@ -353,7 +353,10 @@ perfetto_unittest_source_set("unittests") {
   # to the whole perfetto_unittests target.
   if (!perfetto_build_with_android) {
     sources += [ "client_api_unittest.cc" ]
-    deps += [ ":client_api" ]
+    deps += [
+      ":client_api",
+      ":wrap_allocators",
+    ]
   }
 }
 

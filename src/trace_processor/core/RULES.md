@@ -5,6 +5,7 @@ this directory. They come from code review of this code. Rules marked
 **[checked]** are enforced by `tools/check_core_rules`, which presubmit runs on
 every changed file under `exec/`; run it with no arguments to check all of
 `exec/`. The other directories do not follow them all yet, but new code should.
+The last section is for `perfetto_sql/pipesql/`, which uses this code.
 
 ## Memory and ownership
 
@@ -57,3 +58,10 @@ every changed file under `exec/`; run it with no arguments to check all of
 - **[checked]** `PERFETTO_DCHECK` has no side effects; it compiles away in
   release builds.
 - Validate every length read from untrusted input before using it.
+
+## Functions in PipeSQL
+
+- **[checked]** No special cases by the name of a function in a query, such as
+  `if (name == "SUM")`. Find the function in its registry, and put what
+  differs between functions on its interface. Looking up a function the code
+  itself chooses is fine.

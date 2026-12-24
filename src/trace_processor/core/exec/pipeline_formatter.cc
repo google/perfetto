@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
@@ -28,38 +29,23 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/assert_type.h"
-#include "src/trace_processor/core/exec/combine_batches.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/distinct.h"
-#include "src/trace_processor/core/exec/empty_source.h"
 #include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/filter.h"
-#include "src/trace_processor/core/exec/graph_tree.h"
-#include "src/trace_processor/core/exec/grouped_sort.h"
+#include "src/trace_processor/core/exec/functions.h"
 #include "src/trace_processor/core/exec/hash_aggregate.h"
-#include "src/trace_processor/core/exec/index_scan.h"
-#include "src/trace_processor/core/exec/interval_fill_gaps.h"
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
-#include "src/trace_processor/core/exec/interval_key_overlapping.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
-#include "src/trace_processor/core/exec/intervals_from_events.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/exec/limit.h"
-#include "src/trace_processor/core/exec/limit_per.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/sort.h"
-#include "src/trace_processor/core/exec/sorted_rows.h"
-#include "src/trace_processor/core/exec/sorted_scan.h"
-#include "src/trace_processor/core/exec/top_k.h"
 #include "src/trace_processor/core/exec/tree_accumulate.h"
-#include "src/trace_processor/core/exec/tree_key_paths.h"
-#include "src/trace_processor/core/exec/tree_number_nodes.h"
 #include "src/trace_processor/core/exec/tree_order.h"
 #include "src/trace_processor/core/exec/window.h"
-#include "src/trace_processor/core/exec/window_function.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -137,26 +123,11 @@ std::string Keys(base::Span<const SortKey> keys) {
 std::string Aggregates(base::Span<const AggregateCall> calls) {
   std::string out;
   for (const AggregateCall& call : calls) {
-    std::string arg = Column(call.column);
-    std::string text;
-    switch (call.function) {
-      case AggregateCall::Function::kCountStar:
-        text = "COUNT(*)";
-        break;
-      case AggregateCall::Function::kCount:
-        text = "COUNT(" + arg + ")";
-        break;
-      case AggregateCall::Function::kSum:
-        text = "SUM(" + arg + ")";
-        break;
-      case AggregateCall::Function::kMin:
-        text = "MIN(" + arg + ")";
-        break;
-      case AggregateCall::Function::kMax:
-        text = "MAX(" + arg + ")";
-        break;
+    std::vector<std::string> columns;
+    for (uint32_t i = 0; i < call.function->columns().size(); ++i) {
+      columns.push_back(Column(call.columns[i]));
     }
-    out += (out.empty() ? "" : ", ") + text;
+    out += (out.empty() ? "" : ", ") + call.function->ToString(columns);
   }
   return out;
 }
@@ -189,11 +160,11 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
     case ExprOp::kColumn:
       return "#" + std::to_string(step.a);
     case ExprOp::kConstant:
-      if (step.type == ExprType::kString) {
+      if (step.type.Is<String>()) {
         return "string(" + std::to_string(step.int_value) + ")";
       }
-      return step.type == ExprType::kDouble ? std::to_string(step.double_value)
-                                            : std::to_string(step.int_value);
+      return step.type.Is<Double>() ? std::to_string(step.double_value)
+                                    : std::to_string(step.int_value);
     case ExprOp::kNull:
       return "NULL";
     case ExprOp::kToDouble:
@@ -257,6 +228,15 @@ std::string StepString(const ExprProgram& program, uint32_t i) {
     case ExprOp::kConstantWherePresent:
       return "if_present(" + StepString(program, step.a) + ", " +
              std::to_string(step.int_value) + ")";
+    case ExprOp::kArgument:
+      return StepString(program, step.a);
+    case ExprOp::kCall: {
+      std::string text = base::ToLower(std::string(step.function->name()));
+      for (uint32_t k = 0; k < step.b; ++k) {
+        text += (k ? ", " : "(") + StepString(program, step.a + k);
+      }
+      return text + ")";
+    }
   }
   PERFETTO_FATAL("For GCC");
 }
@@ -289,8 +269,7 @@ std::string PipelineFormatter::Format(const Pipeline& pipeline,
 
 std::string PipelineFormatter::SourceString(const Source& source) {
   if (source.Is<DataframeScan>()) {
-    return static_cast<const DataframeScan&>(source).direction_ ==
-                   ReadDirection::kBackwards
+    return static_cast<const DataframeScan&>(source).direction_.Is<Backwards>()
                ? "DataframeScan(backwards)"
                : "DataframeScan";
   }
@@ -299,9 +278,9 @@ std::string PipelineFormatter::SourceString(const Source& source) {
   }
   if (source.Is<GraphTree>()) {
     const GraphTreeSpec& spec = static_cast<const GraphTree&>(source).spec_;
-    const char* kind = spec.kind == GraphTreeSpec::Kind::kBfs   ? "BFS"
-                       : spec.kind == GraphTreeSpec::Kind::kDfs ? "DFS"
-                                                                : "DOMINATOR";
+    const char* kind = spec.kind.Is<GraphTreeSpec::Bfs>()   ? "BFS"
+                       : spec.kind.Is<GraphTreeSpec::Dfs>() ? "DFS"
+                                                            : "DOMINATOR";
     return std::string("GraphTree(") + kind +
            "; nodes: " + Column(spec.node_column) + " keeping " +
            Columns(spec.retained_columns) +
@@ -325,8 +304,7 @@ std::string PipelineFormatter::SourceString(const Source& source) {
            " / Served";
   }
   if (source.Is<SortedScan>()) {
-    return static_cast<const SortedScan&>(source).direction_ ==
-                   ReadDirection::kBackwards
+    return static_cast<const SortedScan&>(source).direction_.Is<Backwards>()
                ? "SortedScan(backwards)"
                : "SortedScan";
   }
@@ -459,7 +437,7 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
   if (op.Is<Join>()) {
     const JoinSpec& spec = static_cast<const Join&>(op).spec_;
     return std::string("Join(") +
-           (spec.kind == JoinSpec::Kind::kLeft ? "left" : "inner") + "; " +
+           (spec.kind.Is<JoinSpec::Left>() ? "left" : "inner") + "; " +
            Columns(spec.probe_keys) + " = build " + std::to_string(spec.build) +
            ")";
   }
@@ -481,24 +459,20 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
     const auto& window = static_cast<const Window&>(op);
     std::string out = "Window(";
     for (const WindowCall& call : window.spec_.calls) {
-      const WindowFunction& function = *call.function;
-      out += base::ToLower(std::string(function.name())) + " " +
-             Column(call.column);
-      for (WindowArgument argument : function.arguments()) {
-        switch (argument) {
-          case WindowArgument::kOffset:
-            out += " by " + std::to_string(call.offset);
-            break;
-          case WindowArgument::kDefault:
-            if (call.default_column) {
-              out += " else " + Column(*call.default_column);
-            }
-            break;
-        }
+      std::vector<std::string> columns = {Column(call.column)};
+      if (call.default_column) {
+        columns.push_back(Column(*call.default_column));
       }
+      out += call.function->ToString(columns);
       out += ", ";
     }
-    out.resize(out.size() - 2);
+    out += Aggregates(window.spec_.aggregates);
+    if (window.spec_.aggregates.empty()) {
+      out.resize(out.size() - 2);
+    }
+    if (!window.spec_.order_columns.empty()) {
+      out += "; order: " + Columns(window.spec_.order_columns);
+    }
     if (window.spec_.group_column) {
       out += "; groups: " + Column(*window.spec_.group_column);
     }

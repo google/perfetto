@@ -30,6 +30,7 @@
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
@@ -426,10 +427,12 @@ base::Status TranslateIntervalMergeOverlapping(Translator* t, uint32_t stage) {
   keys.push_back(key);
   std::vector<AggregateItem> items = std::move(aggs.items);
   size_t count = items.size();
-  items.push_back({ts_name, AggregateItem::Function::kMin, ts,
-                   AggregateItem::Input::kInt64});
-  items.push_back({end_name, AggregateItem::Function::kMax, ends.columns[0],
-                   AggregateItem::Input::kInt64});
+  const core::StorageType type[] = {core::Int64{}};
+  items.push_back(
+      {ts_name, core::exec::FindAggregateOverload("MIN", type), {ts}});
+  items.push_back({end_name,
+                   core::exec::FindAggregateOverload("MAX", type),
+                   {ends.columns[0]}});
   ASSIGN_OR_RETURN(auto merged, b.Aggregate(ends.relation, keys, items));
   ColumnId merged_ts = merged.columns[count];
   ColumnId merged_end = merged.columns[count + 1];

@@ -197,6 +197,7 @@ ExpandStar(Translator* t, uint32_t star_id, bool allow_unqualified_star) {
 
 base::Status TranslateSelect(Translator* t, uint32_t stage) {
   t->SetOperation("SELECT");
+  t->AllowWindowFunctions();
   const auto* n = Node<SyntaqlitePerfettoPipeSelect>(t->parser(), stage);
   ASSIGN_OR_RETURN(std::vector<Translator::RowColumn> row,
                    ResolveItems(t, n->columns, true));
@@ -207,6 +208,7 @@ base::Status TranslateSelect(Translator* t, uint32_t stage) {
 
 base::Status TranslateExtend(Translator* t, uint32_t stage) {
   t->SetOperation("EXTEND");
+  t->AllowWindowFunctions();
   const auto* n = Node<SyntaqlitePerfettoPipeExtend>(t->parser(), stage);
   ASSIGN_OR_RETURN(std::vector<Translator::RowColumn> columns,
                    ResolveItems(t, n->columns, false));

@@ -24,15 +24,14 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
-// The type of the values an expression step computes.
-enum class ExprType : uint8_t { kInt64, kDouble, kString };
+class ScalarFunction;
 
 // One step of an ExprProgram. Step `i` computes register `i` from the batch
 // or from earlier registers.
@@ -80,20 +79,26 @@ struct ExprStep {
     // For each row, the value of the first of the `b` kWhens from step `a`
     // whose condition is not null or zero, else `c`.
     kCase,
+    // An argument of a kCall: the value of `a`.
+    kArgument,
+    // `function` of the `b` kArguments from step `a`. Null if any of them is.
+    kCall,
   };
 
   // A kWhen's condition for the rows where its value is not null.
   static constexpr uint32_t kPresent = 0xffffffff;
 
   Op op = Op::kColumn;
-  // The type of the value computed.
-  ExprType type = ExprType::kInt64;
+  // The type of the value computed: Int64, Double or String.
+  StorageType type = Int64{};
   // The registers read, or for kColumn the batch column.
   uint32_t a = 0;
   uint32_t b = 0;
   uint32_t c = 0;
   int64_t int_value = 0;
   double double_value = 0;
+  // The function a kCall calls.
+  const ScalarFunction* function = nullptr;
 };
 
 inline ExprStep MakeStep(ExprStep::Op op, uint32_t a, uint32_t b) {
@@ -145,6 +150,7 @@ void ForEachOperand(const ExprStep& step, F f) {
     case Op::kIsNotNull:
     case Op::kNot:
     case Op::kIn:
+    case Op::kArgument:
       f(step.a);
       return;
     case Op::kAdd:
@@ -174,6 +180,11 @@ void ForEachOperand(const ExprStep& step, F f) {
         f(step.a + k);
       }
       f(step.c);
+      return;
+    case Op::kCall:
+      for (uint32_t k = 0; k < step.b; ++k) {
+        f(step.a + k);
+      }
       return;
   }
 }

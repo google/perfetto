@@ -16,22 +16,27 @@
 
 #include "src/trace_processor/core/exec/window.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <numeric>
+#include <optional>
 #include <utility>
 
 #include "perfetto/base/status.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/buffer_pool.h"
+#include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/functions.h"
+#include "src/trace_processor/core/exec/hash_aggregate.h"
+#include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/window_function.h"
 
 namespace perfetto::trace_processor::core::exec {
 
 struct Window::State : OperatorState {
-  explicit State(Context& c) : OperatorState(c) {}
+  State(Context& c, const AggregateSet& set)
+      : OperatorState(c), aggregates(*this, set) {}
 
   RowStore& rows = NewForRun<RowStore>();
   // While a partition is output: by call, its column's, its default's and null.
@@ -43,15 +48,29 @@ struct Window::State : OperatorState {
   FlexVector<uint64_t>& prepared = NewForRun<FlexVector<uint64_t>>();
   // The partition row each output row of a call reads.
   FlexVector<uint64_t>& reads = NewScratch<FlexVector<uint64_t>>();
+  // The rows of the partition held which tie, numbered in order, and by row
+  // held, where its state is.
+  GroupTable& ties = NewForRun<GroupTable>();
+  FlexVector<uint32_t>& row_ties = NewForRun<FlexVector<uint32_t>>();
+  // By tie, each aggregate's state, then once output, by tie, the running one.
+  FlexVector<int64_t>& states = NewForRun<FlexVector<int64_t>>();
+  AggregateStates aggregates;
+  FlexVector<GroupMerge>& merges = NewScratch<FlexVector<GroupMerge>>();
+  // Whether the partition held is being output.
+  bool& emitting = NewValue<bool>(false);
   // The partition held, the input row to hold from next and the rows output.
   uint32_t& group = NewValue<uint32_t>();
   uint32_t& resume = NewValue<uint32_t>();
   uint32_t& emitted = NewValue<uint32_t>();
 };
 
+Window::Window(WindowSpec spec)
+    : spec_(std::move(spec)), aggregates_(spec_.aggregates) {}
+
 void Window::DescribeColumns(StepColumns* out) const {
-  out->keeps = StepColumns::Keeps::kAll;
-  out->added = static_cast<uint32_t>(spec_.calls.size());
+  out->keeps = StepColumns::KeepAll{};
+  out->added =
+      static_cast<uint32_t>(spec_.calls.size() + spec_.aggregates.size());
   for (const WindowCall& call : spec_.calls) {
     out->held_reads.push_back(call.column);
     if (call.default_column) {
@@ -59,13 +78,15 @@ void Window::DescribeColumns(StepColumns* out) const {
     }
   }
   out->reads = FlexVector<uint32_t>::CopyOf(out->held_reads);
+  DescribeAggregateReads(spec_.aggregates, out);
+  out->reads.append(spec_.order_columns);
   if (spec_.group_column) {
     out->reads.push_back(*spec_.group_column);
   }
 }
 
 OperatorState* Window::MakeState(Context& context) const {
-  auto* state = context.NewState<State>();
+  auto* state = context.NewState<State>(aggregates_);
   state->rows.SetUnread(&unread_);
   return state;
 }
@@ -75,7 +96,7 @@ OpResult Window::Execute(const RowBatch& in,
                          OperatorState& state) const {
   auto& s = state.Cast<State>();
   out.Reset();
-  if (!s.sources.empty()) {
+  if (s.emitting) {
     Emit(out, s);
     return OpResult::kHaveMoreOutput;
   }
@@ -97,7 +118,10 @@ OpResult Window::Execute(const RowBatch& in,
   s.part.mutable_selection().KeepRange(from, to - from);
   base::Status status = s.rows.Append(s.part, s.context());
   if (!status.ok()) {
-    s.Fail(base::ErrStatus("WINDOW: %s", status.c_message()));
+    s.Fail(base::ErrStatus("OVER: %s", status.c_message()));
+    return OpResult::kError;
+  }
+  if (!Aggregate(s.part, s)) {
     return OpResult::kError;
   }
   if (to == n) {
@@ -105,6 +129,9 @@ OpResult Window::Execute(const RowBatch& in,
     return OpResult::kNeedMoreInput;
   }
   s.resume = to;
+  if (!StartEmit(s)) {
+    return OpResult::kError;
+  }
   Emit(out, s);
   return OpResult::kHaveMoreOutput;
 }
@@ -112,15 +139,50 @@ OpResult Window::Execute(const RowBatch& in,
 OpResult Window::Finish(RowBatch& out, OperatorState& state) const {
   auto& s = state.Cast<State>();
   out.Reset();
-  return s.rows.size() && Emit(out, s) ? OpResult::kHaveMoreOutput
-                                       : OpResult::kNeedMoreInput;
+  if (s.rows.size() == 0) {
+    return OpResult::kNeedMoreInput;
+  }
+  if (!s.emitting && !StartEmit(s)) {
+    return OpResult::kError;
+  }
+  return Emit(out, s) ? OpResult::kHaveMoreOutput : OpResult::kNeedMoreInput;
 }
 
-bool Window::Emit(RowBatch& out, State& s) const {
-  auto held =
-      static_cast<uint32_t>(s.rows.Sources(spec_.calls[0].column).size());
-  if (s.sources.empty()) {
+bool Window::Aggregate(const RowBatch& part, State& s) const {
+  uint32_t count = part.size();
+  if (spec_.aggregates.empty() || count == 0) {
+    return true;
+  }
+  uint64_t first = s.row_ties.size();
+  s.row_ties.push_back_multiple(0, count);
+  const uint32_t* row_ties = s.row_ties.data() + first;
+  uint32_t ties = 1;
+  if (!spec_.order_columns.empty()) {
+    if (std::optional<uint32_t> bad = s.ties.FindOrCreate(
+            part, spec_.order_columns, s.row_ties.data() + first)) {
+      s.Fail(KeyTypeError("OVER", *bad));
+      return false;
+    }
+    ties = s.ties.size();
+  }
+  uint32_t stride = aggregates_.state_words();
+  s.states.push_back_multiple(0, uint64_t{ties} * stride - s.states.size());
+  bool overflow = false;
+  s.aggregates.Update(part, /*rows=*/nullptr, count, row_ties,
+                      {s.states.data(), stride, ties}, /*reused=*/false,
+                      &overflow);
+  if (overflow) {
+    s.Fail(OverflowError("OVER"));
+    return false;
+  }
+  return true;
+}
+
+bool Window::StartEmit(State& s) const {
+  s.emitting = true;
+  if (!spec_.calls.empty()) {
     const ColumnChunk& nulls = s.context().NullBuffer().chunk();
+    s.prepared.clear();
     for (const WindowCall& call : spec_.calls) {
       uint32_t fallback = call.default_column.value_or(call.column);
       for (uint32_t column : {call.column, fallback}) {
@@ -129,17 +191,44 @@ bool Window::Emit(RowBatch& out, State& s) const {
         }
       }
       s.sources.push_back({nulls.storage.data(), &nulls.validity, 0});
-    }
-  }
-  uint32_t first = s.emitted;
-  if (first == 0) {
-    s.prepared.clear();
-    for (const WindowCall& call : spec_.calls) {
       s.prepared.push_back(call.function->Prepare(call, s.rows));
     }
   }
-  s.rows.View(&out, first, kMaxBatchRows);
+  uint32_t ties = s.ties.size();
+  if (ties == 0) {
+    return true;
+  }
+  // Each tie's running state starts empty after those of the ties, and adds the
+  // one before it first, so rows are still added in order.
+  s.merges.clear();
+  for (uint32_t tie = 0; tie < ties; ++tie) {
+    if (tie > 0) {
+      s.merges.push_back(GroupMerge{ties + tie, ties + tie - 1});
+    }
+    s.merges.push_back(GroupMerge{ties + tie, tie});
+  }
+  uint32_t stride = aggregates_.state_words();
+  s.states.push_back_multiple(0, uint64_t{ties} * stride);
+  bool overflow = false;
+  s.aggregates.Combine(s.merges.span(), {s.states.data(), stride, 2 * ties},
+                       &overflow);
+  if (overflow) {
+    s.Fail(OverflowError("OVER"));
+    return false;
+  }
+  for (uint64_t row = 0; row < s.row_ties.size(); ++row) {
+    s.row_ties[row] += ties;
+  }
+  return true;
+}
+
+void Window::EmitCalls(RowBatch& out, State& s, uint32_t first) const {
+  if (spec_.calls.empty()) {
+    return;
+  }
   uint32_t size = out.size();
+  uint32_t held =
+      static_cast<uint32_t>(s.rows.Sources(spec_.calls[0].column).size());
   s.kept.resize(size);
   std::iota(s.kept.data(), s.kept.data() + size, uint16_t{0});
   const Selection& selection = out.selection();
@@ -171,13 +260,36 @@ bool Window::Emit(RowBatch& out, State& s) const {
     out.AddColumn(chunk.View(like, /*nullable=*/true), std::move(values));
     sources += 2 * held + 1;
   }
-  s.emitted += size;
+}
+
+void Window::EmitAggregates(RowBatch& out, State& s, uint32_t first) const {
+  if (spec_.aggregates.empty()) {
+    return;
+  }
+  uint32_t stride = aggregates_.state_words();
+  auto ties = static_cast<uint32_t>(s.states.size() / std::max(stride, 1u));
+  s.aggregates.AddResults(s.row_ties.data() + first,
+                          {s.states.data(), stride, ties}, /*no_rows=*/false,
+                          s.context(), &out);
+}
+
+bool Window::Emit(RowBatch& out, State& s) const {
+  uint32_t first = s.emitted;
+  s.rows.View(&out, first, kMaxBatchRows);
+  EmitCalls(out, s, first);
+  EmitAggregates(out, s, first);
+  s.emitted += out.size();
   if (s.emitted < s.rows.size()) {
     return true;
   }
   s.rows.Clear();
   s.sources.clear();
+  s.ties.Clear();
+  s.row_ties.clear();
+  s.states.clear();
+  s.aggregates.Clear();
   s.emitted = 0;
+  s.emitting = false;
   return false;
 }
 

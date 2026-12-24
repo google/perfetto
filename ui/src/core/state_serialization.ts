@@ -80,6 +80,27 @@ export function deserializeTrackNodes(
   }
 }
 
+// Plugins rebuild the default workspace on load. Its node IDs are session-local,
+// and groups can have no URI or reuse one under different parents. Match each
+// group by its path, counting only siblings with the same key to break ties.
+function visitTrackGroups(
+  parent: TrackNode,
+  visit: (group: TrackNode, path: string[]) => void,
+  parentPath: readonly string[] = [],
+): void {
+  const counts = new Map<string, number>();
+  for (const group of parent.children) {
+    if (!group.hasChildren) continue;
+    const key =
+      group.uri === undefined ? `name:${group.name}` : `uri:${group.uri}`;
+    const index = counts.get(key) ?? 0;
+    counts.set(key, index + 1);
+    const path = [...parentPath, `${index}:${key}`];
+    visit(group, path);
+    visitTrackGroups(group, visit, path);
+  }
+}
+
 // When it comes to serialization & permalinks there are two different use cases
 // 1. Uploading the current trace in a Cloud Storage (GCS) file AND serializing
 //    the app state into a different GCS JSON file. This is what happens when
@@ -168,9 +189,14 @@ export function serializeAppState(trace: TraceImpl): SerializedAppState {
       tracks: serializeTrackNodes(w.tracks.children),
     }));
 
+  const expandedTrackGroups: string[][] = [];
+  visitTrackGroups(trace.defaultWorkspace.tracks, (group, path) => {
+    if (group.expanded) expandedTrackGroups.push(path);
+  });
+
   return {
     version: SERIALIZED_STATE_VERSION,
-    // Only store pinned tracks from the default workspace
+    expandedTrackGroups,
     pinnedTracks: trace.defaultWorkspace.pinnedTracks
       .map((t) => t.uri)
       .filter((uri) => uri !== undefined),
@@ -241,6 +267,19 @@ export function deserializeAppStatePhase2(
     trace.timeline.setVisibleWindow(newViewport);
   }
 
+  if (appState.expandedTrackGroups !== undefined) {
+    const expanded = new Set(
+      appState.expandedTrackGroups.map((p) => JSON.stringify(p)),
+    );
+    visitTrackGroups(trace.defaultWorkspace.tracks, (group, path) => {
+      if (expanded.has(JSON.stringify(path))) {
+        group.expand();
+      } else {
+        group.collapse();
+      }
+    });
+  }
+
   // Restore the pinned tracks for the default workspace, if they exist.
   for (const uri of appState.pinnedTracks) {
     const track = trace.defaultWorkspace.getTrackByUri(uri);
@@ -302,6 +341,22 @@ export function deserializeAppStatePhase2(
   // Restore the selection
   const sel = appState.selection[0];
   trace.selection.deserialize(sel);
+
+  // Scroll vertically without panning the saved time window. Older links had
+  // no group state, so reveal the event unless its group was explicitly closed.
+  if (
+    sel?.kind === 'TRACK_EVENT' &&
+    trace.currentWorkspace === trace.defaultWorkspace
+  ) {
+    const track = trace.defaultWorkspace.getTrackByUri(sel.trackKey);
+    if (
+      track &&
+      (appState.expandedTrackGroups === undefined ||
+        track.findClosestVisibleAncestor() === track)
+    ) {
+      trace.scrollTo({track: {uri: sel.trackKey, expandGroup: true}});
+    }
+  }
 
   // Restore the current selection sub-tab
   if (sel?.kind === 'AREA' && sel.currentSelectionSubTab) {

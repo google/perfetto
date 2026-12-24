@@ -347,8 +347,9 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     auto [rel, cols] = b.Scan(df);
     std::vector<ColumnId> keys = {cols[0].id};
     std::vector<Builder::AggregateItem> aggs = {
-        {b.InternName("cnt"), core::exec::AggregateCall::Function::kCountStar,
-         0}};
+        {b.InternName("cnt"),
+         core::exec::FindAggregateOverload("COUNT", {}),
+         {}}};
     auto agg_or = b.Aggregate(rel, keys, aggs);
     ASSERT_TRUE(agg_or.ok());
     auto agg = *agg_or;
@@ -382,8 +383,8 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     std::vector<ColumnId> right_outs = {rcols[1].id};
     std::vector<ColumnId> probe_keys = {lcols[0].id};
     std::vector<ColumnId> build_keys = {rcols[0].id};
-    auto joined = b.Join(left, right, core::exec::JoinSpec::Kind::kLeft,
-                         probe_keys, build_keys, right_outs);
+    auto joined = b.Join(left, right, core::exec::JoinSpec::Left{}, probe_keys,
+                         build_keys, right_outs);
     ASSERT_TRUE(joined.ok());
     std::vector<ColumnId> out_cols = {lcols[0].id, lcols[1].id, rcols[1].id};
     PreparedStatement stmt = b.Finish(*joined, out_cols);

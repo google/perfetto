@@ -27,11 +27,9 @@
 #include "perfetto/ext/base/string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -70,11 +68,11 @@ struct Columns {
 // kBatches batches.
 void RunBinary(benchmark::State& state,
                Op op,
-               ExprType type,
+               StorageType type,
                bool nulls = false) {
   auto columns = std::make_unique<Columns>();
   RowBatch batch;
-  bool doubles = type == ExprType::kDouble;
+  bool doubles = type.Is<Double>();
   StorageType storage = doubles ? StorageType{Double{}} : StorageType{Int64{}};
   batch.AddBorrowedColumn(ColumnView::Reference(
       storage,
@@ -121,37 +119,37 @@ void RunBinary(benchmark::State& state,
 }
 
 void BM_ExprIntAdd(benchmark::State& state) {
-  RunBinary(state, Op::kAdd, ExprType::kInt64);
+  RunBinary(state, Op::kAdd, Int64{});
 }
 BENCHMARK(BM_ExprIntAdd);
 
 void BM_ExprIntMul(benchmark::State& state) {
-  RunBinary(state, Op::kMul, ExprType::kInt64);
+  RunBinary(state, Op::kMul, Int64{});
 }
 BENCHMARK(BM_ExprIntMul);
 
 void BM_ExprIntDiv(benchmark::State& state) {
-  RunBinary(state, Op::kDiv, ExprType::kInt64);
+  RunBinary(state, Op::kDiv, Int64{});
 }
 BENCHMARK(BM_ExprIntDiv);
 
 void BM_ExprIntAddNullable(benchmark::State& state) {
-  RunBinary(state, Op::kAdd, ExprType::kInt64, true);
+  RunBinary(state, Op::kAdd, Int64{}, true);
 }
 BENCHMARK(BM_ExprIntAddNullable);
 
 void BM_ExprIntDivNullable(benchmark::State& state) {
-  RunBinary(state, Op::kDiv, ExprType::kInt64, true);
+  RunBinary(state, Op::kDiv, Int64{}, true);
 }
 BENCHMARK(BM_ExprIntDivNullable);
 
 void BM_ExprDoubleAdd(benchmark::State& state) {
-  RunBinary(state, Op::kAdd, ExprType::kDouble);
+  RunBinary(state, Op::kAdd, Double{});
 }
 BENCHMARK(BM_ExprDoubleAdd);
 
 void BM_ExprDoubleMul(benchmark::State& state) {
-  RunBinary(state, Op::kMul, ExprType::kDouble);
+  RunBinary(state, Op::kMul, Double{});
 }
 BENCHMARK(BM_ExprDoubleMul);
 
@@ -212,7 +210,7 @@ void RunProgram(benchmark::State& state, ExprProgram program, bool nulls) {
                           kMaxBatchRows);
 }
 
-uint32_t Read(ExprProgram* program, uint32_t column, ExprType type) {
+uint32_t Read(ExprProgram* program, uint32_t column, StorageType type) {
   ExprStep step;
   step.op = Op::kColumn;
   step.type = type;
@@ -223,7 +221,7 @@ uint32_t Read(ExprProgram* program, uint32_t column, ExprType type) {
 
 uint32_t Apply(ExprProgram* program,
                Op op,
-               ExprType type,
+               StorageType type,
                uint32_t a,
                uint32_t b = 0,
                uint32_t c = 0) {
@@ -239,71 +237,71 @@ uint32_t Apply(ExprProgram* program,
 
 void RunCompare(benchmark::State& state,
                 Op op,
-                ExprType type,
+                StorageType type,
                 uint32_t a,
                 uint32_t b,
                 bool nulls = false) {
   ExprProgram p;
   uint32_t x = Read(&p, a, type);
   uint32_t y = Read(&p, b, type);
-  Apply(&p, op, ExprType::kInt64, x, y);
+  Apply(&p, op, Int64{}, x, y);
   RunProgram(state, std::move(p), nulls);
 }
 
 void BM_ExprIntEq(benchmark::State& state) {
-  RunCompare(state, Op::kEq, ExprType::kInt64, kIntA, kIntB);
+  RunCompare(state, Op::kEq, Int64{}, kIntA, kIntB);
 }
 BENCHMARK(BM_ExprIntEq);
 
 void BM_ExprIntNe(benchmark::State& state) {
-  RunCompare(state, Op::kNe, ExprType::kInt64, kIntA, kIntB);
+  RunCompare(state, Op::kNe, Int64{}, kIntA, kIntB);
 }
 BENCHMARK(BM_ExprIntNe);
 
 void BM_ExprIntLt(benchmark::State& state) {
-  RunCompare(state, Op::kLt, ExprType::kInt64, kIntA, kIntB);
+  RunCompare(state, Op::kLt, Int64{}, kIntA, kIntB);
 }
 BENCHMARK(BM_ExprIntLt);
 
 void BM_ExprIntGt(benchmark::State& state) {
-  RunCompare(state, Op::kGt, ExprType::kInt64, kIntA, kIntB);
+  RunCompare(state, Op::kGt, Int64{}, kIntA, kIntB);
 }
 BENCHMARK(BM_ExprIntGt);
 
 void BM_ExprIntLtNullable(benchmark::State& state) {
-  RunCompare(state, Op::kLt, ExprType::kInt64, kIntA, kIntB, true);
+  RunCompare(state, Op::kLt, Int64{}, kIntA, kIntB, true);
 }
 BENCHMARK(BM_ExprIntLtNullable);
 
 void BM_ExprDoubleLt(benchmark::State& state) {
-  RunCompare(state, Op::kLt, ExprType::kDouble, kDoubleA, kDoubleB);
+  RunCompare(state, Op::kLt, Double{}, kDoubleA, kDoubleB);
 }
 BENCHMARK(BM_ExprDoubleLt);
 
 void BM_ExprDoubleGe(benchmark::State& state) {
-  RunCompare(state, Op::kGe, ExprType::kDouble, kDoubleA, kDoubleB);
+  RunCompare(state, Op::kGe, Double{}, kDoubleA, kDoubleB);
 }
 BENCHMARK(BM_ExprDoubleGe);
 
 void BM_ExprStringEq(benchmark::State& state) {
-  RunCompare(state, Op::kEq, ExprType::kString, kStringA, kStringB);
+  RunCompare(state, Op::kEq, String{}, kStringA, kStringB);
 }
 BENCHMARK(BM_ExprStringEq);
 
 void BM_ExprStringNe(benchmark::State& state) {
-  RunCompare(state, Op::kNe, ExprType::kString, kStringA, kStringB);
+  RunCompare(state, Op::kNe, String{}, kStringA, kStringB);
 }
 BENCHMARK(BM_ExprStringNe);
 
 void BM_ExprStringLt(benchmark::State& state) {
-  RunCompare(state, Op::kLt, ExprType::kString, kStringA, kStringB);
+  RunCompare(state, Op::kLt, String{}, kStringA, kStringB);
 }
 BENCHMARK(BM_ExprStringLt);
 
 void RunGlob(benchmark::State& state, const char* pattern, bool nulls) {
   ExprProgram p;
-  uint32_t x = Read(&p, kStringA, ExprType::kString);
-  Apply(&p, Op::kGlob, ExprType::kInt64, x, 0);
+  uint32_t x = Read(&p, kStringA, String{});
+  Apply(&p, Op::kGlob, Int64{}, x, 0);
   p.patterns.push_back(pattern);
   p.match_pool = true;
   RunProgram(state, std::move(p), nulls);
@@ -330,8 +328,8 @@ void BM_ExprGlobNoRepeats(benchmark::State& state) {
     ids.push_back(pool.InternString(base::StringView(text)));
   }
   ExprProgram p;
-  uint32_t x = Read(&p, 0, ExprType::kString);
-  Apply(&p, Op::kGlob, ExprType::kInt64, x, 0);
+  uint32_t x = Read(&p, 0, String{});
+  Apply(&p, Op::kGlob, Int64{}, x, 0);
   p.patterns.push_back("*$Stub");
   std::vector<ExprProgram> programs;
   programs.push_back(std::move(p));
@@ -355,8 +353,8 @@ BENCHMARK(BM_ExprGlobNoRepeats);
 
 void RunNullTest(benchmark::State& state, Op op, bool nulls) {
   ExprProgram p;
-  uint32_t x = Read(&p, kIntA, ExprType::kInt64);
-  Apply(&p, op, ExprType::kInt64, x);
+  uint32_t x = Read(&p, kIntA, Int64{});
+  Apply(&p, op, Int64{}, x);
   RunProgram(state, std::move(p), nulls);
 }
 
@@ -376,7 +374,7 @@ void BM_ExprIsNullNoNulls(benchmark::State& state) {
 BENCHMARK(BM_ExprIsNullNoNulls);
 
 void RunCoalesce(benchmark::State& state,
-                 ExprType type,
+                 StorageType type,
                  uint32_t a,
                  uint32_t b,
                  bool nulls) {
@@ -389,27 +387,27 @@ void RunCoalesce(benchmark::State& state,
 }
 
 void BM_ExprCoalesceInt(benchmark::State& state) {
-  RunCoalesce(state, ExprType::kInt64, kIntA, kIntB, true);
+  RunCoalesce(state, Int64{}, kIntA, kIntB, true);
 }
 BENCHMARK(BM_ExprCoalesceInt);
 
 void BM_ExprCoalesceString(benchmark::State& state) {
-  RunCoalesce(state, ExprType::kString, kStringA, kStringB, true);
+  RunCoalesce(state, String{}, kStringA, kStringB, true);
 }
 BENCHMARK(BM_ExprCoalesceString);
 
 void BM_ExprCoalesceNoNulls(benchmark::State& state) {
-  RunCoalesce(state, ExprType::kInt64, kIntA, kIntB, false);
+  RunCoalesce(state, Int64{}, kIntA, kIntB, false);
 }
 BENCHMARK(BM_ExprCoalesceNoNulls);
 
 void RunIif(benchmark::State& state,
-            ExprType type,
+            StorageType type,
             uint32_t a,
             uint32_t b,
             bool nulls) {
   ExprProgram p;
-  uint32_t c = Read(&p, kIntA, ExprType::kInt64);
+  uint32_t c = Read(&p, kIntA, Int64{});
   uint32_t x = Read(&p, a, type);
   uint32_t y = Read(&p, b, type);
   uint32_t when = Apply(&p, Op::kWhen, type, c, x);
@@ -418,22 +416,22 @@ void RunIif(benchmark::State& state,
 }
 
 void BM_ExprIifInt(benchmark::State& state) {
-  RunIif(state, ExprType::kInt64, kIntA, kIntB, false);
+  RunIif(state, Int64{}, kIntA, kIntB, false);
 }
 BENCHMARK(BM_ExprIifInt);
 
 void BM_ExprIifIntNullable(benchmark::State& state) {
-  RunIif(state, ExprType::kInt64, kIntA, kIntB, true);
+  RunIif(state, Int64{}, kIntA, kIntB, true);
 }
 BENCHMARK(BM_ExprIifIntNullable);
 
 void BM_ExprIifString(benchmark::State& state) {
-  RunIif(state, ExprType::kString, kStringA, kStringB, false);
+  RunIif(state, String{}, kStringA, kStringB, false);
 }
 BENCHMARK(BM_ExprIifString);
 
 void BM_ExprIifStringNullable(benchmark::State& state) {
-  RunIif(state, ExprType::kString, kStringA, kStringB, true);
+  RunIif(state, String{}, kStringA, kStringB, true);
 }
 BENCHMARK(BM_ExprIifStringNullable);
 
