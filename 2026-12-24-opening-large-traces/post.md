@@ -2,7 +2,7 @@
 hidden: true
 title: Three Ways to Open Large Traces (and Why You No Longer Have to Download Them)
 author: @lalitm
-summary: Opening a multi-gigabyte trace used to mean either downloading the whole file into a browser or running trace_processor on a beefy remote machine. Now there is a third option: exporting once with `trace_processor export perfetto` and loading tables lazily on demand—even in WebAssembly.
+summary: Opening a multi-gigabyte trace used to mean either downloading the whole file into a browser or running trace_processor on a beefy remote machine. Now there is a third option: exporting once with `trace_processor export perfetto` and loading tables lazily over HTTP—even in WebAssembly.
 cover: cover.png
 ---
 
@@ -12,8 +12,9 @@ you just want to look at one slow track and click on three slices.
 
 Historically, Perfetto gave you two ways to handle traces that were too large
 for a normal browser tab. Both work well, and both have clear trade-offs. Now
-there is a third way—one that lets you open gigabyte-scale traces by fetching
-only a few megabytes on demand, natively or right inside the browser.
+there is a third way—one that lets you open gigabyte-scale traces straight from
+a URL by fetching only a few megabytes on demand, natively or right inside the
+browser.
 
 ## The three ways to open a large trace
 
@@ -62,22 +63,24 @@ The new third option splits *parsing* from *viewing*—without requiring a
 long-lived server.
 
 When a trace is captured (in CI, on a lab machine, or after your first parse),
-export its parsed tables once with `trace_processor export perfetto`. Under the
-hood, `export perfetto` writes a self-contained tar archive containing a
-manifest, one Zstd-compressed `.parquet` file per non-empty table, and a small
-index at the end of the archive.
+export its parsed tables once with `trace_processor export perfetto` and upload
+the archive to object storage or any static HTTP server. Under the hood,
+`export perfetto` writes a self-contained tar archive containing a manifest, one
+Zstd-compressed `.parquet` file per non-empty table, and a small index at the
+end of the file.
 
-When Trace Processor opens that archive, it reads **only the index and table
+When Trace Processor opens that URL later, it reads **only the index and table
 footers**. No table data, string dictionaries, or nullability bitmaps are
-decompressed or downloaded until a SQL query or UI track actually touches them.
+downloaded or decompressed until a SQL query or UI track actually touches them.
 
 ---
 
-## Tutorial: Export once, open lazily
+## Tutorial: Export once, query and open remotely
 
 ### Step 1: Export a parsed trace
 
-Run `trace_processor export perfetto` on any trace Perfetto can parse:
+Where the trace is captured (in CI, on a lab host, or on your workstation),
+export it once with `trace_processor export perfetto`:
 
 ```bash
 trace_processor export perfetto -o parsed.tar trace.pftrace
@@ -102,7 +105,7 @@ __intrinsic_process.parquet
 
 A couple of things to know about this archive:
 
-- **Built for lazy random access:** `perfetto_manifest.json` sits at the front
+- **Built for remote random access:** `perfetto_manifest.json` sits at the front
   with every table's schema and row count, while a tiny index and footer at the
   end of the tar let remote readers jump straight to any table without scanning
   the archive.
@@ -112,40 +115,51 @@ A couple of things to know about this archive:
   pandas, Polars, or DuckDB, use `trace_processor export arrow_zstd_tar`
   instead.
 
-### Step 2: Query or inspect it
+### Step 2: Upload it to object storage or any HTTP server
 
-You can pass `parsed.tar` straight to any `trace_processor` subcommand:
+Host `parsed.tar` anywhere that supports standard HTTP `Range` requests—Amazon
+S3, Google Cloud Storage, a CI artifact store, or a static web server:
 
 ```bash
-# Query directly from the CLI
-trace_processor query parsed.tar \
-  "SELECT name, count(*) AS cnt FROM slice GROUP BY name ORDER BY cnt DESC LIMIT 10"
-
-# Or serve it to the Perfetto UI
-trace_processor server http parsed.tar
+gsutil cp parsed.tar gs://my-bucket/traces/parsed.tar
+# or: aws s3 cp parsed.tar s3://my-bucket/traces/parsed.tar
 ```
 
-When Trace Processor opens `parsed.tar`, it validates the manifest and reads
-only each table's footer metadata. In the query above, only the `slice.name`
-column is decompressed; untouched tables (`args`, `sched`, `raw`, `counter`, …)
-never even get read from disk.
+To open the URL directly in `ui.perfetto.dev`, make sure the server serves over
+HTTPS and allows cross-origin `Range` requests from the UI
+(`Access-Control-Allow-Origin: https://ui.perfetto.dev` and
+`Access-Control-Allow-Headers: Range`).
 
-### Step 3: Open it remotely—even in the browser
+### Step 3: Open it in the browser or query it from the CLI—without downloading it
 
-Because the archive's trailing index gives the exact byte range of every table,
-a remote reader never downloads the whole tar file:
+**In the Perfetto UI:** share or open a direct link to the hosted archive:
 
-1. One small HTTP `Range` request at the end of the file fetches the archive
-   index.
-2. Small `Range` requests read only the footer of each `.parquet` table.
-3. As you scroll, expand tracks, or click slices, on-demand `Range` requests
-   fetch only the compressed chunks you need and cache them locally (in a
-   temporary file natively, or in the browser's Origin Private File System in
-   WebAssembly).
+```text
+https://ui.perfetto.dev/#!/?url=https://storage.example.com/traces/parsed.tar
+```
 
-Perfetto's WebAssembly engine already runs inside a dedicated Web Worker in the
-browser, so it can issue `Range` requests and manage local browser caching
-directly—no remote `trace_processor` server required.
+Perfetto's WebAssembly engine runs inside a dedicated Web Worker in the browser.
+When you open the link, it issues a few small HTTP `Range` requests to fetch the
+archive index and table footers—never the whole file. As you scroll, expand
+tracks, or click slices, it fetches only the compressed chunks needed for that
+view and caches them in the browser's Origin Private File System. No remote
+`trace_processor` server required.
+
+**From the command line:** pass the exact same URL straight to `trace_processor`:
+
+```bash
+# Query the remote archive directly without downloading untouched tables
+trace_processor query "https://storage.example.com/traces/parsed.tar" \
+  "SELECT name, count(*) AS cnt FROM slice GROUP BY name ORDER BY cnt DESC LIMIT 10"
+
+# Or serve the remote archive through a local native accelerator
+trace_processor server http "https://storage.example.com/traces/parsed.tar"
+```
+
+In the query above, only the `slice.name` chunks are fetched and decompressed;
+untouched tables (`args`, `sched`, `raw`, `counter`, …) are never downloaded.
+Fetched chunks are cached in a local temp file so follow-up queries stay fast.
+(Passing a local `parsed.tar` path works the exact same way.)
 
 ---
 
@@ -156,7 +170,7 @@ Four design choices make lazy loading fast without adding complexity for users:
 1. **Small compressed column chunks:** Each table is split into 32,768-row
    Zstd-compressed groups with per-group string dictionaries and null tracking.
    Opening a trace reads no column data, strings, or null bitmaps—only the
-   table footers.
+   archive index and table footers.
 2. **Track indexes for interleaved timelines:** Because `slice` is ordered by
    timestamp, a single track's slices are scattered across the entire file.
    Persisted track indexes let the UI fetch just the visible tracks, reading a
