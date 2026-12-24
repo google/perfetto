@@ -3,16 +3,17 @@ hidden: true
 title: Three Ways to Open Large Traces (and Why You No Longer Have to Download Them)
 author: @lalitm
 summary: Opening a multi-gigabyte trace used to mean either downloading the whole file into a browser or running trace_processor on a beefy remote machine. Now there is a third option: exporting once with `trace_processor export perfetto` and loading tables lazily on demand—even in WebAssembly.
+cover: cover.png
 ---
 
 Every performance engineer eventually hits the same wall: someone hands you a
-link to a 2 GB (or 10 GB) trace sitting on object storage or a lab machine, and
+link to a multi-gigabyte trace sitting in object storage or a CI artifact, and
 you just want to look at one slow track and click on three slices.
 
 Historically, Perfetto gave you two ways to handle traces that were too large
 for a normal browser tab. Both work well, and both have clear trade-offs. Now
 there is a third way—one that lets you open gigabyte-scale traces by fetching
-a few megabytes on demand, natively or right inside WebAssembly.
+only a few megabytes on demand, natively or right inside the browser.
 
 ## The three ways to open a large trace
 
@@ -31,9 +32,8 @@ chmod +x ./trace_processor
 **When it works best:** traces up to a few hundred megabytes, or when you have
 a fast connection and plenty of local RAM.
 
-**Where it hurts:** over a 10 MB/s connection, downloading a 1 GB trace takes
-~100 seconds before parsing even starts, and a 10 GB trace takes over 15
-minutes—plus another 2–4× RAM expansion once parsed into in-memory tables.
+**Where it hurts:** downloading gigabytes takes a long time before parsing even
+starts, and parsing expands the trace by another 2–4× in memory.
 
 ### 2. Run `trace_processor` remotely on a big machine
 
@@ -63,14 +63,13 @@ long-lived server.
 
 When a trace is captured (in CI, on a lab machine, or after your first parse),
 export its parsed tables once with `trace_processor export perfetto`. Under the
-hood, `export perfetto` now writes a tar archive containing
-`perfetto_manifest.json` (with exact byte offsets for every table) followed by
-one Zstd-compressed `.parquet` file per non-empty static table.
+hood, `export perfetto` writes a self-contained tar archive containing a
+manifest, one Zstd-compressed `.parquet` file per non-empty table, and a small
+index at the end of the archive.
 
-When Trace Processor opens that archive, it reads **only the manifest and the
-Parquet footers**. No table data, no string dictionaries, and no nullability
-bitmaps are decompressed or downloaded until a SQL query or UI track actually
-touches them.
+When Trace Processor opens that archive, it reads **only the index and table
+footers**. No table data, string dictionaries, or nullability bitmaps are
+decompressed or downloaded until a SQL query or UI track actually touches them.
 
 ---
 
@@ -84,7 +83,8 @@ Run `trace_processor export perfetto` on any trace Perfetto can parse:
 trace_processor export perfetto -o parsed.tar trace.pftrace
 ```
 
-Let's inspect what's inside `parsed.tar`:
+Inside `parsed.tar` you will find a manifest followed by one `.parquet` file per
+non-empty table:
 
 ```bash
 tar -tf parsed.tar | head -n 10
@@ -100,23 +100,19 @@ __intrinsic_process.parquet
 ...
 ```
 
-A few important properties of this archive:
+A couple of things to know about this archive:
 
-- **`perfetto_manifest.json` comes first** (offset `0`) with every table's
-  schema and row count—known upfront, so exports stream one table at a time
-  with constant RAM and sequential readers see schemas before any table arrives.
-- **`.perfetto_index.json` and `.perfetto_footer.json` sit at the end** of the
-  tar: `.perfetto_footer.json` is always 1 block at `file_size - 2048` and
-  points directly to `.perfetto_index.json`, which records the exact byte
-  offset and size of `perfetto_manifest.json` and every `<table>.parquet`
-  member. (Both start with `.`, so `TarTraceReader` skips them automatically.)
-- **Only Perfetto-written archives are loaded back.** This is an internal,
-  version-coupled format (`export perfetto`), not a general-purpose Parquet
-  importer—standalone or third-party `.parquet` files are rejected. (If you
-  want a stable, cross-version export for pandas, Polars, or DuckDB, use
-  `trace_processor export arrow_zstd_tar`.)
+- **Built for lazy random access:** `perfetto_manifest.json` sits at the front
+  with every table's schema and row count, while a tiny index and footer at the
+  end of the tar let remote readers jump straight to any table without scanning
+  the archive.
+- **Perfetto-internal format:** `export perfetto` is version-coupled and only
+  loads archives written by Perfetto itself; standalone or third-party
+  `.parquet` files are rejected. If you want a stable, cross-version export for
+  pandas, Polars, or DuckDB, use `trace_processor export arrow_zstd_tar`
+  instead.
 
-### Step 2: Query it without decompressing untouched tables
+### Step 2: Query or inspect it
 
 You can pass `parsed.tar` straight to any `trace_processor` subcommand:
 
@@ -129,86 +125,65 @@ trace_processor query parsed.tar \
 trace_processor server http parsed.tar
 ```
 
-When Trace Processor imports `parsed.tar`:
+When Trace Processor opens `parsed.tar`, it validates the manifest and reads
+only each table's footer metadata. In the query above, only the `slice.name`
+column is decompressed; untouched tables (`args`, `sched`, `raw`, `counter`, …)
+never even get read from disk.
 
-1. `perfetto_manifest.json` is validated against this build's table schemas.
-2. Each `<table>.parquet` member is opened by reading only its Thrift footer
-   and attached to the corresponding `Dataframe` with lazy chunk descriptors.
-3. Your query touches only `slice.name`: only the 32,768-row groups of
-   `slice.name` are Zstd-decompressed and interned into `StringPool`. Tables
-   your query never mentions (`args`, `sched`, `raw`, `counter`, …) stay
-   completely untouched.
+### Step 3: Open it remotely—even in the browser
 
-### Step 3: Why it works over HTTP and in WebAssembly too
+Because the archive's trailing index gives the exact byte range of every table,
+a remote reader never downloads the whole tar file:
 
-Because `.perfetto_footer.json` always lands at `file_size - 2048` and points
-straight to `.perfetto_index.json`, a remote reader never downloads or scans
-the tar file:
+1. One small HTTP `Range` request at the end of the file fetches the archive
+   index.
+2. Small `Range` requests read only the footer of each `.parquet` table.
+3. As you scroll, expand tracks, or click slices, on-demand `Range` requests
+   fetch only the compressed chunks you need and cache them locally (in a
+   temporary file natively, or in the browser's Origin Private File System in
+   WebAssembly).
 
-1. **1 Range GET** of the last `64 KB` reads `.perfetto_footer.json` and
-   `.perfetto_index.json`, giving the exact `(offset, size)` of
-   `perfetto_manifest.json` and every `<table>.parquet` member.
-2. **1 Range GET per table** reads the trailing Thrift `FileMetaData` footer
-   of each `.parquet` member.
-3. **On-demand Range GETs** fetch only the 32,768-row groups a query actually
-   reads, caching raw compressed frames locally on disk (an unlinked temp file
-   on native POSIX, or an Origin Private File System `FileSystemSyncAccessHandle`
-   in the browser).
-
-And in WebAssembly, **no Asyncify and no `SharedArrayBuffer` / COOP+COEP
-headers are needed**. Perfetto's WASM Trace Processor already runs inside a
-dedicated Web Worker, where browsers expose synchronous `XMLHttpRequest`
-(`Range: bytes=...`), synchronous `FileReaderSync` (for local files dropped
-into the tab), and synchronous OPFS `FileSystemSyncAccessHandle`—all plugging
-into the exact same C++ `RemoteByteSource` and `SpillBackend` interfaces as
-native `pread`/`pwrite`.
+Perfetto's WebAssembly engine already runs inside a dedicated Web Worker in the
+browser, so it can issue `Range` requests and manage local browser caching
+directly—no remote `trace_processor` server required.
 
 ---
 
-## Why this is possible (the five tricks under the hood)
+## Why this works
 
-Making a 1 GB trace feel snappy over a 10 MB/s, 80 ms RTT connection without
-rewriting SQLite or Perfetto's query operators came down to five things:
+Four design choices make lazy loading fast without adding complexity for users:
 
-1. **32,768-row Parquet groups (`16 × 2,048` Dataframe chunks):** small enough
-   that a single column chunk is ~50–200 KB compressed, large enough that Zstd
-   and per-row-group string dictionaries compress well (and `StringPool` only
-   interns strings from touched row groups).
-2. **Lazy per-row-group validity bitmaps:** nullable columns like
-   `args.int_value` and `args.string_value` store their definition levels
-   inside each row group's `DATA_PAGE`, not in the file footer. Opening a
-   25M-row `args` table downloads zero validity bytes upfront instead of > 6 MB.
-3. **Persisted covering indexes with coalesced row-group fetches:** because
-   `slice` is ordered by `ts`, a single track's slices are scattered across the
-   whole file. Storing a narrow covering index on `slice(track_id, ts)`
-   covering `(id, ts, dur, depth)` in row-group-major Parquet lets UI startup
-   fetch all 4 covered columns of a row group in **1 Range GET** instead of 4.
-4. **Zero-RTT sorted search & interval pruning:** sorted numeric columns store
-   per-2,048-chunk first values in Parquet `key_value_metadata` so `SortedScan`
-   and `SetIdEq` jump straight to the target chunk; tables with `(ts, dur)`
-   store per-row-group `max(ts + dur)` so viewport queries skip irrelevant row
-   groups even when root slices span hours.
-5. **Zero changes to query operators:** lazy Parquet columns plug into
-   `Dataframe`'s existing chunk-spilling layer (`ChunkSpillStore` /
-   `SpillBackend`), so `DataframeScan`, `RangeReader`, `SortedScan`,
-   `SliceMipmapOperator`, and SQLite all work unmodified.
+1. **Small compressed column chunks:** Each table is split into 32,768-row
+   Zstd-compressed groups with per-group string dictionaries and null tracking.
+   Opening a trace reads no column data, strings, or null bitmaps—only the
+   table footers.
+2. **Track indexes for interleaved timelines:** Because `slice` is ordered by
+   timestamp, a single track's slices are scattered across the entire file.
+   Persisted track indexes let the UI fetch just the visible tracks, reading a
+   track's columns together in a single request instead of scanning the whole
+   trace.
+3. **Fast time-window and point lookups:** Compact min/max bounds and chunk
+   markers stored in table footers let queries jump directly to the relevant
+   chunk for a time range or slice click without extra round trips.
+4. **Local caching and bounded memory:** Fetched chunks are cached locally so
+   panning and re-querying stay snappy, while unused chunks can be evicted so
+   memory stays bounded even on multi-gigabyte traces.
 
-## What it looks like on a 1 GB trace
+## How much data does it actually transfer?
 
-In our 1 GB benchmark (`25M` slices across `500` tracks + `25M` nullable `args`
-rows + covering index = **971 MB compressed on disk**), simulated over a
-**10 MB/s + 80 ms RTT** link:
+Instead of downloading the entire trace up front, the amount of data read scales
+with what you inspect. On a ~1 GB exported trace (25 million slices across 500
+tracks and 25 million `args` rows):
 
-| User action | Downloaded | Range GETs | Simulated latency |
-|---|---:|---:|---:|
-| Open trace (footers only) | 1.5 MB (0.15%) | 3 | 386 ms |
-| UI startup (open + 5 visible tracks = 250k slices) | 4.5 MB (0.45%) | 11 | **1.32 s** |
-| Expand 1 collapsed track (50k slices) | 741 KB (0.07%) | 2 | **232 ms** |
-| Click 1 slice (`name` + `args`) | 392 KB (0.04%) | 4 | **358 ms** |
+| User action | Data read | Share of trace |
+|---|---:|---:|
+| Open trace (metadata only) | ~1.5 MB | < 0.2% |
+| Initial UI view (open + 5 visible tracks) | ~4.5 MB | < 0.5% |
+| Expand a collapsed track | ~740 KB | < 0.1% |
+| Click a slice (`name` + `args`) | ~390 KB | < 0.05% |
 
-Instead of downloading 971 MB (nearly two minutes on a 10 MB/s link), opening
-the UI and inspecting tracks downloads **0.45% of the trace** in **1.32
-seconds**.
+Instead of pulling down a full gigabyte before seeing the first track, opening
+the trace and inspecting tracks transfers well under 1% of the file.
 
 ## Which option should you pick?
 
