@@ -106,13 +106,13 @@ MEMORY_SNAPSHOT_NODE_TABLE = Table(
         C(
             'size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'effective_size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(

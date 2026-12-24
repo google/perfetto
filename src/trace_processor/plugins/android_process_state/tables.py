@@ -48,7 +48,7 @@ ANDROID_PROCESS_STATE_TABLE = Table(
         C('freeze_policy_flags', CppOptional(CppInt32())),
         C('arg_set_id',
           CppOptional(CppUint32()),
-          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+          cpp_access=CppAccess.READ_AND_WRITE),
         C('is_initial', CppUint32(), cpp_access=CppAccess.READ),
     ],
     tabledoc=TableDoc(

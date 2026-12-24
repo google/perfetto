@@ -27,8 +27,6 @@ from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
 from python.generators.trace_processor_table.public import CppUint32 as CppBool
 from python.generators.trace_processor_table.public import CppDouble
-from python.generators.trace_processor_table.public import SqlAccess
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 from python.generators.trace_processor_table.public import TableDoc
 from python.generators.trace_processor_table.public import WrappingSqlView
@@ -352,7 +350,7 @@ STACK_PROFILE_FRAME_TABLE = Table(
         C(
             'name',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
@@ -370,21 +368,19 @@ STACK_PROFILE_FRAME_TABLE = Table(
         C(
             'symbol_set_id',
             CppOptional(CppUint32()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
-            flags=ColumnFlag.DENSE,
         ),
         C(
             'deobfuscated_name',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'type',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
@@ -420,13 +416,13 @@ STACK_PROFILE_CALLSITE_TABLE = Table(
         C(
             'depth',
             CppUint32(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'parent_id',
             CppOptional(CppSelfTableId()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
@@ -536,13 +532,13 @@ PROFILER_SESSION_TABLE = Table(
         C(
             'timebase_unit',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'cmdline',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
@@ -572,15 +568,13 @@ PROFILER_COUNTER_SET_TABLE = Table(
             'counter_set_id',
             CppUint32(),
             flags=ColumnFlag.SORTED | ColumnFlag.SET_ID,
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'counter_id',
             CppTableId(COUNTER_TABLE),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
@@ -633,9 +627,8 @@ PROFILER_SAMPLE_TABLE = Table(
         C(
             'counter_set_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
-            sql_access=SqlAccess.HIGH_PERF,
         ),
     ],
     tabledoc=TableDoc(
@@ -727,17 +720,17 @@ HEAP_GRAPH_TABLE = Table(
         C(
             'dump_reason',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'heap_size',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'truncated',
             CppBool(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
     ],
     tabledoc=TableDoc(
@@ -1022,25 +1015,25 @@ HEAP_GRAPH_CLASS_TABLE = Table(
         C(
             'name',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'deobfuscated_name',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'location',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'superclass_id',
             CppOptional(CppSelfTableId()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         # classloader_id should really be HeapGraphObject::id, but that
@@ -1049,19 +1042,19 @@ HEAP_GRAPH_CLASS_TABLE = Table(
         C(
             'classloader_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'kind',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'potentially_merged',
             CppBool(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
@@ -1098,59 +1091,56 @@ HEAP_GRAPH_OBJECT_TABLE = Table(
         C(
             'self_size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'native_size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'reference_set_id',
             CppOptional(CppUint32()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
-            flags=ColumnFlag.DENSE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'reachable',
             CppInt32(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'heap_type',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'type_id',
             CppTableId(HEAP_GRAPH_CLASS_TABLE),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'root_type',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'root_distance',
             CppInt32(),
             flags=ColumnFlag.HIDDEN,
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'object_data_id',
             CppOptional(CppUint32()),
-            flags=ColumnFlag.DENSE,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
     ],
     tabledoc=TableDoc(
@@ -1198,8 +1188,6 @@ HEAP_GRAPH_OBJECT_DATA_TABLE = Table(
         C(
             'field_set_id',
             CppOptional(CppUint32()),
-            sql_access=SqlAccess.HIGH_PERF,
-            flags=ColumnFlag.DENSE,
         ),
         C(
             'value_string',
@@ -1280,19 +1268,19 @@ HEAP_GRAPH_REFERENCE_TABLE = Table(
         C(
             'field_name',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'field_type_name',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'deobfuscated_field_name',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
@@ -1509,7 +1497,7 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
         C(
             'arg_set_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C('source', CppString()),
         C('operation', CppString()),
@@ -1536,7 +1524,7 @@ VULKAN_MEMORY_ALLOCATIONS_TABLE = Table(
         C(
             'cluster',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C('scope', CppString()),
     ],
@@ -1621,7 +1609,6 @@ GpuRenderStageEvent packets.''',
 EXPERIMENTAL_FLAMEGRAPH_TABLE = Table(
     python_module=__file__,
     class_name='ExperimentalFlamegraphTable',
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name='experimental_flamegraph',
     columns=[
         C(
@@ -1648,61 +1635,61 @@ EXPERIMENTAL_FLAMEGRAPH_TABLE = Table(
             'ts',
             CppInt64(),
             flags=ColumnFlag.SORTED,
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
-        C('depth', CppUint32(), cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
-        C('name', CppString(), cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+        C('depth', CppUint32(), cpp_access=CppAccess.READ_AND_WRITE),
+        C('name', CppString(), cpp_access=CppAccess.READ_AND_WRITE),
         C(
             'map_name',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
-        C('count', CppInt64(), cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+        C('count', CppInt64(), cpp_access=CppAccess.READ_AND_WRITE),
         C(
             'cumulative_count',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
-        C('size', CppInt64(), cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+        C('size', CppInt64(), cpp_access=CppAccess.READ_AND_WRITE),
         C(
             'cumulative_size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'alloc_count',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'cumulative_alloc_count',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'alloc_size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'cumulative_alloc_size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'parent_id',
             CppOptional(CppSelfTableId()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'source_file',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'line_number',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
     ],
     tabledoc=TableDoc(

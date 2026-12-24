@@ -46,7 +46,7 @@ JIT_CODE_TABLE = Table(
         C(
             'estimated_delete_ts',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C('utid', CppUint32(), cpp_access=CppAccess.READ),
         C('start_address', CppInt64(), cpp_access=CppAccess.READ),
