@@ -401,6 +401,24 @@ class RpcExportOutput : public TraceProcessor::ExportOutput {
 
 }  // namespace
 
+Rpc::Dispatcher::~Dispatcher() = default;
+
+// Runs each item at once, on the thread dispatching it: the thread ending the
+// stream's request. For streams without a dispatcher of their own.
+class Rpc::InlineDispatcher : public Rpc::Dispatcher {
+ public:
+  explicit InlineDispatcher(Rpc& rpc) : rpc_(rpc) {}
+
+  void Dispatch(StreamItem item) override;
+
+ private:
+  Rpc& rpc_;
+};
+
+void Rpc::InlineDispatcher::Dispatch(StreamItem item) {
+  rpc_.Handle(std::move(item));
+}
+
 Rpc::Rpc(std::unique_ptr<TraceProcessor> preloaded_instance,
          bool has_preloaded_eof,
          Config default_config,
@@ -411,10 +429,14 @@ Rpc::Rpc(std::unique_ptr<TraceProcessor> preloaded_instance,
       on_trace_processor_created_(std::move(on_trace_processor_created)),
       current_config_(std::move(default_config)),
       trace_processor_(std::move(preloaded_instance)),
-      eof_(trace_processor_ ? has_preloaded_eof : false) {
+      eof_(trace_processor_ ? has_preloaded_eof : false),
+      inline_dispatcher_(std::make_unique<InlineDispatcher>(*this)) {
   if (!trace_processor_) {
     ResetTraceProcessorInternal(default_config_);
   }
+  // Built on one thread, but requests may run on another: the first one to
+  // run a request owns the trace processor from then on.
+  PERFETTO_DETACH_FROM_THREAD(thread_checker_);
 }
 
 Rpc::Rpc() : Rpc(nullptr, false, Config(), nullptr, {}) {}
@@ -445,8 +467,11 @@ void Rpc::ResetTraceProcessorInternal(const Config& config) {
 Rpc::Stream::Stream(Rpc& rpc,
                     RpcResponseFunction response_fn,
                     base::TaskRunner* task_runner,
-                    std::function<void()> request_done_fn)
-    : rpc_(rpc) {
+                    std::function<void()> request_done_fn,
+                    Dispatcher* dispatcher)
+    : rpc_(rpc),
+      dispatcher_(dispatcher ? dispatcher : rpc.inline_dispatcher_.get()),
+      has_request_done_(static_cast<bool>(request_done_fn)) {
   if (task_runner) {
     outbox_ = std::make_unique<OneSlotOutbox>(
         std::move(response_fn), std::move(request_done_fn), task_runner);
@@ -494,35 +519,58 @@ Rpc::RequestHandle Rpc::Stream::BeginRequest(size_t size) {
   // The handle keeps the caller from losing a reservation, but not from
   // holding two at once. The ring buffer has the same guard for its own
   // handles; this one is here so the CHECK fires at the Stream API boundary.
-  PERFETTO_CHECK(!request_in_flight_);
-  request_in_flight_ = true;
+  PERFETTO_CHECK(!reservation_open_);
+  reservation_open_ = true;
   return RequestHandle(this, rxbuf_.BeginWrite(size));
 }
 
 void Rpc::Stream::EndRequest() {
   CloseReservation();
   rpc_.DrainStream(*this);
-  outbox_->RequestDone();
+  // Only if someone listens for it.
+  if (has_request_done_)
+    dispatcher_->Dispatch({StreamItem::Kind::kRequestDone, this, {}});
 }
 
 void Rpc::Stream::CloseReservation() {
-  PERFETTO_CHECK(request_in_flight_);
-  request_in_flight_ = false;
+  PERFETTO_CHECK(reservation_open_);
+  reservation_open_ = false;
 }
 
+// It only cuts the stream's bytes into messages and dispatches them, in order:
+// running them is the dispatcher's job.
 void Rpc::DrainStream(Stream& stream) {
   for (;;) {
     auto msg = stream.rxbuf_.ReadMessage();
     if (!msg.valid()) {
       if (msg.fatal_framing_error()) {
-        protozero::HeapBuffered<TraceProcessorRpcStream> err_msg;
-        err_msg->add_msg()->set_fatal_error("RPC framing error");
-        stream.outbox_->Send(err_msg.TakeSlices());
-        stream.outbox_->Close();
+        stream.dispatcher_->Dispatch(
+            {StreamItem::Kind::kFramingError, &stream, {}});
       }
       break;
     }
-    ParseRpcRequest(*stream.outbox_, std::move(msg));
+    stream.dispatcher_->Dispatch(
+        {StreamItem::Kind::kMessage, &stream, std::move(msg)});
+  }
+}
+
+void Rpc::Handle(StreamItem item) {
+  PERFETTO_DCHECK_THREAD(thread_checker_);
+  Outbox& outbox = *item.stream->outbox_;
+  switch (item.kind) {
+    case StreamItem::Kind::kMessage:
+      ParseRpcRequest(outbox, std::move(item.message));
+      return;
+    case StreamItem::Kind::kFramingError: {
+      protozero::HeapBuffered<TraceProcessorRpcStream> err_msg;
+      err_msg->add_msg()->set_fatal_error("RPC framing error");
+      outbox.Send(err_msg.TakeSlices());
+      outbox.Close();
+      return;
+    }
+    case StreamItem::Kind::kRequestDone:
+      outbox.RequestDone();
+      return;
   }
 }
 

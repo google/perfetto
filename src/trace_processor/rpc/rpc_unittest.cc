@@ -37,6 +37,7 @@
 namespace perfetto::trace_processor {
 namespace {
 
+using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using RpcProto = protos::pbzero::TraceProcessorRpc;
 
@@ -486,6 +487,50 @@ TEST(RpcStreamTest, DisconnectWakesAWaitingSenderAndDropsItsReply) {
   transport_thread.PostTaskAndWaitForTesting([] {});
 
   EXPECT_TRUE(sink.calls().empty());
+}
+
+// Records the items a stream dispatches, without running them.
+class RecordingDispatcher : public Rpc::Dispatcher {
+ public:
+  void Dispatch(Rpc::StreamItem item) override { kinds.push_back(item.kind); }
+
+  std::vector<Rpc::StreamItem::Kind> kinds;
+};
+
+// A stream cuts its bytes into items and hands them to its dispatcher, in
+// order: the requests, a framing error, then the end of the request's
+// responses.
+TEST(RpcStreamTest, DispatchesItsItemsInOrder) {
+  Rpc rpc;
+  RecordingDispatcher dispatcher;
+  Rpc::Stream stream(
+      rpc, [](const void*, uint32_t) {}, /*task_runner=*/nullptr,
+      /*request_done_fn=*/[] {}, &dispatcher);
+
+  // Two requests, then field 1 with a non-length-delimited wire type.
+  std::vector<uint8_t> bytes = TwoRequests();
+  bytes.insert(bytes.end(), {0x08, 0x00});
+  Write(stream, bytes);
+
+  using Kind = Rpc::StreamItem::Kind;
+  EXPECT_THAT(dispatcher.kinds,
+              ElementsAre(Kind::kMessage, Kind::kMessage, Kind::kFramingError,
+                          Kind::kRequestDone));
+}
+
+// Nobody listens for the end of a request's responses, so it isn't
+// dispatched.
+TEST(RpcStreamTest, DispatchesNoRequestDoneWithoutAFunction) {
+  Rpc rpc;
+  RecordingDispatcher dispatcher;
+  Rpc::Stream stream(
+      rpc, [](const void*, uint32_t) {}, /*task_runner=*/nullptr,
+      /*request_done_fn=*/{}, &dispatcher);
+
+  Write(stream, TwoRequests());
+
+  using Kind = Rpc::StreamItem::Kind;
+  EXPECT_THAT(dispatcher.kinds, ElementsAre(Kind::kMessage, Kind::kMessage));
 }
 
 // A request with |request_id| set, framed as a TraceProcessorRpcStream.msg.
