@@ -19,12 +19,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <functional>
-#include <limits>
-#include <optional>
 #include <type_traits>
-#include <utility>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
@@ -37,18 +33,15 @@
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_value_cast.h"
-#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/util/glob.h"
 
-// Keeping the rows of a column which compare true with a value already cast
-// to the column's type (see filter_value_cast.h), by testing each row or by
-// searching a sorted column or index. Shared by everything which filters
-// columns.
+// Per-chunk row filtering kernels: keeping the rows of a chunk which compare
+// true with a value already cast to the column's type (see
+// filter_value_cast.h).
 namespace perfetto::trace_processor::core::filter {
 
 namespace comparators {
@@ -358,47 +351,8 @@ inline PERFETTO_ALWAYS_INLINE void NonIndexedFilterInScan(
 }
 
 // -----------------------------------------------------------------------------
-// Binary search
+// Range helpers
 // -----------------------------------------------------------------------------
-
-// Whether comparing two values of storage type T, given as its tag or as
-// what it stores, is cheap: one instruction for a number, but a lookup in
-// the string pool and a strcmp for a string. Binary searches take it to
-// choose how to spend their comparisons (see LowerBound).
-template <typename T>
-inline constexpr bool kCheapCompare =
-    !std::is_same_v<T, String> && !std::is_same_v<T, StringPool::Id>;
-
-// -----------------------------------------------------------------------------
-// Searches of sorted columns and indexes
-// -----------------------------------------------------------------------------
-//
-// A sorted column, or an index listing a column's rows in the order of their
-// values, keeps the rows equal to or beyond a value together, so they are
-// found by searching rather than testing every row. Each search narrows
-// `range`, rows of the column or entries of the index, to those it keeps.
-
-// A column sorted ascending and holding no nulls, as SearchSorted reads it.
-// Built once by whoever searches the column, rather than for every search.
-struct SortedColumn {
-  StorageType type{Id{}};
-  // The column's chunk pointers (each chunk holds kChunkSize rows, except
-  // possibly the last). Unused for an Id column, whose row is its value.
-  const void* const* chunks = nullptr;
-  // Holds the column's strings.
-  const StringPool* pool = nullptr;
-};
-
-// The rows of `range` which `column` keeps for `op` with `value`: valid, and
-// cast for the column and comparison (see filter_value_cast.h).
-//
-// A search runs once per query, not once per row, so it gains nothing from
-// being inlined into its caller. It is compiled once, in filter_kernels.cc,
-// for every storage type and comparison, and everything searching calls it.
-Range SearchSorted(const SortedColumn& column,
-                   RangeOp op,
-                   const CastFilterValueResult::Value& value,
-                   Range range);
 
 // Narrows `range` to the row of an Id column whose value is `val`: an Id's
 // value is its row.
@@ -419,12 +373,6 @@ inline PERFETTO_ALWAYS_INLINE void IdBound(uint32_t val,
   range.e = std::max(new_b, new_e);
 }
 
-// Narrows `range` to the rows whose value equals `val`, in a Uint32 column
-// sorted by SetId: the rows of a value start at the row of that number.
-void SetIdSortedEqualRange(const uint32_t* const* chunks,
-                           uint32_t val,
-                           Range& range);
-
 // Narrows `range` to the row whose value is `val`, in a column whose values
 // are distinct and small, stored as the set bits of `bv`: the row of a value
 // is the number of values below it. `popcount` holds the count of set bits
@@ -442,37 +390,6 @@ inline PERFETTO_ALWAYS_INLINE void SmallValueEqualRange(
   range.b = in_bounds ? k : range.e;
   range.e = in_bounds ? k + 1 : range.b;
 }
-
-// A column of an index, as SearchIndexEqual reads it. Built once by whoever
-// searches the index, rather than for every search.
-struct IndexColumn {
-  // Any but Id.
-  StorageType type{Uint32{}};
-  Nullability nullability{NonNull{}};
-  // Per-chunk data, validity, and sparsity descriptors.
-  const GatherSource* sources = nullptr;
-  // Holds the column's strings.
-  const StringPool* pool = nullptr;
-};
-
-// The part of `entries`, of an index sorted by `column`, whose rows equal
-// `value` in it: valid, and cast for the column (see filter_value_cast.h).
-// Compiled once, in filter_kernels.cc, as SearchSorted is.
-base::Span<const uint32_t> SearchIndexEqual(
-    const IndexColumn& column,
-    const CastFilterValueResult::Value& value,
-    base::Span<const uint32_t> entries);
-
-// The rows of `entries`, of an index sorted by `column`, whose value is in
-// `list`, written to `out` in increasing order; returns the end of those
-// written. `out` must have room for `entries`. A short list is searched for
-// value by value; a longer one is tested row by row, in table order if
-// `entries` are all `row_count` rows. Compiled once, in filter_kernels.cc.
-uint32_t* SearchIndexIn(const IndexColumn& column,
-                        const CastFilterValueListResult& list,
-                        base::Span<const uint32_t> entries,
-                        uint32_t row_count,
-                        uint32_t* out);
 
 // Copies the rows of `source` which lie in `range` to `out`, in order,
 // returning the end of those written. `out` may be `source.b`.

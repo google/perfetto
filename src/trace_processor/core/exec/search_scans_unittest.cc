@@ -243,7 +243,7 @@ class SearchScansDiffTest : public ::testing::Test {
     FlexVector<uint32_t> sparse;
     for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
       columns.push_back(&df_->column(i));
-      if (!df_->column(i).null_storage.nullability().Is<NonNull>()) {
+      if (!df_->column(i).nullability.Is<NonNull>()) {
         sparse.push_back(i);
       }
     }
@@ -312,17 +312,15 @@ class SearchScansDiffTest : public ::testing::Test {
       const auto& s = specs[i];
       const dataframe::Column& col = df_->column(s.col);
       if (!s.op.IsAnyOf<NullOp>()) {
-        out.casters[i] =
-            GetParamCaster<Values>(ReadAs(col.storage.type()), s.op);
+        out.casters[i] = GetParamCaster<Values>(ReadAs(col.type), s.op);
       }
       auto non_null = s.op.TryDowncast<NonNullOp>();
       if (non_null && non_null->TryDowncast<RangeOp>() &&
-          col.null_storage.nullability().Is<NonNull>() &&
-          !col.sort_state.Is<Unsorted>()) {
+          col.nullability.Is<NonNull>() && !col.sort_state.Is<Unsorted>()) {
         using K = SortedScan::Search::Kind;
         K kind = SortedScan::Search::BinarySearch{};
-        if (col.storage.type().Is<Uint32>() &&
-            col.sort_state.Is<SetIdSorted>() && non_null->Is<Eq>()) {
+        if (col.type.Is<Uint32>() && col.sort_state.Is<SetIdSorted>() &&
+            non_null->Is<Eq>()) {
           kind = SortedScan::Search::SetIdEq{};
           ++setid_searches_;
         } else if (col.specialized_storage
@@ -345,7 +343,7 @@ class SearchScansDiffTest : public ::testing::Test {
           bool found = false;
           for (uint32_t i = 0; i < specs.size(); ++i) {
             if (!handled[i] && specs[i].col == col && specs[i].op.Is<Eq>() &&
-                !df_->column(col).storage.type().Is<Id>()) {
+                !df_->column(col).type.Is<Id>()) {
               matched.push_back(i);
               found = true;
               break;

@@ -206,46 +206,6 @@ void ChunkedBits::clear() {
 
 }  // namespace internal
 
-void Column::InitSources(uint32_t row_count) {
-  uint32_t chunk_count = (row_count + kChunkMask) >> kChunkBits;
-  const auto* null_bv = null_storage.MaybeGetNullBitVector();
-  const void* const* chunks = storage.raw_chunks();
-  sources.resize(chunk_count);
-  for (uint32_t ch = 0; ch < chunk_count; ++ch) {
-    sources[ch] = {chunks ? chunks[ch] : nullptr,
-                   null_bv ? &null_bv->chunk(ch) : nullptr,
-                   chunks ? 0u : (ch << kChunkBits), false};
-  }
-}
-
-void Column::CompactChunkIfSparse(uint32_t chunk, uint32_t len) {
-  if (!null_storage.nullability().Is<Nullable>() || len != kChunkSize) {
-    return;
-  }
-  const ChunkBits& bv = null_storage.GetNullBitVector().chunk(chunk);
-  if (bv.CountSetBits() < internal::ChunkedBits::kSparseThreshold) {
-    storage.VisitChunked([&](auto& s) { s.CompactChunk(chunk, bv, len); });
-    sources[chunk].data = storage.chunk_data(chunk);
-    sources[chunk].sparse = true;
-  }
-}
-
-void Column::CompactSparseChunks(uint32_t row_count) {
-  uint32_t full_chunks = row_count >> kChunkBits;
-  for (uint32_t c = 0; c < full_chunks; ++c) {
-    CompactChunkIfSparse(c, kChunkSize);
-  }
-}
-
-bool Column::HasSparseChunks() const {
-  for (const GatherSource& s : sources) {
-    if (s.sparse) {
-      return true;
-    }
-  }
-  return false;
-}
-
 const void* const* Storage::raw_chunks() const {
   switch (type_.index()) {
     case StorageType::GetTypeIndex<core::Id>():

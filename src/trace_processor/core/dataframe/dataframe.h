@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,21 +69,27 @@ struct CellCallback {
 // Finalize) are not thread-safe and must not race with reads.
 class Dataframe {
  public:
-  // Constructs a Dataframe with the specified column names and types.
+  // Constructs a Dataframe with the specified column names and types. If
+  // `store_factory` is provided, it is invoked once per column to create a
+  // custom ColumnStore.
   Dataframe(StringPool* string_pool,
             uint32_t column_count,
             const char* const* column_names,
-            const ColumnSpec* column_specs);
+            const ColumnSpec* column_specs,
+            const ColumnStoreFactory& store_factory = {});
 
   // Creates a dataframe from a typed spec object.
   //
   // The spec specifies the column names and types of the dataframe.
   template <typename S>
-  static Dataframe CreateFromTypedSpec(const S& spec, StringPool* pool) {
+  static Dataframe CreateFromTypedSpec(
+      const S& spec,
+      StringPool* pool,
+      const ColumnStoreFactory& store_factory = {}) {
     static_assert(S::kColumnCount > 0,
                   "Dataframe must have at least one column type");
     return Dataframe(pool, S::kColumnCount, spec.column_names.data(),
-                     spec.column_specs.data());
+                     spec.column_specs.data(), store_factory);
   }
 
   // Creates empty columns matching `specs`, for builders/deserializers.
@@ -94,6 +101,14 @@ class Dataframe {
                                std::vector<std::shared_ptr<Column>> columns,
                                uint32_t row_count,
                                StringPool* string_pool);
+
+  // Constructs a finalized Dataframe backed by custom ColumnStore instances
+  // (one per column, matching `spec`).
+  static Dataframe FromColumnStores(
+      const DataframeSpec& spec,
+      std::vector<std::unique_ptr<ColumnStore>> stores,
+      uint32_t row_count,
+      StringPool* string_pool);
 
   // Movable
   Dataframe(Dataframe&&) = default;
@@ -228,7 +243,7 @@ class Dataframe {
   }
   // Returns the type of the values in `column`.
   StorageType column_type(uint32_t column) const {
-    return column_ptrs_[column]->storage.type();
+    return column_ptrs_[column]->type;
   }
 
   // Returns the number of rows in the dataframe.
@@ -263,48 +278,41 @@ class Dataframe {
     PERFETTO_DCHECK(col < column_ptrs_.size());
 
     const Column& column = *column_ptrs_[col];
-    const Nullability nullability = column.null_storage.nullability();
-    uint32_t chunk = row >> kChunkBits;
-    uint32_t offset = row & kChunkMask;
-
-    // Handle nullability and compute storage index within `chunk`.
-    uint32_t storage_idx;
-    if (nullability.Is<NonNull>()) {
-      storage_idx = offset;
-    } else {
-      const auto& nulls = column.null_storage.unchecked_get<Nullable>();
-      if (!nulls.bit_vector.chunk(chunk).is_set(offset)) {
+    auto emit = [&](auto opt) {
+      if (opt.has_value()) {
+        callback.OnCell(*opt);
+      } else {
         callback.OnCell(nullptr);
-        return;
       }
-      storage_idx =
-          PERFETTO_UNLIKELY(column.sources[chunk].sparse)
-              ? nulls.bit_vector.CountSetBitsBeforeInChunk(chunk, offset)
-              : offset;
-    }
-    const void* chunk_ptr = column.storage.chunk_data(chunk);
-    // Dispatch based on storage type.
-    switch (column.storage.type().index()) {
+    };
+    switch (column.type.index()) {
       case StorageType::GetTypeIndex<Id>():
-        callback.OnCell(row);
+        if (column.nullability.Is<NonNull>()) {
+          callback.OnCell(row);
+        } else {
+          emit(column.store->ReadNullable<uint32_t>(row));
+        }
         break;
       case StorageType::GetTypeIndex<Uint32>():
-        callback.OnCell(static_cast<const uint32_t*>(chunk_ptr)[storage_idx]);
+        emit(column.store->ReadNullable<uint32_t>(row));
         break;
       case StorageType::GetTypeIndex<Int32>():
-        callback.OnCell(static_cast<const int32_t*>(chunk_ptr)[storage_idx]);
+        emit(column.store->ReadNullable<int32_t>(row));
         break;
       case StorageType::GetTypeIndex<Int64>():
-        callback.OnCell(static_cast<const int64_t*>(chunk_ptr)[storage_idx]);
+        emit(column.store->ReadNullable<int64_t>(row));
         break;
       case StorageType::GetTypeIndex<Double>():
-        callback.OnCell(static_cast<const double*>(chunk_ptr)[storage_idx]);
+        emit(column.store->ReadNullable<double>(row));
         break;
       case StorageType::GetTypeIndex<String>(): {
-        // See kStringNullLegacy in InsertUncheckedColumn.
-        auto id = static_cast<const StringPool::Id*>(chunk_ptr)[storage_idx];
-        PERFETTO_DCHECK(!id.is_null());
-        callback.OnCell(string_pool_->Get(id));
+        if (auto id = column.store->ReadNullable<StringPool::Id>(row);
+            id.has_value()) {
+          PERFETTO_DCHECK(!id->is_null());
+          callback.OnCell(string_pool_->Get(*id));
+        } else {
+          callback.OnCell(nullptr);
+        }
         break;
       }
       default:
@@ -324,7 +332,7 @@ class Dataframe {
   // DO NOT USE: this function only exists for legacy reasons and should not
   // be used in new code.
   Nullability GetNullabilityLegacy(uint32_t column) const {
-    return columns_[column]->null_storage.nullability();
+    return columns_[column]->nullability;
   }
 
   // Sets the value of a column at the specified row to the given value.
@@ -333,7 +341,7 @@ class Dataframe {
   // be used in new code. Use `SetCellUnchecked` instead.
   template <typename T, typename N, typename M>
   void SetCellUncheckedLegacy(uint32_t col, uint32_t row, M value) {
-    SetCellUncheckedInternal<T, N, M>(row, *column_ptrs_[col], value);
+    SetCellUncheckedInternal<T, N, M>(row, col, value);
   }
 
   // Give a column name, returns the index of the column in the
@@ -391,12 +399,10 @@ class Dataframe {
     if constexpr (std::is_same_v<type, String>) {
       PERFETTO_DCHECK(!t.is_null());
     }
-    auto& storage = columns_[I]->storage;
     if constexpr (std::is_same_v<type, Id>) {
       base::ignore_result(t);
-      storage.unchecked_get<type>().size++;
     } else {
-      storage.unchecked_get<type>().PushDenseUnchecked(offset, t);
+      static_cast<typename type::cpp_type*>(tails_[I].data)[offset] = t;
     }
   }
 
@@ -425,25 +431,17 @@ class Dataframe {
     using type = typename D::type;
     static_assert(std::is_same_v<typename D::null_storage_type, Nullable>);
 
-    auto& nulls = columns_[I]->null_storage.unchecked_get<Nullable>();
-    auto& storage = columns_[I]->storage;
-
+    const TailChunk& tail = tails_[I];
     // See kStringNullLegacy above.
     bool has_value = t.has_value();
     if constexpr (std::is_same_v<type, String>) {
       has_value = has_value && !t->is_null();
     }
-
-    if constexpr (std::is_same_v<type, Id>) {
-      storage.unchecked_get<type>().size++;
-    } else {
-      // Nullable columns append densely into the active tail chunk; full chunks
-      // with < 50% non-null rows are compacted when the next chunk starts.
-      storage.unchecked_get<type>().PushDenseUnchecked(
-          offset, has_value ? *t : typename type::cpp_type{});
+    if constexpr (!std::is_same_v<type, Id>) {
+      static_cast<typename type::cpp_type*>(tail.data)[offset] =
+          has_value ? *t : typename type::cpp_type{};
     }
-
-    nulls.bit_vector.SetBackUnchecked(offset, has_value);
+    tail.validity->set_if(offset, has_value);
   }
 
   template <size_t column, typename D>
@@ -451,8 +449,7 @@ class Dataframe {
     using ColumnSpec = std::tuple_element_t<column, typename D::columns>;
     using type = typename ColumnSpec::type;
     using null_storage_type = typename ColumnSpec::null_storage_type;
-    return GetCellUncheckedInternal<type, null_storage_type>(
-        row, *column_ptrs_[column]);
+    return GetCellUncheckedInternal<type, null_storage_type>(row, column);
   }
 
   template <size_t column, typename D>
@@ -466,92 +463,93 @@ class Dataframe {
 
     // Changing the value of an Id column is not supported.
     static_assert(!std::is_same_v<type, Id>, "Cannot call set on Id column");
-    SetCellUncheckedInternal<type, null_storage_type, mutate_type>(
-        row, *column_ptrs_[column], value);
+    SetCellUncheckedInternal<type, null_storage_type, mutate_type>(row, column,
+                                                                   value);
   }
 
   template <typename T, typename N>
-  PERFETTO_ALWAYS_INLINE auto GetCellUncheckedInternal(
-      uint32_t row,
-      const Column& col) const {
-    const auto& storage = col.storage.unchecked_get<T>();
-    const auto& nulls = col.null_storage.unchecked_get<N>();
-    // See kStringNullLegacy above.
-    if constexpr (std::is_same_v<N, NonNull>) {
-      auto result = GetCellUncheckedFromStorage(storage, row);
-      if constexpr (std::is_same_v<T, String>) {
-        PERFETTO_DCHECK(!result.is_null());
-      }
-      return result;
-    } else if constexpr (std::is_same_v<N, Nullable>) {
-      using Ret = decltype(GetCellUncheckedFromStorage(storage, {}));
+  PERFETTO_ALWAYS_INLINE auto GetCellUncheckedInternal(uint32_t row,
+                                                       uint32_t col_idx) const {
+    if constexpr (std::is_same_v<N, NonNull> && std::is_same_v<T, Id>) {
+      return row;
+    } else {
+      using Val = std::conditional_t<std::is_same_v<T, Id>, uint32_t,
+                                     typename T::cpp_type>;
       uint32_t chunk = row >> kChunkBits;
       uint32_t offset = row & kChunkMask;
-      if (!nulls.bit_vector.chunk(chunk).is_set(offset)) {
-        return static_cast<std::optional<Ret>>(std::nullopt);
+      bool in_tail =
+          row_capacity_ > 0 && chunk == ((row_capacity_ - 1) >> kChunkBits);
+      if constexpr (std::is_same_v<N, NonNull>) {
+        Val result = PERFETTO_LIKELY(in_tail)
+                         ? static_cast<const Val*>(tails_[col_idx].data)[offset]
+                         : column_ptrs_[col_idx]->store->ReadNonNull<Val>(row);
+        if constexpr (std::is_same_v<T, String>) {
+          PERFETTO_DCHECK(!result.is_null());
+        }
+        return result;
+      } else if constexpr (std::is_same_v<N, Nullable>) {
+        std::optional<Val> result;
+        if (PERFETTO_LIKELY(in_tail)) {
+          const TailChunk& tail = tails_[col_idx];
+          if (tail.validity->is_set(offset)) {
+            if constexpr (std::is_same_v<T, Id>) {
+              result = row;
+            } else {
+              result = static_cast<const Val*>(tail.data)[offset];
+            }
+          }
+        } else {
+          result = column_ptrs_[col_idx]->store->ReadNullable<Val>(row);
+        }
+        if constexpr (std::is_same_v<T, String>) {
+          PERFETTO_DCHECK(!result.has_value() || !result->is_null());
+        }
+        return result;
+      } else {
+        static_assert(std::is_same_v<N, NonNull>,
+                      "Unsupported null storage type");
       }
-      uint32_t index =
-          PERFETTO_UNLIKELY(col.sources[chunk].sparse)
-              ? nulls.bit_vector.CountSetBitsBeforeInChunk(chunk, offset)
-              : offset;
-      auto result = GetCellUncheckedFromChunk(storage, chunk, index);
-      if constexpr (std::is_same_v<T, String>) {
-        PERFETTO_DCHECK(!result.is_null());
-      }
-      return std::make_optional(result);
-    } else {
-      static_assert(std::is_same_v<N, NonNull>,
-                    "Unsupported null storage type");
     }
-  }
-
-  // Slow path for SetCellUncheckedInternal when mutating a compacted sparse
-  // chunk: promotes just that chunk back to dense storage for O(1) writes.
-  template <typename T>
-  static PERFETTO_NO_INLINE void ExpandSparseChunkForWrite(Column& col,
-                                                           uint32_t chunk,
-                                                           uint32_t len) {
-    auto& storage = col.storage.unchecked_get<T>();
-    auto& nulls = col.null_storage.unchecked_get<Nullable>();
-    storage.ExpandChunk(chunk, nulls.bit_vector.chunk(chunk), len);
-    col.sources[chunk].data = storage.chunk_data(chunk);
-    col.sources[chunk].sparse = false;
   }
 
   template <typename T, typename N, typename M>
   PERFETTO_ALWAYS_INLINE void SetCellUncheckedInternal(uint32_t row,
-                                                       Column& col,
+                                                       uint32_t col_idx,
                                                        const M& value) {
     PERFETTO_DCHECK(!finalized_);
-
-    // Make sure to increment the mutation count. This is important to let
-    // others know that the column has been modified.
+    Column& col = *column_ptrs_[col_idx];
     ++col.mutations;
 
-    auto& storage = col.storage.unchecked_get<T>();
-    auto& nulls = col.null_storage.unchecked_get<N>();
+    uint32_t chunk = row >> kChunkBits;
+    uint32_t offset = row & kChunkMask;
+    bool in_tail =
+        row_capacity_ > 0 && chunk == ((row_capacity_ - 1) >> kChunkBits);
     // See kStringNullLegacy above.
     if constexpr (std::is_same_v<N, NonNull>) {
       if constexpr (std::is_same_v<T, String>) {
         PERFETTO_DCHECK(!value.is_null());
       }
-      storage[row] = value;
+      if (PERFETTO_LIKELY(in_tail)) {
+        static_cast<typename T::cpp_type*>(tails_[col_idx].data)[offset] =
+            value;
+      } else {
+        col.store->SetCell(row, &value);
+      }
     } else if constexpr (std::is_same_v<N, Nullable>) {
-      uint32_t chunk = row >> kChunkBits;
-      uint32_t offset = row & kChunkMask;
       bool has_value = value.has_value();
       if constexpr (std::is_same_v<T, String>) {
         has_value = has_value && !value->is_null();
       }
-      if (PERFETTO_UNLIKELY(col.sources[chunk].sparse)) {
-        uint32_t len = std::min(kChunkSize, row_count_ - (chunk << kChunkBits));
-        ExpandSparseChunkForWrite<T>(col, chunk, len);
-      }
-      if (has_value) {
-        nulls.bit_vector.set(row);
-        storage.at(chunk, offset) = *value;
+      if (PERFETTO_LIKELY(in_tail)) {
+        const TailChunk& tail = tails_[col_idx];
+        if (has_value) {
+          tail.validity->set(offset);
+          static_cast<typename T::cpp_type*>(tail.data)[offset] = *value;
+        } else {
+          tail.validity->clear(offset);
+        }
       } else {
-        nulls.bit_vector.clear(row);
+        col.store->SetCell(row, has_value ? &*value : nullptr);
       }
     } else {
       static_assert(std::is_same_v<N, NonNull>,
@@ -559,30 +557,8 @@ class Dataframe {
     }
   }
 
-  template <typename C>
-  PERFETTO_ALWAYS_INLINE auto GetCellUncheckedFromStorage(const C& column,
-                                                          uint32_t row) const {
-    if constexpr (std::is_same_v<C, Storage::Id>) {
-      return row;
-    } else {
-      return column[row];
-    }
-  }
-
-  template <typename C>
-  PERFETTO_ALWAYS_INLINE auto GetCellUncheckedFromChunk(const C& column,
-                                                        uint32_t chunk,
-                                                        uint32_t offset) const {
-    if constexpr (std::is_same_v<C, Storage::Id>) {
-      return (chunk << kChunkBits) + offset;
-    } else {
-      return column.at(chunk, offset);
-    }
-  }
-
-  static std::vector<std::shared_ptr<Column>> CreateColumnVector(
-      const ColumnSpec*,
-      uint32_t);
+  static std::vector<std::shared_ptr<Column>>
+  CreateColumnVector(const ColumnSpec*, uint32_t, const ColumnStoreFactory*);
 
   // Private copy constructor for special methods.
   Dataframe(const Dataframe&) = default;
@@ -598,6 +574,10 @@ class Dataframe {
   // Simple pointers to the columns for consumption by the cursor.
   // Should have same size as `column_names_`.
   std::vector<Column*> column_ptrs_;
+
+  // Flat per-column pointers into the active 2048-row write tail (populated
+  // while non-finalized with `row_capacity_ > 0`, cleared on Finalize/Clear).
+  std::vector<TailChunk> tails_;
 
   // List of indexes associated with the dataframe.
   std::vector<Index> indexes_;

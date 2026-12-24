@@ -174,8 +174,7 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   auto index = dataframe::BuildIndex(*built, &k, &k + 1);
   ASSERT_TRUE(index.ok());
   dataframe::Dataframe df = built->AddIndex(std::move(*index));
-  ASSERT_TRUE(df.column(1).null_storage.nullability().Is<Nullable>() ||
-              df.column(1).null_storage.nullability().Is<Nullable>());
+  ASSERT_TRUE(df.column(1).nullability.Is<Nullable>());
 
   IndexScan scan({&df.column(0), &df.column(1)}, df.indexes()[0],
                  {{&df.column(0), 0}}, {}, &pool_);

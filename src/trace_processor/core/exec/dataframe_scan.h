@@ -82,6 +82,8 @@ class DataframeWindows {
 
  private:
   base::Span<const dataframe::Column* const> columns_;
+  // By column, whether ColumnStore::UsesScratch() is true.
+  FlexVector<uint8_t> uses_scratch_;
   // By column, the view of the batch last filled or gathered.
   FlexVector<ColumnView> views_;
   // All-empty buffers for lent batches (every view is onto dataframe storage).
@@ -259,20 +261,10 @@ class SortedSearches {
   bool empty() const { return searches_.empty(); }
 
  private:
-  // Arguments to filter::SearchSorted, built once.
-  struct Sorted {
-    filter::SortedColumn column;
-    RangeOp op{Eq{}};
-    // String = values arrive as interned ids.
-    bool string_eq = false;
-  };
-
   Range FindAll(const Context& context, Range rows) const;
   Range FindIdEq(const Context& context, Range rows) const;
 
   FlexVector<Search> searches_;
-  // Parallel to searches_; read by binary searches and SetIdEq.
-  FlexVector<Sorted> sorted_;
   const StringPool* pool_;
   // The hottest lookup, id = ?, skips the general search loop.
   bool only_id_eq_ = false;
@@ -355,9 +347,6 @@ class IndexScan final : public Source {
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
     RowListReader reader;
-    // By equality: the column as filter::SearchIndexEqual takes it.
-    FlexVector<filter::IndexColumn>& columns =
-        NewForState<FlexVector<filter::IndexColumn>>();
     // The entries in the sorted searches' range, when they can't be cut.
     FlexVector<uint32_t>& in_range = NewForRun<FlexVector<uint32_t>>();
     // The rows an IN keeps, in increasing order.

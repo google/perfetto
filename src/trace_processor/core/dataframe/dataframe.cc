@@ -20,61 +20,23 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/span.h"
-#include "perfetto/ext/base/status_macros.h"
-#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
-#include "src/trace_processor/core/util/ops.h"
 
 namespace perfetto::trace_processor::core::dataframe {
-namespace {
-
-// Estimates the distinct-value count of a finalized column, or 0 if unknown.
-// Only computed for HasDuplicates columns: unique columns select at most one
-// row regardless, and the planner already handles them exactly.
-uint32_t EstimateDistinct(base::FlatHashMapV2<int64_t, uint32_t>& counts,
-                          const Column& c,
-                          uint32_t row_count) {
-  if (!c.duplicate_state.Is<HasDuplicates>()) {
-    return 0;
-  }
-  base::Span<const GatherSource> sources(c.sources.data(),
-                                         c.sources.data() + c.sources.size());
-  switch (c.storage.type().index()) {
-    case StorageType::GetTypeIndex<Uint32>():
-      return core::ops::EstimateDistinctCount<uint32_t>(&counts, sources,
-                                                        row_count);
-    case StorageType::GetTypeIndex<Int32>():
-      return core::ops::EstimateDistinctCount<int32_t>(&counts, sources,
-                                                       row_count);
-    case StorageType::GetTypeIndex<Int64>():
-      return core::ops::EstimateDistinctCount<int64_t>(&counts, sources,
-                                                       row_count);
-    case StorageType::GetTypeIndex<String>():
-      return core::ops::EstimateDistinctCount<StringPool::Id>(&counts, sources,
-                                                              row_count);
-    case StorageType::GetTypeIndex<Double>():
-    case StorageType::GetTypeIndex<Id>():
-      return 0;
-    default:
-      PERFETTO_FATAL("Invalid storage type");
-  }
-}
-
-}  // namespace
 
 // static
 std::vector<std::shared_ptr<Column>> Dataframe::CreateColumns(
     base::Span<const ColumnSpec> specs) {
-  return CreateColumnVector(specs.data(), static_cast<uint32_t>(specs.size()));
+  return CreateColumnVector(specs.data(), static_cast<uint32_t>(specs.size()),
+                            nullptr);
 }
 
 // static
@@ -86,14 +48,38 @@ Dataframe Dataframe::FromColumns(std::vector<std::string> column_names,
                    std::move(columns), row_count, string_pool);
 }
 
+// static
+Dataframe Dataframe::FromColumnStores(
+    const DataframeSpec& spec,
+    std::vector<std::unique_ptr<ColumnStore>> stores,
+    uint32_t row_count,
+    StringPool* string_pool) {
+  PERFETTO_CHECK(spec.column_names.size() == spec.column_specs.size());
+  PERFETTO_CHECK(spec.column_specs.size() == stores.size());
+  std::vector<std::shared_ptr<Column>> columns;
+  columns.reserve(stores.size());
+  for (size_t i = 0; i < stores.size(); ++i) {
+    PERFETTO_CHECK(stores[i] != nullptr);
+    const ColumnSpec& cs = spec.column_specs[i];
+    columns.emplace_back(std::make_shared<Column>(
+        Column{cs.type, cs.nullability, cs.sort_state, cs.duplicate_state,
+               SpecializedStorage{}, 0, 0, std::move(stores[i])}));
+  }
+  Dataframe df(/*finalized=*/false, spec.column_names, std::move(columns),
+               row_count, string_pool);
+  df.FinalizeWithoutStatistics();
+  return df;
+}
+
 Dataframe::Dataframe(StringPool* string_pool,
                      uint32_t column_count,
                      const char* const* column_names,
-                     const ColumnSpec* column_specs)
+                     const ColumnSpec* column_specs,
+                     const ColumnStoreFactory& store_factory)
     : Dataframe(
           false,
           std::vector<std::string>(column_names, column_names + column_count),
-          CreateColumnVector(column_specs, column_count),
+          CreateColumnVector(column_specs, column_count, &store_factory),
           0,
           string_pool) {}
 
@@ -108,16 +94,11 @@ Dataframe::Dataframe(bool finalized,
       string_pool_(string_pool) {
   column_ptrs_.reserve(columns_.size());
   for (const auto& col : columns_) {
+    PERFETTO_DCHECK(col->store);
     column_ptrs_.emplace_back(col.get());
   }
   if (finalized) {
     Finalize();
-  } else if (row_count_ > 0) {
-    for (const auto& col : columns_) {
-      if (col->sources.empty()) {
-        col->InitSources(row_count_);
-      }
-    }
   }
 }
 
@@ -129,6 +110,7 @@ Dataframe& Dataframe::operator=(Dataframe&& other) noexcept {
   column_names_ = std::move(other.column_names_);
   columns_ = std::move(other.columns_);
   column_ptrs_ = std::move(other.column_ptrs_);
+  tails_ = std::move(other.tails_);
   indexes_ = std::move(other.indexes_);
   row_count_ = other.row_count_;
   row_capacity_ = other.row_capacity_;
@@ -149,16 +131,9 @@ Dataframe& Dataframe::operator=(const Dataframe& other) {
 
 void Dataframe::Clear() {
   PERFETTO_DCHECK(!finalized_);
+  tails_.clear();
   for (const auto& c : columns_) {
-    if (c->storage.type().Is<Id>()) {
-      c->storage.unchecked_get<Id>().size = 0;
-    } else {
-      c->storage.VisitChunked([](auto& s) { s.clear(); });
-    }
-    if (c->null_storage.nullability().Is<Nullable>()) {
-      c->null_storage.unchecked_get<Nullable>().bit_vector.clear();
-    }
-    c->sources.clear();
+    c->store->Clear();
   }
   row_count_ = 0;
   row_capacity_ = 0;
@@ -184,26 +159,16 @@ Dataframe Dataframe::RemoveIndexAt(uint32_t pos) const {
 
 void Dataframe::GrowRowCapacity() {
   PERFETTO_DCHECK((row_count_ & kChunkMask) == 0);
-  // Compact the just-finished full chunk for nullable columns when it is
-  // sparse enough (< 50% non-null) for compaction to save meaningful memory.
   if (row_count_ > 0) {
     uint32_t prev_chunk = (row_count_ >> kChunkBits) - 1;
     for (const auto& c : columns_) {
-      c->CompactChunkIfSparse(prev_chunk, kChunkSize);
+      c->store->CommitTailChunk(prev_chunk, kChunkSize);
     }
   }
   uint32_t new_chunk = row_count_ >> kChunkBits;
-  for (const auto& c : columns_) {
-    c->storage.VisitChunked(
-        [new_chunk](auto& s) { s.StartDenseChunk(new_chunk); });
-    const ChunkBits* bv = nullptr;
-    if (c->null_storage.nullability().Is<Nullable>()) {
-      auto& bits = c->null_storage.unchecked_get<Nullable>().bit_vector;
-      bits.StartNewChunk();
-      bv = &bits.chunk(new_chunk);
-    }
-    const void* data = c->storage.chunk_data(new_chunk);
-    c->sources.push_back({data, bv, data ? 0u : row_count_, false});
+  tails_.resize(columns_.size());
+  for (size_t i = 0; i < columns_.size(); ++i) {
+    tails_[i] = columns_[i]->store->BeginTailChunk(new_chunk);
   }
   row_capacity_ = row_count_ + kChunkSize;
 }
@@ -220,34 +185,20 @@ void Dataframe::FinalizeColumns(bool estimate_distinct) {
   if (finalized_) {
     return;
   }
-  row_capacity_ = 0;
-  finalized_ = true;
-  // Reused across columns; Clear() keeps its capacity so it allocates at most
-  // once for the whole dataframe.
-  base::FlatHashMapV2<int64_t, uint32_t> distinct_counts;
-  uint32_t tail_len =
-      row_count_ > 0 ? (((row_count_ - 1) & kChunkMask) + 1) : 0;
-  for (const auto& c : columns_) {
-    bool trim_tail = c->sources.empty() || !c->sources.back().sparse;
-    c->storage.VisitChunked([tail_len, trim_tail](auto& s) {
-      s.shrink_to_fit(trim_tail ? tail_len : kChunkSize);
-    });
-    if (c->null_storage.nullability().Is<Nullable>()) {
-      c->null_storage.unchecked_get<Nullable>().bit_vector.shrink_to_fit();
-    }
-    if (c->sources.empty() && row_count_ > 0) {
-      c->InitSources(row_count_);
-    } else if (!c->sources.empty()) {
-      auto last = static_cast<uint32_t>(c->sources.size()) - 1;
-      c->sources[last].data = c->storage.chunk_data(last);
-    }
-    if (estimate_distinct) {
-      c->estimated_distinct = EstimateDistinct(distinct_counts, *c, row_count_);
+  if (row_capacity_ > 0 && row_count_ > 0) {
+    uint32_t last_chunk = (row_count_ - 1) >> kChunkBits;
+    uint32_t tail_len = ((row_count_ - 1) & kChunkMask) + 1;
+    for (const auto& c : columns_) {
+      c->store->CommitTailChunk(last_chunk, tail_len);
     }
   }
-  // Bump the mutation counter so that any cursors with cached pointers
-  // know to refresh them: shrink_to_fit() may have reallocated the internal
-  // storage.
+  tails_.clear();
+  row_capacity_ = 0;
+  finalized_ = true;
+  for (const auto& c : columns_) {
+    c->estimated_distinct =
+        c->store->Finalize(row_count_, estimate_distinct, c->duplicate_state);
+  }
   ++non_column_mutations_;
 }
 
@@ -260,48 +211,30 @@ DataframeSpec Dataframe::CreateSpec() const {
   DataframeSpec spec{column_names_, {}};
   spec.column_specs.reserve(columns_.size());
   for (const auto& c : columns_) {
-    spec.column_specs.push_back({c->storage.type(),
-                                 c->null_storage.nullability(), c->sort_state,
-                                 c->duplicate_state});
+    spec.column_specs.push_back(
+        {c->type, c->nullability, c->sort_state, c->duplicate_state});
   }
   return spec;
 }
 
 std::vector<std::shared_ptr<Column>> Dataframe::CreateColumnVector(
     const ColumnSpec* column_specs,
-    uint32_t column_count) {
-  auto make_storage = [](const ColumnSpec& spec) {
-    switch (spec.type.index()) {
-      case StorageType::GetTypeIndex<Id>():
-        return Storage(Storage::Id{});
-      case StorageType::GetTypeIndex<Uint32>():
-        return Storage(Storage::Uint32{});
-      case StorageType::GetTypeIndex<Int32>():
-        return Storage(Storage::Int32{});
-      case StorageType::GetTypeIndex<Int64>():
-        return Storage(Storage::Int64{});
-      case StorageType::GetTypeIndex<Double>():
-        return Storage(Storage::Double{});
-      case StorageType::GetTypeIndex<String>():
-        return Storage(Storage::String{});
-      default:
-        PERFETTO_FATAL("Invalid storage type");
-    }
-  };
-  auto make_null_storage = [](const ColumnSpec& spec) {
-    return spec.nullability.Is<NonNull>()
-               ? NullStorage(NullStorage::NonNull{})
-               : NullStorage(NullStorage::Nullable{});
-  };
+    uint32_t column_count,
+    const ColumnStoreFactory* store_factory) {
   std::vector<std::shared_ptr<Column>> columns;
   columns.reserve(column_count);
   for (uint32_t i = 0; i < column_count; ++i) {
-    columns.emplace_back(std::make_shared<Column>(Column{
-        make_storage(column_specs[i]),
-        make_null_storage(column_specs[i]),
-        column_specs[i].sort_state,
-        column_specs[i].duplicate_state,
-    }));
+    const ColumnSpec& cs = column_specs[i];
+    std::unique_ptr<ColumnStore> store;
+    if (store_factory && *store_factory) {
+      store = (*store_factory)(cs);
+    }
+    if (!store) {
+      store = MakeChunkedColumnStore(cs.type, cs.nullability);
+    }
+    columns.emplace_back(std::make_shared<Column>(
+        Column{cs.type, cs.nullability, cs.sort_state, cs.duplicate_state,
+               SpecializedStorage{}, 0, 0, std::move(store)}));
   }
   return columns;
 }

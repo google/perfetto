@@ -152,6 +152,7 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
             ? NullStorage{NullStorage::Nullable{std::move(*state.null_overlay)}}
             : NullStorage{NullStorage::NonNull{}};
     bool is_nullable = null_storage.nullability().Is<Nullable>();
+    Nullability nullability = null_storage.nullability();
     std::shared_ptr<Column> col;
     if (!state.storage) {
       Storage::Uint32 empty;
@@ -159,24 +160,33 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         empty.ResizeChunk((current_row_count - 1) >> kChunkBits, 0);
       }
       col = std::make_shared<Column>(Column{
-          Storage{std::move(empty)},
-          std::move(null_storage),
+          StorageType{Uint32{}},
+          nullability,
           Unsorted{},
           HasDuplicates{},
+          SpecializedStorage{},
+          0,
+          0,
+          MakeChunkedColumnStore(Storage{std::move(empty)},
+                                 std::move(null_storage), current_row_count,
+                                 /*compact_sparse=*/false,
+                                 /*all_null_sparse=*/true),
       });
-      col->InitSources(current_row_count);
-      for (GatherSource& s : col->sources) {
-        s.sparse = true;
-      }
     } else if (!analyze_) {
+      StorageType col_type = state.storage->type();
       col = std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          std::move(null_storage),
+          col_type,
+          nullability,
           Unsorted{},
           HasDuplicates{},
+          SpecializedStorage{},
+          0,
+          0,
+          MakeChunkedColumnStore(std::move(*state.storage),
+                                 std::move(null_storage), current_row_count,
+                                 /*compact_sparse=*/true,
+                                 /*all_null_sparse=*/false),
       });
-      col->InitSources(current_row_count);
-      col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<Int64>()) {
       auto& data = state.storage->unchecked_get<Int64>();
       duplicate_bit_vector_.clear();
@@ -204,19 +214,24 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
       }
       Storage integer =
           CreateIntegerStorage(std::move(data), current_row_count, summary);
+      StorageType col_type = integer.type();
       SpecializedStorage specialized_storage =
           GetSpecializedStorage(integer, current_row_count, summary);
       col = std::make_shared<Column>(Column{
-          std::move(integer),
-          std::move(null_storage),
+          col_type,
+          nullability,
           GetIntegerSortStateFromProperties(summary),
           summary.is_nullable || summary.has_duplicates
               ? DuplicateState{HasDuplicates{}}
               : DuplicateState{NoDuplicates{}},
           std::move(specialized_storage),
+          0,
+          0,
+          MakeChunkedColumnStore(std::move(integer), std::move(null_storage),
+                                 current_row_count,
+                                 /*compact_sparse=*/true,
+                                 /*all_null_sparse=*/false),
       });
-      col->InitSources(current_row_count);
-      col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<Double>()) {
       auto& data = state.storage->unchecked_get<Double>();
       bool is_sorted = !is_nullable;
@@ -224,13 +239,18 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         is_sorted = data[j - 1] <= data[j];
       }
       col = std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          std::move(null_storage),
+          StorageType{Double{}},
+          nullability,
           is_sorted ? SortState{Sorted{}} : SortState{Unsorted{}},
           HasDuplicates{},
+          SpecializedStorage{},
+          0,
+          0,
+          MakeChunkedColumnStore(std::move(*state.storage),
+                                 std::move(null_storage), current_row_count,
+                                 /*compact_sparse=*/true,
+                                 /*all_null_sparse=*/false),
       });
-      col->InitSources(current_row_count);
-      col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<String>()) {
       auto& data = state.storage->unchecked_get<String>();
       bool is_sorted = !is_nullable;
@@ -243,13 +263,18 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         }
       }
       col = std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          std::move(null_storage),
+          StorageType{String{}},
+          nullability,
           is_sorted ? SortState{Sorted{}} : SortState{Unsorted{}},
           HasDuplicates{},
+          SpecializedStorage{},
+          0,
+          0,
+          MakeChunkedColumnStore(std::move(*state.storage),
+                                 std::move(null_storage), current_row_count,
+                                 /*compact_sparse=*/true,
+                                 /*all_null_sparse=*/false),
       });
-      col->InitSources(current_row_count);
-      col->CompactSparseChunks(current_row_count);
     } else {
       PERFETTO_FATAL("Unexpected storage type in column %u", i);
     }
@@ -270,9 +295,19 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
   // that supply their own primary key).
   if (emit_auto_id_) {
     column_names_.emplace_back(kAutoIdColumnName);
-    columns.emplace_back(std::make_shared<Column>(
-        Column{Storage{Storage::Id{static_cast<uint32_t>(row_count)}},
-               NullStorage::NonNull{}, IdSorted{}, NoDuplicates{}}));
+    columns.emplace_back(std::make_shared<Column>(Column{
+        StorageType{Id{}},
+        Nullability{NonNull{}},
+        IdSorted{},
+        NoDuplicates{},
+        SpecializedStorage{},
+        0,
+        0,
+        MakeChunkedColumnStore(
+            Storage{Storage::Id{static_cast<uint32_t>(row_count)}},
+            NullStorage::NonNull{}, static_cast<uint32_t>(row_count),
+            /*compact_sparse=*/false, /*all_null_sparse=*/false),
+    }));
   }
   Dataframe dataframe =
       Dataframe::FromColumns(std::move(column_names_), std::move(columns),

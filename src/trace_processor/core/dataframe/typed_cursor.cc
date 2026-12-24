@@ -90,7 +90,7 @@ void TypedCursor::PrepareCursorInternal() {
   // The id column holds each row's index, which the cursor outputs.
   std::optional<uint32_t> id_column;
   for (uint32_t i = 0; i < dataframe_->column_count(); ++i) {
-    if (dataframe_->column(i).storage.type().Is<Id>()) {
+    if (dataframe_->column(i).type.Is<Id>()) {
       id_column = i;
       break;
     }

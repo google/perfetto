@@ -156,27 +156,13 @@ inline void VerifyData(
       selected_cols.push_back(c);
     }
   }
-  std::vector<uint32_t> sparse_pos(selected_cols.size(), 0);
 
   ASSERT_EQ(df.row_count(), expected.size())
       << "Mismatch in number of rows processed.";
   for (uint32_t row = 0; row < df.row_count(); ++row) {
-    uint32_t chunk = row >> kChunkBits;
-    uint32_t off = row & kChunkMask;
-    if (off == 0) {
-      std::fill(sparse_pos.begin(), sparse_pos.end(), 0);
-    }
     ValueVerifier verifier;
-    for (size_t i = 0; i < selected_cols.size(); ++i) {
-      const Column& col = df.column(selected_cols[i]);
-      const auto* nulls = col.null_storage.MaybeGetNullBitVector();
-      if (nulls && !nulls->is_set(row)) {
-        verifier.OnCell(nullptr);
-      } else {
-        uint32_t pos = col.sources[chunk].sparse ? sparse_pos[i]++ : off;
-        VisitStorageCell(col.storage, row, chunk, pos, df.string_pool(),
-                         verifier);
-      }
+    for (uint32_t col : selected_cols) {
+      df.GetCell(row, col, verifier);
     }
     EXPECT_THAT(verifier.values, testing::ElementsAreArray(expected[row]))
         << "Mismatch in data for row " << row;

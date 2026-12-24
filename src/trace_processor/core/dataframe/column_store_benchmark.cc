@@ -16,20 +16,44 @@
 
 #include <benchmark/benchmark.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <vector>
 
-#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/duplicate_types.h"
+#include "src/trace_processor/core/common/filter_value_cast.h"
+#include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/range.h"
 
-namespace perfetto::trace_processor::core {
+namespace perfetto::trace_processor::core::dataframe {
 namespace {
 
 constexpr uint32_t kRows = 1 << 20;
 constexpr uint32_t kLookups = 1024;
+
+std::unique_ptr<ColumnStore> BuildUint32Store(
+    const std::vector<uint32_t>& data) {
+  auto store = MakeChunkedColumnStore(Uint32{}, NonNull{});
+  auto n = static_cast<uint32_t>(data.size());
+  for (uint32_t c = 0; (c << kChunkBits) < n; ++c) {
+    TailChunk tail = store->BeginTailChunk(c);
+    uint32_t base = c << kChunkBits;
+    uint32_t len = std::min(kChunkSize, n - base);
+    auto* dst = static_cast<uint32_t*>(tail.data);
+    for (uint32_t i = 0; i < len; ++i) {
+      dst[i] = data[base + i];
+    }
+    store->CommitTailChunk(c, len);
+  }
+  store->Finalize(n, false, HasDuplicates{});
+  return store;
+}
 
 // Each value repeats `run` times, so equal ranges have that length.
 std::vector<uint32_t> SortedRuns(uint32_t run) {
@@ -53,16 +77,13 @@ std::vector<uint32_t> RandomValues(uint32_t max) {
 // Argument: the length of each equal range.
 void BM_SortedEqualRange(benchmark::State& state) {
   auto run = static_cast<uint32_t>(state.range(0));
-  std::vector<uint32_t> data = SortedRuns(run);
-  std::vector<const void*> chunks;
-  for (uint32_t off = 0; off < kRows; off += kChunkSize) {
-    chunks.push_back(data.data() + off);
-  }
+  auto store = BuildUint32Store(SortedRuns(run));
   std::vector<uint32_t> values = RandomValues(kRows / run - 1);
-  filter::SortedColumn column{Uint32{}, chunks.data(), nullptr};
   for (auto _ : state) {
     for (uint32_t v : values) {
-      Range range = filter::SearchSorted(column, Eq{}, v, Range{0, kRows});
+      Range range = store->SearchSorted(Uint32{}, Eq{},
+                                        filter::CastFilterValueResult::Value(v),
+                                        Range{0, kRows}, nullptr);
       benchmark::DoNotOptimize(range);
     }
   }
@@ -78,10 +99,7 @@ void BM_SetIdSortedEqualRange(benchmark::State& state) {
   for (uint32_t i = 0; i < kRows; ++i) {
     data[i] = i / run * run;
   }
-  std::vector<const uint32_t*> chunks;
-  for (uint32_t off = 0; off < kRows; off += kChunkSize) {
-    chunks.push_back(data.data() + off);
-  }
+  auto store = BuildUint32Store(data);
   std::vector<uint32_t> values = RandomValues(kRows / run - 1);
   for (uint32_t& v : values) {
     v *= run;
@@ -89,7 +107,7 @@ void BM_SetIdSortedEqualRange(benchmark::State& state) {
   for (auto _ : state) {
     for (uint32_t v : values) {
       Range range{0, kRows};
-      filter::SetIdSortedEqualRange(chunks.data(), v, range);
+      store->SetIdSortedEqualRange(v, &range);
       benchmark::DoNotOptimize(range);
     }
   }
@@ -98,4 +116,4 @@ void BM_SetIdSortedEqualRange(benchmark::State& state) {
 BENCHMARK(BM_SetIdSortedEqualRange)->RangeMultiplier(4)->Range(1, 1 << 16);
 
 }  // namespace
-}  // namespace perfetto::trace_processor::core
+}  // namespace perfetto::trace_processor::core::dataframe

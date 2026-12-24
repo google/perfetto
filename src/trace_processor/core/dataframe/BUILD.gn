@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import("../../../../gn/perfetto.gni")
 import("../../../../gn/test.gni")
 
 source_set("storage") {
@@ -23,6 +24,8 @@ source_set("storage") {
     "arrow_internal.h",
     "arrow_serializer.cc",
     "arrow_serializer.h",
+    "column_store.cc",
+    "column_store.h",
     "dataframe.cc",
     "dataframe.h",
     "runtime_dataframe_builder.h",
@@ -42,6 +45,7 @@ source_set("storage") {
     "../../util:flatbuffer_writer",
     "../../util:glob",
     "../../util:sort",
+    "../../util:sorted_search",
     "../../util:trace_blob_view_reader",
     "../common",
     "../util",
@@ -76,6 +80,8 @@ perfetto_unittest_source_set("unittests") {
     "arrow_deserializer_unittest.cc",
     "arrow_serializer_unittest.cc",
     "arrow_test_utils.h",
+    "column_store_search_unittest.cc",
+    "column_store_unittest.cc",
     "dataframe_concurrency_unittest.cc",
     "dataframe_test_utils.h",
     "dataframe_unittest.cc",
@@ -97,4 +103,18 @@ perfetto_unittest_source_set("unittests") {
     "../common",
     "../util",
   ]
+}
+
+if (enable_perfetto_benchmarks) {
+  source_set("benchmarks") {
+    testonly = true
+    sources = [ "column_store_benchmark.cc" ]
+    deps = [
+      ":storage",
+      "../../../../gn:benchmark",
+      "../../../../gn:default_deps",
+      "../common",
+      "../util",
+    ]
+  }
 }

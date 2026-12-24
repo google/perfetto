@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import("../../../../gn/perfetto.gni")
 import("../../../../gn/test.gni")
 
 source_set("common") {
@@ -40,7 +39,6 @@ source_set("common") {
     "../../containers",
     "../../util:glob",
     "../../util:sort",
-    "../../util:sorted_search",
     "../util",
   ]
 }
@@ -48,7 +46,6 @@ source_set("common") {
 perfetto_unittest_source_set("unittests") {
   testonly = true
   sources = [
-    "filter_kernels_unittest.cc",
     "row_layout_unittest.cc",
     "string_ranks_unittest.cc",
   ]
@@ -60,17 +57,4 @@ perfetto_unittest_source_set("unittests") {
     "../../containers",
     "../util",
   ]
-}
-
-if (enable_perfetto_benchmarks) {
-  source_set("benchmarks") {
-    testonly = true
-    sources = [ "filter_kernels_benchmark.cc" ]
-    deps = [
-      ":common",
-      "../../../../gn:benchmark",
-      "../../../../gn:default_deps",
-      "../util",
-    ]
-  }
 }

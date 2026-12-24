@@ -14,19 +14,22 @@
  * limitations under the License.
  */
 
-#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/duplicate_types.h"
 #include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
@@ -35,81 +38,58 @@
 #include "src/trace_processor/core/util/range.h"
 #include "test/gtest_and_gmock.h"
 
-namespace perfetto::trace_processor::core::filter {
+namespace perfetto::trace_processor::core::dataframe {
 namespace {
 
 const RangeOp kOps[] = {Eq{}, Lt{}, Le{}, Gt{}, Ge{}};
 
-// Owns chunked data and optional null metadata for building SortedColumn and
-// IndexColumn views in tests.
 template <typename T>
-class TestColumn {
- public:
-  static TestColumn FromValues(const std::vector<T>& values) {
-    TestColumn col;
-    uint32_t num_chunks =
-        static_cast<uint32_t>((values.size() + kChunkMask) >> kChunkBits);
-    col.data_.resize(num_chunks);
-    col.chunks_.resize(num_chunks);
-    col.sources_.resize(num_chunks);
-    for (uint32_t c = 0; c < num_chunks; ++c) {
-      size_t b = static_cast<size_t>(c) << kChunkBits;
-      size_t e = std::min(b + kChunkSize, values.size());
-      col.data_[c].assign(values.begin() + static_cast<ptrdiff_t>(b),
-                          values.begin() + static_cast<ptrdiff_t>(e));
-      col.chunks_[c] = col.data_[c].data();
-      col.sources_[c] = {col.data_[c].data(), nullptr, 0, false};
+std::unique_ptr<ColumnStore> BuildNonNullStore(StorageType type,
+                                               const std::vector<T>& values) {
+  auto store = MakeChunkedColumnStore(type, NonNull{});
+  auto n = static_cast<uint32_t>(values.size());
+  for (uint32_t c = 0; (c << kChunkBits) < n; ++c) {
+    TailChunk tail = store->BeginTailChunk(c);
+    uint32_t base = c << kChunkBits;
+    uint32_t len = std::min(kChunkSize, n - base);
+    auto* dst = static_cast<T*>(tail.data);
+    for (uint32_t i = 0; i < len; ++i) {
+      dst[i] = values[base + i];
     }
-    return col;
+    store->CommitTailChunk(c, len);
   }
+  store->Finalize(n, false, HasDuplicates{});
+  return store;
+}
 
-  static TestColumn FromOptional(const std::vector<std::optional<T>>& values,
-                                 bool nullable,
-                                 bool sparse) {
-    TestColumn col;
-    uint32_t size = static_cast<uint32_t>(values.size());
-    uint32_t num_chunks = (size + kChunkMask) >> kChunkBits;
-    col.data_.resize(num_chunks);
-    col.sources_.resize(num_chunks);
-    if (nullable) {
-      col.nulls_.resize(num_chunks);
-    }
-    for (uint32_t i = 0; i < size; ++i) {
-      uint32_t c = i >> kChunkBits;
-      if (values[i].has_value()) {
-        col.data_[c].push_back(*values[i]);
+template <typename T>
+std::unique_ptr<ColumnStore> BuildOptionalStore(
+    StorageType type,
+    Nullability nullability,
+    const std::vector<std::optional<T>>& values) {
+  auto store = MakeChunkedColumnStore(type, nullability);
+  bool nullable = !nullability.Is<NonNull>();
+  auto n = static_cast<uint32_t>(values.size());
+  for (uint32_t c = 0; (c << kChunkBits) < n; ++c) {
+    TailChunk tail = store->BeginTailChunk(c);
+    uint32_t base = c << kChunkBits;
+    uint32_t len = std::min(kChunkSize, n - base);
+    auto* dst = static_cast<T*>(tail.data);
+    for (uint32_t i = 0; i < len; ++i) {
+      if (values[base + i].has_value()) {
+        dst[i] = *values[base + i];
         if (nullable) {
-          col.nulls_[c].set(i & kChunkMask);
+          tail.validity->set(i);
         }
-      } else if (!sparse) {
-        col.data_[c].push_back(T{});
+      } else {
+        dst[i] = T{};
       }
     }
-    for (uint32_t c = 0; c < num_chunks; ++c) {
-      col.sources_[c] = {col.data_[c].data(),
-                         nullable ? &col.nulls_[c] : nullptr, 0,
-                         nullable && sparse};
-    }
-    return col;
+    store->CommitTailChunk(c, len);
   }
-
-  SortedColumn AsSorted(StorageType type,
-                        const StringPool* pool = nullptr) const {
-    return {type, chunks_.data(), pool};
-  }
-
-  IndexColumn AsIndex(StorageType type,
-                      Nullability nullability,
-                      const StringPool* pool = nullptr) const {
-    return {type, nullability, sources_.data(), pool};
-  }
-
- private:
-  std::vector<std::vector<T>> data_;
-  std::vector<const void*> chunks_;
-  std::vector<ChunkBits> nulls_;
-  std::vector<GatherSource> sources_;
-};
+  store->Finalize(n, false, HasDuplicates{});
+  return store;
+}
 
 // Returns row indices sorted stably by `rows[i]`.
 template <typename V>
@@ -213,15 +193,15 @@ TEST(SearchSortedTest, Int64) {
   std::minstd_rand rng(1);
   for (uint32_t size : Sizes()) {
     std::vector<int64_t> values = SortedValues<int64_t>(rng, size);
-    auto col = TestColumn<int64_t>::FromValues(values);
-    SortedColumn sorted = col.AsSorted(Int64{});
+    auto store = BuildNonNullStore(Int64{}, values);
     for (uint32_t i = 0; i < 40; ++i) {
       Range range = RandomRange(rng, size);
       int64_t value = (size ? values[rng() % size] : 0) +
                       static_cast<int64_t>(rng() % 5) - 2;
       for (RangeOp op : kOps) {
-        Range actual = SearchSorted(sorted, op,
-                                    CastFilterValueResult::Value(value), range);
+        Range actual = store->SearchSorted(
+            Int64{}, op, filter::CastFilterValueResult::Value(value), range,
+            nullptr);
         ExpectSameRange(actual, ExpectedRange(values, op, value, range));
       }
     }
@@ -242,8 +222,7 @@ TEST(SearchSortedTest, String) {
       text.push_back(base::StackString<16>("s%06u", 2 * v).ToStdString());
       ids.push_back(pool.InternString(base::StringView(text.back())));
     }
-    auto col = TestColumn<StringPool::Id>::FromValues(ids);
-    SortedColumn sorted = col.AsSorted(String{}, &pool);
+    auto store = BuildNonNullStore(String{}, ids);
     for (uint32_t i = 0; i < 20; ++i) {
       Range range = RandomRange(rng, size);
       uint32_t n =
@@ -251,8 +230,9 @@ TEST(SearchSortedTest, String) {
       n += static_cast<uint32_t>(rng() % 3) - 1;
       std::string value = base::StackString<16>("s%06u", n).ToStdString();
       for (RangeOp op : kOps) {
-        Range actual = SearchSorted(
-            sorted, op, CastFilterValueResult::Value(value.c_str()), range);
+        Range actual = store->SearchSorted(
+            String{}, op, filter::CastFilterValueResult::Value(value.c_str()),
+            range, &pool);
         ExpectSameRange(actual, ExpectedRange(text, op, value, range));
       }
     }
@@ -265,30 +245,25 @@ TEST(SearchSortedTest, String) {
 
 TEST(SearchIndexEqualTest, Uint32) {
   std::minstd_rand rng(3);
-  struct Mode {
-    Nullability nullability;
-    bool sparse;
-  };
-  const Mode kModes[] = {
-      {NonNull{}, false}, {Nullable{}, false}, {Nullable{}, true}};
+  const Nullability kModes[] = {NonNull{}, Nullable{}};
   for (uint32_t size : Sizes()) {
-    for (Mode m : kModes) {
-      bool nullable = !m.nullability.Is<NonNull>();
+    for (Nullability nullability : kModes) {
+      bool nullable = !nullability.Is<NonNull>();
       std::vector<std::optional<uint32_t>> rows(size);
       for (uint32_t i = 0; i < size; ++i) {
         if (!nullable || rng() % 4 != 0) {
           rows[i] = static_cast<uint32_t>(rng() % 20);
         }
       }
-      auto col = TestColumn<uint32_t>::FromOptional(rows, nullable, m.sparse);
-      IndexColumn indexed = col.AsIndex(Uint32{}, m.nullability);
+      auto store = BuildOptionalStore(Uint32{}, nullability, rows);
       std::vector<uint32_t> index = BuildIndex(rows);
       base::Span<const uint32_t> entries(index.data(),
                                          index.data() + index.size());
       for (uint32_t i = 0; i < 20; ++i) {
         auto value = static_cast<uint32_t>(static_cast<int>(rng() % 24) - 2);
-        base::Span<const uint32_t> actual = SearchIndexEqual(
-            indexed, CastFilterValueResult::Value(value), entries);
+        base::Span<const uint32_t> actual = store->SearchIndexEqual(
+            Uint32{}, filter::CastFilterValueResult::Value(value), entries,
+            nullptr);
         auto [exp_b, exp_e] =
             ExpectedIndexRange(rows, index, std::optional<uint32_t>(value));
         ASSERT_EQ(static_cast<uint32_t>(actual.b - index.data()), exp_b);
@@ -310,8 +285,7 @@ TEST(SearchIndexEqualTest, String) {
               .ToStdString());
       ids.push_back(pool.InternString(base::StringView(text.back())));
     }
-    auto col = TestColumn<StringPool::Id>::FromValues(ids);
-    IndexColumn indexed = col.AsIndex(String{}, NonNull{}, &pool);
+    auto store = BuildNonNullStore(String{}, ids);
     std::vector<uint32_t> index = BuildIndex(text);
     base::Span<const uint32_t> entries(index.data(),
                                        index.data() + index.size());
@@ -319,8 +293,9 @@ TEST(SearchIndexEqualTest, String) {
       std::string value =
           base::StackString<16>("s%02u", static_cast<uint32_t>(rng() % 22))
               .ToStdString();
-      base::Span<const uint32_t> actual = SearchIndexEqual(
-          indexed, CastFilterValueResult::Value(value.c_str()), entries);
+      base::Span<const uint32_t> actual = store->SearchIndexEqual(
+          String{}, filter::CastFilterValueResult::Value(value.c_str()),
+          entries, &pool);
       auto [exp_b, exp_e] = ExpectedIndexRange(text, index, value);
       ASSERT_EQ(static_cast<uint32_t>(actual.b - index.data()), exp_b);
       ASSERT_EQ(static_cast<uint32_t>(actual.e - index.data()), exp_e);
@@ -329,4 +304,4 @@ TEST(SearchIndexEqualTest, String) {
 }
 
 }  // namespace
-}  // namespace perfetto::trace_processor::core::filter
+}  // namespace perfetto::trace_processor::core::dataframe

@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/filter.h"
@@ -91,6 +92,10 @@ void DataframeWindows::Init(
     base::Span<const dataframe::Column* const> columns) {
   PERFETTO_DCHECK(columns_.empty());
   columns_ = columns;
+  uses_scratch_.resize(columns.size());
+  for (uint32_t i = 0; i < columns.size(); ++i) {
+    uses_scratch_[i] = columns[i]->store->UsesScratch() ? 1 : 0;
+  }
   views_.resize(columns.size());
   buffers_.resize(columns.size());
 }
@@ -102,32 +107,43 @@ void DataframeWindows::FillChunk(uint32_t chunk,
                                  RowBatch& out) {
   for (uint32_t i = 0; i < columns_.size(); ++i) {
     const dataframe::Column& col = *columns_[i];
-    const GatherSource& src = col.sources[chunk];
-    StorageType type = col.storage.type();
-    if (src.sparse) {
-      StorageType out_type = type.Is<Id>() ? StorageType{Uint32{}} : type;
+    StorageType type = col.type;
+    StorageType out_type = type.Is<Id>() ? StorageType{Uint32{}} : type;
+    ColumnBuffer& buffer = buffers_[i];
+    void* scratch_vals = nullptr;
+    ChunkBits* scratch_validity = nullptr;
+    if (uses_scratch_[i]) {
+      if (!buffer.unshared()) {
+        buffer = context.TakeBuffer(ValueWidth(out_type));
+      }
+      scratch_vals = buffer.chunk().Values<uint8_t>();
+      scratch_validity = &buffer.chunk().validity;
+    }
+    dataframe::ColumnChunkRef ref = col.store->ReadChunk(
+        chunk, offset, count, scratch_vals, scratch_validity);
+    if (ref.sparse) {
       uint32_t width = ValueWidth(out_type);
-      ColumnBuffer& buffer = buffers_[i];
       if (!buffer.unshared()) {
         buffer = context.TakeBuffer(width);
       }
       uint8_t* dst = buffer.chunk().Values<uint8_t>();
       if (width == sizeof(uint32_t)) {
-        ExpandSparseSlice<sizeof(uint32_t)>(src.data, *src.validity, offset,
+        ExpandSparseSlice<sizeof(uint32_t)>(ref.data, *ref.validity, offset,
                                             count, dst);
       } else {
-        ExpandSparseSlice<sizeof(uint64_t)>(src.data, *src.validity, offset,
+        ExpandSparseSlice<sizeof(uint64_t)>(ref.data, *ref.validity, offset,
                                             count, dst);
       }
-      views_[i] = ColumnView::Reference(out_type, dst, src.validity, offset);
+      views_[i] = ColumnView::Reference(out_type, dst, ref.validity, offset);
     } else {
-      if (buffers_[i].unshared()) {
-        buffers_[i] = ColumnBuffer();
+      if (!uses_scratch_[i] && buffer.unshared()) {
+        buffer = ColumnBuffer();
       }
-      if (!src.data) {
-        views_[i] = ColumnView::Sequence(src.validity, src.start + offset);
+      if (!ref.data) {
+        views_[i] = ColumnView::Sequence(ref.validity, ref.start);
       } else {
-        views_[i] = ColumnView::Reference(type, src.data, src.validity, offset);
+        views_[i] =
+            ColumnView::Reference(out_type, ref.data, ref.validity, ref.start);
       }
     }
   }
@@ -172,9 +188,9 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
   gathered_buffers_.resize(columns_.size());
   for (uint32_t i = 0; i < columns_.size(); ++i) {
     const dataframe::Column& col = *columns_[i];
-    StorageType type = col.storage.type();
-    const auto* null_bv = col.null_storage.MaybeGetNullBitVector();
-    if (rows_outlive_run && type.Is<Id>() && !null_bv) {
+    StorageType type = col.type;
+    bool nullable = col.nullability.Is<Nullable>();
+    if (rows_outlive_run && type.Is<Id>() && !nullable) {
       // A non-null id's values are the rows themselves, so they are lent.
       views_[i] = ColumnView::Reference(StorageType{Uint32{}}, rows.b);
       gathered_buffers_[i] = ColumnBuffer();
@@ -189,10 +205,8 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
       buffer = context.TakeBuffer(ValueWidth(like));
     }
     ColumnChunk& chunk = buffer.chunk();
-    bool nullable = null_bv != nullptr;
-    chunk.Gather(like, col.sources.data(), rows.b, /*kept=*/nullptr, count,
-                 count, nullable, /*sequence=*/type.Is<Id>(),
-                 /*sparse=*/col.HasSparseChunks());
+    col.store->Gather(type, rows, chunk.Values<uint8_t>(),
+                      nullable ? &chunk.validity : nullptr);
     views_[i] = chunk.View(like, nullable);
   }
   out.SetColumns(views_.span(), gathered_buffers_);
@@ -247,12 +261,13 @@ namespace {
 
 // Out of line, so that FindAll builds no filter::CastFilterValueResult::Value
 // on the path of every other search.
-PERFETTO_NO_INLINE Range SearchSortedString(const filter::SortedColumn& column,
+PERFETTO_NO_INLINE Range SearchSortedString(const dataframe::ColumnStore& r,
                                             RangeOp op,
                                             const char* str,
-                                            Range range) {
-  return filter::SearchSorted(column, op,
-                              filter::CastFilterValueResult::Value(str), range);
+                                            Range range,
+                                            const StringPool* pool) {
+  return r.SearchSorted(StorageType{String{}}, op,
+                        filter::CastFilterValueResult::Value(str), range, pool);
 }
 
 }  // namespace
@@ -263,15 +278,10 @@ SortedSearches::SortedSearches(FlexVector<Search> searches,
   for (const Search& s : searches_) {
     std::optional<RangeOp> op = s.op.TryDowncast<RangeOp>();
     PERFETTO_CHECK(op);
-    PERFETTO_CHECK(s.column->null_storage.nullability().Is<NonNull>());
+    PERFETTO_CHECK(s.column->nullability.Is<NonNull>());
     PERFETTO_CHECK(s.kind.Is<Search::BinarySearch>() || s.op.Is<Eq>());
-    StorageType type = s.column->storage.type();
-    sorted_.push_back({{type, s.column->storage.raw_chunks(), pool_},
-                       *op,
-                       type.Is<String>() && op->Is<Eq>()});
   }
-  only_id_eq_ = searches_.size() == 1 &&
-                searches_[0].column->storage.type().Is<Id>() &&
+  only_id_eq_ = searches_.size() == 1 && searches_[0].column->type.Is<Id>() &&
                 searches_[0].op.Is<Eq>();
 }
 
@@ -317,25 +327,26 @@ Range SortedSearches::FindAll(const Context& context, Range rows) const {
     }
     switch (s.kind.index()) {
       case Search::Kind::GetTypeIndex<Search::BinarySearch>(): {
-        const Sorted& sorted = sorted_[i];
-        if (sorted.string_eq) {
+        StorageType type = s.column->type;
+        RangeOp op = *s.op.TryDowncast<RangeOp>();
+        if (type.Is<String>() && op.Is<Eq>()) {
           // String = values are cast to an interned id.
-          range = SearchSortedString(sorted.column, sorted.op,
-                                     pool_->Get(cast.string_id).c_str(), range);
-        } else if (sorted.column.type.Is<String>()) {
+          range = SearchSortedString(*s.column->store, op,
+                                     pool_->Get(cast.string_id).c_str(), range,
+                                     pool_);
+        } else if (type.Is<String>()) {
           // `value` points into `text`, and goes stale if the value is moved.
-          range = SearchSortedString(sorted.column, sorted.op,
-                                     cast.text().c_str(), range);
+          range = SearchSortedString(*s.column->store, op, cast.text().c_str(),
+                                     range, pool_);
         } else {
           range =
-              filter::SearchSorted(sorted.column, sorted.op, cast.value, range);
+              s.column->store->SearchSorted(type, op, cast.value, range, pool_);
         }
         break;
       }
       case Search::Kind::GetTypeIndex<Search::SetIdEq>():
-        filter::SetIdSortedEqualRange(
-            reinterpret_cast<const uint32_t* const*>(sorted_[i].column.chunks),
-            base::unchecked_get<uint32_t>(cast.value), range);
+        s.column->store->SetIdSortedEqualRange(
+            base::unchecked_get<uint32_t>(cast.value), &range);
         break;
       case Search::Kind::GetTypeIndex<Search::SmallValueEq>(): {
         const auto& small =
@@ -386,7 +397,7 @@ IndexScan::IndexScan(FlexVector<const dataframe::Column*> columns,
       whole_key_(equalities_.size() == index.columns().size()) {
   PERFETTO_CHECK(equalities_.size() <= index.columns().size());
   for (uint32_t i = 0; i < equalities_.size(); ++i) {
-    PERFETTO_CHECK(!equalities_[i].column->storage.type().Is<Id>());
+    PERFETTO_CHECK(!equalities_[i].column->type.Is<Id>());
     PERFETTO_CHECK(!equalities_[i].in || i + 1 == equalities_.size());
   }
 }
@@ -394,12 +405,6 @@ IndexScan::IndexScan(FlexVector<const dataframe::Column*> columns,
 OperatorState* IndexScan::MakeState(Context& context) const {
   auto state = context.NewState<State>();
   state->reader.Init(columns_, context);
-  for (uint32_t i = 0; i < equalities_.size(); ++i) {
-    const dataframe::Column& column = *equalities_[i].column;
-    state->columns.push_back({column.storage.type(),
-                              column.null_storage.nullability(),
-                              column.sources.data(), pool_});
-  }
   return state;
 }
 
@@ -426,25 +431,27 @@ base::Span<const uint32_t> IndexScan::Find(State& s,
       one_key = false;
       continue;
     }
-    const filter::IndexColumn& column = s.columns[i];
+    const dataframe::Column& column = *eq.column;
+    StorageType type = column.type;
     if (eq.in) {
       s.in_list.resize(entries.size());
-      uint32_t* end = filter::SearchIndexIn(
-          column, cast.list(), entries,
-          static_cast<uint32_t>(permutation_->size()), s.in_list.data());
+      uint32_t* end = column.store->SearchIndexIn(
+          type, cast.list(), entries,
+          static_cast<uint32_t>(permutation_->size()), s.in_list.data(), pool_);
       entries = base::Span<const uint32_t>(s.in_list.data(), end);
       *rows_outlive_run = false;
       // The rows are now in increasing order, as those of one key are.
       one_key = true;
-    } else if (column.type.Is<String>()) {
+    } else if (type.Is<String>()) {
       // String = values are cast to an interned id.
-      entries =
-          filter::SearchIndexEqual(column,
-                                   filter::CastFilterValueResult::Value(
-                                       pool_->Get(cast.string_id).c_str()),
-                                   entries);
+      entries = column.store->SearchIndexEqual(
+          type,
+          filter::CastFilterValueResult::Value(
+              pool_->Get(cast.string_id).c_str()),
+          entries, pool_);
     } else {
-      entries = filter::SearchIndexEqual(column, cast.value, entries);
+      entries =
+          column.store->SearchIndexEqual(type, cast.value, entries, pool_);
     }
   }
   if (searches_.empty() || entries.empty()) {

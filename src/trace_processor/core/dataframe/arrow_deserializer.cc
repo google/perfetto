@@ -249,37 +249,37 @@ class BodyReader {
   uint32_t next_buffer_ = 0;
 };
 
-// Reads a bitmap of |rows| bits into a internal::ChunkedBits.
-base::StatusOr<internal::ChunkedBits> ReadBitmap(BodyReader* reader,
-                                                 uint32_t rows) {
+// Reads a bitmap of |rows| bits into a raw byte slab.
+base::StatusOr<Slab<uint8_t>> ReadBitmapBytes(BodyReader* reader,
+                                              uint32_t rows,
+                                              uint32_t* out_set_bits) {
   auto bytes = static_cast<size_t>(ValidityBufferSize(rows));
   Slab<uint8_t> buf = Slab<uint8_t>::Alloc(bytes);
   RETURN_IF_ERROR(reader->ReadInto(buf.data(), bytes, bytes));
-  internal::ChunkedBits out;
+  uint32_t set_bits = 0;
   for (uint32_t off = 0; off < rows; off += kChunkSize) {
     uint32_t len = std::min(kChunkSize, rows - off);
-    out.AppendChunk(ChunkBits::CreateFromBitmap(buf.data() + (off >> 3), len));
+    set_bits += ChunkBits::CreateFromBitmap(buf.data() + (off >> 3), len)
+                    .CountSetBits();
   }
-  return std::move(out);
+  *out_set_bits = set_bits;
+  return std::move(buf);
 }
 
-base::StatusOr<internal::ChunkedBits> ReadValidityBuffer(BodyReader* reader,
-                                                         uint32_t rows,
-                                                         int64_t expected_nulls,
-                                                         bool nullable) {
+base::StatusOr<Slab<uint8_t>> ReadValidityBytes(BodyReader* reader,
+                                                uint32_t rows,
+                                                int64_t expected_nulls,
+                                                bool nullable) {
   if (!nullable) {
     RETURN_IF_ERROR(reader->ReadEmpty());
-    return expected_nulls == 0
-               ? base::StatusOr<internal::ChunkedBits>(internal::ChunkedBits{})
-               : base::StatusOr<internal::ChunkedBits>(InvalidFile());
+    return expected_nulls == 0 ? base::StatusOr<Slab<uint8_t>>(Slab<uint8_t>{})
+                               : base::StatusOr<Slab<uint8_t>>(InvalidFile());
   }
-
-  ASSIGN_OR_RETURN(internal::ChunkedBits validity, ReadBitmap(reader, rows));
-  int64_t nulls = static_cast<int64_t>(rows) -
-                  static_cast<int64_t>(validity.CountSetBits());
-  return nulls == expected_nulls
-             ? base::StatusOr<internal::ChunkedBits>(std::move(validity))
-             : base::StatusOr<internal::ChunkedBits>(InvalidFile());
+  uint32_t set_bits = 0;
+  ASSIGN_OR_RETURN(Slab<uint8_t> buf, ReadBitmapBytes(reader, rows, &set_bits));
+  int64_t nulls = static_cast<int64_t>(rows) - static_cast<int64_t>(set_bits);
+  return nulls == expected_nulls ? base::StatusOr<Slab<uint8_t>>(std::move(buf))
+                                 : base::StatusOr<Slab<uint8_t>>(InvalidFile());
 }
 
 using Dictionary = FlexVector<StringPool::Id>;
@@ -317,158 +317,155 @@ base::StatusOr<Dictionary> ReadDictionaryValues(BodyReader* reader,
 base::Status ReadDictionaryIndices(BodyReader* reader,
                                    uint32_t rows,
                                    const Dictionary& dictionary,
-                                   Column* column) {
+                                   const uint8_t* validity_bytes,
+                                   ColumnStore* store) {
   ASSIGN_OR_RETURN(
       TraceBlobView indices,
       reader->ReadExact(static_cast<uint64_t>(rows) * sizeof(DictionaryIndex)));
-  const auto* validity = column->null_storage.MaybeGetNullBitVector();
-  auto& output = column->storage.unchecked_get<String>();
   for (uint32_t off = 0; off < rows; off += kChunkSize) {
     uint32_t c = off >> kChunkBits;
     uint32_t len = std::min(kChunkSize, rows - off);
-    output.ResizeChunk(c, len);
-    StringPool::Id* dst = output.chunk_data(c);
+    TailChunk tail = store->BeginTailChunk(c);
+    if (validity_bytes) {
+      *tail.validity =
+          ChunkBits::CreateFromBitmap(validity_bytes + (off >> 3), len);
+    }
+    auto* dst = static_cast<StringPool::Id*>(tail.data);
     for (uint32_t i = 0; i < len; ++i) {
-      uint32_t row = off + i;
-      if (validity && !validity->is_set(row)) {
+      if (tail.validity && !tail.validity->is_set(i)) {
         dst[i] = {};
         continue;
       }
-      DictionaryIndex index = Load<DictionaryIndex>(indices.data(), row);
+      DictionaryIndex index = Load<DictionaryIndex>(indices.data(), off + i);
       if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
         return InvalidFile();
       }
       dst[i] = dictionary[static_cast<uint32_t>(index)];
     }
+    store->CommitTailChunk(c, len);
   }
-  column->InitSources(rows);
-  column->CompactSparseChunks(rows);
   return base::OkStatus();
 }
 
 // Reads the indices of a split string column, the first |valid| of |rows|,
-// and distributes them into per-chunk sparse storage.
+// and writes them chunk-by-chunk into |store|.
 base::Status ReadPackedDictionaryIndices(BodyReader* reader,
                                          uint32_t rows,
                                          uint32_t valid,
                                          const Dictionary& dictionary,
-                                         Column* column) {
+                                         const uint8_t* validity_bytes,
+                                         ColumnStore* store) {
   Slab<DictionaryIndex> tmp = Slab<DictionaryIndex>::Alloc(valid);
   RETURN_IF_ERROR(
       reader->ReadInto(reinterpret_cast<uint8_t*>(tmp.data()),
                        static_cast<uint64_t>(rows) * sizeof(DictionaryIndex),
                        static_cast<size_t>(valid) * sizeof(DictionaryIndex)));
-  const auto& validity = column->null_storage.GetNullBitVector();
-  auto& output = column->storage.unchecked_get<String>();
-  column->sources.resize(validity.chunk_count());
   uint32_t cursor = 0;
-  for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
-    auto c_valid = static_cast<uint32_t>(validity.chunk(c).CountSetBits());
-    output.ResizeChunk(c, c_valid);
-    StringPool::Id* dst = output.chunk_data(c);
-    column->sources[c] = {dst, &validity.chunk(c), 0, true};
-    for (uint32_t i = 0; i < c_valid; ++i) {
+  for (uint32_t off = 0; off < rows; off += kChunkSize) {
+    uint32_t c = off >> kChunkBits;
+    uint32_t len = std::min(kChunkSize, rows - off);
+    TailChunk tail = store->BeginTailChunk(c);
+    *tail.validity =
+        ChunkBits::CreateFromBitmap(validity_bytes + (off >> 3), len);
+    auto* dst = static_cast<StringPool::Id*>(tail.data);
+    for (uint32_t i = 0; i < len; ++i) {
+      if (!tail.validity->is_set(i)) {
+        dst[i] = {};
+        continue;
+      }
       auto index = Load<DictionaryIndex>(
-          reinterpret_cast<const uint8_t*>(tmp.data()), cursor + i);
+          reinterpret_cast<const uint8_t*>(tmp.data()), cursor++);
       if (index < 0 || static_cast<uint64_t>(index) >= dictionary.size()) {
         return InvalidFile();
       }
       dst[i] = dictionary[static_cast<uint32_t>(index)];
     }
-    cursor += c_valid;
+    store->CommitTailChunk(c, len);
   }
   return base::OkStatus();
 }
 
-template <typename T>
-void CopyNumericLE(T* dst, const uint8_t* src, uint32_t count) {
+void CopyNumericLE(void* dst, const uint8_t* src, uint32_t count, size_t w) {
   if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
-    memcpy(dst, src, static_cast<size_t>(count) * sizeof(T));
-  } else {
+    memcpy(dst, src, static_cast<size_t>(count) * w);
+  } else if (w == sizeof(uint64_t)) {
+    auto* out = static_cast<uint64_t*>(dst);
     for (uint32_t i = 0; i < count; ++i) {
-      dst[i] = Load<T>(src, i);
+      out[i] = Load<uint64_t>(src, i);
+    }
+  } else {
+    auto* out = static_cast<uint32_t*>(dst);
+    for (uint32_t i = 0; i < count; ++i) {
+      out[i] = Load<uint32_t>(src, i);
     }
   }
 }
 
-// Arrow has one value slot per logical row. Full nullable chunks with < 50%
-// non-null rows are compacted to sparse storage; denser chunks stay dense.
+// Arrow has one value slot per logical row. CommitTailChunk compacts sparse
+// chunks automatically.
 base::Status ReadNumericBuffer(BodyReader* reader,
                                uint32_t rows,
-                               Column* column) {
-  uint64_t size =
-      static_cast<uint64_t>(rows) * NumericSize(column->storage.type());
-  ASSIGN_OR_RETURN(TraceBlobView values, reader->ReadExact(size));
-  column->storage.VisitChunked([&](auto& output) {
-    using T = typename std::decay_t<decltype(output)>::value_type;
-    if constexpr (!std::is_same_v<T, StringPool::Id>) {
-      for (uint32_t off = 0; off < rows; off += kChunkSize) {
-        uint32_t c = off >> kChunkBits;
-        uint32_t len = std::min(kChunkSize, rows - off);
-        output.ResizeChunk(c, len);
-        CopyNumericLE(output.chunk_data(c),
-                      values.data() + static_cast<size_t>(off) * sizeof(T),
-                      len);
-      }
+                               StorageType type,
+                               const uint8_t* validity_bytes,
+                               ColumnStore* store) {
+  uint32_t width = NumericSize(type);
+  ASSIGN_OR_RETURN(TraceBlobView values,
+                   reader->ReadExact(static_cast<uint64_t>(rows) * width));
+  for (uint32_t off = 0; off < rows; off += kChunkSize) {
+    uint32_t c = off >> kChunkBits;
+    uint32_t len = std::min(kChunkSize, rows - off);
+    TailChunk tail = store->BeginTailChunk(c);
+    if (validity_bytes) {
+      *tail.validity =
+          ChunkBits::CreateFromBitmap(validity_bytes + (off >> 3), len);
     }
-  });
-  column->InitSources(rows);
-  column->CompactSparseChunks(rows);
+    CopyNumericLE(tail.data, values.data() + static_cast<size_t>(off) * width,
+                  len, width);
+    store->CommitTailChunk(c, len);
+  }
   return base::OkStatus();
 }
 
 // Reads the numeric values of a split sparse column, the first |valid| of
-// |rows|, and distributes them into per-chunk sparse storage.
+// |rows|, and writes them chunk-by-chunk into |store|.
 base::Status ReadPackedNumericBuffer(BodyReader* reader,
                                      uint32_t rows,
                                      uint32_t valid,
-                                     Column* column) {
-  uint32_t width = NumericSize(column->storage.type());
+                                     StorageType type,
+                                     const uint8_t* validity_bytes,
+                                     ColumnStore* store) {
+  uint32_t width = NumericSize(type);
   Slab<uint8_t> tmp = Slab<uint8_t>::Alloc(static_cast<size_t>(valid) * width);
   RETURN_IF_ERROR(reader->ReadInto(tmp.data(),
                                    static_cast<uint64_t>(rows) * width,
                                    static_cast<size_t>(valid) * width));
-  const auto& validity = column->null_storage.GetNullBitVector();
-  column->sources.resize(validity.chunk_count());
-  column->storage.VisitChunked([&](auto& output) {
-    using T = typename std::decay_t<decltype(output)>::value_type;
-    if constexpr (!std::is_same_v<T, StringPool::Id>) {
-      uint32_t cursor = 0;
-      for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
-        auto c_valid = static_cast<uint32_t>(validity.chunk(c).CountSetBits());
-        output.ResizeChunk(c, c_valid);
-        column->sources[c] = {output.chunk_data(c), &validity.chunk(c), 0,
-                              true};
-        if (c_valid > 0) {
-          CopyNumericLE(output.chunk_data(c),
-                        tmp.data() + static_cast<size_t>(cursor) * sizeof(T),
-                        c_valid);
-          cursor += c_valid;
-        }
+  uint32_t cursor = 0;
+  for (uint32_t off = 0; off < rows; off += kChunkSize) {
+    uint32_t c = off >> kChunkBits;
+    uint32_t len = std::min(kChunkSize, rows - off);
+    TailChunk tail = store->BeginTailChunk(c);
+    *tail.validity =
+        ChunkBits::CreateFromBitmap(validity_bytes + (off >> 3), len);
+    auto* dst = static_cast<uint8_t*>(tail.data);
+    memset(dst, 0, static_cast<size_t>(len) * width);
+    for (uint32_t i = 0; i < len; ++i) {
+      if (tail.validity->is_set(i)) {
+        CopyNumericLE(dst + static_cast<size_t>(i) * width,
+                      tmp.data() + static_cast<size_t>(cursor++) * width, 1,
+                      width);
       }
     }
-  });
+    store->CommitTailChunk(c, len);
+  }
   return base::OkStatus();
 }
 
-// All-null columns store zero elements per chunk and mark every chunk sparse.
-void InstallAllNullStorage(uint32_t rows, Column* column) {
-  if (rows == 0) {
-    return;
-  }
-  uint32_t last_chunk = (rows - 1) >> kChunkBits;
-  column->storage.VisitChunked([&](auto& s) { s.ResizeChunk(last_chunk, 0); });
-  column->InitSources(rows);
-  for (GatherSource& s : column->sources) {
-    s.sparse = true;
-  }
-}
-
-void InstallValidity(Nullability nullability,
-                     internal::ChunkedBits validity,
-                     NullStorage* storage) {
-  if (nullability.Is<core::Nullable>()) {
-    storage->unchecked_get<core::Nullable>().bit_vector = std::move(validity);
+void WriteAllNullChunks(uint32_t rows, ColumnStore* store) {
+  for (uint32_t off = 0; off < rows; off += kChunkSize) {
+    uint32_t c = off >> kChunkBits;
+    uint32_t len = std::min(kChunkSize, rows - off);
+    store->BeginTailChunk(c);
+    store->CommitTailChunk(c, len);
   }
 }
 
@@ -769,14 +766,14 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   uint32_t expected_buffers = 0;
   uint32_t expected_dictionaries = 0;
   for (const auto& column : columns) {
-    if (column->storage.type().Is<core::Id>()) {
+    if (column->type.Is<core::Id>()) {
       continue;
     }
     if (expected_nodes >= located.field_types.size()) {
       return InvalidFile();
     }
     uint8_t field_type = located.field_types[expected_nodes++];
-    Nullability nullability = column->null_storage.nullability();
+    Nullability nullability = column->nullability;
     if (field_type == kTypeNull) {
       if (!nullability.Is<core::Nullable>()) {
         return InvalidFile();
@@ -792,7 +789,7 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
       expected_buffers += kFixedWidthBufferCount;
     }
     expected_buffers += kFixedWidthBufferCount;
-    expected_dictionaries += column->storage.type().Is<core::String>();
+    expected_dictionaries += column->type.Is<core::String>();
   }
   if (expected_nodes != located.field_types.size() ||
       located.dictionaries.size() != expected_dictionaries) {
@@ -822,29 +819,25 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
   for (uint32_t column_index = 0; column_index < columns.size();
        ++column_index) {
     auto& column = *columns[column_index];
-    if (column.storage.type().Is<core::Id>()) {
-      column.storage.unchecked_get<Id>().size = batch.rows;
+    if (column.type.Is<core::Id>()) {
       continue;
     }
     bool all_null = located.field_types[serialized_column] == kTypeNull;
     FieldNode node = batch.nodes[serialized_column++];
-    Nullability nullability = column.null_storage.nullability();
+    Nullability nullability = column.nullability;
     bool nullable = nullability.Is<core::Nullable>();
     if (all_null) {
       if (node.null_count != batch.rows) {
         return InvalidFile();
       }
-      InstallValidity(nullability,
-                      internal::ChunkedBits::CreateWithSize(batch.rows),
-                      &column.null_storage);
-      InstallAllNullStorage(batch.rows, &column);
+      WriteAllNullChunks(batch.rows, column.store.get());
       continue;
     }
     if (split && nullable) {
       RETURN_IF_ERROR(reader.ReadEmpty());
-      ASSIGN_OR_RETURN(internal::ChunkedBits validity,
-                       ReadBitmap(&reader, batch.rows));
-      auto valid = static_cast<uint32_t>(validity.CountSetBits());
+      uint32_t valid = 0;
+      ASSIGN_OR_RETURN(Slab<uint8_t> validity,
+                       ReadBitmapBytes(&reader, batch.rows, &valid));
       FieldNode values_node = batch.nodes[serialized_column++];
       if (node.null_count != 0 ||
           values_node.null_count != batch.rows - valid) {
@@ -852,26 +845,28 @@ base::StatusOr<Dataframe> DeserializeFromArrow(
       }
       // The values' validity is implied: the first |valid| rows are set.
       RETURN_IF_ERROR(reader.Skip());
-      InstallValidity(nullability, std::move(validity), &column.null_storage);
-      if (column.storage.type().Is<core::String>()) {
+      if (column.type.Is<core::String>()) {
         RETURN_IF_ERROR(ReadPackedDictionaryIndices(
             &reader, batch.rows, valid, dictionaries[dictionary_index++],
-            &column));
+            validity.data(), column.store.get()));
       } else {
-        RETURN_IF_ERROR(
-            ReadPackedNumericBuffer(&reader, batch.rows, valid, &column));
+        RETURN_IF_ERROR(ReadPackedNumericBuffer(&reader, batch.rows, valid,
+                                                column.type, validity.data(),
+                                                column.store.get()));
       }
       continue;
     }
     ASSIGN_OR_RETURN(
-        internal::ChunkedBits validity,
-        ReadValidityBuffer(&reader, batch.rows, node.null_count, nullable));
-    InstallValidity(nullability, std::move(validity), &column.null_storage);
-    if (column.storage.type().Is<core::String>()) {
-      RETURN_IF_ERROR(ReadDictionaryIndices(
-          &reader, batch.rows, dictionaries[dictionary_index++], &column));
+        Slab<uint8_t> validity,
+        ReadValidityBytes(&reader, batch.rows, node.null_count, nullable));
+    const uint8_t* val_ptr = nullable ? validity.data() : nullptr;
+    if (column.type.Is<core::String>()) {
+      RETURN_IF_ERROR(ReadDictionaryIndices(&reader, batch.rows,
+                                            dictionaries[dictionary_index++],
+                                            val_ptr, column.store.get()));
     } else {
-      RETURN_IF_ERROR(ReadNumericBuffer(&reader, batch.rows, &column));
+      RETURN_IF_ERROR(ReadNumericBuffer(&reader, batch.rows, column.type,
+                                        val_ptr, column.store.get()));
     }
   }
   Dataframe dataframe = Dataframe::FromColumns(

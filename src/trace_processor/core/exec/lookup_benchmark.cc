@@ -97,7 +97,7 @@ struct Args {
     PERFETTO_CHECK(built.ok());
     df = std::make_unique<dataframe::Dataframe>(std::move(*built));
     PERFETTO_CHECK(df->column(kArgSetId).sort_state.Is<SetIdSorted>());
-    PERFETTO_CHECK(df->column(kKey).null_storage.nullability().Is<Nullable>());
+    PERFETTO_CHECK(df->column(kKey).nullability.Is<Nullable>());
 
     // Each lookup is of a key its set has.
     struct Key : dataframe::CellCallback {
@@ -155,7 +155,7 @@ struct Slices {
     df = std::make_unique<dataframe::Dataframe>(
         built->AddIndex(std::move(*index)));
     PERFETTO_CHECK(df->column(kTs).sort_state.Is<Sorted>());
-    PERFETTO_CHECK(df->column(kSliceId).storage.type().Is<Id>());
+    PERFETTO_CHECK(df->column(kSliceId).type.Is<Id>());
     for (uint32_t i = 0; i < kLookups; ++i) {
       rows.push_back(static_cast<uint32_t>(rng() % kRows));
     }
@@ -434,14 +434,14 @@ void BM_TsRange_TypedCursor(benchmark::State& state) {
   uint32_t i = 0;
   int64_t sum = 0;
   int64_t rows = 0;
-  const auto& dur = s.df->column(kDur).storage.unchecked_get<Int64>();
+  const auto& dur = *s.df->column(kDur).store;
   for (auto _ : state) {
     uint32_t r = s.rows[i++ % kLookups] % (kRows - span);
     cursor.SetFilterValueUnchecked(0, s.all_ts[r]);
     cursor.SetFilterValueUnchecked(1, s.all_ts[r + span]);
     for (cursor.ExecuteUnchecked(); !cursor.Eof(); cursor.Next()) {
       // How a typed C++ caller reads a cell: through the row index.
-      sum += dur[cursor.RowIndex()];
+      sum += static_cast<int64_t>(dur.ReadNonNull64(cursor.RowIndex()));
       ++rows;
     }
   }

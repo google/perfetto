@@ -41,6 +41,7 @@
 #include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
@@ -71,11 +72,11 @@ std::optional<ex::SortedScan::Search::Kind> SortedSearchKind(
   if (!non_null_op || !non_null_op->TryDowncast<core::RangeOp>()) {
     return std::nullopt;
   }
-  if (!column.null_storage.nullability().Is<core::NonNull>() ||
+  if (!column.nullability.Is<core::NonNull>() ||
       column.sort_state.Is<core::Unsorted>()) {
     return std::nullopt;
   }
-  if (column.storage.type().Is<core::Uint32>() &&
+  if (column.type.Is<core::Uint32>() &&
       column.sort_state.Is<core::SetIdSorted>() &&
       non_null_op->Is<core::Eq>()) {
     return ex::SortedScan::Search::SetIdEq{};
@@ -105,18 +106,14 @@ double SearchCost(const dataframe::Column& column,
   if (kind && kind->Is<ex::SortedScan::Search::SmallValueEq>()) {
     return cost::kFixed + cost::kSmallValueLookup;
   }
-  if (column.storage.type().Is<core::Id>()) {
+  if (column.type.Is<core::Id>()) {
     return cost::kFixed + cost::kIdOrSetIdLookup;
   }
   return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
 }
 
 bool HoldsNoValues(const dataframe::Column& column, uint32_t rows) {
-  if (rows == 0) {
-    return true;
-  }
-  const auto* present = column.null_storage.MaybeGetNullBitVector();
-  return present && !present->AnyBitSet();
+  return rows == 0 || !column.store->HasAnyNonNull();
 }
 
 // The type a pipeline reads a dataframe column as.
@@ -257,8 +254,8 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
     out.stats.push_back(
         {columns_[i].id,
          unique ? rows : static_cast<double>(column.estimated_distinct),
-         !search_ && column.storage.type().Is<core::Id>(),
-         column.null_storage.nullability().Is<core::NonNull>()});
+         !search_ && column.type.Is<core::Id>(),
+         column.nullability.Is<core::NonNull>()});
   }
   if (data) {
     out.estimate = core::RowModel(static_cast<double>(data->row_count));
@@ -435,7 +432,7 @@ std::optional<Scan::SearchPlan> Scan::PlanSearch(
           }
           uint32_t pos = Position(conditions[i].column);
           if (data.column_indices[pos] != col ||
-              data.columns[pos]->storage.type().Is<core::Id>()) {
+              data.columns[pos]->type.Is<core::Id>()) {
             continue;
           }
           // An IN is only taken on the leading column and stops matching

@@ -19,6 +19,7 @@
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/column_store.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/slab.h"
@@ -366,9 +367,11 @@ struct SpecializedStorage {
 };
 
 // Represents a complete column in the dataframe.
+//
+// Owns column metadata and delegates all chunk storage to `store`.
 struct Column {
-  Storage storage;
-  NullStorage null_storage;
+  StorageType type;
+  Nullability nullability;
   SortState sort_state;
   DuplicateState duplicate_state;
   SpecializedStorage specialized_storage = SpecializedStorage{};
@@ -380,15 +383,18 @@ struct Column {
   // which case the planner falls back to a data-blind heuristic.
   uint32_t estimated_distinct = 0;
 
-  // Per-chunk descriptors shared directly with core::exec scans and gathers.
-  // Also the single source of truth for per-chunk sparsity.
-  FlexVector<GatherSource> sources = {};
-
-  void InitSources(uint32_t row_count);
-  void CompactChunkIfSparse(uint32_t chunk, uint32_t len);
-  void CompactSparseChunks(uint32_t row_count);
-  bool HasSparseChunks() const;
+  // Sole owner of all chunks for this column. Always non-null once owned by a
+  // Dataframe.
+  std::unique_ptr<ColumnStore> store = {};
 };
+
+// Creates a chunked ColumnStore from pre-populated Storage and NullStorage
+// (used by AdhocDataframeBuilder).
+std::unique_ptr<ColumnStore> MakeChunkedColumnStore(Storage storage,
+                                                    NullStorage null_storage,
+                                                    uint32_t row_count,
+                                                    bool compact_sparse,
+                                                    bool all_null_sparse);
 
 }  // namespace perfetto::trace_processor::core::dataframe
 
