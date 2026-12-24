@@ -1030,30 +1030,60 @@ base::Status PerfettoSqlConnection::ExecuteCreateTable(
                     });
   auto* pipeline_stmt =
       std::get_if<pipeline::PreparedStatement>(&create_table.body);
-  base::StatusOr<SqliteConnection::PreparedStatement> stmt_or =
-      pipeline_stmt ? PreparePipeline(std::move(*pipeline_stmt), statement_sql)
-                    : connection_->PrepareStatement(
-                          std::move(std::get<SqlSource>(create_table.body)));
-  ASSIGN_OR_RETURN(auto stmt, std::move(stmt_or));
-  RETURN_IF_ERROR(stmt.status());
-  ASSIGN_OR_RETURN(auto column_names, GetColumnNamesFromSelectStatement(
-                                          stmt, "CREATE PERFETTO TABLE"));
-  ASSIGN_OR_RETURN(auto schema, ValidateAndGetEffectiveSchema(
-                                    column_names, create_table.schema,
-                                    "CREATE PERFETTO TABLE"));
-  ASSIGN_OR_RETURN(auto types, GetTypesFromSelectStatement(
-                                   false, schema, column_names,
-                                   create_table.name, "CREATE PERFETTO TABLE"));
-  stmt.Step();
-  RETURN_IF_ERROR(stmt.status());
-  SqliteDataframeBuilderOptions options;
-  options.column_types = std::move(types);
-  const std::string error_context =
-      "CREATE PERFETTO TABLE(" + create_table.name + ")";
-  ASSIGN_OR_RETURN(auto builder, BuildRuntimeDataframeFromSqliteStatement(
-                                     pool_, std::move(column_names), &stmt,
-                                     error_context, std::move(options)));
-  ASSIGN_OR_RETURN(auto dataframe, std::move(builder).Build());
+  std::optional<dataframe::Dataframe> dataframe;
+  if (pipeline_stmt && create_table.schema.empty() &&
+      !pipeline_stmt->HasSqlSources()) {
+    uint32_t col_count = pipeline_stmt->column_count();
+    base::FlatHashMap<std::string_view, bool> seen;
+    for (uint32_t i = 0; i < col_count; ++i) {
+      const std::string& name = pipeline_stmt->column_name(i);
+      if (name.empty()) {
+        return base::ErrStatus(
+            "CREATE PERFETTO TABLE: column at index %u has an empty name", i);
+      }
+      if (!seen.Insert(name, true).second) {
+        return base::ErrStatus(
+            "CREATE PERFETTO TABLE: duplicate column name '%s'", name.c_str());
+      }
+    }
+    pipeline::ExecutionContext ctx;
+    ctx.pool = pool_;
+    ctx.catalog = catalog_.get();
+    ctx.plan_key = &plan_key_;
+    auto it_or = std::move(*pipeline_stmt).Execute(ctx);
+    if (!it_or.ok()) {
+      return statement_sql.AddTraceback(0, it_or.status());
+    }
+    ASSIGN_OR_RETURN(dataframe, it_or->Materialize(pool_, /*analyze=*/true,
+                                                   /*emit_auto_id=*/true));
+  } else {
+    base::StatusOr<SqliteConnection::PreparedStatement> stmt_or =
+        pipeline_stmt
+            ? PreparePipeline(std::move(*pipeline_stmt), statement_sql)
+            : connection_->PrepareStatement(
+                  std::move(std::get<SqlSource>(create_table.body)));
+    ASSIGN_OR_RETURN(auto stmt, std::move(stmt_or));
+    RETURN_IF_ERROR(stmt.status());
+    ASSIGN_OR_RETURN(auto column_names, GetColumnNamesFromSelectStatement(
+                                            stmt, "CREATE PERFETTO TABLE"));
+    ASSIGN_OR_RETURN(auto schema, ValidateAndGetEffectiveSchema(
+                                      column_names, create_table.schema,
+                                      "CREATE PERFETTO TABLE"));
+    ASSIGN_OR_RETURN(auto types,
+                     GetTypesFromSelectStatement(false, schema, column_names,
+                                                 create_table.name,
+                                                 "CREATE PERFETTO TABLE"));
+    stmt.Step();
+    RETURN_IF_ERROR(stmt.status());
+    SqliteDataframeBuilderOptions options;
+    options.column_types = std::move(types);
+    const std::string error_context =
+        "CREATE PERFETTO TABLE(" + create_table.name + ")";
+    ASSIGN_OR_RETURN(auto builder, BuildRuntimeDataframeFromSqliteStatement(
+                                       pool_, std::move(column_names), &stmt,
+                                       error_context, std::move(options)));
+    ASSIGN_OR_RETURN(dataframe, std::move(builder).Build());
+  }
 
   base::StackString<1024> drop("DROP TABLE IF EXISTS %s;",
                                create_table.name.c_str());
@@ -1071,7 +1101,7 @@ base::Status PerfettoSqlConnection::ExecuteCreateTable(
   PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
   dataframe_context_->temporary_create_state =
       std::make_unique<DataframeModule::State>(
-          std::make_unique<dataframe::Dataframe>(std::move(dataframe)));
+          std::make_unique<dataframe::Dataframe>(std::move(*dataframe)));
 
   auto exec_res = Execute(
       SqlSource::FromTraceProcessorImplementation(sql_str.ToStdString()));

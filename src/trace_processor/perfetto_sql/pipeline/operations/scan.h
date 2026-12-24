@@ -173,6 +173,9 @@ class Scan final : public PlanOperation {
   void Lower(Lowering*, const PlanNode&) const override;
   void MoveSqlSourcesToDataframeArgs(const NameTable&,
                                      std::vector<std::string>*) override;
+  bool HasSqlSource() const override {
+    return std::holds_alternative<std::string>(source_);
+  }
   void Serialize(PlanCodec&) override;
   base::Status ResolveDataframes(const LogicalPlan&,
                                  PlanNodeId self,

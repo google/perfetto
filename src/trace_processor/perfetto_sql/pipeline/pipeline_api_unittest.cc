@@ -453,5 +453,45 @@ TEST_F(PipelineApiTest, IteratorsAreSafelyMovableMidStream) {
   EXPECT_TRUE(rows_b.Next());
 }
 
+TEST_F(PipelineApiTest, BatchIteratorMaterializeMultiChunk) {
+  constexpr uint32_t kRows = core::kChunkSize + 37;
+  dataframe::AdhocDataframeBuilder::Options opts;
+  opts.emit_auto_id = false;
+  dataframe::AdhocDataframeBuilder builder({"k", "v"}, &pool_, opts);
+  for (uint32_t i = 0; i < kRows; ++i) {
+    builder.PushNonNull(0, static_cast<int64_t>(i));
+    if (i % 3 == 0) {
+      builder.PushNull(1);
+    } else {
+      builder.PushNonNull(1, static_cast<int64_t>(i * 10));
+    }
+  }
+  auto src_or = std::move(builder).Build();
+  ASSERT_TRUE(src_or.ok());
+
+  Builder b;
+  auto [rel, cols] = b.Scan(*src_or);
+  rel = b.Where(rel,
+                {MakePredicate(cols[0].id, core::Ge{}, {Literal::Int64(5)})});
+  std::vector<ColumnId> out_cols = {cols[0].id, cols[1].id};
+  PreparedStatement stmt = b.Finish(rel, out_cols);
+
+  const dataframe::Dataframe* arg = &*src_or;
+  ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
+  auto it = stmt.Execute(ctx);
+  ASSERT_TRUE(it.ok()) << it.status().message();
+  auto out_or =
+      it->Materialize(&pool_, /*analyze=*/true, /*emit_auto_id=*/true);
+  ASSERT_TRUE(out_or.ok()) << out_or.status().message();
+
+  const dataframe::Dataframe& out = *out_or;
+  EXPECT_EQ(out.row_count(), kRows - 5);
+  EXPECT_THAT(out.column_names(), ElementsAre("k", "v", "_auto_id"));
+  EXPECT_EQ(out.column(0).storage.unchecked_get<core::Uint32>()[0], 5u);
+  EXPECT_EQ(out.column(0).storage.unchecked_get<core::Uint32>()[kRows - 6],
+            kRows - 1);
+  EXPECT_TRUE(out.column(1).null_storage.nullability().Is<core::Nullable>());
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor::pipeline

@@ -25,11 +25,15 @@
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_macros.h"
+#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/common/op_types.h"
+#include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/row_store.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -160,6 +164,39 @@ std::optional<Batch> BatchIterator::Next() {
 
 const std::string& BatchIterator::column_name(uint32_t output_col) const {
   return owned_->plan->columns()[output_col].name;
+}
+
+base::StatusOr<core::dataframe::Dataframe>
+BatchIterator::Materialize(StringPool* pool, bool analyze, bool emit_auto_id) {
+  PERFETTO_DCHECK(pool == pool_);
+  core::exec::RowStore store;
+  core::exec::RowBatch projected;
+  while (!exhausted_) {
+    core::exec::RowBatch* batch =
+        source_->Next(owned_->scratch, *owned_->op_state);
+    if (!batch) {
+      if (!context_->error().ok()) {
+        return context_->error();
+      }
+      break;
+    }
+    exhausted_ = batch->last();
+    if (batch->size() == 0 && store.shape() != nullptr) {
+      continue;
+    }
+    projected.Project(*batch, column_indices_);
+    RETURN_IF_ERROR(store.Append(projected, owned_->context));
+    projected.Reset();
+  }
+  // Release scratch's references so single-owner chunks in `store` can be
+  // adopted without copying.
+  owned_->scratch.Reset();
+  std::vector<std::string> names;
+  names.reserve(column_indices_.size());
+  for (uint32_t i = 0; i < column_indices_.size(); ++i) {
+    names.push_back(column_name(i));
+  }
+  return store.Finish(std::move(names), pool, analyze, emit_auto_id);
 }
 
 // -----------------------------------------------------------------------------

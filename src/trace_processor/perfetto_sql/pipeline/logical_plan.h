@@ -73,6 +73,7 @@ class PlanOperation {
   // source with its index in that list.
   virtual void MoveSqlSourcesToDataframeArgs(const NameTable&,
                                              std::vector<std::string>*);
+  virtual bool HasSqlSource() const { return false; }
 
   // Which input a WHERE condition on `column` above this node can test
   // instead, with the same rows coming out, if any.

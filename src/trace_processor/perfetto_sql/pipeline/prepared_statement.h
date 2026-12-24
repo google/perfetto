@@ -103,6 +103,7 @@ class PreparedStatement {
 
   uint32_t column_count() const;
   const std::string& column_name(uint32_t index) const;
+  bool HasSqlSources() const;
 
  private:
   friend class Builder;

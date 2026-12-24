@@ -29,6 +29,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/common/null_types.h"
@@ -39,6 +40,10 @@
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+
+namespace perfetto::trace_processor::core::dataframe {
+class Dataframe;
+}  // namespace perfetto::trace_processor::core::dataframe
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -428,6 +433,11 @@ class BatchIterator {
 
   // Returns the next non-empty Batch, or `std::nullopt` on EOF or error.
   std::optional<Batch> Next();
+
+  // Consumes all remaining batches and materializes them into a finalized
+  // Dataframe, adopting unshared full column chunks without copying.
+  base::StatusOr<core::dataframe::Dataframe>
+  Materialize(StringPool* pool, bool analyze = true, bool emit_auto_id = false);
 
   PERFETTO_ALWAYS_INLINE const base::Status& status() const {
     return context_->error();

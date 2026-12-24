@@ -20,16 +20,23 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+
+namespace perfetto::trace_processor {
+class StringPool;
+}  // namespace perfetto::trace_processor
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -113,6 +120,14 @@ class RowStore {
 
   // Lets go of every row held.
   void Clear();
+
+  // Consumes every row held and returns a finalized Dataframe, adopting full
+  // unshared ColumnChunks without copying. Clears the store.
+  base::StatusOr<dataframe::Dataframe> Finish(
+      std::vector<std::string> column_names,
+      StringPool* pool,
+      bool analyze = true,
+      bool emit_auto_id = false);
 
   // Clear(), keeping at most `kept` bytes of each list for the next run.
   void EndRun(uint64_t kept);

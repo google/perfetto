@@ -24,7 +24,10 @@
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/test_utils.h"
@@ -428,6 +431,121 @@ TEST(RowStoreTest, AnImplicitIdColumnCanBecomeAStoredOne) {
   ASSERT_EQ(Gather(context, store, &out, {3, 0, 2, 1}), 4u);
   EXPECT_THAT(test::ReadColumn<uint32_t>(out, 0),
               testing::ElementsAre(41, 5, 40, 6));
+}
+
+TEST(RowStoreTest, FinishAdoptsFullUnsharedChunksZeroCopy) {
+  Context context;
+  StringPool pool;
+  RowStore store;
+  std::vector<int64_t> first(kMaxBatchRows);
+  std::vector<int64_t> second(kMaxBatchRows);
+  for (uint32_t i = 0; i < kMaxBatchRows; ++i) {
+    first[i] = i;
+    second[i] = kMaxBatchRows + i;
+  }
+
+  RowBatch batch;
+  FillBuffer(context, &batch, first);
+  const void* ptr0 = batch.column(0).data();
+  ASSERT_TRUE(store.Append(batch, context).ok());
+
+  FillBuffer(context, &batch, second);
+  const void* ptr1 = batch.column(0).data();
+  ASSERT_TRUE(store.Append(batch, context).ok());
+  batch.Reset();
+
+  uint64_t bytes_before = context.allocated_buffer_bytes();
+  auto df_or = store.Finish({"v"}, &pool);
+  ASSERT_TRUE(df_or.ok()) << df_or.status().message();
+  EXPECT_EQ(store.size(), 0u);
+  EXPECT_LT(context.allocated_buffer_bytes(), bytes_before);
+
+  const dataframe::Dataframe& df = *df_or;
+  ASSERT_EQ(df.row_count(), kMaxBatchRows * 2);
+  const auto& storage = df.column(0).storage.unchecked_get<Int64>();
+  EXPECT_EQ(storage.chunk_data(0), ptr0);
+  EXPECT_EQ(storage.chunk_data(1), ptr1);
+  EXPECT_EQ(df.column(0).sort_state, SortState{Sorted{}});
+  EXPECT_EQ(df.column(0).duplicate_state, DuplicateState{NoDuplicates{}});
+  EXPECT_EQ(storage[0], 0);
+  EXPECT_EQ(storage[kMaxBatchRows * 2 - 1],
+            static_cast<int64_t>(kMaxBatchRows * 2 - 1));
+}
+
+TEST(RowStoreTest, FinishHandlesNullsVariantsSequencesAndEmpty) {
+  Context context;
+  StringPool pool;
+
+  // Empty store produces an empty finalized dataframe.
+  {
+    RowStore empty;
+    auto df_or = empty.Finish({"a", "b"}, &pool);
+    ASSERT_TRUE(df_or.ok()) << df_or.status().message();
+    EXPECT_EQ(df_or->row_count(), 0u);
+    EXPECT_EQ(df_or->column_names().size(), 2u);
+  }
+
+  // Nullable owned chunk + identity sequence + uniform variant column.
+  {
+    RowStore store;
+    RowBatch batch;
+    ColumnBuffer val_buf = context.TakeBuffer(sizeof(int64_t));
+    val_buf.chunk().SizeValidity();
+    val_buf.chunk().validity.ClearAllBits();
+    val_buf.chunk().Values<int64_t>()[0] = 10;
+    val_buf.chunk().validity.set(0);
+    val_buf.chunk().Values<int64_t>()[2] = 30;
+    val_buf.chunk().validity.set(2);
+
+    ColumnBuffer var_buf = context.TakeBuffer(sizeof(Variant));
+    auto* vars = var_buf.chunk().Values<Variant>();
+    vars[0] = Variant::Int64(100);
+    vars[1] = Variant::Null();
+    vars[2] = Variant::Int64(300);
+
+    batch.AddBorrowedColumn(ColumnView::Sequence(nullptr, 0));
+    batch.AddColumn(ColumnView::Reference(StorageType{Int64{}},
+                                          val_buf.chunk().Values<int64_t>(),
+                                          &val_buf.chunk().validity),
+                    std::move(val_buf));
+    batch.AddColumn(ColumnView::Variants(vars), std::move(var_buf));
+    batch.SetRowCount(3);
+    ASSERT_TRUE(store.Append(batch, context).ok());
+    batch.Reset();
+
+    auto df_or = store.Finish({"id", "x", "v"}, &pool);
+    ASSERT_TRUE(df_or.ok()) << df_or.status().message();
+    const dataframe::Dataframe& df = *df_or;
+    ASSERT_EQ(df.row_count(), 3u);
+    EXPECT_TRUE(df.column(0).storage.type().Is<Id>());
+    EXPECT_TRUE(df.column(1).null_storage.nullability().Is<Nullable>());
+    EXPECT_TRUE(df.column(2).storage.type().Is<Int64>());
+    EXPECT_TRUE(df.column(2).null_storage.nullability().Is<Nullable>());
+    const auto& x_bv = df.column(1).null_storage.unchecked_get<Nullable>();
+    EXPECT_TRUE(x_bv.bit_vector.is_set(0));
+    EXPECT_FALSE(x_bv.bit_vector.is_set(1));
+    EXPECT_TRUE(x_bv.bit_vector.is_set(2));
+    EXPECT_EQ(df.column(1).storage.unchecked_get<Int64>()[0], 10);
+    EXPECT_EQ(df.column(1).storage.unchecked_get<Int64>()[2], 30);
+    EXPECT_EQ(df.column(2).storage.unchecked_get<Int64>()[0], 100);
+    EXPECT_EQ(df.column(2).storage.unchecked_get<Int64>()[2], 300);
+  }
+
+  // Mixed types in a variant column fail cleanly.
+  {
+    RowStore store;
+    RowBatch batch;
+    ColumnBuffer var_buf = context.TakeBuffer(sizeof(Variant));
+    auto* vars = var_buf.chunk().Values<Variant>();
+    vars[0] = Variant::Int64(1);
+    vars[1] = Variant::Double(2.5);
+    batch.AddColumn(ColumnView::Variants(vars), std::move(var_buf));
+    batch.SetRowCount(2);
+    ASSERT_TRUE(store.Append(batch, context).ok());
+    batch.Reset();
+    auto df_or = store.Finish({"mixed"}, &pool);
+    EXPECT_FALSE(df_or.ok());
+  }
 }
 
 }  // namespace

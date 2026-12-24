@@ -278,6 +278,11 @@ class RowBatch {
     PERFETTO_DCHECK(column < buffer_count_);
     return buffers_[column];
   }
+  // Moves `column`'s owned buffer out of this batch, leaving it empty.
+  ColumnBuffer TakeBuffer(uint32_t column) {
+    PERFETTO_DCHECK(owned_ && column < own_buffers_.size());
+    return std::move(own_buffers_[column]);
+  }
 
   // Points this batch at `other`'s columns and rows. Nothing is copied but
   // the views and selection: the buffers are shared.

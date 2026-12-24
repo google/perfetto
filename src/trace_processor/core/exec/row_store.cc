@@ -18,18 +18,33 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <string>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_macros.h"
+#include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/duplicate_types.h"
+#include "src/trace_processor/core/common/filter_kernels.h"
+#include "src/trace_processor/core/common/null_types.h"
+#include "src/trace_processor/core/common/sort_types.h"
+#include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -394,6 +409,404 @@ uint32_t RowStore::ViewRun(RowBatch* out,
   }
   out->SetRowCount(count);
   return count;
+}
+
+namespace {
+
+template <typename T>
+using DfChunks = dataframe::internal::ChunkedStorage<T>;
+using DfBits = dataframe::internal::ChunkedBits;
+
+template <typename T>
+std::pair<SortState, DuplicateState> AnalyzeChunked(const DfChunks<T>& values,
+                                                    const StringPool* pool) {
+  uint32_t n = values.size();
+  if (n == 0) {
+    return {SortState{Sorted{}}, DuplicateState{NoDuplicates{}}};
+  }
+  bool sorted = true;
+  bool no_dups = true;
+  bool id_sorted = std::is_same_v<T, uint32_t>;
+  bool setid_sorted = std::is_same_v<T, uint32_t>;
+  T prev{};
+  bool has_prev = false;
+  uint32_t row = 0;
+  for (uint32_t c = 0; c < values.chunk_count(); ++c) {
+    const T* data = values.chunk_data(c);
+    uint32_t len = values.chunk_size(c);
+    for (uint32_t i = 0; i < len; ++i, ++row) {
+      T v = data[i];
+      if constexpr (std::is_same_v<T, double>) {
+        if (std::isnan(v)) {
+          return {SortState{Unsorted{}}, DuplicateState{HasDuplicates{}}};
+        }
+      } else if constexpr (std::is_same_v<T, StringPool::Id>) {
+        if (v.is_null()) {
+          return {SortState{Unsorted{}}, DuplicateState{HasDuplicates{}}};
+        }
+      }
+      if constexpr (std::is_same_v<T, uint32_t>) {
+        id_sorted &= (v == row);
+        setid_sorted &= (v == row || (has_prev && v == prev));
+      }
+      if (has_prev) {
+        if constexpr (std::is_same_v<T, StringPool::Id>) {
+          auto a = pool->Get(prev);
+          auto b = pool->Get(v);
+          if (b < a) {
+            sorted = false;
+          } else if (b == a) {
+            no_dups = false;
+          }
+        } else {
+          if (v < prev) {
+            sorted = false;
+          } else if (!(prev < v)) {
+            no_dups = false;
+          }
+        }
+      }
+      prev = v;
+      has_prev = true;
+      if (!sorted && !no_dups) {
+        return {SortState{Unsorted{}}, DuplicateState{HasDuplicates{}}};
+      }
+    }
+  }
+  DuplicateState dup = sorted && no_dups ? DuplicateState{NoDuplicates{}}
+                                         : DuplicateState{HasDuplicates{}};
+  if (id_sorted) {
+    return {SortState{IdSorted{}}, dup};
+  }
+  if (setid_sorted) {
+    return {SortState{SetIdSorted{}}, dup};
+  }
+  return {sorted ? SortState{Sorted{}} : SortState{Unsorted{}}, dup};
+}
+
+template <typename T>
+PERFETTO_NO_INLINE std::shared_ptr<dataframe::Column> FinalizeTypedColumn(
+    DfChunks<T> values,
+    DfBits nulls,
+    bool has_nulls,
+    const StringPool* pool,
+    bool analyze) {
+  if (has_nulls) {
+    return std::make_shared<dataframe::Column>(dataframe::Column{
+        dataframe::Storage{std::move(values)},
+        dataframe::NullStorage{
+            dataframe::NullStorage::Nullable{std::move(nulls)}},
+        SortState{Unsorted{}}, DuplicateState{HasDuplicates{}}});
+  }
+  std::pair<SortState, DuplicateState> props =
+      analyze ? AnalyzeChunked(values, pool)
+              : std::pair<SortState, DuplicateState>{
+                    SortState{Unsorted{}}, DuplicateState{HasDuplicates{}}};
+  if constexpr (std::is_same_v<T, uint32_t>) {
+    if (props.first.Is<IdSorted>()) {
+      return std::make_shared<dataframe::Column>(dataframe::Column{
+          dataframe::Storage{dataframe::Storage::Id{values.size()}},
+          dataframe::NullStorage{dataframe::NullStorage::NonNull{}},
+          props.first, props.second});
+    }
+  }
+  return std::make_shared<dataframe::Column>(dataframe::Column{
+      dataframe::Storage{std::move(values)},
+      dataframe::NullStorage{dataframe::NullStorage::NonNull{}}, props.first,
+      props.second});
+}
+
+template <typename T>
+PERFETTO_NO_INLINE std::shared_ptr<dataframe::Column> BuildTypedColumn(
+    std::vector<std::unique_ptr<RowBatch>>& batches,
+    uint32_t held,
+    uint32_t stored,
+    bool maybe_nullable,
+    const StringPool* pool,
+    bool analyze) {
+  DfChunks<T> values;
+  DfBits nulls;
+  bool has_nulls = false;
+  for (uint32_t b = 0; b < held; ++b) {
+    RowBatch& batch = *batches[b];
+    const ColumnView& view = batch.column(stored);
+    uint32_t count = batch.size();
+    bool aligned = (values.size() & kChunkMask) == 0;
+    if (aligned && (count == kChunkSize || b + 1 == held) &&
+        batch.selection().prefix() && view.start() == 0 &&
+        view.kind().Is<ColumnView::FlatColumn>() &&
+        batch.buffer(stored).unshared() &&
+        view.data() == batch.buffer(stored).chunk().storage.data() &&
+        (!view.validity() ||
+         view.validity() == &batch.buffer(stored).chunk().validity)) {
+      ColumnChunk chunk = batch.TakeBuffer(stored).TakeChunk();
+      values.AppendChunk(Slab<T>::FromBytes(std::move(chunk.storage)), count);
+      if (maybe_nullable) {
+        if (view.validity()) {
+          chunk.validity.set_size_unchecked(count);
+          if (chunk.validity.CountSetBits() < count) {
+            has_nulls = true;
+          }
+          nulls.AppendChunk(std::move(chunk.validity));
+        } else {
+          nulls.AppendChunk(BitVector::CreateWithSize(count, true));
+        }
+      }
+      continue;
+    }
+    const Selection& sel = batch.selection();
+    for (uint32_t i = 0; i < count; ++i) {
+      uint32_t r = sel[i];
+      if (view.kind().Is<ColumnView::SparseColumn>()) {
+        uint32_t slot = filter::IndexToStorageIndex<Nullable>(
+            view.Index(r), view.validity(), view.popcount());
+        bool valid = slot != std::numeric_limits<uint32_t>::max();
+        T val{};
+        if (valid) {
+          if constexpr (std::is_same_v<T, uint32_t>) {
+            val = view.sparse_data()
+                      ? static_cast<const uint32_t*>(view.sparse_data())[slot]
+                      : slot;
+          } else {
+            val = static_cast<const T*>(view.sparse_data())[slot];
+          }
+        }
+        values.push_back(val);
+        if (maybe_nullable) {
+          nulls.push_back(valid);
+          has_nulls |= !valid;
+        }
+        continue;
+      }
+      bool valid = view.IsValid(r);
+      T val{};
+      if (valid) {
+        if constexpr (std::is_same_v<T, uint32_t>) {
+          val = view.kind().Is<ColumnView::SequenceColumn>()
+                    ? view.Index(r)
+                    : view.At<uint32_t>(r);
+        } else {
+          val = view.At<T>(r);
+        }
+      }
+      values.push_back(val);
+      if (maybe_nullable) {
+        nulls.push_back(valid);
+        has_nulls |= !valid;
+      }
+    }
+  }
+  return FinalizeTypedColumn(std::move(values), std::move(nulls), has_nulls,
+                             pool, analyze);
+}
+
+PERFETTO_NO_INLINE base::StatusOr<std::shared_ptr<dataframe::Column>>
+BuildVariantColumn(base::Span<const std::unique_ptr<RowBatch>> batches,
+                   uint32_t stored,
+                   uint32_t size,
+                   const std::string& name,
+                   const StringPool* pool,
+                   bool analyze) {
+  ValueType detected{Null{}};
+  for (const auto& batch_ptr : batches) {
+    const RowBatch& batch = *batch_ptr;
+    const ColumnView& view = batch.column(stored);
+    const Selection& sel = batch.selection();
+    for (uint32_t i = 0; i < batch.size(); ++i) {
+      Variant v = view.At<Variant>(sel[i]);
+      if (v.type.Is<Null>()) {
+        continue;
+      }
+      if (detected.Is<Null>()) {
+        detected = v.type;
+      } else if (detected != v.type) {
+        return base::ErrStatus(
+            "Column '%s' contains values of incompatible types", name.c_str());
+      }
+    }
+  }
+  if (detected.Is<Null>()) {
+    DfChunks<uint32_t> zeros;
+    zeros.push_back_multiple(0u, size);
+    return FinalizeTypedColumn(std::move(zeros),
+                               DfBits::CreateWithSize(size, false),
+                               /*has_nulls=*/true, pool, analyze);
+  }
+  auto populate = [&](auto tag) {
+    using T = decltype(tag);
+    DfChunks<T> values;
+    DfBits nulls;
+    bool has_nulls = false;
+    for (const auto& batch_ptr : batches) {
+      const RowBatch& batch = *batch_ptr;
+      const ColumnView& view = batch.column(stored);
+      const Selection& sel = batch.selection();
+      for (uint32_t i = 0; i < batch.size(); ++i) {
+        Variant v = view.At<Variant>(sel[i]);
+        if (v.type.Is<Null>()) {
+          values.push_back(T{});
+          nulls.push_back(false);
+          has_nulls = true;
+        } else {
+          if constexpr (std::is_same_v<T, int64_t>) {
+            values.push_back(v.AsInt64());
+          } else if constexpr (std::is_same_v<T, double>) {
+            values.push_back(v.AsDouble());
+          } else {
+            values.push_back(v.AsString());
+          }
+          nulls.push_back(true);
+        }
+      }
+    }
+    return FinalizeTypedColumn(std::move(values), std::move(nulls), has_nulls,
+                               pool, analyze);
+  };
+  if (detected.Is<Int64>()) {
+    return populate(int64_t{});
+  }
+  if (detected.Is<Double>()) {
+    return populate(double{});
+  }
+  return populate(StringPool::Id{});
+}
+
+bool IsIdentitySequence(base::Span<const std::unique_ptr<RowBatch>> batches,
+                        uint32_t stored) {
+  uint32_t row = 0;
+  for (const auto& batch_ptr : batches) {
+    const RowBatch& batch = *batch_ptr;
+    const ColumnView& view = batch.column(stored);
+    if (!batch.selection().prefix() ||
+        !view.kind().Is<ColumnView::SequenceColumn>() || view.validity() ||
+        view.start() != row) {
+      return false;
+    }
+    row += batch.size();
+  }
+  return true;
+}
+
+}  // namespace
+
+base::StatusOr<dataframe::Dataframe> RowStore::Finish(
+    std::vector<std::string> column_names,
+    StringPool* pool,
+    bool analyze,
+    bool emit_auto_id) {
+  Flush();
+  // Release any buffer references held by shape_ or views_ so single-owner
+  // batches can be adopted without copying.
+  std::vector<ColumnView> shape_views;
+  if (has_shape_) {
+    PERFETTO_CHECK(column_names.size() == shape_.column_count());
+    shape_views.reserve(shape_.column_count());
+    for (uint32_t c = 0; c < shape_.column_count(); ++c) {
+      shape_views.push_back(shape_.column(c));
+    }
+    shape_.Reset();
+  }
+  for (auto& view : views_) {
+    view->Reset();
+  }
+
+  std::vector<std::shared_ptr<dataframe::Column>> columns;
+  columns.reserve(column_names.size());
+
+  if (size_ == 0) {
+    std::vector<dataframe::ColumnSpec> specs;
+    specs.reserve(column_names.size());
+    for (uint32_t c = 0; c < column_names.size(); ++c) {
+      StorageType type =
+          !shape_views.empty() &&
+                  !shape_views[c].kind().Is<ColumnView::VariantColumn>()
+              ? shape_views[c].type()
+              : StorageType{Uint32{}};
+      SortState sort = type.Is<Id>() ? SortState{IdSorted{}}
+                                     : (analyze ? SortState{Sorted{}}
+                                                : SortState{Unsorted{}});
+      DuplicateState dup = (type.Is<Id>() || analyze)
+                               ? DuplicateState{NoDuplicates{}}
+                               : DuplicateState{HasDuplicates{}};
+      specs.push_back(dataframe::ColumnSpec{type, NonNull{}, sort, dup});
+    }
+    columns = dataframe::Dataframe::CreateColumns(specs);
+  } else {
+    for (uint32_t c = 0; c < column_names.size(); ++c) {
+      uint32_t stored = stored_column_[c];
+      if (stored == kNotHeld) {
+        DfChunks<uint32_t> zeros;
+        zeros.push_back_multiple(0u, size_);
+        columns.push_back(FinalizeTypedColumn(
+            std::move(zeros), DfBits::CreateWithSize(size_, false),
+            /*has_nulls=*/true, pool, analyze));
+        continue;
+      }
+      const ColumnView& shape_col = shape_views[c];
+      base::Span<const std::unique_ptr<RowBatch>> held_batches(
+          batches_.data(), batches_.data() + held_);
+      if (shape_col.kind().Is<ColumnView::VariantColumn>()) {
+        ASSIGN_OR_RETURN(auto col,
+                         BuildVariantColumn(held_batches, stored, size_,
+                                            column_names[c], pool, analyze));
+        columns.push_back(std::move(col));
+        continue;
+      }
+      bool maybe_nullable = nullable_[stored] || holds_sparse_;
+      StorageType type = shape_col.type();
+      if (type.Is<Id>() && !maybe_nullable &&
+          IsIdentitySequence(held_batches, stored)) {
+        columns.push_back(std::make_shared<dataframe::Column>(dataframe::Column{
+            dataframe::Storage{dataframe::Storage::Id{size_}},
+            dataframe::NullStorage{dataframe::NullStorage::NonNull{}},
+            SortState{IdSorted{}}, DuplicateState{NoDuplicates{}}}));
+        continue;
+      }
+      switch (type.index()) {
+        case StorageType::GetTypeIndex<Id>():
+        case StorageType::GetTypeIndex<Uint32>():
+          columns.push_back(BuildTypedColumn<uint32_t>(
+              batches_, held_, stored, maybe_nullable, pool, analyze));
+          break;
+        case StorageType::GetTypeIndex<Int32>():
+          columns.push_back(BuildTypedColumn<int32_t>(
+              batches_, held_, stored, maybe_nullable, pool, analyze));
+          break;
+        case StorageType::GetTypeIndex<Int64>():
+          columns.push_back(BuildTypedColumn<int64_t>(
+              batches_, held_, stored, maybe_nullable, pool, analyze));
+          break;
+        case StorageType::GetTypeIndex<Double>():
+          columns.push_back(BuildTypedColumn<double>(
+              batches_, held_, stored, maybe_nullable, pool, analyze));
+          break;
+        case StorageType::GetTypeIndex<String>():
+          columns.push_back(BuildTypedColumn<StringPool::Id>(
+              batches_, held_, stored, maybe_nullable, pool, analyze));
+          break;
+        default:
+          PERFETTO_FATAL("Unexpected storage type");
+      }
+    }
+  }
+
+  uint32_t row_count = size_;
+  Clear();
+  if (emit_auto_id) {
+    column_names.emplace_back(dataframe::kAutoIdColumnName);
+    columns.emplace_back(std::make_shared<dataframe::Column>(dataframe::Column{
+        dataframe::Storage{dataframe::Storage::Id{row_count}},
+        dataframe::NullStorage{dataframe::NullStorage::NonNull{}},
+        SortState{IdSorted{}}, DuplicateState{NoDuplicates{}}}));
+  }
+  dataframe::Dataframe df = dataframe::Dataframe::FromColumns(
+      std::move(column_names), std::move(columns), row_count, pool);
+  if (analyze) {
+    df.Finalize();
+  } else {
+    df.FinalizeWithoutStatistics();
+  }
+  return df;
 }
 
 }  // namespace perfetto::trace_processor::core::exec

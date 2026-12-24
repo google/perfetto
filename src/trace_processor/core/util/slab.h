@@ -110,8 +110,19 @@ class Slab {
   // Transfers this allocation into a byte slab without copying.
   Slab<uint8_t> TakeAsBytes() && {
     static_assert(std::is_trivially_copyable_v<T>);
-    uint64_t bytes = size_ * sizeof(T);
+    uint64_t bytes = std::exchange(size_, 0) * sizeof(T);
     return Slab<uint8_t>(reinterpret_cast<uint8_t*>(data_.release()), bytes);
+  }
+
+  // Adopts a byte slab allocated for `sizeof(T)`-sized elements without
+  // copying. The byte count must be a multiple of sizeof(T) and aligned for T.
+  static Slab<T> FromBytes(Slab<uint8_t>&& bytes) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    PERFETTO_DCHECK(bytes.size_ % sizeof(T) == 0);
+    PERFETTO_DCHECK(
+        reinterpret_cast<uintptr_t>(bytes.data_.get()) % alignof(T) == 0);
+    uint64_t count = std::exchange(bytes.size_, 0) / sizeof(T);
+    return Slab<T>(reinterpret_cast<T*>(bytes.data_.release()), count);
   }
 
   // Returns a pointer to the underlying data.

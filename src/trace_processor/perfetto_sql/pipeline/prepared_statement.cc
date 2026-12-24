@@ -160,6 +160,15 @@ const std::string& PreparedStatement::column_name(uint32_t index) const {
   return plan_->names().text(plan_->output()[index].name);
 }
 
+bool PreparedStatement::HasSqlSources() const {
+  for (const PlanNode& node : plan_->nodes()) {
+    if (node.operation().HasSqlSource()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 base::StatusOr<std::string> PreparedStatement::ToSqliteSql(
     const PlanKey& key) && {
   LogicalPlan plan = std::move(*plan_);
