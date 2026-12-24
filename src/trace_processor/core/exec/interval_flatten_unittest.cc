@@ -93,8 +93,8 @@ TEST(IntervalFlattenTest, StreamsAcrossInputAndOutputBoundaries) {
     test::NewRun(state->context());
     std::vector<int64_t> ts(chunk), dur(chunk), key(chunk), weight(chunk);
     std::vector<uint32_t> groups(chunk);
-    auto key_valid = BitVector::CreateWithSize(chunk);
-    auto weight_valid = BitVector::CreateWithSize(chunk);
+    auto key_valid = ChunkBits::CreateWithSize(chunk);
+    auto weight_valid = ChunkBits::CreateWithSize(chunk);
     RowBatch in, out;
     std::vector<Output> actual;
     auto collect = [&] {
@@ -255,7 +255,7 @@ TEST(IntervalFlattenTest, ResumingAnInputDoesNotAddItsRowsAgain) {
   constexpr uint32_t kPairs = kMaxBatchRows / 2;
   constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
   std::vector<int64_t> ts, dur, weight;
-  auto weight_valid = BitVector::CreateWithSize(2 * kPairs);
+  auto weight_valid = ChunkBits::CreateWithSize(2 * kPairs);
   for (uint32_t i = 0; i < kPairs; ++i) {
     ts.insert(ts.end(), {10 * int64_t{i}, 10 * int64_t{i} + 1});
     dur.insert(dur.end(), {2, 2});

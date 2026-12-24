@@ -102,7 +102,7 @@ PERFETTO_NO_INLINE void Pair(At at,
 }
 
 void MarkNullKeys(const ColumnView& key, uint32_t rows, uint32_t* paired) {
-  const BitVector& validity = *key.validity();
+  const ChunkBits& validity = *key.validity();
   for (uint32_t row = 0; row < rows; ++row) {
     if (!validity.is_set(key.start() + row)) {
       paired[row] = kNoBuildRow;

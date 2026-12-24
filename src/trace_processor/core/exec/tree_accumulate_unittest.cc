@@ -86,7 +86,7 @@ class RowSource final : public Source {
     s.ids.resize(count);
     s.parents.resize(count);
     s.values.resize(count);
-    s.validity = BitVector::CreateWithSize(count);
+    s.validity = ChunkBits::CreateWithSize(count);
     for (uint32_t i = 0; i < count; ++i) {
       uint32_t row = order_[s.offset + i];
       s.ids[i] = row;
@@ -112,7 +112,7 @@ class RowSource final : public Source {
     std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
     std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
     std::vector<int64_t>& values = NewForState<std::vector<int64_t>>();
-    BitVector& validity = NewForState<BitVector>();
+    ChunkBits& validity = NewForState<ChunkBits>();
   };
 
   std::vector<int64_t> parents_;
@@ -231,7 +231,7 @@ TEST(TreeAccumulateTest, ChildFirstDoesNotRequireDfsPostOrder) {
 RowBatch Batch(base::Span<const uint32_t> nodes,
                base::Span<const uint32_t> parents,
                base::Span<const int64_t> values,
-               const BitVector* valid = nullptr) {
+               const ChunkBits* valid = nullptr) {
   RowBatch in;
   in.AddBorrowedColumn(
       ColumnView::Reference(StorageType{Uint32{}}, nodes.data()));
@@ -300,7 +300,7 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   std::vector<uint32_t> up_nodes = {1, 2, 0};
   std::vector<uint32_t> up_parents = {0, 0, kNoNode};
   std::vector<int64_t> up_values = {-3, 4, 0};
-  BitVector up_valid = BitVector::CreateWithSize(3);
+  ChunkBits up_valid = ChunkBits::CreateWithSize(3);
   up_valid.set(0);
   up_valid.set(1);
   Context context;
@@ -317,7 +317,7 @@ TEST(TreeAccumulateTest, NullsAreSkipped) {
   std::vector<uint32_t> down_nodes = {0, 1, 2};
   std::vector<uint32_t> down_parents = {kNoNode, 0, 0};
   std::vector<int64_t> down_values = {0, -3, 4};
-  BitVector down_valid = BitVector::CreateWithSize(3);
+  ChunkBits down_valid = ChunkBits::CreateWithSize(3);
   down_valid.set(1);
   down_valid.set(2);
   TreeAccumulateDown down({0, 1, {min, max, Sum(2)}});
@@ -340,7 +340,7 @@ TEST(TreeAccumulateTest, NullsFirstMetInALaterBatchKeepEarlierValues) {
   std::vector<uint32_t> root = {0};
   std::vector<uint32_t> no_parent = {kNoNode};
   std::vector<int64_t> root_value = {99};
-  BitVector none = BitVector::CreateWithSize(1);
+  ChunkBits none = ChunkBits::CreateWithSize(1);
   Context context;
   TreeAccumulateUp op({0, 1, {Sum(2)}});
   OperatorState* state = op.MakeState(context);
@@ -437,7 +437,7 @@ class KeyedRows final : public Source {
     s.ids.resize(count);
     s.parents.resize(count);
     s.keys.resize(count);
-    s.validity = BitVector::CreateWithSize(count);
+    s.validity = ChunkBits::CreateWithSize(count);
     for (uint32_t i = 0; i < count; ++i) {
       uint32_t row = s.offset + i;
       s.ids[i] = row;
@@ -463,7 +463,7 @@ class KeyedRows final : public Source {
     std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
     std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
     std::vector<int64_t>& keys = NewForState<std::vector<int64_t>>();
-    BitVector& validity = NewForState<BitVector>();
+    ChunkBits& validity = NewForState<ChunkBits>();
   };
 
   std::vector<int64_t> parents_;
@@ -617,7 +617,7 @@ class ColumnsSource final : public Source {
     out.Reset();
     for (const Column& column : columns_) {
       std::vector<int64_t> values(count);
-      BitVector present = BitVector::CreateWithSize(count, true);
+      ChunkBits present = ChunkBits::CreateWithSize(count, true);
       for (uint32_t row = 0; row < count; ++row) {
         const std::optional<int64_t>& value = column[s.offset + row];
         values[row] = value.value_or(0);

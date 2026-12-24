@@ -132,7 +132,7 @@ class ExprBuilder {
 template <typename T>
 void AddCopy(Context& context,
              base::Span<const T> values,
-             const BitVector* validity,
+             const ChunkBits* validity,
              RowBatch* out) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(T));
   ColumnView view = buffer.chunk().Fill(values.data(), validity,

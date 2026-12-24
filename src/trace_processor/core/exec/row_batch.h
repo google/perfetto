@@ -406,7 +406,7 @@ class FlatColumnReader {
  private:
   const T* data_;
   uint32_t start_;
-  const BitVector* validity_;
+  const ChunkBits* validity_;
   // The selection's rows, or null when they are its first: read once, not
   // through the selection for every row.
   const uint16_t* indices_;

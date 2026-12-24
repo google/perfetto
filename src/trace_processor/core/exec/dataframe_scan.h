@@ -49,19 +49,13 @@ const uint32_t* PrefixPopcountOf(const dataframe::NullStorage& nulls,
 // that filling a window reads nothing else. Points into the DataframeWindows.
 struct LentWindows {
   // Points `out` at rows [from, from + count), all kept.
-  PERFETTO_ALWAYS_INLINE void Fill(uint32_t from,
-                                   uint32_t count,
-                                   RowBatch& out) {
-    // Only the windows move: the views stay as they were lent.
-    for (ColumnView* view = views; view != views + columns; ++view) {
-      view->set_start(from);
-    }
-    out.SetColumns({views, views + columns}, {buffers, buffers + columns});
-    out.SetRowCount(count);
-  }
+  void Fill(uint32_t from, uint32_t count, RowBatch& out);
 
   ColumnView* views = nullptr;
   const ColumnBuffer* buffers = nullptr;
+  const dataframe::Column* const* df_columns = nullptr;
+  const uint32_t* const* popcounts = nullptr;
+  ChunkBits* null_windows = nullptr;
   uint32_t columns = 0;
 };
 
@@ -85,7 +79,9 @@ class DataframeWindows {
 
   // The windows to fill, valid as long as this is.
   LentWindows lent() {
-    return {lent_.data(), buffers_.data(), static_cast<uint32_t>(lent_.size())};
+    return {lent_.data(),         buffers_.data(),
+            df_columns_.data(),   popcount_ptrs_.data(),
+            null_windows_.data(), static_cast<uint32_t>(lent_.size())};
   }
 
   // Points `out` at a window holding `rows`, keeping only them, if `rows`
@@ -107,6 +103,9 @@ class DataframeWindows {
   // as every view is onto the dataframe's storage.
   FlexVector<ColumnView> lent_;
   std::vector<ColumnBuffer> buffers_;
+  FlexVector<const dataframe::Column*> df_columns_;
+  FlexVector<const uint32_t*> popcount_ptrs_;
+  FlexVector<ChunkBits> null_windows_;
   // By column, the view and buffer of the values last gathered.
   FlexVector<ColumnView> gathered_;
   std::vector<ColumnBuffer> gathered_buffers_;
