@@ -1939,6 +1939,7 @@ void FtraceParser::ParseCpuFreqThrottle(int64_t timestamp, ConstBytes blob) {
 void FtraceParser::ParseGpuFreq(int64_t timestamp, ConstBytes blob) {
   protos::pbzero::GpuFrequencyFtraceEvent::Decoder freq(blob);
   auto ugpu = context_->gpu_tracker->GetOrCreateGpu(freq.gpu_id());
+  context_->gpu_tracker->MarkGpuActive(ugpu);
   TrackId track = context_->track_tracker->InternTrack(
       tracks::kGpuFrequencyBlueprint,
       tracks::Dimensions(ugpu.value, freq.gpu_id()));
@@ -1950,6 +1951,7 @@ void FtraceParser::ParseKgslGpuFreq(int64_t timestamp, ConstBytes blob) {
   // Source data is frequency / 1000, so we correct that here:
   double new_freq = static_cast<double>(freq.gpu_freq()) * 1000.0;
   auto ugpu = context_->gpu_tracker->GetOrCreateGpu(freq.gpu_id());
+  context_->gpu_tracker->MarkGpuActive(ugpu);
   TrackId track = context_->track_tracker->InternTrack(
       tracks::kGpuFrequencyBlueprint,
       tracks::Dimensions(ugpu.value, freq.gpu_id()));
@@ -3237,6 +3239,7 @@ void FtraceParser::ParseGpuMemTotal(int64_t timestamp,
     track = context_->track_tracker->InternTrack(
         tracks::kGlobalGpuMemoryBlueprint,
         tracks::Dimensions(ugpu.value, gpu_id));
+    context_->gpu_tracker->MarkGpuActive(ugpu);
   } else {
     // It's possible for GpuMemTotal ftrace events to be emitted by kworker
     // threads *after* process death. In this case, we simply want to discard
@@ -3260,6 +3263,7 @@ void FtraceParser::ParseGpuMemTotal(int64_t timestamp,
     track = context_->track_tracker->InternTrack(
         tracks::kProcessGpuMemoryBlueprint,
         tracks::Dimensions(ugpu.value, gpu_id, upid));
+    context_->gpu_tracker->MarkProcessGpuActive(upid, ugpu);
   }
   context_->event_tracker->PushCounter(
       timestamp, static_cast<double>(gpu_mem_total.size()), track);

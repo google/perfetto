@@ -348,6 +348,7 @@ void GenericKernelParser::ParseGenericGpuFrequencyEvent(
     protozero::ConstBytes data) {
   protos::pbzero::GenericGpuFrequencyEvent::Decoder event(data);
   auto ugpu = context_->gpu_tracker->GetOrCreateGpu(event.gpu_id());
+  context_->gpu_tracker->MarkGpuActive(ugpu);
   TrackId track = context_->track_tracker->InternTrack(
       tracks::kGpuFrequencyBlueprint,
       tracks::Dimensions(ugpu.value, event.gpu_id()));

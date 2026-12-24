@@ -36,6 +36,7 @@
 #include "src/trace_processor/storage/trace_storage.h"
 
 #include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/tables/metadata_tables_py.h"
 
 namespace perfetto {
 
@@ -143,10 +144,16 @@ class GpuEventParser {
   const StringId pid_id_;
   const StringId tid_id_;
 
+  struct CounterScope {
+    tables::GpuTable::Id ugpu;
+    std::optional<uint32_t> gpu_domain_id;
+  };
+
   // Track-level last_id for GPU counters. Used by both the interned and the
   // legacy inline descriptor paths when pushing samples. Key: TrackId.
   base::FlatHashMap<TrackId, std::optional<tables::CounterTable::Id>>
       gpu_counter_last_id_;
+  base::FlatHashMap<TrackId, CounterScope> gpu_counter_scopes_;
 
   // For GpuCounterSpec
   const StringId counter_id_id_;
