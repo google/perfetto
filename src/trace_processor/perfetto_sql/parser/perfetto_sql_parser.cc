@@ -808,7 +808,10 @@ struct PerfettoSqlParser::Impl {
       std::string text =
           "&" + std::to_string(id) + "(" + base::Join(quoted, ", ") + ")";
       if (syntaqlite_node_is_present(n.alias)) {
-        return text + " AS " + Text(p, n.alias);
+        const auto* alias = static_cast<const SyntaqliteName*>(
+            syntaqlite_parser_node(p, n.alias));
+        return text + " AS " +
+               pipeline::QuoteIdentifier(SpanText(p, alias->ident_name.source));
       }
       return table ? text + " AS " + pipeline::QuoteIdentifier(name) : text;
     }
