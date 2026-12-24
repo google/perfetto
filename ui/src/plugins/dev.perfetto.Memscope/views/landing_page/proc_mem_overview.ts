@@ -18,13 +18,11 @@ import {Time, type time} from '../../../../base/time';
 import {ProportionBar} from '../../../../components/widgets/charts/proportion_bar';
 import type {Trace} from '../../../../public/trace';
 import {LONG, NUM, STR} from '../../../../trace_processor/query_result';
-import {EmptyState} from '../../../../widgets/empty_state';
 import {HelpTooltip} from '../../../../widgets/help_tooltip';
 import {Inset} from '../../components/inset';
 import {SubPage} from '../../components/page';
 import {deltaColor, formatDelta} from './mem_format';
 import {type MemSelection, nearestByTs} from './selection';
-import {SmapsDetail} from './smaps_detail';
 import {SMAPS_CATEGORIES, SMAPS_CATEGORY_CASE_SQL} from './smaps_categories';
 import type {SnapshotCluster, SnapshotSelection} from './snapshot_clusters';
 import {BitmapsSection} from './summary/bitmaps_section';
@@ -93,12 +91,9 @@ async function loadGrowthData(
   return Array.from(byTs.values());
 }
 
-export type MemoryOverviewTab = 'summary' | 'smaps';
-
 export interface ProcessMemDetailsAttrs {
   readonly trace: Trace;
   readonly upid: number;
-  readonly tab: MemoryOverviewTab;
   readonly snapSelection: SnapshotSelection;
   readonly activeCluster: SnapshotCluster;
   readonly baseCluster?: SnapshotCluster;
@@ -122,7 +117,6 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
     const {
       trace,
       upid,
-      tab,
       snapSelection,
       activeCluster,
       baseCluster,
@@ -130,27 +124,23 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
     } = attrs;
     let capture: CaptureInfo | undefined;
     let error: string | undefined;
-    if (tab === 'summary') {
-      try {
-        capture = this.captureSlot.use({
-          key: {traceId: trace.traceInfo.uuid, upid},
-          compute: () => loadCaptureInfo(trace, upid),
-        }).data;
-      } catch (e) {
-        error = String(e);
-      }
+    try {
+      capture = this.captureSlot.use({
+        key: {traceId: trace.traceInfo.uuid, upid},
+        compute: () => loadCaptureInfo(trace, upid),
+      }).data;
+    } catch (e) {
+      error = String(e);
     }
 
     const selection: MemSelection = {
       sel: activeCluster.ts,
       base: baseCluster?.ts,
     };
-    const smapsMissing = activeCluster.smapsTs === undefined;
 
     return [
       error !== undefined && m('p.pf-error', `Error: ${error}`),
       error === undefined &&
-        tab === 'summary' &&
         // SubPage gives its direct children the cascading fade-up entrance
         // animation (.pf-memscope-subpage > *), matching the rest of the page.
         m(
@@ -163,22 +153,6 @@ export class ProcessMemDetails implements m.ClassComponent<ProcessMemDetailsAttr
             onSelectTimeRange,
             capture,
           ),
-        ),
-      error === undefined &&
-        tab === 'smaps' &&
-        m(
-          SubPage,
-          smapsMissing
-            ? m(EmptyState, {
-                icon: 'table_rows',
-                title: 'No smaps snapshots for this process',
-              })
-            : m(SmapsDetail, {
-                trace,
-                upid,
-                activeCluster,
-                baseCluster,
-              }),
         ),
     ];
   }

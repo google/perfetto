@@ -27,7 +27,7 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/exec/row_cursor.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -103,6 +103,7 @@ const char* const kPipelines[] = {
     "FROM df |> TREE ACCUMULATE UP SUM(self) AS total |> SELECT id, total",
     "FROM df |> TREE KEY PATHS BY self AS (key, parent_key) |> SELECT id, key",
     "FROM df |> TREE ACCUMULATE DOWN SUM(self) AS a, SUM(id) AS b",
+    "FROM df |> AGGREGATE PERCENTILE_DISC(self, 0.9) AS a GROUP BY parent_id",
     "FROM (SELECT ts, dur, cpu FROM spans WHERE dur > 1)",
     "INTERVAL INTERSECTION OF (spans AS a, spans AS b) PER cpu",
     "FROM spans |> INTERVAL FLATTEN PER cpu AGGREGATE SUM(dur) AS d",
@@ -120,6 +121,7 @@ const char* const kPipelines[] = {
     "FROM df |> EXTEND self > 5 AS a, 2.5 < id AS b, self != id AS c",
     "FROM df |> EXTEND self IS NULL AS a, id NOTNULL AS b",
     "FROM df |> EXTEND coalesce(self, id, 1) AS a, iif(self, id, NULL) AS b",
+    "FROM df |> EXTEND max(self, id, 1) AS a, min(self, 2.5) AS b",
     "FROM (SELECT 'x' AS s) |> EXTEND s GLOB 'x*' AS a",
     "FROM df |> WHERE self > 0 AND id < 10",
     "FROM (SELECT 'x' AS s, 1 AS id) |> WHERE s != 'a''b' AND s IN ('x', 'y')",

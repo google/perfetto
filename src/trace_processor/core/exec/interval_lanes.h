@@ -21,22 +21,23 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/containers/interval_tree.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 // The input stage shared by the interval operators. Each reads one or more
@@ -46,9 +47,6 @@
 namespace perfetto::trace_processor::core::exec {
 
 class GroupTable;
-class OperatorState;
-class Source;
-
 // Where an interval input's columns are. ts and dur are flat Int64. Rows are
 // grouped by `key_columns`, numbered by `group_column` if there are any, and
 // sorted by ts within each group.
@@ -352,6 +350,190 @@ class BoundsColumns {
  private:
   ColumnBuffer ts_buffer_;
   ColumnBuffer dur_buffer_;
+};
+
+struct IntervalsFromEventsSpec {
+  // Flat Int64, sorted within each lane.
+  uint32_t ts_column = 0;
+  // Numbers each row's lane. Without one, all rows are in one lane.
+  std::optional<uint32_t> group_column;
+  // Flat Int64: where a lane's last event ends. Without one, it never ends.
+  std::optional<uint32_t> close_column;
+};
+
+// Every input row with a dur to the next event in its lane. Each batch is held
+// until the next row shows whether its last event is its lane's last.
+class IntervalsFromEvents final : public Operator {
+ public:
+  static constexpr char kType = 0;
+  const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns* out) const override {
+    out->keeps = StepColumns::KeepAll{};
+    out->added = 1;
+    out->reads.push_back(spec_.ts_column);
+    if (spec_.group_column) {
+      out->reads.push_back(*spec_.group_column);
+    }
+    if (spec_.close_column) {
+      out->reads.push_back(*spec_.close_column);
+    }
+  }
+
+  explicit IntervalsFromEvents(IntervalsFromEventsSpec spec)
+      : spec_(std::move(spec)) {}
+
+  OperatorState* MakeState(Context& context) const override;
+  OpResult Execute(const RowBatch&, RowBatch&, OperatorState&) const override;
+  OpResult Finish(RowBatch&, OperatorState&) const override;
+
+ private:
+  friend class PipelineFormatter;
+
+  struct State;
+
+  // The dur of the last event seen, as its lane's last.
+  int64_t LastDur(const State&) const;
+
+  // Outputs the batch held, with its dur column.
+  void OutputHeld(RowBatch& out, State&) const;
+
+  IntervalsFromEventsSpec spec_;
+};
+
+// Numbers each interval by the unbroken span of time it is part of: two
+// intervals of a lane get the same number when they overlap or abut, directly
+// or through others. Numbers are dense and given out in row order.
+//
+// The input must be grouped by the lane's keys and ordered by ts within each
+// group. Input columns are preserved and one Int64 column is appended: the
+// span's number, null for a row without a ts or dur.
+class IntervalKeyOverlapping final : public Transform {
+ public:
+  static constexpr char kType = 0;
+  const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns* out) const override {
+    DescribeLaneReads(lanes_, out);
+    out->added = 1;
+  }
+
+  explicit IntervalKeyOverlapping(IntervalLaneSpec);
+
+  OperatorState* MakeState(Context& context) const override;
+  bool Process(RowBatch&, OperatorState&) const override;
+
+ private:
+  friend class PipelineFormatter;
+
+  IntervalLaneSpec lanes_;
+};
+
+struct IntervalFillGapsSpec {
+  // An output column. Input rows take its value from the input. Filler rows
+  // take it from the first of these that applies:
+  //  - the background column with the same name;
+  //  - the lane's PER value, if it is a PER column;
+  //  - null.
+  struct Output {
+    static constexpr uint32_t kNone = std::numeric_limits<uint32_t>::max();
+
+    // Column index in the input.
+    uint32_t input = 0;
+    // Index in the background's retained columns, or kNone if it does not have
+    // this column.
+    uint32_t background = kNone;
+    // Type of the null column used if no input batch was seen.
+    StorageType fallback{Int64{}};
+    // Column name, used in error messages.
+    std::string name;
+  };
+
+  // The input.
+  IntervalLaneSpec input;
+
+  // The background, read whole before the input. Its key columns are either
+  // none or those matching the input's, in the same order.
+  CollectedInputSpec background;
+
+  std::vector<Output> outputs;
+};
+
+// INTERVAL FILL GAPS. Outputs every input row unchanged. Also outputs a
+// filler row for each part of the background that no input row in the same
+// lane covers.
+//
+// A lane is the set of rows with the same PER values. There are two modes:
+//  - The background has the PER columns, or there are no PER columns. Each
+//    background row belongs to one lane. A lane with no input is filled
+//    completely. Input in a lane the background does not have gets no
+//    fillers.
+//  - The background has no PER columns but the input does. Every input lane
+//    is filled against the whole background. Fillers get the lane's PER
+//    values.
+//
+// Background rows in the same lane may not overlap. Fillers never have zero
+// duration. Output rows are in no particular order.
+class IntervalFillGaps final : public Operator {
+ public:
+  static constexpr char kType = 0;
+  const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns* out) const override {
+    out->keeps = StepColumns::KeepNone{};
+    DescribeLaneReads(spec_.input, out);
+    out->reads.append(spec_.input.key_columns);
+    out->reads.append(input_columns_);
+    out->added = static_cast<uint32_t>(spec_.outputs.size());
+  }
+
+  explicit IntervalFillGaps(IntervalFillGapsSpec);
+
+  OperatorState* MakeState(Context& context) const override;
+  OpResult Execute(const RowBatch&, RowBatch&, OperatorState&) const override;
+  OpResult Finish(RowBatch&, OperatorState&) const override;
+
+ private:
+  friend class PipelineFormatter;
+
+  struct State;
+
+  // Where a filler takes an output column from.
+  struct FillTs {};
+  struct FillDur {};
+  struct FillBackground {};
+  struct FillLaneKey {};
+  struct FillNull {};
+  using FillerSource =
+      base::TypeSet<FillTs, FillDur, FillBackground, FillLaneKey, FillNull>;
+  struct FillerColumn {
+    FillerSource source;
+    // The background's retained column, or the index of the PER column.
+    uint32_t index;
+  };
+
+  // Reads the background on first call. Returns false on error.
+  bool EnsureBackgroundRead(State&) const;
+  base::Status ReadBackground(State&) const;
+
+  // Finds the gaps left by the rows of one input batch.
+  base::Status Cover(const RowBatch&, State&) const;
+
+  // Starts lane `lane`, whose first row is row `row` of the input batch.
+  void StartLane(uint32_t lane, uint32_t row, State&) const;
+
+  // Writes the next batch of filler rows to `out`.
+  OpResult ServeFillers(RowBatch& out, State&) const;
+
+  IntervalFillGapsSpec spec_;
+
+  // Whether the input's lanes are filled against the whole background, and
+  // so fillers take their PER values from the input.
+  bool broadcast_;
+
+  // Whether lanes are matched across the input and background by key.
+  bool shared_;
+
+  // The input column of each output, and where fillers take it from.
+  FlexVector<uint32_t> input_columns_;
+  FlexVector<FillerColumn> filler_columns_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

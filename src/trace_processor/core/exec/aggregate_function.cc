@@ -17,15 +17,28 @@
 #include "src/trace_processor/core/exec/aggregate_function.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -44,58 +57,68 @@ int64_t Bits(double value) {
 
 }  // namespace
 
-void AggregateInputLoader::Load(const ColumnView& column,
-                                const Selection& selection,
+void AggregateInputLoader::Load(const RowBatch& batch,
+                                const AggregateCall& call,
                                 const uint32_t* rows,
                                 uint32_t count,
                                 AggregateInput* out) {
+  out->rows = count;
+  for (uint32_t i = 0; i < call.function->columns().size(); ++i) {
+    out->columns[i] = LoadColumn(batch.column(call.columns[i]),
+                                 batch.selection(), rows, count, &copies_[i]);
+  }
+}
+
+AggregateInput::Column AggregateInputLoader::LoadColumn(
+    const ColumnView& column,
+    const Selection& selection,
+    const uint32_t* rows,
+    uint32_t count,
+    Copy* copy) {
   PERFETTO_DCHECK(IsFlat<Int64>(column) || IsFlat<Double>(column) ||
                   IsFlat<String>(column));
   // Where the `i`th row loaded is stored.
   auto index = [&](uint32_t i) {
     return column.Index(selection[rows ? rows[i] : i]);
   };
+  FlexVector<int64_t>& values = copy->values;
+  FlexVector<uint64_t>& valid = copy->valid;
   const BitVector* validity = column.validity();
-  out->rows = count;
-  out->valid = nullptr;
+  AggregateInput::Column out;
   if (validity) {
-    valid_.resize((count + 63) / 64);
-    out->valid = valid_.data();
+    valid.resize((count + 63) / 64);
+    out.valid = valid.data();
   }
   if (count == 0) {
-    out->values = nullptr;
-    return;
+    return out;
   }
   if (!rows && selection.prefix()) {
     // The rows are a run: their validity is read a word at a time, and
     // integers in place.
     for (uint32_t row = 0; validity && row < count; row += 64) {
       uint32_t n = std::min(64u, count - row);
-      valid_[row / 64] = validity->ReadBits(column.Index(row), n);
+      valid[row / 64] = validity->ReadBits(column.Index(row), n);
     }
     if (column.type().Is<Int64>()) {
-      out->values = static_cast<const int64_t*>(column.data()) + column.start();
-      return;
+      out.values = column.Values<int64_t>();
+      return out;
     }
-    values_.resize(count);
+    values.resize(count);
     if (column.type().Is<Double>()) {
-      memcpy(values_.data(),
-             static_cast<const double*>(column.data()) + column.start(),
-             count * sizeof(double));
+      memcpy(values.data(), column.Values<double>(), count * sizeof(double));
     } else {
-      const auto* ids =
-          static_cast<const StringPool::Id*>(column.data()) + column.start();
+      const auto* ids = column.Values<StringPool::Id>();
       for (uint32_t row = 0; row < count; ++row) {
-        values_[row] = ids[row].raw_id();
+        values[row] = ids[row].raw_id();
       }
     }
-    out->values = values_.data();
-    return;
+    out.values = values.data();
+    return out;
   }
   // Gathered, a word of rows at a time: each row's value and validity are read
   // from where it is stored, found once. Vector instructions do not speed up
   // gathers, and only add code.
-  values_.resize(count);
+  values.resize(count);
   auto gather = [&](auto value_at) {
     for (uint32_t row = 0; row < count; row += 64) {
       uint32_t n = std::min(64u, count - row);
@@ -103,11 +126,11 @@ void AggregateInputLoader::Load(const ColumnView& column,
       PERFETTO_NO_VECTORIZE_LOOP
       for (uint32_t i = 0; i < n; ++i) {
         uint32_t at = index(row + i);
-        values_[row + i] = value_at(at);
+        values[row + i] = value_at(at);
         word |= uint64_t{validity && validity->is_set(at)} << i;
       }
       if (validity) {
-        valid_[row / 64] = word;
+        valid[row / 64] = word;
       }
     }
   };
@@ -121,7 +144,8 @@ void AggregateInputLoader::Load(const ColumnView& column,
     const auto* data = static_cast<const StringPool::Id*>(column.data());
     gather([data](uint32_t at) { return int64_t{data[at].raw_id()}; });
   }
-  out->values = values_.data();
+  out.values = values.data();
+  return out;
 }
 
 uint8_t* SeenBytes::For(uint32_t groups, bool nulls) {
@@ -150,6 +174,66 @@ void SeenBytes::Clear() {
   groups_ = 0;
 }
 
+base::Span<int64_t> ValueLists::Read(uint32_t list) {
+  values_.clear();
+  pending_.clear();
+  pending_.push_back(list);
+  while (!pending_.empty()) {
+    uint32_t at = pending_.back();
+    pending_.pop_back();
+    while (at) {
+      const Node& node = nodes_[at - 1];
+      if (node.joined) {
+        pending_.push_back(node.joined);
+      } else {
+        values_.push_back(node.value);
+      }
+      at = node.rest;
+    }
+  }
+  return values_.mutable_span();
+}
+
+void ValueLists::EndRun(uint64_t kept) {
+  Empty(&nodes_, kept);
+  Empty(&values_, kept);
+  Empty(&pending_, kept);
+}
+
+GroupStates AggregateStorage::States(const AggregateCall& call,
+                                     int64_t* words,
+                                     uint64_t stride,
+                                     uint32_t groups,
+                                     bool nulls) {
+  GroupStates states{words, stride};
+  if (call.function->tracks_seen()) {
+    states.seen = seen_.For(groups, nulls);
+  }
+  states.pool = call.pool;
+  states.lists = &lists_;
+  return states;
+}
+
+void AggregateStorage::Clear() {
+  seen_.Clear();
+  lists_.Clear();
+}
+
+void AggregateStorage::EndRun(uint64_t kept) {
+  seen_.EndRun(kept);
+  lists_.EndRun(kept);
+}
+
+base::StatusOr<const AggregateFunction*> AggregateFunction::Bind(
+    const FunctionConstant&,
+    ObjectArena*) const {
+  PERFETTO_FATAL("Takes no constant");
+}
+
+std::string AggregateFunction::ConstantToString() const {
+  return std::string();
+}
+
 void AggregateFunction::Subtract(const GroupMerge*,
                                  uint32_t,
                                  GroupStates,
@@ -170,14 +254,14 @@ PERFETTO_ALWAYS_INLINE bool IsValid(const uint64_t* valid, uint32_t row) {
 
 // How many rows of `in` hold a value.
 uint32_t CountValid(const AggregateInput& in) {
-  if (!in.valid) {
+  if (!in.columns[0].valid) {
     return in.rows;
   }
   uint32_t count = 0;
   for (uint32_t row = 0; row < in.rows; row += 64) {
     uint32_t n = std::min(64u, in.rows - row);
     count += static_cast<uint32_t>(
-        PERFETTO_POPCOUNT(in.valid[row / 64] & LowBits(n)));
+        PERFETTO_POPCOUNT(in.columns[0].valid[row / 64] & LowBits(n)));
   }
   return count;
 }
@@ -207,23 +291,22 @@ void FinalizeSeen(GroupStates states,
 // hold a value.
 class Count final : public AggregateFunction {
  public:
-  explicit Count(bool star) : star_(star) {}
-  StorageType output() const override { return Int64{}; }
+  explicit Count(std::initializer_list<StorageType> columns)
+      : AggregateFunction("COUNT", columns, Int64{}) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return !star_; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
-    if (star_ || !in.valid) {
+    if (columns().empty() || !in.columns[0].valid) {
       for (uint32_t row = 0; row < in.rows; ++row) {
         ++states.words[groups[row] * states.stride];
       }
       return;
     }
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = IsValid(in.valid, row);
+      bool valid = IsValid(in.columns[0].valid, row);
       states.words[groups[row] * states.stride] += valid;
     }
   }
@@ -231,7 +314,8 @@ class Count final : public AggregateFunction {
                    uint32_t group,
                    GroupStates states,
                    bool*) const override {
-    states.words[group * states.stride] += star_ ? in.rows : CountValid(in);
+    states.words[group * states.stride] +=
+        columns().empty() ? in.rows : CountValid(in);
   }
   void Combine(const GroupMerge* merges,
                uint32_t count,
@@ -270,26 +354,22 @@ class Count final : public AggregateFunction {
     }
     valid->FillBits(0, count, true);
   }
-
- private:
-  const bool star_;
 };
 
 // SUM: the total of a group's values, null if it holds none. State: the
 // total.
 class Sum final : public AggregateFunction {
  public:
-  StorageType output() const override { return Int64{}; }
+  Sum() : AggregateFunction("SUM", {Int64{}}, Int64{}) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return true; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool* overflow) const override {
     bool ovf = false;
-    const int64_t* values = in.values;
-    const uint64_t* valids = in.valid;
+    const int64_t* values = in.columns[0].values;
+    const uint64_t* valids = in.columns[0].valid;
     uint32_t rows = in.rows;
     for (uint32_t row = 0; row < rows; ++row) {
       // A null row's value is stored too: masking it out avoids a branch.
@@ -312,19 +392,19 @@ class Sum final : public AggregateFunction {
     PERFETTO_DCHECK(in.rows <= kMaxBatchRows);
     int64_t high = 0;
     uint64_t low = 0;
-    if (!in.valid) {
+    if (!in.columns[0].valid) {
       for (uint32_t row = 0; row < in.rows; ++row) {
-        high += in.values[row] >> 32;
-        low += static_cast<uint32_t>(in.values[row]);
+        high += in.columns[0].values[row] >> 32;
+        low += static_cast<uint32_t>(in.columns[0].values[row]);
       }
     } else {
       // A word of validity at a time, rather than a bit for each row.
       for (uint32_t row = 0; row < in.rows; row += 64) {
         uint32_t n = std::min(64u, in.rows - row);
-        uint64_t valid = in.valid[row / 64];
+        uint64_t valid = in.columns[0].valid[row / 64];
         for (uint32_t i = 0; i < n; ++i) {
-          int64_t value =
-              in.values[row + i] & -static_cast<int64_t>((valid >> i) & 1);
+          int64_t value = in.columns[0].values[row + i] &
+                          -static_cast<int64_t>((valid >> i) & 1);
           high += value >> 32;
           low += static_cast<uint32_t>(value);
         }
@@ -400,19 +480,16 @@ class Sum final : public AggregateFunction {
 template <bool kDoubles>
 class Extreme final : public AggregateFunction {
  public:
-  explicit Extreme(uint64_t mask) : mask_(mask) {}
-  StorageType output() const override {
-    return kDoubles ? StorageType{Double{}} : StorageType{Int64{}};
-  }
+  Extreme(std::string_view name, uint64_t mask)
+      : AggregateFunction(name, {Type()}, Type()), mask_(mask) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return true; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
-    const int64_t* values = in.values;
-    const uint64_t* valids = in.valid;
+    const int64_t* values = in.columns[0].values;
+    const uint64_t* valids = in.columns[0].valid;
     uint32_t rows = in.rows;
     uint64_t mask = mask_;
     for (uint32_t row = 0; row < rows; ++row) {
@@ -435,8 +512,9 @@ class Extreme final : public AggregateFunction {
         reinterpret_cast<uint64_t&>(states.words[group * states.stride]);
     uint64_t best = state;
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = IsValid(in.valid, row);
-      uint64_t value = Encode(in.values[row], mask_) & -uint64_t{valid};
+      bool valid = IsValid(in.columns[0].valid, row);
+      uint64_t value =
+          Encode(in.columns[0].values[row], mask_) & -uint64_t{valid};
       best = std::max(best, value);
     }
     state = best;
@@ -474,6 +552,9 @@ class Extreme final : public AggregateFunction {
   }
 
  private:
+  static StorageType Type() {
+    return kDoubles ? StorageType{Double{}} : StorageType{Int64{}};
+  }
   static uint64_t Encode(int64_t value, uint64_t mask) {
     return static_cast<uint64_t>(kDoubles ? DoubleKey(value) : value) ^ mask;
   }
@@ -484,18 +565,17 @@ class Extreme final : public AggregateFunction {
 // SUM of doubles, added in arrival order, so it cannot subtract exactly.
 class DoubleSum final : public AggregateFunction {
  public:
-  StorageType output() const override { return Double{}; }
+  DoubleSum() : AggregateFunction("SUM", {Double{}}, Double{}) {}
   uint32_t state_words() const override { return 2; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = IsValid(in.valid, row);
+      bool valid = IsValid(in.columns[0].valid, row);
       int64_t* state = &states.words[groups[row] * states.stride];
-      Add(state, AsDouble(in.values[row] & -int64_t{valid}), valid);
+      Add(state, AsDouble(in.columns[0].values[row] & -int64_t{valid}), valid);
     }
   }
   void UpdateGroup(const AggregateInput& in,
@@ -505,8 +585,8 @@ class DoubleSum final : public AggregateFunction {
     int64_t* state = &states.words[group * states.stride];
     double total = AsDouble(state[0]);
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = IsValid(in.valid, row);
-      total += AsDouble(in.values[row] & -int64_t{valid});
+      bool valid = IsValid(in.columns[0].valid, row);
+      total += AsDouble(in.columns[0].values[row] & -int64_t{valid});
     }
     state[0] = Bits(total);
     state[1] += CountValid(in);
@@ -545,19 +625,18 @@ class DoubleSum final : public AggregateFunction {
 // if it holds none. State: the string's pool id, 0 for none.
 class StringExtreme final : public AggregateFunction {
  public:
-  explicit StringExtreme(bool max) : max_(max) {}
-  StorageType output() const override { return String{}; }
+  StringExtreme(std::string_view name, bool max)
+      : AggregateFunction(name, {String{}}, String{}), max_(max) {}
   uint32_t state_words() const override { return 1; }
-  bool reads_input() const override { return true; }
   bool tracks_seen() const override { return false; }
   void Update(const AggregateInput& in,
               const uint32_t* groups,
               GroupStates states,
               bool*) const override {
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = IsValid(in.valid, row);
+      bool valid = IsValid(in.columns[0].valid, row);
       if (valid) {
-        Keep(states, groups[row], in.values[row]);
+        Keep(states, groups[row], in.columns[0].values[row]);
       }
     }
   }
@@ -566,9 +645,9 @@ class StringExtreme final : public AggregateFunction {
                    GroupStates states,
                    bool*) const override {
     for (uint32_t row = 0; row < in.rows; ++row) {
-      bool valid = IsValid(in.valid, row);
+      bool valid = IsValid(in.columns[0].valid, row);
       if (valid) {
-        Keep(states, group, in.values[row]);
+        Keep(states, group, in.columns[0].values[row]);
       }
     }
   }
@@ -616,63 +695,451 @@ class StringExtreme final : public AggregateFunction {
   const bool max_;
 };
 
-const AggregateFunction& FindFunction(const AggregateCall& call) {
-  using Input = AggregateCall::Input;
+// ARG_MAX(arg, value): the arg of the row with a group's largest value, null
+// if no row holds a value. Rows whose value is null are skipped, and of rows
+// tied for the largest, the first to be added wins. The state is a 3-state
+// tag (empty, seen with null arg, or seen with valid arg), the largest value,
+// and its arg. A double value is kept as its DoubleKey, so all values compare
+// as integers.
+template <bool kDoubles>
+class ArgMax final : public AggregateFunction {
+ public:
+  ArgMax(StorageType arg, StorageType value)
+      : AggregateFunction("ARG_MAX", {arg, value}, arg) {
+    PERFETTO_DCHECK(value.Is<Double>() == kDoubles);
+  }
+  uint32_t state_words() const override { return 3; }
+  bool tracks_seen() const override { return false; }
+  void Update(const AggregateInput& in,
+              const uint32_t* groups,
+              GroupStates states,
+              bool*) const override {
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, states.words + groups[row] * states.stride);
+    }
+  }
+  void UpdateGroup(const AggregateInput& in,
+                   uint32_t group,
+                   GroupStates states,
+                   bool*) const override {
+    int64_t* state = states.words + group * states.stride;
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, state);
+    }
+  }
+  void Combine(const GroupMerge* merges,
+               uint32_t count,
+               GroupStates states,
+               bool*) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      int64_t* into = states.words + merges[i].into * states.stride;
+      const int64_t* from = states.words + merges[i].from * states.stride;
+      if (from[kState] != kEmpty &&
+          (into[kState] == kEmpty || from[kValue] > into[kValue])) {
+        std::copy(from, from + 3, into);
+      }
+    }
+  }
+  void Finalize(GroupStates states,
+                const uint32_t* groups,
+                uint32_t count,
+                int64_t* values,
+                BitVector* valid) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      const int64_t* state = states.words + groups[i] * states.stride;
+      values[i] = state[kArg];
+      valid->change(i, state[kState] == kValidArg);
+    }
+  }
+
+ private:
+  enum Word : uint32_t { kState, kValue, kArg };
+  enum State : int64_t { kEmpty = 0, kNullArg = 1, kValidArg = 2 };
+
+  void Add(const AggregateInput& in, uint32_t row, int64_t* state) const {
+    if (!IsValid(in.columns[1].valid, row)) {
+      return;
+    }
+    int64_t value = kDoubles ? DoubleKey(in.columns[1].values[row])
+                             : in.columns[1].values[row];
+    if (state[kState] != kEmpty && value <= state[kValue]) {
+      return;
+    }
+    state[kState] = IsValid(in.columns[0].valid, row) ? kValidArg : kNullArg;
+    state[kValue] = value;
+    state[kArg] = in.columns[0].values[row];
+  }
+};
+
+// PERCENTILE_DISC(value, fraction): the value that fraction of the way through
+// a group's values in order, rounded down to one of them as in SQLite. Null if
+// no row holds a value. The state is the list of the values, then the list last
+// read and its result, as rows sharing a state each ask for it.
+class PercentileDisc final : public AggregateFunction {
+ public:
+  // Without a `fraction` until it is bound.
+  PercentileDisc(StorageType value, std::optional<double> fraction)
+      : AggregateFunction("PERCENTILE_DISC",
+                          {value},
+                          value,
+                          FunctionArguments{2, 2, 1}),
+        doubles_(value.Is<Double>()),
+        fraction_(fraction) {}
+  base::StatusOr<const AggregateFunction*> Bind(
+      const FunctionConstant& constant,
+      ObjectArena* arena) const override {
+    double fraction = -1;
+    if (const auto* real = std::get_if<double>(&constant)) {
+      fraction = *real;
+    } else if (const auto* integer = std::get_if<int64_t>(&constant)) {
+      fraction = static_cast<double>(*integer);
+    }
+    if (!(fraction >= 0 && fraction <= 1)) {
+      return base::ErrStatus("a fraction from 0 to 1");
+    }
+    const AggregateFunction* bound =
+        arena->New<PercentileDisc>(output(), fraction);
+    return bound;
+  }
+  uint32_t state_words() const override { return 3; }
+  bool tracks_seen() const override { return false; }
+  void Update(const AggregateInput& in,
+              const uint32_t* groups,
+              GroupStates states,
+              bool*) const override {
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, states, groups[row]);
+    }
+  }
+  void UpdateGroup(const AggregateInput& in,
+                   uint32_t group,
+                   GroupStates states,
+                   bool*) const override {
+    for (uint32_t row = 0; row < in.rows; ++row) {
+      Add(in, row, states, group);
+    }
+  }
+  void Combine(const GroupMerge* merges,
+               uint32_t count,
+               GroupStates states,
+               bool*) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      int64_t* into = states.words + merges[i].into * states.stride;
+      const int64_t* from = states.words + merges[i].from * states.stride;
+      into[kList] = states.lists->Join(static_cast<uint32_t>(into[kList]),
+                                       static_cast<uint32_t>(from[kList]));
+    }
+  }
+  void Finalize(GroupStates states,
+                const uint32_t* groups,
+                uint32_t count,
+                int64_t* values,
+                BitVector* valid) const override {
+    for (uint32_t i = 0; i < count; ++i) {
+      int64_t* state = states.words + groups[i] * states.stride;
+      if (state[kRead] != state[kList]) {
+        state[kResult] =
+            Pick(states.lists->Read(static_cast<uint32_t>(state[kList])));
+        state[kRead] = state[kList];
+      }
+      values[i] = state[kResult];
+      valid->change(i, state[kList] != 0);
+    }
+  }
+
+ private:
+  enum Word : uint32_t { kList, kRead, kResult };
+
+  std::string ConstantToString() const override {
+    return fraction_ ? base::StackString<32>("%g", *fraction_).ToStdString()
+                     : "?";
+  }
+
+  static void Add(const AggregateInput& in,
+                  uint32_t row,
+                  GroupStates states,
+                  uint32_t group) {
+    if (IsValid(in.columns[0].valid, row)) {
+      int64_t* state = states.words + group * states.stride;
+      state[kList] = states.lists->Append(static_cast<uint32_t>(state[kList]),
+                                          in.columns[0].values[row]);
+    }
+  }
+
+  int64_t Pick(base::Span<int64_t> values) const {
+    PERFETTO_CHECK(fraction_);
+    auto place = static_cast<uint64_t>(*fraction_ *
+                                       static_cast<double>(values.size() - 1));
+    int64_t* at = values.begin() + place;
+    if (doubles_) {
+      std::nth_element(
+          values.begin(), at, values.end(),
+          [](int64_t a, int64_t b) { return DoubleKey(a) < DoubleKey(b); });
+    } else {
+      std::nth_element(values.begin(), at, values.end());
+    }
+    return *at;
+  }
+
+  const bool doubles_;
+  const std::optional<double> fraction_;
+};
+
+}  // namespace
+
+void DescribeAggregateReads(base::Span<const AggregateCall> aggregates,
+                            StepColumns* out) {
+  for (const AggregateCall& call : aggregates) {
+    for (uint32_t i = 0; i < call.function->columns().size(); ++i) {
+      out->reads.push_back(call.columns[i]);
+    }
+  }
+}
+
+std::string AggregateFunction::ToString(
+    base::Span<const std::string> columns) const {
+  return CallToString(name_, arguments(), columns, ConstantToString());
+}
+
+base::Span<const AggregateFunction* const> AggregateFunctions() {
   // Flips every bit but the sign: the smallest value is the largest word.
   static constexpr uint64_t kMinMask = ~(uint64_t{1} << 63);
   // Flips the sign: words order as the values do, the least being zero.
   static constexpr uint64_t kMaxMask = uint64_t{1} << 63;
-  PERFETTO_DCHECK(CanAggregate(call.function, call.input));
-  switch (call.function) {
-    case AggregateCall::Function::kCountStar: {
-      static const Count kCountStar(/*star=*/true);
-      return kCountStar;
-    }
-    case AggregateCall::Function::kSum: {
-      static const Sum kSum{};
-      static const DoubleSum kDoubleSum{};
-      return call.input == Input::kDouble
-                 ? static_cast<const AggregateFunction&>(kDoubleSum)
-                 : kSum;
-    }
-    case AggregateCall::Function::kCount: {
-      static const Count kCount(/*star=*/false);
-      return kCount;
-    }
-    case AggregateCall::Function::kMin: {
-      static const Extreme</*kDoubles=*/false> kMin(kMinMask);
-      static const Extreme</*kDoubles=*/true> kDoubleMin(kMinMask);
-      static const StringExtreme kStringMin(/*max=*/false);
-      if (call.input == Input::kString) {
-        return kStringMin;
-      }
-      if (call.input == Input::kDouble) {
-        return kDoubleMin;
-      }
-      return kMin;
-    }
-    case AggregateCall::Function::kMax: {
-      static const Extreme</*kDoubles=*/false> kMax(kMaxMask);
-      static const Extreme</*kDoubles=*/true> kDoubleMax(kMaxMask);
-      static const StringExtreme kStringMax(/*max=*/true);
-      if (call.input == Input::kString) {
-        return kStringMax;
-      }
-      if (call.input == Input::kDouble) {
-        return kDoubleMax;
-      }
-      return kMax;
+  static const Count kCountStar{};
+  static const Count kCount{Int64{}};
+  static const Count kDoubleCount{Double{}};
+  static const Count kStringCount{String{}};
+  static const Sum kSum{};
+  static const DoubleSum kDoubleSum{};
+  static const Extreme</*kDoubles=*/false> kMin("MIN", kMinMask);
+  static const Extreme</*kDoubles=*/true> kDoubleMin("MIN", kMinMask);
+  static const StringExtreme kStringMin("MIN", /*max=*/false);
+  static const Extreme</*kDoubles=*/false> kMax("MAX", kMaxMask);
+  static const Extreme</*kDoubles=*/true> kDoubleMax("MAX", kMaxMask);
+  static const StringExtreme kStringMax("MAX", /*max=*/true);
+  static const ArgMax</*kDoubles=*/false> kArgMaxInt[] = {
+      {Int64{}, Int64{}},
+      {Double{}, Int64{}},
+      {String{}, Int64{}},
+  };
+  static const ArgMax</*kDoubles=*/true> kArgMaxDouble[] = {
+      {Int64{}, Double{}},
+      {Double{}, Double{}},
+      {String{}, Double{}},
+  };
+  static const PercentileDisc kPercentileDisc(Int64{}, std::nullopt);
+  static const PercentileDisc kDoublePercentileDisc(Double{}, std::nullopt);
+  static const AggregateFunction* const kAll[] = {
+      &kCountStar,
+      &kCount,
+      &kDoubleCount,
+      &kStringCount,
+      &kSum,
+      &kDoubleSum,
+      &kMin,
+      &kDoubleMin,
+      &kStringMin,
+      &kMax,
+      &kDoubleMax,
+      &kStringMax,
+      &kArgMaxInt[0],
+      &kArgMaxInt[1],
+      &kArgMaxInt[2],
+      &kArgMaxDouble[0],
+      &kArgMaxDouble[1],
+      &kArgMaxDouble[2],
+      &kPercentileDisc,
+      &kDoublePercentileDisc,
+  };
+  return kAll;
+}
+
+const AggregateFunction* FindAggregateFunction(std::string_view name,
+                                               bool reads_columns) {
+  for (const AggregateFunction* function : AggregateFunctions()) {
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
+        function->columns().empty() != reads_columns) {
+      return function;
     }
   }
-  PERFETTO_FATAL("For GCC");
+  return nullptr;
+}
+
+const AggregateFunction* FindAggregateOverload(
+    std::string_view name,
+    base::Span<const StorageType> columns) {
+  for (const AggregateFunction* function : AggregateFunctions()) {
+    if (base::CaseInsensitiveEqual(function->name(), name) &&
+        std::equal(columns.begin(), columns.end(), function->columns().begin(),
+                   function->columns().end())) {
+      return function;
+    }
+  }
+  return nullptr;
+}
+
+namespace {
+
+// Rewrites `count` results Finalize wrote to `values` as values of the
+// function's output type, in place.
+void StoreResults(const AggregateFunction& function,
+                  int64_t* values,
+                  uint32_t count) {
+  if (!function.output().Is<String>()) {
+    return;
+  }
+  // Narrowed in place: each id is written no later than its word is read.
+  auto* bytes = reinterpret_cast<uint8_t*>(values);
+  for (uint32_t i = 0; i < count; ++i) {
+    int64_t value;
+    memcpy(&value, bytes + i * sizeof(int64_t), sizeof(value));
+    auto id = static_cast<uint32_t>(value);
+    memcpy(bytes + i * sizeof(id), &id, sizeof(id));
+  }
+}
+
+bool HoldsNulls(const AggregateFunction& function, const AggregateInput& in) {
+  for (uint32_t i = 0; i < function.columns().size(); ++i) {
+    if (in.columns[i].valid) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
 
-const AggregateFunction& GetAggregateFunction(const AggregateCall& call) {
-  const AggregateFunction& function = FindFunction(call);
-  PERFETTO_CHECK(function.reads_arg() == call.arg_column.has_value());
-  return function;
+AggregateSet::AggregateSet(base::Span<const AggregateCall> calls)
+    : calls_(calls) {
+  for (const AggregateCall& call : calls_) {
+    offsets_.push_back(state_words_);
+    state_words_ += call.function->state_words();
+    can_subtract_ &= call.function->can_subtract();
+  }
+}
+
+AggregateStates::AggregateStates(OperatorState& state, const AggregateSet& set)
+    : set_(&set),
+      storage_(state.NewForState<FlexVector<AggregateStorage*>>()),
+      input_(state.NewScratch<AggregateInputLoader>()),
+      values_(state.NewScratch<FlexVector<int64_t>>()),
+      valid_(state.NewScratch<BitVector>()) {
+  for (uint32_t a = 0; a < set.size(); ++a) {
+    storage_.push_back(&state.NewForRun<AggregateStorage>());
+  }
+}
+
+GroupStates AggregateStates::Of(uint32_t a,
+                                const GroupWords& words,
+                                bool nulls) {
+  return storage_[a]->States(set_->call(a), words.words + set_->offset(a),
+                             words.stride, words.groups, nulls);
+}
+
+bool AggregateStates::given_nulls() const {
+  for (const AggregateStorage* storage : storage_) {
+    if (storage->given_nulls()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AggregateStates::Update(const RowBatch& batch,
+                             const uint32_t* rows,
+                             uint32_t count,
+                             const uint32_t* groups,
+                             const GroupWords& to,
+                             bool reused,
+                             bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    const AggregateFunction& function = set_->function(a);
+    AggregateInput in;
+    input_.Load(batch, set_->call(a), rows, count, &in);
+    GroupStates states = Of(a, to, HoldsNulls(function, in));
+    if (!groups) {
+      function.UpdateGroup(in, 0, states, overflow);
+      continue;
+    }
+    if (reused && states.seen) {
+      for (uint32_t i = 0; i < count; ++i) {
+        states.seen[groups[i]] = 0;
+      }
+    }
+    function.Update(in, groups, states, overflow);
+  }
+}
+
+void AggregateStates::Combine(base::Span<const GroupMerge> merges,
+                              const GroupWords& to,
+                              bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    set_->function(a).Combine(merges.data(),
+                              static_cast<uint32_t>(merges.size()),
+                              Of(a, to, /*nulls=*/false), overflow);
+  }
+}
+
+void AggregateStates::Subtract(base::Span<const GroupMerge> merges,
+                               const GroupWords& to,
+                               bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    set_->function(a).Subtract(merges.data(),
+                               static_cast<uint32_t>(merges.size()),
+                               Of(a, to, /*nulls=*/false), overflow);
+  }
+}
+
+void AggregateStates::Prefix(uint32_t count,
+                             const GroupWords& to,
+                             bool* overflow) {
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    set_->function(a).Prefix(count, Of(a, to, /*nulls=*/false), overflow);
+  }
+}
+
+void AggregateStates::AddResults(const uint32_t* groups,
+                                 const GroupWords& from,
+                                 bool no_rows,
+                                 Context& context,
+                                 RowBatch* batch) {
+  const Selection& selection = batch->selection();
+  uint32_t count = batch->size();
+  for (uint32_t a = 0; a < set_->size(); ++a) {
+    const AggregateFunction& function = set_->function(a);
+    GroupStates states = Of(a, from, /*nulls=*/no_rows);
+    if (selection.prefix()) {
+      AddResultColumn(
+          function, FinalizeToBuffer(context, function, states, groups, count),
+          batch);
+      continue;
+    }
+    // Written at the batch's rows, as every column of it is.
+    ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
+    ColumnChunk& chunk = buffer.chunk();
+    chunk.SizeValidity();
+    chunk.validity.ClearAllBits();
+    values_.resize(count);
+    valid_.resize(count);
+    function.Finalize(states, groups, count, values_.data(), &valid_);
+    StoreResults(function, values_.data(), count);
+    const uint16_t* indices = selection.indices();
+    const auto* kept = reinterpret_cast<const uint8_t*>(values_.data());
+    auto* to = chunk.Values<uint8_t>();
+    size_t width = ValueWidth(function.output());
+    for (uint32_t row = 0; row < count; ++row) {
+      memcpy(to + indices[row] * width, kept + row * width, width);
+      chunk.validity.change(indices[row], valid_.is_set(row));
+    }
+    AddResultColumn(function, std::move(buffer), batch);
+  }
+}
+
+void AggregateStates::Clear() {
+  for (AggregateStorage* storage : storage_) {
+    storage->Clear();
+  }
 }
 
 ColumnBuffer FinalizeToBuffer(Context& context,
@@ -689,27 +1156,14 @@ ColumnBuffer FinalizeToBuffer(Context& context,
   return buffer;
 }
 
-ColumnView ResultView(const AggregateFunction& function,
-                      const ColumnBuffer& buffer) {
+void AddResultColumn(const AggregateFunction& function,
+                     ColumnBuffer buffer,
+                     RowBatch* batch) {
   ColumnChunk& chunk = buffer.chunk();
-  return ColumnView::Reference(function.output(), chunk.Values<uint8_t>(),
-                               &chunk.validity);
-}
-
-void StoreResults(const AggregateFunction& function,
-                  int64_t* values,
-                  uint32_t count) {
-  if (!function.output().Is<String>()) {
-    return;
-  }
-  // Narrowed in place: each id is written no later than its word is read.
-  auto* bytes = reinterpret_cast<uint8_t*>(values);
-  for (uint32_t i = 0; i < count; ++i) {
-    int64_t value;
-    memcpy(&value, bytes + i * sizeof(int64_t), sizeof(value));
-    auto id = static_cast<uint32_t>(value);
-    memcpy(bytes + i * sizeof(id), &id, sizeof(id));
-  }
+  // Taken before moving the buffer, as arguments are evaluated in any order.
+  ColumnView view = ColumnView::Reference(
+      function.output(), chunk.Values<uint8_t>(), &chunk.validity);
+  batch->AddColumn(view, std::move(buffer));
 }
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -36,15 +36,12 @@
 #include "src/trace_processor/containers/interval_tree.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
-#include "src/trace_processor/core/exec/group_table.h"
+#include "src/trace_processor/core/exec/hash_aggregate.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/selection.h"
-#include "src/trace_processor/core/exec/sink.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/util/sort.h"
@@ -591,9 +588,7 @@ bool IntervalIntersect::GetData(RowBatch& out, OperatorState& state) const {
     const uint32_t* rows = s.gather_rows[i];
     RowBatch& gathered = *s.gathered[i];
     s.lanes[i]->rows().Gather(&gathered, {rows, rows + serving}, s.context());
-    for (uint32_t c = 0; c < gathered.column_count(); ++c) {
-      out.AddColumn(gathered.column(c), gathered.buffer(c));
-    }
+    out.AddColumns(gathered);
   }
   out.SetRowCount(serving);
   return true;

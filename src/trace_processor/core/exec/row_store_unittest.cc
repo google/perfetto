@@ -25,10 +25,8 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/exec/test_utils.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "test/gtest_and_gmock.h"
@@ -305,9 +303,7 @@ TEST(RowStoreTest, GathersARunOfOneBatchWithoutCopying) {
   ASSERT_TRUE(store.Append(input, context).ok());
   RowBatch out;
   ASSERT_EQ(Gather(context, store, &out, {5, 6, 7}), 3u);
-  EXPECT_EQ(
-      static_cast<const int64_t*>(out.column(0).data()) + out.column(0).start(),
-      data + 5);
+  EXPECT_EQ(out.column(0).Values<int64_t>(), data + 5);
   EXPECT_THAT(test::ReadColumn<int64_t>(out, 0), testing::ElementsAre(5, 6, 7));
 }
 

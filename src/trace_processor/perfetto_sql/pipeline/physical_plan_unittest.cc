@@ -15,7 +15,6 @@
  */
 
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/physical_plan_test_utils.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -35,22 +34,20 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/param_value.h"
-#include "src/trace_processor/core/exec/row_cursor.h"
-#include "src/trace_processor/core/exec/variant.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
-#include "src/trace_processor/perfetto_sql/pipeline/column_pruning.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/logical_plan_test_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/order_by.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_passes.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
+#include "src/trace_processor/perfetto_sql/pipeline/plan_test_utils.h"
 #include "src/trace_processor/perfetto_sql/pipeline/test_catalog.h"
 #include "src/trace_processor/sqlite/sql_source.h"
 #include "src/trace_processor/sqlite/sqlite_connection.h"
@@ -70,9 +67,9 @@ using testing::Pair;
 // Reads an integer cell from a flat or variant column.
 std::optional<int64_t> IntAt(const RowCursor& cursor, uint32_t column) {
   const ColumnView& view = cursor.batch().column(column);
-  if (view.kind() == ColumnView::Kind::kVariant) {
+  if (view.kind().Is<ColumnView::VariantColumn>()) {
     Variant cell = cursor.Value<Variant>(column);
-    if (cell.type == Variant::Type::kNull) {
+    if (cell.type.Is<core::Null>()) {
       return std::nullopt;
     }
     return cell.AsInt64();
@@ -379,7 +376,7 @@ TEST_F(PhysicalPlanTest, ScansBackwardsToSortTheOtherWay) {
   ASSERT_TRUE(cursor.status().ok()) << cursor.status().message();
   EXPECT_THAT(values, ElementsAre(1, 3, 2, 4));
 }
-TEST_F(PhysicalPlanTest, WindowFormsOutsideLeadAndLagAreRefused) {
+TEST_F(PhysicalPlanTest, UnsupportedWindowFormsAreRefused) {
   Exec("CREATE TABLE t(ts INTEGER, cpu INTEGER)");
   struct Case {
     const char* expr;
@@ -389,19 +386,24 @@ TEST_F(PhysicalPlanTest, WindowFormsOutsideLeadAndLagAreRefused) {
       {"LAG(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
       {"LAG(ts) OVER (RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
        "a window frame"},
-      {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER on a window function"},
+      {"LAG(ts) FILTER (WHERE ts > 1) OVER ()", "FILTER is not supported"},
       {"LAG(ts) OVER w", "a named window"},
-      {"SUM(ts) OVER ()", "window function SUM"},
+      {"SUM(ts) OVER (ROWS 1 PRECEDING)", "a window frame"},
+      {"SUM(DISTINCT ts) OVER ()", "DISTINCT"},
+      {"SUM(ts + 1) OVER ()", "an expression other than"},
+      {"SUM(*) OVER ()", "a column name, not *"},
       {"ROW_NUMBER() OVER ()", "window function ROW_NUMBER"},
-      {"LAG(ts, cpu) OVER ()", "an offset which is an integer literal"},
-      {"LAG(ts, -1) OVER ()", "an offset which is an integer literal"},
+      {"LAG(ts, cpu) OVER ()", "a value other than a literal"},
+      {"LAG(ts, -1) OVER ()", "an offset which is an integer from 0"},
       {"LAG(ts) OVER (ORDER BY ts NULLS LAST)", "NULLS FIRST or LAST"},
       {"LAG(ts) OVER (PARTITION BY cpu + 1)", "an expression other than"},
-      {"LAG() OVER ()", "LAG with 1 to 3 arguments"},
+      {"LAG() OVER ()", "LAG to have 1 to 3 arguments"},
   };
   for (const Case& c : kCases) {
-    auto plan = Compile(std::string("FROM t |> EXTEND ") + c.expr + " AS x");
-    EXPECT_THAT(plan.status().message(), HasSubstr(c.error)) << c.expr;
+    // Some are only refused once the plan is bound.
+    EXPECT_THAT(EstimateOf(std::string("FROM t |> EXTEND ") + c.expr + " AS x"),
+                HasSubstr(c.error))
+        << c.expr;
   }
   auto set = Compile("FROM t |> SET ts = LAG(ts) OVER ()");
   EXPECT_THAT(set.status().message(),
@@ -421,15 +423,20 @@ TEST_F(PhysicalPlanTest, WindowsSortOnlyRowsNotInOrder) {
                  "ts) AS a, LEAD(ts, 2, 0) OVER (PARTITION BY cpu ORDER BY "
                  "ts) AS b"),
             "main: DataframeScan | GroupedSort(#1; #0) / Served | "
-            "Window(lag #0 by 1; groups: #2) | Compute(#0) | Compute(0) | "
-            "Window(lead #4 by 2 else #5; groups: #2; drops #2) | "
+            "Window(LAG(#0, 1); groups: #2) | Compute(#0) | Compute(0) | "
+            "Window(LEAD(#4, 2, #5); groups: #2; drops #2) | "
             "Compute(#3, #6)");
   // Rows already in order are only numbered.
   EXPECT_EQ(plan("FROM t |> ORDER BY cpu, ts |> EXTEND ts - LAG(ts) OVER "
                  "(PARTITION BY cpu ORDER BY ts) AS d"),
             "main: DataframeScan | Sort(#1, #0) / Served | GroupedSort(#1) / "
-            "Served | Window(lag #0 by 1; groups: #2; drops #2) | "
+            "Served | Window(LAG(#0, 1); groups: #2; drops #2) | "
             "Compute((#0 - #3))");
+  EXPECT_EQ(plan("FROM t |> EXTEND SUM(ts) OVER (PARTITION BY cpu ORDER BY "
+                 "ts) AS total"),
+            "main: DataframeScan | GroupedSort(#1; #0) / Served | "
+            "AssertType(#0 to Int64) | Window(SUM(#0); order: #0; groups: #2; "
+            "drops #2) | Compute(#3)");
 }
 
 // INTERVALS FROM EVENTS sorts its input into lanes only if needed, and keeps
@@ -1122,7 +1129,8 @@ TEST_F(PhysicalPlanTest, SparseOutputsAreExpandedOnlyForACallerWhichNeedsIt) {
   catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, std::nullopt}});
   const dataframe::Dataframe& df = *catalog_.FindDataframe("t");
   using Sparse = LoweringContext::SparseOutputs;
-  for (Sparse sparse : {Sparse::kExpand, Sparse::kLend}) {
+  for (Sparse sparse : {Sparse(LoweringContext::ExpandSparse{}),
+                        Sparse(LoweringContext::LendSparse{})}) {
     LogicalPlan plan;
     PlanNodeId scan = Scan::AddToPlan(&plan, df, "t", {0, 1});
     plan.output() = plan.nodes()[scan].Cast<Scan>().columns();
@@ -1133,8 +1141,9 @@ TEST_F(PhysicalPlanTest, SparseOutputsAreExpandedOnlyForACallerWhichNeedsIt) {
     std::unique_ptr<PhysicalPlan> physical = Lower(&bound, context);
     ASSERT_TRUE(bound.status.ok()) << bound.status.message();
     EXPECT_EQ(PhysicalPlanToString(*physical),
-              sparse == Sparse::kExpand ? "main: DataframeScan | Expand(#1)"
-                                        : "main: DataframeScan");
+              sparse.Is<LoweringContext::ExpandSparse>()
+                  ? "main: DataframeScan | Expand(#1)"
+                  : "main: DataframeScan");
   }
 }
 
@@ -1144,7 +1153,8 @@ TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
   catalog_.AddTable("t", {"id", "v"}, {{0, 1}, {1, std::nullopt}});
   const dataframe::Dataframe& df = *catalog_.FindDataframe("t");
   using Sorted = LoweringContext::SortedOutputs;
-  for (Sorted sorted : {Sorted::kCopied, Sorted::kInPlace}) {
+  for (Sorted sorted : {Sorted(LoweringContext::CopySorted{}),
+                        Sorted(LoweringContext::SortedInPlace{})}) {
     LogicalPlan plan;
     PlanNodeId scan = Scan::AddToPlan(&plan, df, "t", {0, 1});
     std::vector<NamedColumn> columns =
@@ -1153,13 +1163,12 @@ TEST_F(PhysicalPlanTest, SortServingInPlaceKeepsSparseColumns) {
     plan.output() = columns;
     BoundPlan bound(std::move(plan));
     Scan::Bind(&bound, scan, df);
-    LoweringContext context{&pool_, LoweringContext::SparseOutputs::kLend,
-                            sorted};
+    LoweringContext context{&pool_, LoweringContext::LendSparse{}, sorted};
     ASSERT_TRUE(RunBoundPasses(&bound, context).ok());
     std::unique_ptr<PhysicalPlan> physical = Lower(&bound, context);
     ASSERT_TRUE(bound.status.ok()) << bound.status.message();
     EXPECT_EQ(PhysicalPlanToString(*physical),
-              sorted == Sorted::kCopied
+              sorted.Is<LoweringContext::CopySorted>()
                   ? "main: DataframeScan | Expand(#1) | Sort(#1) / Served"
                   : "main: DataframeScan | Sort(#1) / Served");
   }

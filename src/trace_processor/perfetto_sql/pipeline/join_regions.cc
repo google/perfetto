@@ -95,7 +95,7 @@ class JoinRegions {
   bool Plannable(PlanNodeId id) const { return JoinAt(id) != nullptr; }
 
   bool IsLeft(PlanNodeId id) const {
-    return JoinAt(id)->kind == jp::JoinKind::kLeft;
+    return JoinAt(id)->kind.Is<core::exec::JoinSpec::Left>();
   }
 
   std::optional<PlanNodeId> ParentOf(PlanNodeId id) const {
@@ -266,7 +266,7 @@ class JoinRegions {
   // written, and its left side holds what its equalities read.
   void AddLeftEdge(PlanNodeId id, base::Span<const double> domains) {
     jp::Graph::Edge edge;
-    edge.kind = jp::JoinKind::kLeft;
+    edge.kind = core::exec::JoinSpec::Left{};
     for (const Equality& e : equalities_) {
       if (e.join == id) {
         for (uint32_t i = 0; i < 2; ++i) {

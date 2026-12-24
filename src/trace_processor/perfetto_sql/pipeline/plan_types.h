@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/schema.h"
 #include "src/trace_processor/core/common/storage_types.h"
 
@@ -129,7 +130,9 @@ struct NamedColumn {
 using PlanNodeId = uint32_t;
 
 // Which way a tree is walked: from the leaves up, or from the roots down.
-enum class TreeDirection : uint8_t { kUp, kDown };
+struct TreeUp {};
+struct TreeDown {};
+using TreeDirection = base::TypeSet<TreeUp, TreeDown>;
 
 // A sort key: the first key in a list decides, each later one breaks ties.
 struct SortKey {

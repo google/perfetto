@@ -14,8 +14,8 @@
 # limitations under the License.
 """Bans patterns src/trace_processor/core/RULES.md forbids.
 
-With no arguments, checks every C++ file under src/trace_processor/core/exec.
-Otherwise checks the given files that lie under it.
+With no arguments, checks every C++ file under the directories in RULES.
+Otherwise checks the given files that lie under them.
 """
 
 import argparse
@@ -29,7 +29,8 @@ ROOT_DIR = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CORE_DIR = 'src/trace_processor/core/'
 # The rest of core does not follow the rules yet.
-CHECKED_DIR = CORE_DIR + 'exec/'
+EXEC_DIR = CORE_DIR + 'exec/'
+PIPESQL_DIR = 'src/trace_processor/perfetto_sql/pipesql/'
 
 
 @dataclass
@@ -39,7 +40,7 @@ class Rule:
   message: str
 
 
-RULES = [
+EXEC_RULES = [
     Rule(
         'friend', r'^\s*friend\s',
         'friend only where the alternative makes a private API public; '
@@ -64,9 +65,23 @@ RULES = [
         'PERFETTO_DCHECK compiles away in release: no side effects'),
 ]
 
+PIPESQL_RULES = [
+    Rule(
+        'function-name', r'\b(name|function|func_name)\s*[!=]=\s*"'
+        r'|"\s*[!=]=\s*(name|function|func_name)\b',
+        'no special cases by the name of a function in a query: put what '
+        'differs on the interface of the function'),
+]
+
+# The rules for each directory checked.
+RULES: Dict[str, List[Rule]] = {
+    EXEC_DIR: EXEC_RULES,
+    PIPESQL_DIR: PIPESQL_RULES,
+}
+
 # Allowed lines per file, each with the reason it is allowed.
 ALLOWED: Dict[str, Dict[str, str]] = {
-    'exec/buffer_pool.h': {
+    EXEC_DIR + 'column_chunk.h': {
         'friend class BufferPool;': 'only the pool hands out buffers',
         'friend class ColumnBuffer;': 'buffers give blocks back to the pool',
     },
@@ -84,15 +99,16 @@ def is_allowed(rel: str, line: str) -> bool:
 
 
 def check_file(path: str) -> List[str]:
-  rel = os.path.relpath(path, ROOT_DIR)[len(CORE_DIR):]
+  rel = os.path.relpath(path, ROOT_DIR).replace(os.sep, '/')
+  rules = [r for d, rs in RULES.items() if rel.startswith(d) for r in rs]
   errors = []
   with open(path, encoding='utf-8') as f:
     for i, line in enumerate(f, 1):
       if line.lstrip().startswith('//'):
         continue
-      for rule in RULES:
+      for rule in rules:
         if re.search(rule.regex, line) and not is_allowed(rel, line):
-          errors.append(f'{CORE_DIR}{rel}:{i}: [{rule.name}] {rule.message}')
+          errors.append(f'{rel}:{i}: [{rule.name}] {rule.message}')
   return errors
 
 
@@ -105,9 +121,10 @@ def main() -> int:
     files = [os.path.join(ROOT_DIR, f) for f in args.files]
   else:
     files = []
-    for root, _, names in os.walk(os.path.join(ROOT_DIR, CHECKED_DIR)):
-      files += [os.path.join(root, n) for n in names]
-  checked = os.path.join(ROOT_DIR, CHECKED_DIR)
+    for checked_dir in RULES:
+      for root, _, names in os.walk(os.path.join(ROOT_DIR, checked_dir)):
+        files += [os.path.join(root, n) for n in names]
+  checked = tuple(os.path.join(ROOT_DIR, d) for d in RULES)
   files = [
       f for f in files
       if f.startswith(checked) and f.endswith(('.h',

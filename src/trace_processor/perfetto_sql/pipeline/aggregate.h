@@ -17,36 +17,33 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_AGGREGATE_H_
 
+#include <optional>
 #include <vector>
 
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
 namespace perfetto::trace_processor::pipeline {
 
 class Lowering;
+class DeriveContext;
 struct InputNeeds;
+struct OutputProperties;
 class PlanCodec;
 
 // One aggregate a stage computes, e.g. `SUM(dur) AS total`: one of the
-// executor's shared functions, the column it reads and the column it adds.
+// executor's shared functions, the columns it reads and the column it adds.
 // Every stage which aggregates lists these, so a function added to the
 // executor needs no stage of its own changed.
 struct Aggregate {
-  using Function = core::exec::AggregateCall::Function;
-  using Input = core::exec::AggregateCall::Input;
-  // Unused by COUNT(*).
-  ColumnId column = 0;
-  // The values carried with the rows, if `has_arg`.
-  ColumnId arg = 0;
+  const core::exec::AggregateFunction* function = nullptr;
+  // Those `function` reads, in its order.
+  std::vector<ColumnId> columns;
+  // The constant given, which `function` is bound to once planned.
+  std::optional<Literal> constant;
   ColumnId output = 0;
-  Function function = Function::kCountStar;
-  Input input = Input::kInt64;
-  Input arg_input = Input::kInt64;
-  bool has_arg = false;
-
-  bool reads_column() const { return function != Function::kCountStar; }
 };
 
 // Drops the aggregates whose outputs aren't `needed`, and marks the columns
@@ -54,17 +51,18 @@ struct Aggregate {
 void PruneAggregates(std::vector<Aggregate>* aggregates,
                      std::vector<bool>* needed);
 
-// The type `input` is read as.
-core::StorageType AggregateInputType(Aggregate::Input input);
-
-// The type of what `agg` gives.
-core::StorageType AggregateOutputType(const Aggregate& agg);
-
 // What `aggregates` need of the rows they read.
 void AddAggregateNeeds(base::Span<const Aggregate> aggregates,
                        InputNeeds* needs);
 
-// The executor's call for the aggregate, its column at its lowered position.
+// Adds the columns `aggregates` add to `out`. Fails the plan if a function
+// refuses its constant.
+void AddAggregateColumns(base::Span<const Aggregate> aggregates,
+                         DeriveContext& c,
+                         OutputProperties* out);
+
+// The executor's call for the aggregate, its columns at their lowered
+// positions.
 core::exec::AggregateCall LowerAggregate(Lowering* c, const Aggregate&);
 
 // Writes or reads the aggregates.

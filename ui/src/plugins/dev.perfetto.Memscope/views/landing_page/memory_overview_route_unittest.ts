@@ -19,6 +19,7 @@ import {
   formatSnapshotSelection,
   isJavaRoute,
   isNativeRoute,
+  isSmapsRoute,
   matchMemoryOverviewSubpage,
   MEMORY_ROUTES,
   memoryOverviewHref,
@@ -57,6 +58,9 @@ describe('memory_overview_route', () => {
     expect(matchMemoryOverviewSubpage('/upid/12/smaps')).toBeUndefined();
     expect(
       matchMemoryOverviewSubpage('/upid/12/snapshot/1/unknown'),
+    ).toBeUndefined();
+    expect(
+      matchMemoryOverviewSubpage('/upid/12/snapshot/1/smaps/unknown'),
     ).toBeUndefined();
     expect(
       matchMemoryOverviewSubpage('/upid/12/snapshot/1/java/unknown'),
@@ -125,6 +129,15 @@ describe('memory_overview_route', () => {
       params: {upid: '12', snap: '1..2'},
       query: {},
     });
+    expect(
+      matchMemoryOverviewSubpage('/upid/12/snapshot/2/smaps/files')?.pattern,
+    ).toBe(MEMORY_ROUTES.smapsFiles);
+    expect(
+      matchMemoryOverviewSubpage('/upid/12/snapshot/1..2/smaps/anon')?.pattern,
+    ).toBe(MEMORY_ROUTES.smapsAnon);
+    expect(
+      matchMemoryOverviewSubpage('/upid/12/snapshot/2/smaps/graphics')?.pattern,
+    ).toBe(MEMORY_ROUTES.smapsGraphics);
     expect(matchMemoryOverviewSubpage('/upid/7/snapshot/1/java')).toEqual({
       upid: 7,
       snap: {id: 1},
@@ -269,9 +282,17 @@ describe('memory_overview_route', () => {
   });
 
   it('distinguishes Java and Native routes from summary and smaps routes', () => {
+    expect(isSmapsRoute(MEMORY_ROUTES.summary)).toBe(false);
+    expect(isSmapsRoute(MEMORY_ROUTES.javaOverview)).toBe(false);
+    expect(isSmapsRoute(MEMORY_ROUTES.smaps)).toBe(true);
+    expect(isSmapsRoute(MEMORY_ROUTES.smapsFiles)).toBe(true);
+    expect(isSmapsRoute(MEMORY_ROUTES.smapsAnon)).toBe(true);
+    expect(isSmapsRoute(MEMORY_ROUTES.smapsGraphics)).toBe(true);
+
     expect(isJavaRoute(MEMORY_ROUTES.upidOnly)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.summary)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.smaps)).toBe(false);
+    expect(isJavaRoute(MEMORY_ROUTES.smapsFiles)).toBe(false);
     expect(isJavaRoute(MEMORY_ROUTES.javaDefault)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.javaOverview)).toBe(true);
     expect(isJavaRoute(MEMORY_ROUTES.javaObject)).toBe(true);
@@ -320,6 +341,9 @@ describe('memory_overview_route', () => {
     );
     expect(extractViewSubpage('/upid/5/snapshot/1..3/')).toBe('');
     expect(extractViewSubpage('upid/5/snapshot/3/smaps')).toBe('smaps');
+    expect(extractViewSubpage('upid/5/snapshot/3/smaps/files')).toBe(
+      'smaps/files',
+    );
     expect(
       extractViewSubpage('upid/5/snapshot/1..3/java/objects;class=Foo'),
     ).toBe('java/objects;class=Foo');
@@ -344,6 +368,15 @@ describe('memory_overview_route', () => {
         defaultHeapView: 'overview',
       }),
     ).toBe('upid/5/snapshot/1..3/smaps');
+    expect(
+      retargetSubpageForSnapshot({
+        match: matchMemoryOverviewSubpage('/upid/5/snapshot/3/smaps/anon'),
+        upid: 5,
+        nextSnap: {baseId: 1, id: 3},
+        preserveDynamicTab: false,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/5/snapshot/1..3/smaps/anon');
     expect(
       retargetSubpageForSnapshot({
         match: matchMemoryOverviewSubpage(
@@ -432,6 +465,28 @@ describe('memory_overview_route', () => {
     ).toBe('upid/8/snapshot/2');
     expect(
       retargetSubpageForProcess({
+        match: matchMemoryOverviewSubpage('/upid/5/snapshot/2/smaps/graphics'),
+        newUpid: 8,
+        targetSnap: {id: 4},
+        targetHasSmaps: true,
+        targetHasJava: false,
+        targetHasNative: false,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/8/snapshot/4/smaps/graphics');
+    expect(
+      retargetSubpageForProcess({
+        match: matchMemoryOverviewSubpage('/upid/5/snapshot/2/smaps/files'),
+        newUpid: 8,
+        targetSnap: {id: 4},
+        targetHasSmaps: false,
+        targetHasJava: true,
+        targetHasNative: false,
+        defaultHeapView: 'overview',
+      }),
+    ).toBe('upid/8/snapshot/4');
+    expect(
+      retargetSubpageForProcess({
         match: matchMemoryOverviewSubpage(
           '/upid/5/snapshot/2/java/objects;class=Foo',
         ),
@@ -515,6 +570,12 @@ describe('memory_overview_route', () => {
     );
     expect(memoryOverviewHref.smaps(5, {baseId: 1, id: 3})).toBe(
       '#!/memory/upid/5/snapshot/1..3/smaps',
+    );
+    expect(memoryOverviewHref.smaps(5, {id: 3}, 'files')).toBe(
+      '#!/memory/upid/5/snapshot/3/smaps/files',
+    );
+    expect(memoryOverviewHref.smaps(5, {baseId: 1, id: 3}, 'graphics')).toBe(
+      '#!/memory/upid/5/snapshot/1..3/smaps/graphics',
     );
     expect(memoryOverviewHref.javaView(5, {id: 2}, 'classes')).toBe(
       '#!/memory/upid/5/snapshot/2/java/classes',

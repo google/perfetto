@@ -25,11 +25,8 @@
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
@@ -110,7 +107,7 @@ bool Expand::Process(RowBatch& batch, OperatorState& state) const {
   Context& context = state.context();
   for (uint32_t column : columns_) {
     ColumnView view = batch.column(column);
-    PERFETTO_DCHECK(view.kind() == ColumnView::Kind::kSparse);
+    PERFETTO_DCHECK(view.kind().Is<ColumnView::SparseColumn>());
     if (batch.size() == 0) {
       batch.SetNullColumn(column, view.type(), context);
       continue;
