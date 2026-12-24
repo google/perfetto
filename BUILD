@@ -928,6 +928,7 @@ perfetto_cc_library(
         ":src_trace_processor_rpc_httpd",
         ":src_trace_processor_rpc_lifecycle",
         ":src_trace_processor_rpc_rpc",
+        ":src_trace_processor_rpc_rpc_executor",
         ":src_trace_processor_rpc_session_util",
         ":src_trace_processor_rpc_stdiod",
         ":src_trace_processor_rpc_unixd",
@@ -5962,6 +5963,15 @@ perfetto_filegroup(
         "src/trace_processor/rpc/query_result_serializer.cc",
         "src/trace_processor/rpc/rpc.cc",
         "src/trace_processor/rpc/rpc.h",
+    ],
+)
+
+# GN target: //src/trace_processor/rpc:rpc_executor
+perfetto_filegroup(
+    name = "src_trace_processor_rpc_rpc_executor",
+    srcs = [
+        "src/trace_processor/rpc/rpc_executor.cc",
+        "src/trace_processor/rpc/rpc_executor.h",
     ],
 )
 
