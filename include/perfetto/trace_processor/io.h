@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "perfetto/base/export.h"
 #include "perfetto/base/status.h"
@@ -67,6 +69,32 @@ class PERFETTO_EXPORT_COMPONENT File : public RandomAccessReader {
 
   virtual base::Status Truncate(uint64_t size) = 0;
   virtual base::Status Flush() = 0;
+};
+
+struct HttpRequest {
+  std::string url;
+  std::vector<std::pair<std::string, std::string>> headers;
+};
+
+struct HttpResponse {
+  int status_code = 0;
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::string body;
+};
+
+// A synchronous HTTP client used by Trace Processor for remote trace access.
+// Implementations must be safe to reuse across sequential requests on one
+// thread (ideally pooling TCP/TLS/HTTP2 connections).
+class PERFETTO_EXPORT_COMPONENT HttpClient {
+ public:
+  HttpClient();
+  virtual ~HttpClient();
+
+  HttpClient(const HttpClient&) = delete;
+  HttpClient& operator=(const HttpClient&) = delete;
+
+  virtual base::Status Send(const HttpRequest& request,
+                            HttpResponse* response) = 0;
 };
 
 enum class FileAccess {

@@ -45,7 +45,9 @@
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/http_range_reader.h"
 #include "src/trace_processor/local_file_system.h"
+#include "src/trace_processor/native_http_client.h"
 
 // URL fetching shells out to `curl` via base::Subprocess. Keep in sync with
 // `_subprocess_supported` in src/base/BUILD.gn; elsewhere we error out cleanly.
@@ -625,6 +627,21 @@ base::Status ReadTraceUnfinalized(
           "enabled "
           "(set ReadTraceArgs::allow_http).",
           filename);
+    }
+    // Fast path for lazy remote Perfetto export archives: probe the last 2048
+    // bytes with a single Range GET before downloading the full trace.
+    if (!permalink_hash) {
+      auto range_reader =
+          HttpRangeReader::Create(CreateNativeHttpClient(), filename);
+      if (range_reader.ok()) {
+        bool opened = false;
+        RETURN_IF_ERROR(TryReadLazyPerfettoArchive(tp, filename,
+                                                   std::move(*range_reader),
+                                                   progress_callback, &opened));
+        if (opened) {
+          return base::OkStatus();
+        }
+      }
     }
     return ReadTraceFromUrl(tp, filename, permalink_hash, args.cache_downloads,
                             progress_callback);

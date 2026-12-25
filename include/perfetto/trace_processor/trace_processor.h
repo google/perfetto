@@ -37,6 +37,7 @@ namespace perfetto::trace_processor {
 
 namespace io {
 class FileSystem;
+class HttpClient;
 }  // namespace io
 
 class PERFETTO_EXPORT_COMPONENT TraceProcessor_PlatformInterface {
@@ -47,6 +48,10 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor_PlatformInterface {
   // must outlive the TraceProcessor instance. Supplying a filesystem does not
   // enable SQL file access unless Config::enable_sql_file_access is also set.
   virtual io::FileSystem* GetFileSystem() { return nullptr; }
+
+  // Returns the synchronous HTTP client exposed to Trace Processor for remote
+  // trace access. The returned object must outlive the TraceProcessor instance.
+  virtual io::HttpClient* GetHttpClient() { return nullptr; }
 };
 
 // Extends TraceProcessorStorage to support execution of SQL queries on loaded

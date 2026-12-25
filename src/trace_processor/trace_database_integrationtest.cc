@@ -49,6 +49,7 @@
 #include "protos/perfetto/trace/track_event/track_dimension.pbzero.h"
 #include "protos/perfetto/trace/track_event/track_event.pbzero.h"
 #include "protos/perfetto/trace_processor/trace_processor.pbzero.h"
+#include "src/trace_processor/http_range_reader.h"
 #include "src/trace_processor/local_file_system.h"
 #include "src/trace_processor/rpc/rpc.h"
 #include "src/trace_processor/util/decompressor.h"
@@ -1611,6 +1612,93 @@ TEST_F(TraceProcessorPerfettoExportTest, ParseFileLazyPerfettoExport) {
   EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT sum(dur) FROM slice"),
             QuerySingleInt(processor_, "SELECT sum(dur) FROM slice"));
   EXPECT_LT(stats->bytes_read, tar.size() / 2);
+}
+
+TEST_F(TraceProcessorPerfettoExportTest, HttpRangeReaderAuthExpiredAndRefresh) {
+  const std::string& tar = *tar_;
+
+  class FakeHttpClient final : public io::HttpClient {
+   public:
+    explicit FakeHttpClient(const std::string* data) : data_(data) {}
+
+    base::Status Send(const io::HttpRequest& req,
+                      io::HttpResponse* resp) override {
+      if (expired && req.url == expired_url) {
+        resp->status_code = 401;
+        return base::OkStatus();
+      }
+      std::string range;
+      for (const auto& kv : req.headers) {
+        if (kv.first == "Range") {
+          range = kv.second;
+        }
+      }
+      uint64_t start = 0;
+      uint64_t end = data_->size() - 1;
+      if (base::StartsWith(range, "bytes=-")) {
+        auto suffix = base::StringToUInt64(range.substr(7));
+        if (!suffix || *suffix == 0) {
+          resp->status_code = 416;
+          return base::OkStatus();
+        }
+        start = *suffix >= data_->size() ? 0 : data_->size() - *suffix;
+      } else if (base::StartsWith(range, "bytes=")) {
+        size_t dash = range.find('-', 6);
+        auto s = base::StringToUInt64(range.substr(6, dash - 6));
+        auto e = base::StringToUInt64(range.substr(dash + 1));
+        if (!s || !e || *s >= data_->size()) {
+          resp->status_code = 416;
+          return base::OkStatus();
+        }
+        start = *s;
+        end = std::min<uint64_t>(*e, data_->size() - 1);
+      }
+      resp->status_code = 206;
+      resp->headers.emplace_back("Content-Range",
+                                 "bytes " + std::to_string(start) + "-" +
+                                     std::to_string(end) + "/" +
+                                     std::to_string(data_->size()));
+      resp->body.assign(data_->data() + start,
+                        static_cast<size_t>(end - start + 1));
+      bytes_served += resp->body.size();
+      return base::OkStatus();
+    }
+
+    const std::string* data_;
+    std::string expired_url = "https://signed.example/v1/parsed.tar";
+    bool expired = false;
+    uint64_t bytes_served = 0;
+  };
+
+  FakeHttpClient http(&tar);
+  auto reader_or = HttpRangeReader::Create(&http, http.expired_url);
+  ASSERT_OK(reader_or);
+  auto reader = *reader_or;
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  ASSERT_OK(reimport->ParseFile(reader));
+  ASSERT_OK(reimport->NotifyEndOfFile());
+  EXPECT_LT(http.bytes_served, tar.size() / 2);
+
+  // Expire the signed URL: touching an unread column (sched.dur) must surface
+  // (ERR:remote-auth) cleanly without poisoning the L1 cache.
+  http.expired = true;
+  auto failed = reimport->ExecuteQuery("SELECT dur FROM sched LIMIT 5");
+  while (failed.Next()) {
+  }
+  EXPECT_THAT(failed.Status(), IsError());
+  EXPECT_THAT(failed.Status().message(), HasSubstr("(ERR:remote-auth)"));
+
+  // Refresh the signed URL in place and replay the exact same query.
+  reader->UpdateUrl("https://signed.example/v2/parsed.tar");
+  auto orig_durs = processor_->ExecuteQuery("SELECT dur FROM sched LIMIT 5");
+  auto lazy_durs = reimport->ExecuteQuery("SELECT dur FROM sched LIMIT 5");
+  while (orig_durs.Next()) {
+    ASSERT_TRUE(lazy_durs.Next()) << lazy_durs.Status().message();
+    EXPECT_EQ(lazy_durs.Get(0).long_value, orig_durs.Get(0).long_value);
+  }
+  EXPECT_FALSE(lazy_durs.Next());
+  ASSERT_OK(lazy_durs.Status());
 }
 
 TEST_F(TraceProcessorIntegrationTest, ExportArrowTar) {

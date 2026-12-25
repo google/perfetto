@@ -444,6 +444,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_tree_tree",
         ":src_trace_processor_core_util_util",
         ":src_trace_processor_export_json",
+        ":src_trace_processor_http_range_reader",
         ":src_trace_processor_importers_android_android",
         ":src_trace_processor_importers_android_bugreport_android_bugreport",
         ":src_trace_processor_importers_android_bugreport_android_dumpstate_event",
@@ -492,6 +493,7 @@ perfetto_cc_library(
         ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
+        ":src_trace_processor_native_http_client",
         ":src_trace_processor_perfetto_sql_engine_engine",
         ":src_trace_processor_perfetto_sql_generator_generator",
         ":src_trace_processor_perfetto_sql_intrinsics_types_types",
@@ -776,6 +778,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_tree_tree",
         ":src_trace_processor_core_util_util",
         ":src_trace_processor_export_json",
+        ":src_trace_processor_http_range_reader",
         ":src_trace_processor_importers_android_android",
         ":src_trace_processor_importers_android_bugreport_android_bugreport",
         ":src_trace_processor_importers_android_bugreport_android_dumpstate_event",
@@ -824,6 +827,7 @@ perfetto_cc_library(
         ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
+        ":src_trace_processor_native_http_client",
         ":src_trace_processor_perfetto_sql_engine_engine",
         ":src_trace_processor_perfetto_sql_generator_generator",
         ":src_trace_processor_perfetto_sql_intrinsics_types_types",
@@ -6736,6 +6740,15 @@ perfetto_filegroup(
     ],
 )
 
+# GN target: //src/trace_processor:http_range_reader
+perfetto_filegroup(
+    name = "src_trace_processor_http_range_reader",
+    srcs = [
+        "src/trace_processor/http_range_reader.cc",
+        "src/trace_processor/http_range_reader.h",
+    ],
+)
+
 # GN target: //src/trace_processor:io
 perfetto_filegroup(
     name = "src_trace_processor_io",
@@ -6776,6 +6789,15 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/tp_metatrace.cc",
         "src/trace_processor/tp_metatrace.h",
+    ],
+)
+
+# GN target: //src/trace_processor:native_http_client
+perfetto_filegroup(
+    name = "src_trace_processor_native_http_client",
+    srcs = [
+        "src/trace_processor/native_http_client.cc",
+        "src/trace_processor/native_http_client.h",
     ],
 )
 
@@ -14052,6 +14074,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_tree_tree",
         ":src_trace_processor_core_util_util",
         ":src_trace_processor_export_json",
+        ":src_trace_processor_http_range_reader",
         ":src_trace_processor_importers_android_android",
         ":src_trace_processor_importers_android_bugreport_android_bugreport",
         ":src_trace_processor_importers_android_bugreport_android_dumpstate_event",
@@ -14100,6 +14123,7 @@ perfetto_cc_library(
         ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
+        ":src_trace_processor_native_http_client",
         ":src_trace_processor_perfetto_sql_engine_engine",
         ":src_trace_processor_perfetto_sql_generator_generator",
         ":src_trace_processor_perfetto_sql_intrinsics_types_types",

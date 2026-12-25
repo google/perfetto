@@ -45,6 +45,8 @@ base::Status RandomAccessReader::ReadExact(uint64_t offset,
 }
 File::File() = default;
 File::~File() = default;
+HttpClient::HttpClient() = default;
+HttpClient::~HttpClient() = default;
 FileSystem::FileSystem() = default;
 FileSystem::~FileSystem() = default;
 
