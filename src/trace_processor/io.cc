@@ -18,8 +18,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "perfetto/base/status.h"
+#include "perfetto/trace_processor/trace_blob.h"
 
 namespace perfetto::trace_processor::io {
 
@@ -45,6 +47,10 @@ base::Status RandomAccessReader::ReadExact(uint64_t offset,
     done += n;
   }
   return base::OkStatus();
+}
+
+std::optional<TraceBlob> RandomAccessReader::TryMapWholeFile() {
+  return std::nullopt;
 }
 
 File::File() = default;

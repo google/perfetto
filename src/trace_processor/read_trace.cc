@@ -27,12 +27,14 @@
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/protozero/proto_utils.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/importers/archive/decompressing_trace_reader.h"
 #include "src/trace_processor/importers/common/chunked_trace_reader.h"
 #include "src/trace_processor/importers/proto/proto_trace_tokenizer.h"
+#include "src/trace_processor/local_file_system.h"
 #include "src/trace_processor/read_trace_internal.h"
 #include "src/trace_processor/util/decompressor.h"
 #include "src/trace_processor/util/trace_type.h"
@@ -109,6 +111,42 @@ base::Status ReadTrace(
   if (call_notify_end_of_file) {
     return tp->NotifyEndOfFile();
   }
+  return base::OkStatus();
+}
+
+base::Status OpenTrace(
+    const Config& config,
+    const char* filename,
+    std::unique_ptr<TraceProcessor>* out,
+    const std::function<void(uint64_t parsed_size)>& progress_callback,
+    bool call_notify_end_of_file,
+    const ReadTraceArgs& args) {
+  // Regular local files go straight through TraceProcessor::OpenFile(), which
+  // supports lazy loading of `export perfetto` Parquet archives and zero-copy
+  // mmap streaming for regular traces.
+  io::FileOpenOptions opts;
+  opts.access = io::FileAccess::kReadOnly;
+  std::unique_ptr<io::File> file;
+  uint64_t file_size = 0;
+  if (io::CreateLocalFileSystem()->OpenFile(filename, opts, &file).ok() &&
+      file && file->GetSize(&file_size).ok()) {
+    TraceProcessor::OpenFileOptions open_opts;
+    open_opts.progress_callback = progress_callback;
+    open_opts.call_notify_end_of_file = call_notify_end_of_file;
+    std::unique_ptr<TraceProcessor> tp;
+    RETURN_IF_ERROR(
+        TraceProcessor::OpenFile(config, std::move(file), &tp, open_opts));
+    tp->SetCurrentTraceName(filename);
+    *out = std::move(tp);
+    return base::OkStatus();
+  }
+
+  // Fallback for URLs, non-seekable paths (pipes, /dev/stdin), and standard
+  // errno reporting when opening the file fails.
+  std::unique_ptr<TraceProcessor> tp = TraceProcessor::CreateInstance(config);
+  RETURN_IF_ERROR(ReadTrace(tp.get(), filename, progress_callback,
+                            call_notify_end_of_file, args));
+  *out = std::move(tp);
   return base::OkStatus();
 }
 

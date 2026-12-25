@@ -26,11 +26,19 @@
 
 #include "perfetto/base/export.h"
 #include "perfetto/base/status.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/read_trace.h"
 
 namespace perfetto::trace_processor {
 
 class TraceProcessor;
+
+// Streams |reader| into |tp|->Parse(), using zero-copy mmap via
+// TryMapWholeFile() when available and falling back to chunked ReadAt().
+base::Status ReadFromRandomAccessReader(
+    TraceProcessor* tp,
+    io::RandomAccessReader* reader,
+    const std::function<void(uint64_t parsed_size)>& progress_callback = {});
 
 // Reads trace without Flushing the data at the end.
 base::Status PERFETTO_EXPORT_COMPONENT ReadTraceUnfinalized(

@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +28,7 @@
 #include "perfetto/base/export.h"
 #include "perfetto/base/status.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/iterator.h"
 #include "perfetto/trace_processor/metatrace_config.h"
 #include "perfetto/trace_processor/summarizer.h"
@@ -49,6 +51,12 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor_PlatformInterface {
   virtual io::FileSystem* GetFileSystem() { return nullptr; }
 };
 
+// Options for TraceProcessor::OpenFile().
+struct TraceProcessor_OpenFileOptions {
+  std::function<void(uint64_t parsed_size)> progress_callback;
+  bool call_notify_end_of_file = true;
+};
+
 // Extends TraceProcessorStorage to support execution of SQL queries on loaded
 // traces. See TraceProcessorStorage for parsing of trace files.
 class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
@@ -57,6 +65,7 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
   // clients depends on it at this point.
   using Iterator = ::perfetto::trace_processor::Iterator;
   using PlatformInterface = TraceProcessor_PlatformInterface;
+  using OpenFileOptions = TraceProcessor_OpenFileOptions;
 
   // Creates a new instance of TraceProcessor. |platform| is optional and, when
   // provided, must outlive the returned instance.
@@ -64,6 +73,19 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessor : public TraceProcessorStorage {
   static std::unique_ptr<TraceProcessor> CreateInstance(
       const Config&,
       PlatformInterface* platform);
+
+  // Creates a TraceProcessor and loads a trace from |reader|. Formats that
+  // support on-demand reading may retain |reader| for the lifetime of the
+  // returned instance.
+  static base::Status OpenFile(const Config& config,
+                               std::unique_ptr<io::RandomAccessReader> reader,
+                               std::unique_ptr<TraceProcessor>* out,
+                               const OpenFileOptions& options = {});
+  static base::Status OpenFile(const Config& config,
+                               PlatformInterface* platform,
+                               std::unique_ptr<io::RandomAccessReader> reader,
+                               std::unique_ptr<TraceProcessor>* out,
+                               const OpenFileOptions& options = {});
 
   ~TraceProcessor() override;
 

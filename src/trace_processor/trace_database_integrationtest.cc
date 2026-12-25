@@ -1513,14 +1513,108 @@ TEST_F(TraceProcessorPerfettoExportTest, ExportPerfetto) {
   ASSERT_EQ(std::string(tar.data() + 257, 5), "ustar");
 
   std::vector<TarMember> members = ReadTarMembers(tar);
-  ASSERT_GT(members.size(), 2u);
+  ASSERT_GT(members.size(), 4u);
   EXPECT_EQ(members[0].name, "perfetto_manifest.json");
-  for (size_t i = 1; i < members.size(); ++i) {
+  EXPECT_EQ(members[members.size() - 2].name, ".perfetto_index.json");
+  EXPECT_EQ(members[members.size() - 1].name, ".perfetto_footer.json");
+  for (size_t i = 1; i + 2 < members.size(); ++i) {
     const TarMember& member = members[i];
-    EXPECT_TRUE(base::EndsWith(member.name, ".arrow")) << member.name;
-    ASSERT_GE(member.size, 6u);
-    EXPECT_EQ(tar.substr(member.data_offset, 6), "ARROW1") << member.name;
+    EXPECT_TRUE(base::EndsWith(member.name, ".parquet")) << member.name;
+    ASSERT_GE(member.size, 8u);
+    EXPECT_EQ(tar.substr(member.data_offset, 4), "PAR1") << member.name;
+    EXPECT_EQ(tar.substr(member.data_offset + member.size - 4, 4), "PAR1")
+        << member.name;
   }
+}
+
+TEST_F(TraceProcessorPerfettoExportTest, OpenFileLazyPerfettoExport) {
+  const std::string& tar = *tar_;
+  uint64_t bytes_read_total = 0;
+
+  class CountingReader final : public io::RandomAccessReader {
+   public:
+    CountingReader(const std::string* data, uint64_t* bytes_read_total)
+        : data_(data), bytes_read_total_(bytes_read_total) {}
+
+    base::Status ReadAt(uint64_t offset,
+                        void* dst,
+                        size_t size,
+                        size_t* bytes_read) override {
+      if (offset >= data_->size()) {
+        *bytes_read = 0;
+        return base::OkStatus();
+      }
+      size_t n = std::min(size, data_->size() - static_cast<size_t>(offset));
+      memcpy(dst, data_->data() + offset, n);
+      *bytes_read = n;
+      *bytes_read_total_ += n;
+      return base::OkStatus();
+    }
+
+    base::Status GetSize(uint64_t* size) override {
+      *size = data_->size();
+      return base::OkStatus();
+    }
+
+   private:
+    const std::string* data_;
+    uint64_t* bytes_read_total_;
+  };
+
+  std::unique_ptr<TraceProcessor> reimport;
+  ASSERT_OK(TraceProcessor::OpenFile(
+      Config(), std::make_unique<CountingReader>(&tar, &bytes_read_total),
+      &reimport));
+
+  // Opening must read only the tar footer, index, manifest, and Parquet
+  // footers.
+  uint64_t bytes_on_open = bytes_read_total;
+  EXPECT_LT(bytes_on_open, tar.size() / 2)
+      << "Opened lazy archive read " << bytes_on_open << " / " << tar.size()
+      << " bytes";
+
+  // trace_bounds must match the original trace without scanning tables.
+  {
+    auto orig_bounds =
+        processor_->ExecuteQuery("SELECT start_ts, end_ts FROM trace_bounds");
+    ASSERT_TRUE(orig_bounds.Next());
+    int64_t orig_start = orig_bounds.Get(0).long_value;
+    int64_t orig_end = orig_bounds.Get(1).long_value;
+
+    auto lazy_bounds =
+        reimport->ExecuteQuery("SELECT start_ts, end_ts FROM trace_bounds");
+    ASSERT_TRUE(lazy_bounds.Next());
+    EXPECT_EQ(lazy_bounds.Get(0).long_value, orig_start);
+    EXPECT_EQ(lazy_bounds.Get(1).long_value, orig_end);
+    EXPECT_EQ(bytes_read_total, bytes_on_open);
+  }
+
+  // Querying tables and migrated plugins matches original counts while staying
+  // partial.
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT count(*) FROM slice"),
+            QuerySingleInt(processor_, "SELECT count(*) FROM slice"));
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT sum(dur) FROM slice"),
+            QuerySingleInt(processor_, "SELECT sum(dur) FROM slice"));
+  EXPECT_EQ(
+      QuerySingleInt(reimport.get(),
+                     "SELECT count(EXTRACT_ARG(arg_set_id, 'debug.name')) "
+                     "FROM slice"),
+      QuerySingleInt(processor_,
+                     "SELECT count(EXTRACT_ARG(arg_set_id, 'debug.name')) "
+                     "FROM slice"));
+  EXPECT_EQ(
+      QuerySingleInt(reimport.get(),
+                     "SELECT count(*) FROM (SELECT id FROM slice WHERE depth "
+                     ">= 1 LIMIT 20) s JOIN ancestor_slice(s.id)"),
+      QuerySingleInt(processor_,
+                     "SELECT count(*) FROM (SELECT id FROM slice WHERE depth "
+                     ">= 1 LIMIT 20) s JOIN ancestor_slice(s.id)"));
+  EXPECT_LT(bytes_read_total, tar.size() / 2);
+
+  // RestoreInitialTables() must preserve the opened ParquetScannables.
+  EXPECT_EQ(reimport->RestoreInitialTables(), 0u);
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT count(*) FROM slice"),
+            QuerySingleInt(processor_, "SELECT count(*) FROM slice"));
 }
 
 TEST_F(TraceProcessorIntegrationTest, ExportArrowTar) {

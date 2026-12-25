@@ -76,8 +76,9 @@ class PerfettoSqlConnection {
     ExecutionStats stats;
   };
   struct StaticTable {
-    dataframe::Dataframe* dataframe;
+    dataframe::Dataframe* dataframe = nullptr;
     std::string name;
+    core::exec::Scannable* scannable = nullptr;
   };
 
   // Aggregated registration data passed to |Initialize|. Registration order

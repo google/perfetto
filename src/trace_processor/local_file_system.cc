@@ -17,23 +17,27 @@
 #include "src/trace_processor/local_file_system.h"
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
+#include "perfetto/ext/base/scoped_mmap.h"
+#include "perfetto/trace_processor/trace_blob.h"
 
 namespace perfetto::trace_processor::io {
 namespace {
 
 class LocalFile final : public File {
  public:
-  LocalFile(std::string path, base::ScopedFile fd)
-      : path_(std::move(path)), fd_(std::move(fd)) {}
+  LocalFile(std::string path, base::ScopedFile fd, bool read_only)
+      : path_(std::move(path)), fd_(std::move(fd)), read_only_(read_only) {}
 
   base::Status ReadAt(uint64_t offset,
                       void* data,
@@ -100,9 +104,28 @@ class LocalFile final : public File {
     return base::OkStatus();
   }
 
+  std::optional<TraceBlob> TryMapWholeFile() override {
+#if PERFETTO_HAS_MMAP()
+    if (!read_only_) {
+      return std::nullopt;
+    }
+    char* no_mmap = getenv("TRACE_PROCESSOR_NO_MMAP");
+    if (no_mmap && *no_mmap == '1') {
+      return std::nullopt;
+    }
+    base::ScopedMmap mapped = base::ReadMmapWholeFile(path_.c_str());
+    if (mapped.IsValid()) {
+      return TraceBlob::FromMmap(std::move(mapped));
+    }
+    PERFETTO_LOG("Cannot use mmap on this system. Falling back on read()");
+#endif  // PERFETTO_HAS_MMAP()
+    return std::nullopt;
+  }
+
  private:
   std::string path_;
   base::ScopedFile fd_;
+  bool read_only_ = false;
 };
 
 class NoopFileSystem final : public FileSystem {
@@ -157,7 +180,8 @@ class LocalFileSystem final : public FileSystem {
       return base::ErrStatus("Failed to open file %s: %s", path.c_str(),
                              strerror(errno));
     }
-    file->reset(new LocalFile(path, std::move(fd)));
+    file->reset(new LocalFile(path, std::move(fd),
+                              options.access == FileAccess::kReadOnly));
     return base::OkStatus();
   }
 

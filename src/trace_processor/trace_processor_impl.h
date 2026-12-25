@@ -30,11 +30,14 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/summarizer.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/metrics/metrics.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
@@ -53,6 +56,16 @@ class TraceProcessorImpl : public TraceProcessor,
                            public TraceProcessorStorageImpl {
  public:
   TraceProcessorImpl(const Config&, TraceProcessor::PlatformInterface*);
+
+  // Factory backing TraceProcessor::OpenFile(): probes |reader| for lazy
+  // random-access formats before building the SQL engine so the connection is
+  // initialized exactly once.
+  static base::Status CreateFromFile(
+      const Config& config,
+      TraceProcessor::PlatformInterface* platform,
+      std::unique_ptr<io::RandomAccessReader> reader,
+      std::unique_ptr<TraceProcessor>* out,
+      const TraceProcessor::OpenFileOptions& options);
 
   TraceProcessorImpl(const TraceProcessorImpl&) = delete;
   TraceProcessorImpl& operator=(const TraceProcessorImpl&) = delete;
@@ -157,6 +170,12 @@ class TraceProcessorImpl : public TraceProcessor,
   // |RegisterMetric| override (which copies its const-ref args into our
   // parameters); the constructor's amalgamated-metrics loop calls this
   // directly so it can move the temporaries through without extra copies.
+  TraceProcessorImpl(const Config&,
+                     TraceProcessor::PlatformInterface*,
+                     bool init_engine);
+
+  void InitEngine();
+
   base::Status RegisterMetricImpl(std::string path, std::string sql);
 
   bool IsRootMetricField(const std::string& metric_name);
@@ -180,6 +199,8 @@ class TraceProcessorImpl : public TraceProcessor,
     std::pair<int64_t, int64_t> cached_trace_bounds;
     std::vector<std::unique_ptr<PluginBase>>& plugins;
     const std::vector<PluginDataframe>& plugin_dataframes;
+    const base::FlatHashMapV2<std::string, core::exec::Scannable*>&
+        scannable_overrides;
   };
 
   static std::unique_ptr<PerfettoSqlConnection> InitPerfettoSqlConnection(
@@ -196,6 +217,15 @@ class TraceProcessorImpl : public TraceProcessor,
   // construction. Both InitPerfettoSqlConnection and NotifyEndOfFile read
   // from this list, so RegisterDataframes runs exactly once per plugin.
   std::vector<PluginDataframe> plugin_dataframes_;
+
+  // Random-access readers and lazy Scannables opened by ParseFile(). Declared
+  // before `engine_` so `engine_` is destroyed before the Scannables, which
+  // are destroyed before the readers they borrow.
+  std::vector<std::unique_ptr<io::RandomAccessReader>> opened_readers_;
+  std::vector<std::unique_ptr<core::exec::Scannable>>
+      owned_scannable_overrides_;
+  base::FlatHashMapV2<std::string, core::exec::Scannable*>
+      scannable_override_ptrs_;
 
   std::unique_ptr<PerfettoSqlConnection> engine_;
 
@@ -234,6 +264,10 @@ class TraceProcessorImpl : public TraceProcessor,
   // True while the body of an API call runs (EnterApiCall()). Only the thread
   // calling the API touches it.
   bool in_api_call_ = false;
+
+  // Set when a lazy Perfetto export archive was opened via ParseFile().
+  bool lazy_archive_opened_ = false;
+  bool has_lazy_trace_bounds_ = false;
 };
 
 }  // namespace perfetto::trace_processor

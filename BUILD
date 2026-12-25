@@ -440,6 +440,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_dataframe_dataframe",
         ":src_trace_processor_core_dataframe_storage",
         ":src_trace_processor_core_exec_exec",
+        ":src_trace_processor_core_parquet_parquet",
         ":src_trace_processor_core_plugin_plugin",
         ":src_trace_processor_core_tree_tree",
         ":src_trace_processor_core_util_util",
@@ -489,6 +490,7 @@ perfetto_cc_library(
         ":src_trace_processor_importers_systrace_systrace_parser",
         ":src_trace_processor_io",
         ":src_trace_processor_lib",
+        ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
         ":src_trace_processor_perfetto_sql_engine_engine",
@@ -772,6 +774,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_dataframe_dataframe",
         ":src_trace_processor_core_dataframe_storage",
         ":src_trace_processor_core_exec_exec",
+        ":src_trace_processor_core_parquet_parquet",
         ":src_trace_processor_core_plugin_plugin",
         ":src_trace_processor_core_tree_tree",
         ":src_trace_processor_core_util_util",
@@ -2721,8 +2724,6 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/core/dataframe/adhoc_dataframe_builder.cc",
         "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h",
-        "src/trace_processor/core/dataframe/arrow_deserializer.cc",
-        "src/trace_processor/core/dataframe/arrow_deserializer.h",
         "src/trace_processor/core/dataframe/arrow_internal.h",
         "src/trace_processor/core/dataframe/arrow_serializer.cc",
         "src/trace_processor/core/dataframe/arrow_serializer.h",
@@ -2785,6 +2786,19 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/tree_order.h",
         "src/trace_processor/core/exec/window.cc",
         "src/trace_processor/core/exec/window.h",
+    ],
+)
+
+# GN target: //src/trace_processor/core/parquet:parquet
+perfetto_filegroup(
+    name = "src_trace_processor_core_parquet_parquet",
+    srcs = [
+        "src/trace_processor/core/parquet/parquet_codec.cc",
+        "src/trace_processor/core/parquet/parquet_codec.h",
+        "src/trace_processor/core/parquet/parquet_scannable.cc",
+        "src/trace_processor/core/parquet/parquet_scannable.h",
+        "src/trace_processor/core/parquet/parquet_serializer.cc",
+        "src/trace_processor/core/parquet/parquet_serializer.h",
     ],
 )
 
@@ -14054,6 +14068,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_dataframe_dataframe",
         ":src_trace_processor_core_dataframe_storage",
         ":src_trace_processor_core_exec_exec",
+        ":src_trace_processor_core_parquet_parquet",
         ":src_trace_processor_core_plugin_plugin",
         ":src_trace_processor_core_tree_tree",
         ":src_trace_processor_core_util_util",
@@ -14103,6 +14118,7 @@ perfetto_cc_library(
         ":src_trace_processor_importers_systrace_systrace_parser",
         ":src_trace_processor_io",
         ":src_trace_processor_lib",
+        ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
         ":src_trace_processor_perfetto_sql_engine_engine",

@@ -31,11 +31,15 @@
 #include "perfetto/ext/base/version.h"
 #include "src/trace_processor/core/dataframe/arrow_serializer.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
+#include "src/trace_processor/core/exec/scannable.h"
+#include "src/trace_processor/core/parquet/parquet_serializer.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/plugins/trace_export/perfetto_export_manifest.h"
 #include "src/trace_processor/plugins/trace_export/perfetto_export_reader.h"
 #include "src/trace_processor/trace_reader_registry.h"
 #include "src/trace_processor/util/decompressor.h"
+#include "src/trace_processor/util/simple_json_serializer.h"
 #include "src/trace_processor/util/tar_writer.h"
 
 namespace perfetto::trace_processor::trace_export {
@@ -93,6 +97,14 @@ class TraceExportPlugin : public Plugin<TraceExportPlugin> {
     state_.dataframes = &dataframes;
   }
 
+  void CollectScannableOverrides(
+      std::vector<std::pair<std::string, core::exec::Scannable*>>* out)
+      override {
+    for (const auto& [name, scannable] : state_.opened_scannables) {
+      out->emplace_back(name, scannable.get());
+    }
+  }
+
  private:
   PerfettoExportPluginState state_;
 };
@@ -128,7 +140,8 @@ void RegisterPlugin() {
 base::Status WriteExport(const std::vector<PluginDataframe>& dataframes,
                          const StringPool& pool,
                          TraceProcessor::ExportFormat format,
-                         TraceProcessor::ExportOutput* output) {
+                         TraceProcessor::ExportOutput* output,
+                         std::pair<int64_t, int64_t> trace_bounds) {
   if (!output) {
     return base::ErrStatus("Export output is null");
   }
@@ -145,34 +158,101 @@ base::Status WriteExport(const std::vector<PluginDataframe>& dataframes,
   }
 
   util::TarWriter tar(std::make_unique<ExportTarWriterSink>(output));
-  if (format == TraceProcessor::ExportFormat::kArrowTar ||
-      format == TraceProcessor::ExportFormat::kArrowZstdTar ||
-      format == TraceProcessor::ExportFormat::kPerfetto) {
-    bool perfetto = format == TraceProcessor::ExportFormat::kPerfetto;
+  if (format == TraceProcessor::ExportFormat::kPerfetto) {
     std::vector<const PluginDataframe*> tables;
     for (const PluginDataframe& table : dataframes) {
-      if (perfetto && (table.dataframe->row_count() == 0 ||
-                       IsSkippedPerfettoTable(table.name))) {
+      if (table.dataframe->row_count() == 0 ||
+          IsSkippedPerfettoTable(table.name)) {
         continue;
       }
       tables.push_back(&table);
     }
-    if (perfetto) {
-      std::string manifest =
-          SerializePerfettoExportManifest(tables, base::GetVersionString());
-      RETURN_IF_ERROR(tar.AddFile(
-          kPerfettoManifestFileName,
-          reinterpret_cast<const uint8_t*>(manifest.data()), manifest.size()));
-    }
-    core::dataframe::ArrowSerializer serializer(
-        perfetto ? core::dataframe::ArrowSerializer::IdColumnMode::kOmit
-                 : core::dataframe::ArrowSerializer::IdColumnMode::kInclude,
-        perfetto ? core::dataframe::ArrowSparseColumns::kSplit
-                 : core::dataframe::ArrowSparseColumns::kExpand,
-        perfetto || compressed ? core::dataframe::ArrowCompression::kZstd
-                               : core::dataframe::ArrowCompression::kNone);
+
+    struct IndexEntry {
+      std::string path;
+      uint64_t offset;
+      uint64_t size;
+    };
+    std::vector<IndexEntry> index_entries;
+    uint64_t cur_off = 0;
+    auto round_up_512 = [](uint64_t n) -> uint64_t {
+      return (n + 511u) & ~uint64_t{511u};
+    };
+    auto add_indexed = [&](const std::string& name, const uint8_t* data,
+                           size_t len) -> base::Status {
+      uint64_t data_off = cur_off + 512u;
+      RETURN_IF_ERROR(tar.AddFile(name, data, len));
+      cur_off += 512u + round_up_512(len);
+      index_entries.push_back({name, data_off, len});
+      return base::OkStatus();
+    };
+
+    // 1. Write perfetto_manifest.json first so streaming readers see schemas
+    //    before any table arrives.
+    std::string manifest =
+        SerializePerfettoExportManifest(tables, base::GetVersionString());
+    RETURN_IF_ERROR(add_indexed(
+        kPerfettoManifestFileName,
+        reinterpret_cast<const uint8_t*>(manifest.data()), manifest.size()));
+
+    // 2. Write each non-empty table as a .parquet member.
+    std::vector<uint8_t> parquet_buf;
     for (const PluginDataframe* table : tables) {
-      RETURN_IF_ERROR(WriteArrowTable(&tar, *table, pool, &serializer));
+      parquet_buf.clear();
+      core::exec::DataframeScannable scannable(table->dataframe);
+      RETURN_IF_ERROR(
+          core::parquet::SerializeToParquet(scannable, &parquet_buf));
+      RETURN_IF_ERROR(add_indexed(table->name + ".parquet", parquet_buf.data(),
+                                  parquet_buf.size()));
+    }
+
+    // 3. Append hidden .perfetto_index.json (exact member offsets/sizes) and
+    //    fixed 1-block .perfetto_footer.json at file_size - 2048 so random
+    //    access readers locate every member without scanning tar headers.
+    std::string index_json =
+        json::SerializeJson([&](json::JsonValueSerializer&& root) {
+          std::move(root).WriteDict([&](json::JsonDictSerializer& top) {
+            if (trace_bounds.first != 0 || trace_bounds.second != 0) {
+              top.AddArray("trace_bounds", [&](json::JsonArraySerializer& arr) {
+                arr.AppendInt(trace_bounds.first);
+                arr.AppendInt(trace_bounds.second);
+              });
+            }
+            top.AddArray("members", [&](json::JsonArraySerializer& arr) {
+              for (const IndexEntry& e : index_entries) {
+                arr.AppendDict([&](json::JsonDictSerializer& d) {
+                  d.AddString("path", e.path);
+                  d.AddUint("offset", e.offset);
+                  d.AddUint("size", e.size);
+                });
+              }
+            });
+          });
+        });
+    uint64_t index_offset = cur_off + 512u;
+    RETURN_IF_ERROR(tar.AddFile(kPerfettoArchiveIndexFileName, index_json));
+    cur_off += 512u + round_up_512(index_json.size());
+
+    std::string footer_json =
+        json::SerializeJson([&](json::JsonValueSerializer&& root) {
+          std::move(root).WriteDict([&](json::JsonDictSerializer& top) {
+            top.AddUint("index_offset", index_offset);
+            top.AddUint("index_size", index_json.size());
+          });
+        });
+    PERFETTO_CHECK(footer_json.size() <= 512u);
+    RETURN_IF_ERROR(tar.AddFile(kPerfettoArchiveFooterFileName, footer_json));
+    return tar.Finalize();
+  }
+
+  if (format == TraceProcessor::ExportFormat::kArrowTar ||
+      format == TraceProcessor::ExportFormat::kArrowZstdTar) {
+    core::dataframe::ArrowSerializer serializer(
+        core::dataframe::ArrowSerializer::IdColumnMode::kInclude,
+        compressed ? core::dataframe::ArrowCompression::kZstd
+                   : core::dataframe::ArrowCompression::kNone);
+    for (const PluginDataframe& table : dataframes) {
+      RETURN_IF_ERROR(WriteArrowTable(&tar, table, pool, &serializer));
     }
   }
   return tar.Finalize();

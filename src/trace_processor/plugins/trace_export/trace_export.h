@@ -17,6 +17,8 @@
 #ifndef SRC_TRACE_PROCESSOR_PLUGINS_TRACE_EXPORT_TRACE_EXPORT_H_
 #define SRC_TRACE_PROCESSOR_PLUGINS_TRACE_EXPORT_TRACE_EXPORT_H_
 
+#include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -41,7 +43,8 @@ void RegisterPlugin();
 base::Status WriteExport(const std::vector<PluginDataframe>& dataframes,
                          const StringPool& pool,
                          TraceProcessor::ExportFormat format,
-                         TraceProcessor::ExportOutput* output);
+                         TraceProcessor::ExportOutput* output,
+                         std::pair<int64_t, int64_t> trace_bounds = {0, 0});
 
 }  // namespace perfetto::trace_processor::trace_export
 

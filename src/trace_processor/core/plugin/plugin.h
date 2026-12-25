@@ -28,6 +28,10 @@
 
 namespace perfetto::trace_processor {
 
+namespace core::exec {
+class Scannable;
+}  // namespace core::exec
+
 class PerfettoSqlConnection;
 class TraceProcessorContext;
 class TraceReaderRegistry;
@@ -91,6 +95,11 @@ class PluginBase {
 
   virtual uint64_t GetBoundsMutationCount();
   virtual std::pair<int64_t, int64_t> GetTimestampBounds();
+
+  // Called after parsing finishes to collect any Scannable table overrides
+  // owned by this plugin (e.g., Parquet tables loaded by trace_export).
+  virtual void CollectScannableOverrides(
+      std::vector<std::pair<std::string, core::exec::Scannable*>>*);
 
   // --- Framework-managed fields. Set by TraceProcessorImpl after creation. ---
   TraceProcessorContext* trace_context_ = nullptr;

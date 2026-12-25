@@ -185,7 +185,7 @@ void WriteColumns(json::JsonArraySerializer& columns,
 
 void WriteFile(json::JsonDictSerializer& file, const PluginDataframe& table) {
   DataframeSpec spec = table.dataframe->CreateSpec();
-  file.AddString("path", table.name + ".arrow");
+  file.AddString("path", table.name + ".parquet");
   file.AddDict(
       "__exported_table_schema", [&](json::JsonDictSerializer& schema) {
         schema.AddInt("format", kPerfettoExportFormatVersion);
