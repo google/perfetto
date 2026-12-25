@@ -145,6 +145,41 @@ base::Status AddTracebackIfNeeded(base::Status status,
   return status;
 }
 
+// Fails if a pipeline nested in SQL no longer outputs what it did when the SQL
+// was written.
+base::Status CheckOutputs(const pipeline::RowIterator& rows,
+                          std::string_view outputs) {
+  std::vector<std::string> names;
+  for (uint32_t i = 0; i < rows.column_count(); ++i) {
+    names.push_back(rows.column_name(i));
+  }
+  if (base::Join(names, ",") != outputs) {
+    return base::ErrStatus(
+        "Pipeline: its outputs have changed from (%s) to (%s): create what "
+        "contains it again",
+        std::string(outputs).c_str(), base::Join(names, ",").c_str());
+  }
+  return base::OkStatus();
+}
+
+// Reads the rest of a pipeline's rows, as a statement is stepped to its end.
+base::Status Drain(PerfettoSqlConnection::PipelineRows* rows) {
+  while (rows->has_row) {
+    rows->has_row = rows->rows.Next();
+  }
+  return rows->rows.status();
+}
+
+base::Status CheckPipelineRead(const PerfettoSqlConnection::ExecutionResult& r,
+                               bool read_pipelines) {
+  if (r.pipeline && !read_pipelines) {
+    return base::ErrStatus(
+        "A pipeline cannot be read here: read it from SQL, as "
+        "SELECT * FROM (<pipeline>)");
+  }
+  return base::OkStatus();
+}
+
 // This function is used when the PerfettoSQL has been fully executed by the
 // PerfettoSqlConnection and a SqlSoruce is needed for SQLite to execute.
 SqlSource RewriteToDummySql(const SqlSource& source) {
@@ -227,15 +262,10 @@ ValidateAndGetEffectiveSchema(
   return effective_schema;
 }
 
-base::StatusOr<std::vector<std::string>> GetColumnNamesFromSelectStatement(
-    const SqliteConnection::PreparedStatement& stmt,
-    const char* tag) {
-  auto columns =
-      static_cast<uint32_t>(sqlite3_column_count(stmt.sqlite_stmt()));
-  std::vector<std::string> column_names;
-  for (uint32_t i = 0; i < columns; ++i) {
-    std::string col_name =
-        sqlite3_column_name(stmt.sqlite_stmt(), static_cast<int>(i));
+base::Status CheckColumnNames(const std::vector<std::string>& column_names,
+                              const char* tag) {
+  for (uint32_t i = 0; i < column_names.size(); ++i) {
+    const std::string& col_name = column_names[i];
     if (col_name.empty()) {
       return base::ErrStatus("%s: column %u: name must not be empty", tag, i);
     }
@@ -251,10 +281,69 @@ base::StatusOr<std::vector<std::string>> GetColumnNamesFromSelectStatement(
           "characters and underscores.",
           tag, i, col_name.c_str());
     }
-    column_names.push_back(col_name);
   }
+  return base::OkStatus();
+}
+
+base::StatusOr<std::vector<std::string>> GetColumnNamesFromSelectStatement(
+    const SqliteConnection::PreparedStatement& stmt,
+    const char* tag) {
+  auto columns =
+      static_cast<uint32_t>(sqlite3_column_count(stmt.sqlite_stmt()));
+  std::vector<std::string> column_names;
+  for (uint32_t i = 0; i < columns; ++i) {
+    column_names.emplace_back(
+        sqlite3_column_name(stmt.sqlite_stmt(), static_cast<int>(i)));
+  }
+  RETURN_IF_ERROR(CheckColumnNames(column_names, tag));
   return column_names;
 }
+
+// Reads the cells of a pipeline's current row into a dataframe builder.
+struct PipelineRowFetcher : public dataframe::ValueFetcher {
+  enum class Type { kInt64, kDouble, kString, kNull, kBytes };
+  static constexpr Type kInt64 = Type::kInt64;
+  static constexpr Type kDouble = Type::kDouble;
+  static constexpr Type kString = Type::kString;
+  static constexpr Type kNull = Type::kNull;
+  static constexpr Type kBytes = Type::kBytes;
+
+  Type GetValueType(uint32_t column) {
+    rows->Cell(column, *this);
+    return type;
+  }
+  int64_t GetInt64Value(uint32_t) const { return int_value; }
+  double GetDoubleValue(uint32_t) const { return double_value; }
+  const char* GetStringValue(uint32_t) const { return string_value; }
+
+  void OnCell(int64_t v) {
+    type = kInt64;
+    int_value = v;
+  }
+  void OnCell(uint32_t v) {
+    type = kInt64;
+    int_value = v;
+  }
+  void OnCell(int32_t v) {
+    type = kInt64;
+    int_value = v;
+  }
+  void OnCell(double v) {
+    type = kDouble;
+    double_value = v;
+  }
+  void OnCell(NullTermStringView v) {
+    type = kString;
+    string_value = v.data();
+  }
+  void OnCell(std::nullptr_t) { type = kNull; }
+
+  const pipeline::RowIterator* rows = nullptr;
+  Type type = kNull;
+  int64_t int_value = 0;
+  double double_value = 0;
+  const char* string_value = nullptr;
+};
 
 constexpr std::array<std::string_view, 8> kTokensAllowedInMacro{
     "ColumnNameList", "_ProjectionFragment", "_TableNameList",  "ColumnName",
@@ -550,8 +639,13 @@ std::unique_ptr<PerfettoSqlParser> PerfettoSqlConnection::AcquireParser(
 
 base::StatusOr<PerfettoSqlConnection::ExecutionStats>
 PerfettoSqlConnection::Execute(SqlSource sql) {
-  auto res = ExecuteUntilLastStatement(std::move(sql));
+  auto res = ExecuteUntilLastStatement(std::move(sql), /*interruptible=*/false,
+                                       /*read_pipelines=*/true);
   RETURN_IF_ERROR(res.status());
+  if (res->pipeline) {
+    RETURN_IF_ERROR(Drain(&*res->pipeline));
+    return res->stats;
+  }
   if (res->stmt.IsDone()) {
     return res->stats;
   }
@@ -605,20 +699,28 @@ PerfettoSqlConnection::Transaction::~Transaction() {
 
 base::StatusOr<PerfettoSqlConnection::ExecutionResult>
 PerfettoSqlConnection::ExecuteUntilLastStatement(SqlSource sql_source,
-                                                 bool interruptible) {
+                                                 bool interruptible,
+                                                 bool read_pipelines) {
   auto result = ExecuteStatements(std::move(sql_source),
                                   /*end_offset=*/nullptr, interruptible);
   RETURN_IF_ERROR(result.status());
   PERFETTO_CHECK(result->has_value());
+  RETURN_IF_ERROR(CheckPipelineRead(**result, read_pipelines));
   return std::move(**result);
 }
 
 base::StatusOr<std::optional<PerfettoSqlConnection::ExecutionResult>>
 PerfettoSqlConnection::ExecuteNextStatement(SqlSource sql_source,
                                             uint32_t* end_offset,
-                                            bool interruptible) {
+                                            bool interruptible,
+                                            bool read_pipelines) {
   PERFETTO_DCHECK(end_offset);
-  return ExecuteStatements(std::move(sql_source), end_offset, interruptible);
+  auto result =
+      ExecuteStatements(std::move(sql_source), end_offset, interruptible);
+  if (result.ok() && result->has_value()) {
+    RETURN_IF_ERROR(CheckPipelineRead(**result, read_pipelines));
+  }
+  return result;
 }
 
 base::StatusOr<std::optional<PerfettoSqlConnection::ExecutionResult>>
@@ -729,6 +831,12 @@ PerfettoSqlConnection::ProcessFrame(size_t frame_idx) {
     }
     const auto& stmt = parser->statement();
 
+    // Finish the previous statement if it was a pipeline.
+    if (auto& rows = execution_stack_[frame_idx].current_pipeline) {
+      RETURN_IF_ERROR(Drain(&*rows));
+      rows.reset();
+    }
+
     // Vanilla SQLite is inlined; PerfettoSQL extensions detour through
     // ResolveExtensionStatement, which executes them and returns a dummy
     // statement to prepare.
@@ -783,6 +891,11 @@ PerfettoSqlConnection::ProcessFrame(size_t frame_idx) {
 
     IncrementCountForStmt(*current,
                           &execution_stack_[frame_idx].accumulated_stats);
+    if (const auto& rows = execution_stack_[frame_idx].current_pipeline;
+        rows && rows->has_row) {
+      execution_stack_[frame_idx]
+          .accumulated_stats.statement_count_with_output++;
+    }
 
     // Yield if a child frame was pushed.
     if (execution_stack_.size() > frame_idx + 1) {
@@ -807,11 +920,16 @@ PerfettoSqlConnection::ProcessFrame(size_t frame_idx) {
     }
     // Dummy statements of transpiled PerfettoSQL statements have no result
     // set: don't leak the dummy's phantom column.
-    frame.accumulated_stats.column_count =
-        frame.current_stmt_is_dummy
-            ? 0u
-            : static_cast<uint32_t>(
-                  sqlite3_column_count(frame.current_stmt->sqlite_stmt()));
+    if (frame.current_pipeline) {
+      frame.accumulated_stats.column_count =
+          frame.current_pipeline->rows.column_count();
+    } else {
+      frame.accumulated_stats.column_count =
+          frame.current_stmt_is_dummy
+              ? 0u
+              : static_cast<uint32_t>(
+                    sqlite3_column_count(frame.current_stmt->sqlite_stmt()));
+    }
     return FrameResult::kReturnResult;
   }
 
@@ -831,7 +949,15 @@ base::StatusOr<SqlSource> PerfettoSqlConnection::ResolveExtensionStatement(
   // parser-owned heap storage across calls that reallocate |execution_stack_|.
   auto stmt = execution_stack_[frame_idx].parser->TakeStatement();
   const auto& stmt_sql = execution_stack_[frame_idx].parser->statement_sql();
-  if (const auto* cf = std::get_if<PerfettoSqlParser::CreateFunction>(&stmt)) {
+  if (auto* pipe = std::get_if<PerfettoSqlParser::Pipeline>(&stmt)) {
+    auto rows = RunPipeline(std::move(pipe->statement));
+    RETURN_IF_ERROR(AddTracebackIfNeeded(rows.status(), stmt_sql));
+    bool has_row = rows->Open();
+    RETURN_IF_ERROR(AddTracebackIfNeeded(rows->status(), stmt_sql));
+    execution_stack_[frame_idx].current_pipeline =
+        PipelineRows{std::move(*rows), has_row};
+  } else if (const auto* cf =
+                 std::get_if<PerfettoSqlParser::CreateFunction>(&stmt)) {
     RETURN_IF_ERROR(AddTracebackIfNeeded(ExecuteCreateFunction(*cf), stmt_sql));
   } else if (auto* cst = std::get_if<PerfettoSqlParser::CreateTable>(&stmt)) {
     RETURN_IF_ERROR(
@@ -925,7 +1051,8 @@ PerfettoSqlConnection::ExecuteStatementsImpl(SqlSource sql_source,
           *end_offset = frame.parser->statement_end_offset();
         }
         ExecutionResult res{std::move(*frame.current_stmt),
-                            frame.accumulated_stats};
+                            frame.accumulated_stats,
+                            std::move(frame.current_pipeline)};
         if (!cached_parser_) {
           cached_parser_ = std::move(frame.parser);
         }
@@ -1021,26 +1148,57 @@ base::Status PerfettoSqlConnection::ExecuteCreateTable(
                     [&create_table](metatrace::Record* record) {
                       record->AddArg("table_name", create_table.name);
                     });
-  auto stmt = connection_->PrepareStatement(std::move(create_table.body));
-  RETURN_IF_ERROR(stmt.status());
-  ASSIGN_OR_RETURN(auto column_names, GetColumnNamesFromSelectStatement(
-                                          stmt, "CREATE PERFETTO TABLE"));
+  // A body which is a pipeline is read without SQLite.
+  std::optional<SqliteConnection::PreparedStatement> stmt;
+  std::optional<pipeline::RowIterator> rows;
+  std::vector<std::string> column_names;
+  if (auto* sql = std::get_if<SqlSource>(&create_table.body)) {
+    stmt = connection_->PrepareStatement(std::move(*sql));
+    RETURN_IF_ERROR(stmt->status());
+    ASSIGN_OR_RETURN(column_names, GetColumnNamesFromSelectStatement(
+                                       *stmt, "CREATE PERFETTO TABLE"));
+  } else {
+    ASSIGN_OR_RETURN(
+        rows, RunPipeline(std::move(
+                  std::get<pipeline::PreparedStatement>(create_table.body))));
+    for (uint32_t i = 0; i < rows->column_count(); ++i) {
+      column_names.push_back(rows->column_name(i));
+    }
+    RETURN_IF_ERROR(CheckColumnNames(column_names, "CREATE PERFETTO TABLE"));
+  }
   ASSIGN_OR_RETURN(auto schema, ValidateAndGetEffectiveSchema(
                                     column_names, create_table.schema,
                                     "CREATE PERFETTO TABLE"));
   ASSIGN_OR_RETURN(auto types, GetTypesFromSelectStatement(
                                    false, schema, column_names,
                                    create_table.name, "CREATE PERFETTO TABLE"));
-  stmt.Step();
-  RETURN_IF_ERROR(stmt.status());
-  SqliteDataframeBuilderOptions options;
-  options.column_types = std::move(types);
   const std::string error_context =
       "CREATE PERFETTO TABLE(" + create_table.name + ")";
-  ASSIGN_OR_RETURN(auto builder, BuildRuntimeDataframeFromSqliteStatement(
-                                     pool_, std::move(column_names), &stmt,
-                                     error_context, std::move(options)));
-  ASSIGN_OR_RETURN(auto dataframe, std::move(builder).Build());
+  std::optional<dataframe::RuntimeDataframeBuilder> builder;
+  if (stmt) {
+    stmt->Step();
+    RETURN_IF_ERROR(stmt->status());
+    SqliteDataframeBuilderOptions options;
+    options.column_types = std::move(types);
+    ASSIGN_OR_RETURN(builder, BuildRuntimeDataframeFromSqliteStatement(
+                                  pool_, std::move(column_names), &*stmt,
+                                  error_context, std::move(options)));
+  } else {
+    builder.emplace(
+        std::move(column_names), pool_,
+        dataframe::RuntimeDataframeBuilder::Options{
+            std::move(types), dataframe::NullabilityType::kSparseNull});
+    PipelineRowFetcher fetcher;
+    fetcher.rows = &*rows;
+    for (bool has_row = rows->Open(); has_row; has_row = rows->Next()) {
+      if (!builder->AddRow(&fetcher)) {
+        return base::ErrStatus("%s: %s", error_context.c_str(),
+                               builder->status().c_message());
+      }
+    }
+    RETURN_IF_ERROR(rows->status());
+  }
+  ASSIGN_OR_RETURN(auto dataframe, std::move(*builder).Build());
 
   base::StackString<1024> drop("DROP TABLE IF EXISTS %s;",
                                create_table.name.c_str());
@@ -1116,8 +1274,9 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
                     std::to_string(pushed.offset);
   if (const auto* cached = compiled_pipelines_.Find(key)) {
     // A table it reads may have changed since: it is compiled again then.
-    auto rows = RunPipeline(**cached, outputs, args);
+    auto rows = RunPipeline(**cached, args);
     if (rows.ok()) {
+      RETURN_IF_ERROR(CheckOutputs(*rows, outputs));
       return rows;
     }
     compiled_pipelines_.Erase(key);
@@ -1136,9 +1295,12 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
   // as views, are read when it runs.
   compiled->sql_args = compiled->statement.MoveSqlSourcesToArgs(
       static_cast<uint32_t>(passed.size()));
-  auto rows = RunPipeline(*compiled, outputs, args);
+  auto rows = RunPipeline(*compiled, args);
   if (!rows.ok()) {
     return sql.AddTraceback(0, rows.status());
+  }
+  if (base::Status status = CheckOutputs(*rows, outputs); !status.ok()) {
+    return sql.AddTraceback(0, status);
   }
   if (compiled_pipelines_.size() >= kMaxCompiledPipelines) {
     compiled_pipelines_.Clear();
@@ -1149,18 +1311,7 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
 
 base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::RunPipeline(
     const CompiledPipeline& compiled,
-    std::string_view outputs,
     base::Span<const dataframe::Dataframe* const> args) {
-  std::vector<std::string> names;
-  for (uint32_t i = 0; i < compiled.statement.column_count(); ++i) {
-    names.push_back(compiled.statement.column_name(i));
-  }
-  if (base::Join(names, ",") != outputs) {
-    return base::ErrStatus(
-        "Pipeline: its outputs have changed from (%s) to (%s): create what "
-        "contains it again",
-        std::string(outputs).c_str(), base::Join(names, ",").c_str());
-  }
   std::vector<const dataframe::Dataframe*> inputs(args.begin(), args.end());
   std::vector<std::shared_ptr<const dataframe::Dataframe>> read;
   for (const std::string& arg : compiled.sql_args) {
@@ -1174,6 +1325,13 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::RunPipeline(
   }
   return compiled.statement.ExecuteRows(
       pipeline::ExecutionContext{pool_, catalog_.get(), inputs});
+}
+
+base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::RunPipeline(
+    pipeline::PreparedStatement statement) {
+  CompiledPipeline compiled{std::move(statement), {}};
+  compiled.sql_args = compiled.statement.MoveSqlSourcesToArgs(0);
+  return RunPipeline(compiled, {});
 }
 
 std::optional<std::string> PerfettoSqlConnection::FindPipelineView(

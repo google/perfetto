@@ -86,10 +86,14 @@ class PerfettoSqlParser {
     bool replace;
     std::string name;
     std::vector<sql_argument::ArgumentDefinition> schema;
-    SqlSource body;
+    // SQL, or a pipeline, compiled.
+    using Body = std::variant<SqlSource, pipeline::PreparedStatement>;
+    Body body;
   };
-  // Indicates that the specified SQL was a pipeline: FROM followed by `|>`
-  // stages.
+  // Indicates that the specified SQL was a pipeline, compiled.
+  struct Pipeline {
+    pipeline::PreparedStatement statement;
+  };
   // Indicates that the specified SQL was a CREATE PERFETTO VIEW statement
   // with the following parameters.
   struct CreateView {
@@ -146,6 +150,7 @@ class PerfettoSqlParser {
                                  CreateView,
                                  DropIndex,
                                  Include,
+                                 Pipeline,
                                  Pragma,
                                  SqliteSql>;
 
