@@ -194,7 +194,7 @@ TEST(ArrowDeserializerTest, RoundTripNonZeroStartOffset) {
 inline constexpr auto kUint32DenseNull = CreateTypedDataframeSpec(
     {"_auto_id", "val"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(Uint32{}, DenseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(Uint32{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripUint32DenseNull) {
   StringPool pool;
@@ -220,7 +220,7 @@ TEST(ArrowDeserializerTest, RoundTripUint32DenseNull) {
 inline constexpr auto kInt64SparsePopcountAlways = CreateTypedDataframeSpec(
     {"_auto_id", "val"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(Int64{}, SparseNullWithPopcountAlways{}, Unsorted{}));
+    CreateTypedColumnSpec(Int64{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripInt64SparseNullPopcountAlways) {
   StringPool pool;
@@ -262,9 +262,7 @@ TEST(ArrowDeserializerTest, RoundTripSparseNullAcrossWordBoundary) {
 inline constexpr auto kInt32SparseUntilFinalization = CreateTypedDataframeSpec(
     {"_auto_id", "val"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(Int32{},
-                          SparseNullWithPopcountUntilFinalization{},
-                          Unsorted{}));
+    CreateTypedColumnSpec(Int32{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripInt32SparseNullPopcountUntilFinalization) {
   StringPool pool;
@@ -280,7 +278,7 @@ TEST(ArrowDeserializerTest, RoundTripInt32SparseNullPopcountUntilFinalization) {
 inline constexpr auto kInt32Sparse = CreateTypedDataframeSpec(
     {"_auto_id", "val"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(Int32{}, SparseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(Int32{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripPlainSparseNull) {
   StringPool pool;
@@ -292,7 +290,7 @@ TEST(ArrowDeserializerTest, RoundTripPlainSparseNull) {
   ASSERT_OK(dst_or);
   Dataframe dst = std::move(*dst_or);
 
-  // Plain SparseNull deliberately has no random-access API. Serializing again
+  // Plain Nullable deliberately has no random-access API. Serializing again
   // verifies its physical storage and validity bitmap instead.
   EXPECT_EQ(Serialize(dst, pool), serialized);
 }
@@ -325,7 +323,7 @@ TEST(ArrowDeserializerTest, RoundTripSplitPlainSparseNull) {
                     std::optional<int32_t>{-2}, std::optional<int32_t>{7});
   auto dst = RoundTrip(kInt32Sparse, src, &pool, ArrowSparseColumns::kSplit);
 
-  // Plain SparseNull has no random-access API.
+  // Plain Nullable has no random-access API.
   EXPECT_EQ(Serialize(dst, pool), Serialize(src, pool));
 }
 
@@ -410,7 +408,7 @@ TEST(ArrowDeserializerTest, RoundTripAllNullSparseColumn) {
 inline constexpr auto kDoubleDenseNull = CreateTypedDataframeSpec(
     {"_auto_id", "val"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(Double{}, DenseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(Double{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripDoubleDenseNull) {
   StringPool pool;
@@ -487,9 +485,7 @@ TEST(ArrowDeserializerTest, RoundTripUnalignedInput) {
 inline constexpr auto kStringSparse = CreateTypedDataframeSpec(
     {"_auto_id", "name"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(String{},
-                          SparseNullWithPopcountAlways{},
-                          Unsorted{}));
+    CreateTypedColumnSpec(String{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripStringSparseNull) {
   StringPool pool;
@@ -535,7 +531,7 @@ TEST(ArrowDeserializerTest, RoundTripSplitStringSparseNull) {
 inline constexpr auto kStringDenseNull = CreateTypedDataframeSpec(
     {"_auto_id", "name"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(String{}, DenseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(String{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripStringDenseNull) {
   StringPool pool;
@@ -557,7 +553,7 @@ inline constexpr auto kMultiColumn = CreateTypedDataframeSpec(
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
     CreateTypedColumnSpec(Int64{}, NonNull{}, Sorted{}),
     CreateTypedColumnSpec(String{}, NonNull{}, Unsorted{}),
-    CreateTypedColumnSpec(Double{}, DenseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(Double{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripMultiColumn) {
   StringPool pool;
@@ -621,10 +617,10 @@ inline constexpr auto kMixedNullability = CreateTypedDataframeSpec(
     {"_auto_id", "ts", "sparse", "name", "dense", "empty"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
     CreateTypedColumnSpec(Int64{}, NonNull{}, Sorted{}),
-    CreateTypedColumnSpec(Int32{}, SparseNullWithPopcountAlways{}, Unsorted{}),
-    CreateTypedColumnSpec(String{}, SparseNullWithPopcountAlways{}, Unsorted{}),
-    CreateTypedColumnSpec(Double{}, DenseNull{}, Unsorted{}),
-    CreateTypedColumnSpec(Int64{}, SparseNullWithPopcountAlways{}, Unsorted{}));
+    CreateTypedColumnSpec(Int32{}, Nullable{}, Unsorted{}),
+    CreateTypedColumnSpec(String{}, Nullable{}, Unsorted{}),
+    CreateTypedColumnSpec(Double{}, Nullable{}, Unsorted{}),
+    CreateTypedColumnSpec(Int64{}, Nullable{}, Unsorted{}));
 
 TEST(ArrowDeserializerTest, RoundTripSplitMixedColumns) {
   StringPool pool;

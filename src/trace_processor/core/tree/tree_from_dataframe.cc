@@ -43,21 +43,51 @@ namespace perfetto::trace_processor::core {
 namespace {
 
 template <typename T>
-Slab<uint8_t> GatherColumnData(base::Span<const T> values,
-                               base::Span<const uint32_t> order,
-                               const BitVector* source_non_null,
-                               BitVector* output_non_null) {
-  auto bytes = static_cast<uint64_t>(values.size()) * sizeof(T);
+Slab<uint8_t> CopyChunkedToSlab(
+    const dataframe::internal::ChunkedStorage<T>& values,
+    uint32_t n) {
+  auto slab = Slab<uint8_t>::Alloc(static_cast<uint64_t>(n) * sizeof(T));
+  T* dst = reinterpret_cast<T*>(slab.data());
+  uint32_t remaining = n;
+  for (uint32_t c = 0; c < values.chunk_count(); ++c) {
+    uint32_t len = std::min(kChunkSize, remaining);
+    memcpy(dst, values.chunk_data(c), len * sizeof(T));
+    dst += len;
+    remaining -= len;
+  }
+  return slab;
+}
+
+BitVector CopyChunkedBitsToBitVector(const dataframe::internal::ChunkedBits& bv,
+                                     uint32_t row_count) {
+  if (bv.chunk_count() == 0) {
+    return {};
+  }
+  BitVector out = BitVector::CreateWithSize(row_count, false);
+  for (uint32_t c = 0; c < bv.chunk_count(); ++c) {
+    uint32_t c_rows = std::min(kChunkSize, row_count - (c << kChunkBits));
+    uint32_t words = (c_rows + 63) >> 6;
+    memcpy(out.data() + static_cast<size_t>(c) * ChunkBits::kWords,
+           bv.chunk(c).data(), words * sizeof(uint64_t));
+  }
+  return out;
+}
+
+template <typename T>
+Slab<uint8_t> GatherColumnData(
+    const dataframe::internal::ChunkedStorage<T>& values,
+    base::Span<const uint32_t> order,
+    const dataframe::internal::ChunkedBits* source_non_null,
+    BitVector* output_non_null) {
+  auto bytes = static_cast<uint64_t>(order.size()) * sizeof(T);
   auto slab = Slab<uint8_t>::Alloc(bytes);
-  T* output_data = reinterpret_cast<T*>(slab.data());
-  base::Span<T> output(output_data, output_data + order.size());
-  if (source_non_null) {
-    PERFETTO_DCHECK(output_non_null);
-    core::ops::GatherNullableRows(values, *source_non_null, output,
-                                  output_non_null, order);
-  } else {
-    PERFETTO_DCHECK(!output_non_null);
-    core::ops::GatherRows(values, output, order);
+  T* dst = reinterpret_cast<T*>(slab.data());
+  for (uint32_t i = 0; i < order.size(); ++i) {
+    uint32_t src = order[i];
+    dst[i] = values[src];
+    if (source_non_null && source_non_null->is_set(src)) {
+      output_non_null->set(i);
+    }
   }
   return slab;
 }
@@ -67,16 +97,16 @@ Tree::Column MoveRawColumn(dataframe::AdhocDataframeBuilder::RawColumn& rc) {
   if (rc.storage) {
     if (rc.storage->type().Is<Int64>()) {
       tc.type = Tree::Column::Type(Int64{});
-      auto& values = rc.storage->unchecked_get<Int64>();
-      tc.data = std::move(values).TakeSlab().TakeAsBytes();
+      tc.data =
+          CopyChunkedToSlab(rc.storage->unchecked_get<Int64>(), rc.row_count);
     } else if (rc.storage->type().Is<Double>()) {
       tc.type = Tree::Column::Type(Double{});
-      auto& values = rc.storage->unchecked_get<Double>();
-      tc.data = std::move(values).TakeSlab().TakeAsBytes();
+      tc.data =
+          CopyChunkedToSlab(rc.storage->unchecked_get<Double>(), rc.row_count);
     } else if (rc.storage->type().Is<String>()) {
       tc.type = Tree::Column::Type(String{});
-      auto& values = rc.storage->unchecked_get<String>();
-      tc.data = std::move(values).TakeSlab().TakeAsBytes();
+      tc.data =
+          CopyChunkedToSlab(rc.storage->unchecked_get<String>(), rc.row_count);
     } else {
       PERFETTO_FATAL("Unexpected storage type in raw column");
     }
@@ -84,7 +114,7 @@ Tree::Column MoveRawColumn(dataframe::AdhocDataframeBuilder::RawColumn& rc) {
     // Columns which never saw a value have no storage and no value type.
     tc.type = Tree::Column::Type(Null{});
   }
-  tc.null_bv = std::move(rc.null_bv);
+  tc.null_bv = CopyChunkedBitsToBitVector(rc.null_bv, rc.row_count);
   return tc;
 }
 
@@ -94,8 +124,8 @@ Tree::Column GatherRawColumn(dataframe::AdhocDataframeBuilder::RawColumn& rc,
                              uint32_t row_count,
                              base::Span<const uint32_t> order) {
   Tree::Column tc;
-  const BitVector* source_non_null =
-      rc.null_bv.size() > 0 ? &rc.null_bv : nullptr;
+  const dataframe::internal::ChunkedBits* source_non_null =
+      rc.null_bv.chunk_count() > 0 ? &rc.null_bv : nullptr;
   if (!rc.storage) {
     // Columns which never saw a value have no storage and no value type.
     tc.type = Tree::Column::Type(Null{});
@@ -108,19 +138,16 @@ Tree::Column GatherRawColumn(dataframe::AdhocDataframeBuilder::RawColumn& rc,
   BitVector* output_non_null = tc.null_bv.size() > 0 ? &tc.null_bv : nullptr;
   if (rc.storage->type().Is<Int64>()) {
     tc.type = Tree::Column::Type(Int64{});
-    const auto& values = rc.storage->unchecked_get<Int64>();
-    tc.data = GatherColumnData(values.span(), order, source_non_null,
-                               output_non_null);
+    tc.data = GatherColumnData(rc.storage->unchecked_get<Int64>(), order,
+                               source_non_null, output_non_null);
   } else if (rc.storage->type().Is<Double>()) {
     tc.type = Tree::Column::Type(Double{});
-    const auto& values = rc.storage->unchecked_get<Double>();
-    tc.data = GatherColumnData(values.span(), order, source_non_null,
-                               output_non_null);
+    tc.data = GatherColumnData(rc.storage->unchecked_get<Double>(), order,
+                               source_non_null, output_non_null);
   } else if (rc.storage->type().Is<String>()) {
     tc.type = Tree::Column::Type(String{});
-    const auto& values = rc.storage->unchecked_get<String>();
-    tc.data = GatherColumnData(values.span(), order, source_non_null,
-                               output_non_null);
+    tc.data = GatherColumnData(rc.storage->unchecked_get<String>(), order,
+                               source_non_null, output_non_null);
   } else {
     PERFETTO_FATAL("Unexpected storage type in raw column");
   }
@@ -136,8 +163,8 @@ constexpr uint64_t kDenseIndexMaxSizeFactor = 2;
 // (id == row index) need no storage; a reasonably dense uint32 id range uses
 // a direct index vector; arbitrary int64 ids fall back to a hash map. Fails
 // on duplicate ids.
-base::StatusOr<Tree::IdIndex> BuildIdIndex(base::Span<const int64_t> ids,
-                                           uint32_t row_count) {
+template <typename Ids>
+base::StatusOr<Tree::IdIndex> BuildIdIndex(const Ids& ids, uint32_t row_count) {
   Tree::IdIndex result;
   bool identity_ids = true;
   bool uint32_ids = true;
@@ -207,9 +234,9 @@ base::StatusOr<Tree> BuildFromRawColumns(
   // consumers can still expose the schema of an empty tree.
   auto& id_rc = raw_cols[0];
   uint32_t row_count = 0;
-  const FlexVector<int64_t>* id_vec_ptr = nullptr;
+  const dataframe::Storage::Int64* id_vec_ptr = nullptr;
   if (!id_rc.storage) {
-    if (id_rc.null_bv.size() != 0) {
+    if (id_rc.row_count != 0) {
       return base::ErrStatus("tree: id column must be integer");
     }
   } else {
@@ -217,12 +244,12 @@ base::StatusOr<Tree> BuildFromRawColumns(
       return base::ErrStatus("tree: id column must be integer");
     }
     id_vec_ptr = &id_rc.storage->unchecked_get<Int64>();
-    if (id_vec_ptr->size() >= Tree::kNullParent) {
+    if (id_rc.row_count >= Tree::kNullParent) {
       return base::ErrStatus("tree: too many rows");
     }
-    row_count = static_cast<uint32_t>(id_vec_ptr->size());
+    row_count = id_rc.row_count;
   }
-  FlexVector<int64_t> empty_ids;
+  dataframe::Storage::Int64 empty_ids;
   const auto& id_vec = id_vec_ptr ? *id_vec_ptr : empty_ids;
 
   Tree result;
@@ -232,7 +259,7 @@ base::StatusOr<Tree> BuildFromRawColumns(
   // normalization. If the input already satisfies the ordering invariant it is
   // persisted on the tree as-is; a topological reorder invalidates it, in
   // which case it is rebuilt from the output-order id column below.
-  ASSIGN_OR_RETURN(auto id_index, BuildIdIndex(id_vec.span(), row_count));
+  ASSIGN_OR_RETURN(auto id_index, BuildIdIndex(id_vec, row_count));
 
   // Normalize parent_id to input row indices first. Track whether the input
   // already satisfies the Tree ordering invariant while doing so.
@@ -246,7 +273,7 @@ base::StatusOr<Tree> BuildFromRawColumns(
   if (pid_rc.storage) {
     const auto& pid_vec = pid_rc.storage->unchecked_get<Int64>();
     for (uint32_t row = 0; row < row_count; ++row) {
-      if (pid_rc.null_bv.size() > 0 && !pid_rc.null_bv.is_set(row)) {
+      if (pid_rc.null_bv.chunk_count() > 0 && !pid_rc.null_bv.is_set(row)) {
         continue;
       }
       const uint32_t parent = id_index.Find(pid_vec[row], row_count);

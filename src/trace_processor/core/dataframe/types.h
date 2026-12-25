@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/utils.h"
 #include "perfetto/ext/base/variant.h"
+#include "perfetto/public/compiler.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/duplicate_types.h"
 #include "src/trace_processor/core/common/null_types.h"
@@ -21,6 +24,124 @@
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core::dataframe {
+
+namespace internal {
+
+// Internal 2048-row chunked storage for Dataframe columns.
+template <typename T>
+class ChunkedStorage {
+ public:
+  using value_type = T;
+  static_assert(sizeof(base::AlignedUniquePtr<T[]>) == sizeof(T*));
+
+  ChunkedStorage() = default;
+  ChunkedStorage(ChunkedStorage&&) noexcept = default;
+  ChunkedStorage& operator=(ChunkedStorage&&) noexcept = default;
+  ChunkedStorage(const ChunkedStorage&) = delete;
+  ChunkedStorage& operator=(const ChunkedStorage&) = delete;
+
+  void StartDenseChunk(uint32_t chunk);
+
+  PERFETTO_ALWAYS_INLINE void PushDenseUnchecked(uint32_t offset, T value) {
+    chunks_.back()[offset] = value;
+  }
+
+  void Fill(uint32_t start_row, T value, uint32_t count);
+
+  PERFETTO_ALWAYS_INLINE T& operator[](uint32_t i) {
+    PERFETTO_DCHECK((i >> kChunkBits) < chunks_.size());
+    return chunks_[i >> kChunkBits][i & kChunkMask];
+  }
+  PERFETTO_ALWAYS_INLINE const T& operator[](uint32_t i) const {
+    PERFETTO_DCHECK((i >> kChunkBits) < chunks_.size());
+    return chunks_[i >> kChunkBits][i & kChunkMask];
+  }
+  PERFETTO_ALWAYS_INLINE T& at(uint32_t c, uint32_t off) {
+    return chunks_[c][off];
+  }
+  PERFETTO_ALWAYS_INLINE const T& at(uint32_t c, uint32_t off) const {
+    return chunks_[c][off];
+  }
+
+  void CompactChunk(uint32_t chunk, const ChunkBits& bv, uint32_t len);
+
+  // Expands a sparse chunk back into a dense chunk in place.
+  void ExpandChunk(uint32_t chunk, const ChunkBits& bv, uint32_t len);
+
+  void ResizeChunk(uint32_t chunk, uint32_t len);
+  void shrink_to_fit(uint32_t tail_len);
+  void clear();
+
+  uint32_t chunk_count() const { return static_cast<uint32_t>(chunks_.size()); }
+  T* chunk_data(uint32_t c) { return chunks_[c].get(); }
+  const T* chunk_data(uint32_t c) const { return chunks_[c].get(); }
+  const void* const* raw_chunks() const {
+    return reinterpret_cast<const void* const*>(chunks_.data());
+  }
+
+ private:
+  void TrimChunk(uint32_t c, uint32_t len);
+
+  FlexVector<base::AlignedUniquePtr<T[]>> chunks_;
+};
+
+extern template class ChunkedStorage<uint32_t>;
+extern template class ChunkedStorage<int32_t>;
+extern template class ChunkedStorage<int64_t>;
+extern template class ChunkedStorage<double>;
+extern template class ChunkedStorage<StringPool::Id>;
+
+// Internal 2048-bit chunked bitmap for Dataframe null storage.
+class ChunkedBits {
+ public:
+  ChunkedBits() = default;
+  ChunkedBits(ChunkedBits&&) noexcept = default;
+  ChunkedBits& operator=(ChunkedBits&&) noexcept = default;
+  ChunkedBits(const ChunkedBits&) = delete;
+  ChunkedBits& operator=(const ChunkedBits&) = delete;
+
+  // A full 2048-row chunk is compacted to sparse storage only when fewer than
+  // this many rows are non-null (i.e. >= 50% null).
+  static constexpr uint32_t kSparseThreshold = kChunkSize / 2;
+
+  static ChunkedBits CreateWithSize(uint32_t total, bool value = false);
+  void AppendChunk(const ChunkBits& bv);
+  void StartNewChunk();
+
+  PERFETTO_ALWAYS_INLINE void SetBackUnchecked(uint32_t offset, bool bit) {
+    chunks_.back()->set_if(offset, bit);
+  }
+
+  void Fill(uint32_t start_row, bool bit, uint32_t count);
+
+  PERFETTO_ALWAYS_INLINE bool is_set(uint32_t row) const {
+    return chunks_[row >> kChunkBits]->is_set(row & kChunkMask);
+  }
+  PERFETTO_ALWAYS_INLINE void set(uint32_t row) {
+    chunks_[row >> kChunkBits]->set(row & kChunkMask);
+  }
+  PERFETTO_ALWAYS_INLINE void clear(uint32_t row) {
+    chunks_[row >> kChunkBits]->clear(row & kChunkMask);
+  }
+
+  bool AnyBitSet() const;
+  uint64_t CountSetBits() const;
+  void shrink_to_fit();
+  void clear();
+
+  uint32_t CountSetBitsBeforeInChunk(uint32_t chunk, uint32_t offset) const {
+    return chunks_[chunk]->CountSetBitsBefore(offset);
+  }
+
+  uint32_t chunk_count() const { return static_cast<uint32_t>(chunks_.size()); }
+  ChunkBits& chunk(uint32_t c) { return *chunks_[c]; }
+  const ChunkBits& chunk(uint32_t c) const { return *chunks_[c]; }
+
+ private:
+  FlexVector<std::unique_ptr<ChunkBits>> chunks_;
+};
+
+}  // namespace internal
 
 // Represents an index to speed up operations on the dataframe.
 struct Index {
@@ -47,11 +168,6 @@ struct Index {
   std::shared_ptr<std::vector<uint32_t>> permutation_vector_;
 };
 
-// Tag type for Id column data pointers. Id columns don't have backing storage
-// (the value is the row index), so we use a distinct pointer type that is
-// always null to allow proper type deduction in generic code.
-struct IdDataTag {};
-
 // Storage implementation for column data. Provides physical storage
 // for different types of column content.
 class Storage {
@@ -59,21 +175,12 @@ class Storage {
   // Storage representation for Id columns.
   struct Id {
     uint32_t size;  // Number of rows in the column
-
-    static const IdDataTag* data() { return nullptr; }
   };
-  using Uint32 = FlexVector<uint32_t>;
-  using Int32 = FlexVector<int32_t>;
-  using Int64 = FlexVector<int64_t>;
-  using Double = FlexVector<double>;
-  using String = FlexVector<StringPool::Id>;
-
-  using DataPointer = std::variant<const IdDataTag*,
-                                   const uint32_t*,
-                                   const int32_t*,
-                                   const int64_t*,
-                                   const double*,
-                                   const StringPool::Id*>;
+  using Uint32 = internal::ChunkedStorage<uint32_t>;
+  using Int32 = internal::ChunkedStorage<int32_t>;
+  using Int64 = internal::ChunkedStorage<int64_t>;
+  using Double = internal::ChunkedStorage<double>;
+  using String = internal::ChunkedStorage<StringPool::Id>;
 
   Storage(Storage::Id data) : type_(core::Id{}), data_(data) {}
   Storage(Storage::Uint32 data)
@@ -100,49 +207,41 @@ class Storage {
     return base::unchecked_get<U>(data_);
   }
 
-  // Get raw pointer to storage data for a specific type.
-  template <typename T>
-  auto* unchecked_data() {
-    return unchecked_get<T>().data();
-  }
-
-  template <typename T>
-  const auto* unchecked_data() const {
-    return unchecked_get<T>().data();
-  }
-
-  // Returns a variant containing pointer to the underlying data.
-  // Returns nullptr (as IdDataTag*) if the storage type is Id (which has no
-  // buffer).
-  DataPointer data() const {
+  // Invokes `fn` on the underlying `ChunkedStorage<T>` (no-op for `Id`).
+  template <typename Fn>
+  void VisitChunked(Fn&& fn) {
     switch (type_.index()) {
-      case StorageType::GetTypeIndex<core::Id>():
-        return static_cast<const IdDataTag*>(nullptr);
       case StorageType::GetTypeIndex<core::Uint32>():
-        return base::unchecked_get<Storage::Uint32>(data_).data();
+        fn(base::unchecked_get<Uint32>(data_));
+        break;
       case StorageType::GetTypeIndex<core::Int32>():
-        return base::unchecked_get<Storage::Int32>(data_).data();
+        fn(base::unchecked_get<Int32>(data_));
+        break;
       case StorageType::GetTypeIndex<core::Int64>():
-        return base::unchecked_get<Storage::Int64>(data_).data();
+        fn(base::unchecked_get<Int64>(data_));
+        break;
       case StorageType::GetTypeIndex<core::Double>():
-        return base::unchecked_get<Storage::Double>(data_).data();
+        fn(base::unchecked_get<Double>(data_));
+        break;
       case StorageType::GetTypeIndex<core::String>():
-        return base::unchecked_get<Storage::String>(data_).data();
+        fn(base::unchecked_get<String>(data_));
+        break;
+      case StorageType::GetTypeIndex<core::Id>():
+        break;
       default:
-        PERFETTO_FATAL("Should not reach here");
+        PERFETTO_FATAL("Invalid storage type");
     }
   }
 
-  // As data(), untyped: nullptr for Id.
-  const void* untyped_data() const {
-    return std::visit([](auto* p) { return static_cast<const void*>(p); },
-                      data());
-  }
+  // Array of chunk data pointers (one per 2048-row chunk), or nullptr for Id.
+  const void* const* raw_chunks() const;
+  uint32_t chunk_count() const;
 
-  template <typename T>
-  static auto* CastDataPtr(const DataPointer& ptr) {
-    using U = StorageType::VariantTypeAtIndex<T, DataPointer>;
-    return base::unchecked_get<U>(ptr);
+  // Raw pointer to chunk `c`'s elements, or nullptr for Id / empty sparse
+  // chunk.
+  const void* chunk_data(uint32_t c) const {
+    const void* const* chunks = raw_chunks();
+    return chunks ? chunks[c] : nullptr;
   }
 
   StorageType type() const { return type_; }
@@ -156,66 +255,27 @@ class Storage {
 
 // Stores any information about nulls in the column.
 class NullStorage {
- private:
-  template <typename T>
-  static constexpr uint32_t TypeIndex() {
-    return base::variant_index<Variant, T>();
-  }
-
  public:
   // Used for non-null columns which don't need any storage for nulls.
   struct NonNull {};
 
-  // Used for nullable columns where nulls do *not* reserve a slot in `Storage`.
-  struct SparseNull {
-    // 1 = non-null element in storage.
-    // 0 = null with no corresponding entry in storage.
-    BitVector bit_vector;
-
-    // For each word in the bit vector, this contains the indices of the
-    // corresponding elements in `Storage` that are set.
-    //
-    // Note: this vector exists for a *very specific* usecase: when we need to
-    // handle a GetCell() call on a column which is sparsely null. Note that
-    // this *cannot* be used for SetCell columns because that would be O(n) and
-    // very inefficient. In those cases, we need to use DenseNull and accept the
-    // memory bloat.
-    FlexVector<uint32_t> prefix_popcount_for_cell_get;
-  };
-
-  // Used for nullable columns where nulls reserve a slot in `Storage`.
-  struct DenseNull {
-    // 1 = non-null element in storage.
-    // 0 = null with entry in storage with unspecified value
-    BitVector bit_vector;
+  // Used for nullable columns. Individual 2048-row chunks may be stored dense
+  // or sparse depending on their local null density.
+  struct Nullable {
+    internal::ChunkedBits bit_vector;
   };
 
   NullStorage(NonNull n) : nullability_(core::NonNull{}), data_(n) {}
-  NullStorage(SparseNull s, core::SparseNull = core::SparseNull{})
-      : nullability_(core::SparseNull{}), data_(std::move(s)) {}
-  NullStorage(SparseNull s, core::SparseNullWithPopcountAlways)
-      : nullability_(core::SparseNullWithPopcountAlways{}),
-        data_(std::move(s)) {}
-  NullStorage(SparseNull s, core::SparseNullWithPopcountUntilFinalization)
-      : nullability_(core::SparseNullWithPopcountUntilFinalization{}),
-        data_(std::move(s)) {}
-  NullStorage(DenseNull d)
-      : nullability_(core::DenseNull{}), data_(std::move(d)) {}
+  NullStorage(Nullable n)
+      : nullability_(core::Nullable{}), data_(std::move(n)) {}
 
   // Type-safe unchecked access to variant data.
   template <typename T>
   auto& unchecked_get() {
     if constexpr (std::is_same_v<T, core::NonNull>) {
       return base::unchecked_get<NonNull>(data_);
-    } else if constexpr (std::is_same_v<T, core::SparseNull> ||
-                         std::is_same_v<T,
-                                        core::SparseNullWithPopcountAlways> ||
-                         std::is_same_v<
-                             T,
-                             core::SparseNullWithPopcountUntilFinalization>) {
-      return base::unchecked_get<SparseNull>(data_);
-    } else if constexpr (std::is_same_v<T, core::DenseNull>) {
-      return base::unchecked_get<DenseNull>(data_);
+    } else if constexpr (std::is_same_v<T, core::Nullable>) {
+      return base::unchecked_get<Nullable>(data_);
     } else {
       static_assert(!std::is_same_v<T, T>, "Invalid type");
     }
@@ -225,59 +285,32 @@ class NullStorage {
   const auto& unchecked_get() const {
     if constexpr (std::is_same_v<T, core::NonNull>) {
       return base::unchecked_get<NonNull>(data_);
-    } else if constexpr (std::is_same_v<T, core::SparseNull> ||
-                         std::is_same_v<T,
-                                        core::SparseNullWithPopcountAlways> ||
-                         std::is_same_v<
-                             T,
-                             core::SparseNullWithPopcountUntilFinalization>) {
-      return base::unchecked_get<SparseNull>(data_);
-    } else if constexpr (std::is_same_v<T, core::DenseNull>) {
-      return base::unchecked_get<DenseNull>(data_);
+    } else if constexpr (std::is_same_v<T, core::Nullable>) {
+      return base::unchecked_get<Nullable>(data_);
     } else {
       static_assert(!std::is_same_v<T, T>, "Invalid type");
     }
   }
 
-  BitVector& GetNullBitVector() {
-    switch (data_.index()) {
-      case TypeIndex<SparseNull>():
-        return unchecked_get<core::SparseNull>().bit_vector;
-      case TypeIndex<DenseNull>():
-        return unchecked_get<core::DenseNull>().bit_vector;
-      default:
-        PERFETTO_FATAL("Unsupported overlay type");
-    }
+  internal::ChunkedBits& GetNullBitVector() {
+    PERFETTO_DCHECK(nullability_.Is<core::Nullable>());
+    return unchecked_get<core::Nullable>().bit_vector;
   }
-  const BitVector& GetNullBitVector() const {
-    switch (data_.index()) {
-      case TypeIndex<SparseNull>():
-        return unchecked_get<core::SparseNull>().bit_vector;
-      case TypeIndex<DenseNull>():
-        return unchecked_get<core::DenseNull>().bit_vector;
-      default:
-        PERFETTO_FATAL("Unsupported overlay type");
-    }
+  const internal::ChunkedBits& GetNullBitVector() const {
+    PERFETTO_DCHECK(nullability_.Is<core::Nullable>());
+    return unchecked_get<core::Nullable>().bit_vector;
   }
 
-  const BitVector* MaybeGetNullBitVector() const {
-    switch (data_.index()) {
-      case TypeIndex<SparseNull>():
-        return &unchecked_get<core::SparseNull>().bit_vector;
-      case TypeIndex<DenseNull>():
-        return &unchecked_get<core::DenseNull>().bit_vector;
-      case TypeIndex<NonNull>():
-        return nullptr;
-      default:
-        PERFETTO_FATAL("Unsupported overlay type");
-    }
+  const internal::ChunkedBits* MaybeGetNullBitVector() const {
+    return nullability_.Is<core::Nullable>()
+               ? &unchecked_get<core::Nullable>().bit_vector
+               : nullptr;
   }
 
   Nullability nullability() const { return nullability_; }
 
  private:
-  // Variant containing all possible overlay types.
-  using Variant = std::variant<NonNull, SparseNull, DenseNull>;
+  using Variant = std::variant<NonNull, Nullable>;
   Nullability nullability_;
   Variant data_;
 };
@@ -346,6 +379,15 @@ struct Column {
   // (result rows ~= row_count / estimated_distinct). 0 means unknown, in
   // which case the planner falls back to a data-blind heuristic.
   uint32_t estimated_distinct = 0;
+
+  // Per-chunk descriptors shared directly with core::exec scans and gathers.
+  // Also the single source of truth for per-chunk sparsity.
+  FlexVector<GatherSource> sources = {};
+
+  void InitSources(uint32_t row_count);
+  void CompactChunkIfSparse(uint32_t chunk, uint32_t len);
+  void CompactSparseChunks(uint32_t row_count);
+  bool HasSparseChunks() const;
 };
 
 }  // namespace perfetto::trace_processor::core::dataframe

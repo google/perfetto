@@ -54,6 +54,7 @@ using core::Regex;
 using core::DenseNull;
 using core::NonNull;
 using core::Nullability;
+using core::Nullable;
 using core::SparseNull;
 using core::SparseNullWithPopcountAlways;
 using core::SparseNullWithPopcountUntilFinalization;

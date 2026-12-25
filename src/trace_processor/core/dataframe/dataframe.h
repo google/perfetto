@@ -45,9 +45,6 @@ class TraceBlobViewReader;
 
 namespace perfetto::trace_processor::core::dataframe {
 
-enum class ArrowSparseColumns : uint8_t;
-struct LogicalPlan;
-
 // Callback for receiving cell values from Dataframe::GetCell.
 struct CellCallback {
   void OnCell(int64_t);
@@ -258,10 +255,6 @@ class Dataframe {
   //
   // This method performs runtime type dispatch and is suitable for use cases
   // where the column type is not known at compile time.
-  //
-  // Note: for sparse null columns, this requires popcount support
-  // (SparseNullWithPopcountAlways or SparseNullWithPopcountUntilFinalization).
-  // Plain SparseNull columns will trigger a fatal error.
   template <typename CellCallbackImpl>
   void GetCell(uint32_t row, uint32_t col, CellCallbackImpl& callback) const {
     static_assert(std::is_base_of_v<CellCallback, CellCallbackImpl>,
@@ -270,63 +263,46 @@ class Dataframe {
     PERFETTO_DCHECK(col < column_ptrs_.size());
 
     const Column& column = *column_ptrs_[col];
-    const Storage::DataPointer data_ptr = column.storage.data();
     const Nullability nullability = column.null_storage.nullability();
+    uint32_t chunk = row >> kChunkBits;
+    uint32_t offset = row & kChunkMask;
 
-    // Handle nullability and compute storage index.
+    // Handle nullability and compute storage index within `chunk`.
     uint32_t storage_idx;
-    switch (nullability.index()) {
-      case Nullability::GetTypeIndex<NonNull>():
-        storage_idx = row;
-        break;
-      case Nullability::GetTypeIndex<DenseNull>(): {
-        const auto& nulls = column.null_storage.unchecked_get<DenseNull>();
-        if (!nulls.bit_vector.is_set(row)) {
-          callback.OnCell(nullptr);
-          return;
-        }
-        storage_idx = row;
-        break;
+    if (nullability.Is<NonNull>()) {
+      storage_idx = offset;
+    } else {
+      const auto& nulls = column.null_storage.unchecked_get<Nullable>();
+      if (!nulls.bit_vector.chunk(chunk).is_set(offset)) {
+        callback.OnCell(nullptr);
+        return;
       }
-      case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>():
-      case Nullability::GetTypeIndex<
-          SparseNullWithPopcountUntilFinalization>(): {
-        const auto& nulls = column.null_storage.unchecked_get<SparseNull>();
-        if (!nulls.bit_vector.is_set(row)) {
-          callback.OnCell(nullptr);
-          return;
-        }
-        storage_idx = static_cast<uint32_t>(
-            nulls.prefix_popcount_for_cell_get[row / 64] +
-            nulls.bit_vector.count_set_bits_until_in_word(row));
-        break;
-      }
-      case Nullability::GetTypeIndex<SparseNull>():
-        PERFETTO_FATAL(
-            "SparseNull without popcount does not support random access");
-      default:
-        PERFETTO_FATAL("Unknown null storage type");
+      storage_idx =
+          PERFETTO_UNLIKELY(column.sources[chunk].sparse)
+              ? nulls.bit_vector.CountSetBitsBeforeInChunk(chunk, offset)
+              : offset;
     }
+    const void* chunk_ptr = column.storage.chunk_data(chunk);
     // Dispatch based on storage type.
-    switch (data_ptr.index()) {
+    switch (column.storage.type().index()) {
       case StorageType::GetTypeIndex<Id>():
-        callback.OnCell(storage_idx);
+        callback.OnCell(row);
         break;
       case StorageType::GetTypeIndex<Uint32>():
-        callback.OnCell(Storage::CastDataPtr<Uint32>(data_ptr)[storage_idx]);
+        callback.OnCell(static_cast<const uint32_t*>(chunk_ptr)[storage_idx]);
         break;
       case StorageType::GetTypeIndex<Int32>():
-        callback.OnCell(Storage::CastDataPtr<Int32>(data_ptr)[storage_idx]);
+        callback.OnCell(static_cast<const int32_t*>(chunk_ptr)[storage_idx]);
         break;
       case StorageType::GetTypeIndex<Int64>():
-        callback.OnCell(Storage::CastDataPtr<Int64>(data_ptr)[storage_idx]);
+        callback.OnCell(static_cast<const int64_t*>(chunk_ptr)[storage_idx]);
         break;
       case StorageType::GetTypeIndex<Double>():
-        callback.OnCell(Storage::CastDataPtr<Double>(data_ptr)[storage_idx]);
+        callback.OnCell(static_cast<const double*>(chunk_ptr)[storage_idx]);
         break;
       case StorageType::GetTypeIndex<String>(): {
         // See kStringNullLegacy in InsertUncheckedColumn.
-        auto id = Storage::CastDataPtr<String>(data_ptr)[storage_idx];
+        auto id = static_cast<const StringPool::Id*>(chunk_ptr)[storage_idx];
         PERFETTO_DCHECK(!id.is_null());
         callback.OnCell(string_pool_->Get(id));
         break;
@@ -384,13 +360,23 @@ class Dataframe {
   // Finalize, estimating distinct counts only if `estimate_distinct`.
   void FinalizeColumns(bool estimate_distinct);
 
+  // Grows all columns in lockstep when `row_count_ == row_capacity_` (starting
+  // a new kChunkSize chunk at chunk boundaries, compacting the finished chunk
+  // for sparse columns, or doubling chunk 0).
+  PERFETTO_NO_INLINE void GrowRowCapacity();
+
   template <typename D, typename... Args, size_t... Is>
   PERFETTO_ALWAYS_INLINE void InsertUncheckedInternal(
       std::index_sequence<Is...>,
       Args... ts) {
     PERFETTO_DCHECK(column_ptrs_.size() == sizeof...(ts));
+    if (PERFETTO_UNLIKELY(row_count_ == row_capacity_)) {
+      GrowRowCapacity();
+    }
+    uint32_t offset = row_count_ & kChunkMask;
     (InsertUncheckedColumn<
-         typename std::tuple_element_t<Is, typename D::columns>, Is>(ts),
+         typename std::tuple_element_t<Is, typename D::columns>, Is>(offset,
+                                                                     ts),
      ...);
     ++row_count_;
     ++non_column_mutations_;
@@ -398,6 +384,7 @@ class Dataframe {
 
   template <typename D, size_t I>
   PERFETTO_ALWAYS_INLINE void InsertUncheckedColumn(
+      uint32_t offset,
       typename D::non_null_mutate_type t) {
     static_assert(std::is_same_v<typename D::null_storage_type, NonNull>);
     using type = typename D::type;
@@ -409,7 +396,7 @@ class Dataframe {
       base::ignore_result(t);
       storage.unchecked_get<type>().size++;
     } else {
-      storage.unchecked_get<type>().push_back(t);
+      storage.unchecked_get<type>().PushDenseUnchecked(offset, t);
     }
   }
 
@@ -433,12 +420,12 @@ class Dataframe {
   // that uses StringPool::Id::Null() to represent nulls.
   template <typename D, size_t I>
   PERFETTO_ALWAYS_INLINE void InsertUncheckedColumn(
+      uint32_t offset,
       std::optional<typename D::non_null_mutate_type> t) {
     using type = typename D::type;
-    using null_storage_type = typename D::null_storage_type;
-    static_assert(!std::is_same_v<typename D::null_storage_type, NonNull>);
+    static_assert(std::is_same_v<typename D::null_storage_type, Nullable>);
 
-    auto& nulls = columns_[I]->null_storage.unchecked_get<null_storage_type>();
+    auto& nulls = columns_[I]->null_storage.unchecked_get<Nullable>();
     auto& storage = columns_[I]->storage;
 
     // See kStringNullLegacy above.
@@ -447,41 +434,16 @@ class Dataframe {
       has_value = has_value && !t->is_null();
     }
 
-    if (has_value) {
-      if constexpr (std::is_same_v<type, Id>) {
-        storage.unchecked_get<type>().size++;
-      } else {
-        storage.unchecked_get<type>().push_back(*t);
-      }
+    if constexpr (std::is_same_v<type, Id>) {
+      storage.unchecked_get<type>().size++;
     } else {
-      if constexpr (std::is_same_v<null_storage_type, DenseNull>) {
-        if constexpr (std::is_same_v<type, Id>) {
-          storage.unchecked_get<type>().size++;
-        } else {
-          storage.unchecked_get<type>().push_back({});
-        }
-      }
+      // Nullable columns append densely into the active tail chunk; full chunks
+      // with < 50% non-null rows are compacted when the next chunk starts.
+      storage.unchecked_get<type>().PushDenseUnchecked(
+          offset, has_value ? *t : typename type::cpp_type{});
     }
 
-    static constexpr bool kIsSparseNullWithPopcount =
-        std::is_same_v<null_storage_type, SparseNullWithPopcountAlways> ||
-        std::is_same_v<null_storage_type,
-                       SparseNullWithPopcountUntilFinalization>;
-    if constexpr (kIsSparseNullWithPopcount) {
-      if (nulls.bit_vector.size() % 64 == 0) {
-        uint32_t prefix_popcount;
-        if (nulls.bit_vector.size() == 0) {
-          prefix_popcount = 0;
-        } else {
-          prefix_popcount =
-              static_cast<uint32_t>(nulls.prefix_popcount_for_cell_get.back() +
-                                    nulls.bit_vector.count_set_bits_in_word(
-                                        nulls.bit_vector.size() - 1));
-        }
-        nulls.prefix_popcount_for_cell_get.push_back(prefix_popcount);
-      }
-    }
-    nulls.bit_vector.push_back(has_value);
+    nulls.bit_vector.SetBackUnchecked(offset, has_value);
   }
 
   template <size_t column, typename D>
@@ -512,10 +474,6 @@ class Dataframe {
   PERFETTO_ALWAYS_INLINE auto GetCellUncheckedInternal(
       uint32_t row,
       const Column& col) const {
-    static constexpr bool is_sparse_null_supporting_get_always =
-        std::is_same_v<N, SparseNullWithPopcountAlways>;
-    static constexpr bool is_sparse_null_supporting_get_until_finalization =
-        std::is_same_v<N, SparseNullWithPopcountUntilFinalization>;
     const auto& storage = col.storage.unchecked_get<T>();
     const auto& nulls = col.null_storage.unchecked_get<N>();
     // See kStringNullLegacy above.
@@ -525,41 +483,39 @@ class Dataframe {
         PERFETTO_DCHECK(!result.is_null());
       }
       return result;
-    } else if constexpr (std::is_same_v<N, DenseNull>) {
+    } else if constexpr (std::is_same_v<N, Nullable>) {
       using Ret = decltype(GetCellUncheckedFromStorage(storage, {}));
-      if (nulls.bit_vector.is_set(row)) {
-        auto result = GetCellUncheckedFromStorage(storage, row);
-        if constexpr (std::is_same_v<T, String>) {
-          PERFETTO_DCHECK(!result.is_null());
-        }
-        return std::make_optional(result);
+      uint32_t chunk = row >> kChunkBits;
+      uint32_t offset = row & kChunkMask;
+      if (!nulls.bit_vector.chunk(chunk).is_set(offset)) {
+        return static_cast<std::optional<Ret>>(std::nullopt);
       }
-      return static_cast<std::optional<Ret>>(std::nullopt);
-    } else if constexpr (is_sparse_null_supporting_get_always ||
-                         is_sparse_null_supporting_get_until_finalization) {
-      PERFETTO_DCHECK(is_sparse_null_supporting_get_always || !finalized_);
-      using Ret = decltype(GetCellUncheckedFromStorage(storage, {}));
-      if (nulls.bit_vector.is_set(row)) {
-        auto index = static_cast<uint32_t>(
-            nulls.prefix_popcount_for_cell_get[row / 64] +
-            nulls.bit_vector.count_set_bits_until_in_word(row));
-        auto result = GetCellUncheckedFromStorage(storage, index);
-        if constexpr (std::is_same_v<T, String>) {
-          PERFETTO_DCHECK(!result.is_null());
-        }
-        return std::make_optional(result);
+      uint32_t index =
+          PERFETTO_UNLIKELY(col.sources[chunk].sparse)
+              ? nulls.bit_vector.CountSetBitsBeforeInChunk(chunk, offset)
+              : offset;
+      auto result = GetCellUncheckedFromChunk(storage, chunk, index);
+      if constexpr (std::is_same_v<T, String>) {
+        PERFETTO_DCHECK(!result.is_null());
       }
-      return static_cast<std::optional<Ret>>(std::nullopt);
-    } else if constexpr (std::is_same_v<N, SparseNull>) {
-      static_assert(
-          !std::is_same_v<N, N>,
-          "Trying to access a column with sparse nulls but without an "
-          "approach that supports it. Please use SparseNullWithPopcountAlways "
-          "or SparseNullWithPopcountUntilFinalization as appropriate.");
+      return std::make_optional(result);
     } else {
       static_assert(std::is_same_v<N, NonNull>,
                     "Unsupported null storage type");
     }
+  }
+
+  // Slow path for SetCellUncheckedInternal when mutating a compacted sparse
+  // chunk: promotes just that chunk back to dense storage for O(1) writes.
+  template <typename T>
+  static PERFETTO_NO_INLINE void ExpandSparseChunkForWrite(Column& col,
+                                                           uint32_t chunk,
+                                                           uint32_t len) {
+    auto& storage = col.storage.unchecked_get<T>();
+    auto& nulls = col.null_storage.unchecked_get<Nullable>();
+    storage.ExpandChunk(chunk, nulls.bit_vector.chunk(chunk), len);
+    col.sources[chunk].data = storage.chunk_data(chunk);
+    col.sources[chunk].sparse = false;
   }
 
   template <typename T, typename N, typename M>
@@ -580,57 +536,23 @@ class Dataframe {
         PERFETTO_DCHECK(!value.is_null());
       }
       storage[row] = value;
-    } else if constexpr (std::is_same_v<N, DenseNull>) {
+    } else if constexpr (std::is_same_v<N, Nullable>) {
+      uint32_t chunk = row >> kChunkBits;
+      uint32_t offset = row & kChunkMask;
       bool has_value = value.has_value();
       if constexpr (std::is_same_v<T, String>) {
         has_value = has_value && !value->is_null();
       }
+      if (PERFETTO_UNLIKELY(col.sources[chunk].sparse)) {
+        uint32_t len = std::min(kChunkSize, row_count_ - (chunk << kChunkBits));
+        ExpandSparseChunkForWrite<T>(col, chunk, len);
+      }
       if (has_value) {
         nulls.bit_vector.set(row);
-        storage[row] = *value;
+        storage.at(chunk, offset) = *value;
       } else {
         nulls.bit_vector.clear(row);
       }
-    } else if constexpr (std::is_same_v<N, SparseNullWithPopcountAlways> ||
-                         std::is_same_v<
-                             N, SparseNullWithPopcountUntilFinalization>) {
-      const auto& popcount = nulls.prefix_popcount_for_cell_get;
-      uint32_t word = row / 64;
-      auto storage_idx = static_cast<uint32_t>(
-          popcount[word] + nulls.bit_vector.count_set_bits_until_in_word(row));
-      const core::BitVector& bit_vector = nulls.bit_vector;
-      bool has_value = value.has_value();
-      if constexpr (std::is_same_v<T, String>) {
-        has_value = has_value && !value->is_null();
-      }
-      if (has_value) {
-        if (!bit_vector.is_set(row)) {
-          storage.push_back({});
-          memmove(storage.data() + storage_idx + 1,
-                  storage.data() + storage_idx,
-                  (storage.size() - storage_idx - 1) * sizeof(*storage.data()));
-          for (uint32_t i = word + 1; i < popcount.size(); ++i) {
-            nulls.prefix_popcount_for_cell_get[i]++;
-          }
-        }
-        storage[storage_idx] = *value;
-        nulls.bit_vector.set(row);
-      } else {
-        if (bit_vector.is_set(row)) {
-          memmove(storage.data() + storage_idx,
-                  storage.data() + storage_idx + 1,
-                  (storage.size() - storage_idx - 1) * sizeof(*storage.data()));
-          storage.pop_back();
-          for (uint32_t i = word + 1; i < popcount.size(); ++i) {
-            nulls.prefix_popcount_for_cell_get[i]--;
-          }
-        }
-        nulls.bit_vector.clear(row);
-      }
-    } else if constexpr (std::is_same_v<N, SparseNull>) {
-      static_assert(!std::is_same_v<N, N>,
-                    "Trying to set a column with sparse nulls. This is not "
-                    "supported, please use use another storage type.");
     } else {
       static_assert(std::is_same_v<N, NonNull>,
                     "Unsupported null storage type");
@@ -644,6 +566,17 @@ class Dataframe {
       return row;
     } else {
       return column[row];
+    }
+  }
+
+  template <typename C>
+  PERFETTO_ALWAYS_INLINE auto GetCellUncheckedFromChunk(const C& column,
+                                                        uint32_t chunk,
+                                                        uint32_t offset) const {
+    if constexpr (std::is_same_v<C, Storage::Id>) {
+      return (chunk << kChunkBits) + offset;
+    } else {
+      return column.at(chunk, offset);
     }
   }
 
@@ -671,6 +604,9 @@ class Dataframe {
 
   // Number of rows in the dataframe.
   uint32_t row_count_ = 0;
+
+  // Row capacity guaranteed across all dense columns and null bitvectors.
+  uint32_t row_capacity_ = 0;
 
   // String pool for efficient string storage and interning.
   StringPool* string_pool_;

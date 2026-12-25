@@ -67,12 +67,12 @@ inline constexpr auto kTwoStrings = CreateTypedDataframeSpec(
 inline constexpr auto kInt32Sparse = CreateTypedDataframeSpec(
     {"_auto_id", "val"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(Int32{}, SparseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(Int32{}, Nullable{}, Unsorted{}));
 
 inline constexpr auto kStringSparse = CreateTypedDataframeSpec(
     {"_auto_id", "str"},
     CreateTypedColumnSpec(Id{}, NonNull{}, IdSorted{}, NoDuplicates{}),
-    CreateTypedColumnSpec(String{}, SparseNull{}, Unsorted{}));
+    CreateTypedColumnSpec(String{}, Nullable{}, Unsorted{}));
 
 inline constexpr auto kIdOnly = CreateTypedDataframeSpec(
     {"_auto_id"},

@@ -2730,6 +2730,7 @@ perfetto_filegroup(
         "src/trace_processor/core/dataframe/dataframe.h",
         "src/trace_processor/core/dataframe/runtime_dataframe_builder.h",
         "src/trace_processor/core/dataframe/specs.h",
+        "src/trace_processor/core/dataframe/types.cc",
         "src/trace_processor/core/dataframe/types.h",
     ],
 )

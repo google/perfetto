@@ -196,14 +196,6 @@ inline uint64_t Utf8OffsetBufferSize(uint32_t values) {
   return (static_cast<uint64_t>(values) + 1) * sizeof(int32_t);
 }
 
-inline size_t BitmapByteIndex(uint32_t row) {
-  return row / kBitsPerByte;
-}
-
-inline uint8_t BitmapMask(uint32_t row) {
-  return static_cast<uint8_t>(1u << (row % kBitsPerByte));
-}
-
 inline uint32_t NumericSize(StorageType type) {
   if (type.Is<core::Int64>() || type.Is<core::Double>()) {
     return sizeof(int64_t);
@@ -211,10 +203,6 @@ inline uint32_t NumericSize(StorageType type) {
   PERFETTO_CHECK(type.Is<core::Id>() || type.Is<core::Uint32>() ||
                  type.Is<core::Int32>());
   return sizeof(int32_t);
-}
-
-inline bool IsNullable(Nullability type) {
-  return !type.Is<core::NonNull>();
 }
 
 // Reads the |index|-th little-endian T from |data|.
