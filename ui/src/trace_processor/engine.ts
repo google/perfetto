@@ -189,6 +189,12 @@ export abstract class EngineBase implements Engine, Disposable {
   // TraceController sets this to raf.scheduleFullRedraw().
   onResponseReceived?: () => void;
 
+  // Optional callback invoked when a lazy remote trace query fails with
+  // HTTP 401/403 (ERR:remote-auth). If it resolves to a fresh URL, EngineBase
+  // updates the active trace URL and transparently replays the query.
+  onAuthExpired?: () => Promise<string | undefined>;
+  private pendingAuthRefresh?: Promise<string | undefined>;
+
   // Called to send data to the TraceProcessor instance. This turns into a
   // postMessage() or a HTTP request, depending on the Engine implementation.
   abstract rpcSendRequestBytes(data: Uint8Array): void;
@@ -263,7 +269,8 @@ export abstract class EngineBase implements Engine, Disposable {
 
     switch (rpc.response) {
       case TPM.TPM_APPEND_TRACE_DATA:
-      case TPM.TPM_PARSE_FILE: {
+      case TPM.TPM_PARSE_FILE:
+      case TPM.TPM_UPDATE_TRACE_URL: {
         const appendResult = ensureExists(rpc.appendResult);
         const pendingPromise = ensureExists(this.pendingParses.shift());
         if (exists(appendResult.error) && appendResult.error.length > 0) {
@@ -422,6 +429,18 @@ export abstract class EngineBase implements Engine, Disposable {
     const rpc = protos.TraceProcessorRpc.create();
     rpc.request = TPM.TPM_PARSE_FILE;
     rpc.parseFileArgs = new protos.ParseFileArgs({path, lazyOnly});
+    this.rpcSendRequest(rpc);
+    return asyncRes;
+  }
+
+  // Swaps the URL on the active remote HTTP trace reader (e.g. after refreshing
+  // an expired signed URL) without reopening the trace.
+  updateTraceUrl(url: string): Promise<void> {
+    const asyncRes = defer<void>();
+    this.pendingParses.push(asyncRes);
+    const rpc = protos.TraceProcessorRpc.create();
+    rpc.request = TPM.TPM_UPDATE_TRACE_URL;
+    rpc.updateTraceUrlArgs = new protos.UpdateTraceUrlArgs({url});
     this.rpcSendRequest(rpc);
     return asyncRes;
   }
@@ -618,10 +637,32 @@ export abstract class EngineBase implements Engine, Disposable {
   // promise which must be unwrapped before the QueryResult may be accessed.
   async query(sqlQuery: string, tag?: string): Promise<QueryResult> {
     const queryLog = this.logQueryStart(sqlQuery, tag);
-    try {
+    const runOnce = async (): Promise<QueryResult> => {
       const result = createQueryResult({query: sqlQuery, tag});
       this.streamingQuery(result, sqlQuery, tag);
-      const resolvedResult = await result;
+      return await result;
+    };
+    try {
+      let resolvedResult: QueryResult;
+      try {
+        resolvedResult = await runOnce();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : `${e}`;
+        if (msg.includes('(ERR:remote-auth)') && this.onAuthExpired) {
+          this.pendingAuthRefresh ??= this.onAuthExpired().finally(() => {
+            this.pendingAuthRefresh = undefined;
+          });
+          const refreshedUrl = await this.pendingAuthRefresh;
+          if (refreshedUrl !== undefined) {
+            await this.updateTraceUrl(refreshedUrl);
+            resolvedResult = await runOnce();
+          } else {
+            throw e;
+          }
+        } else {
+          throw e;
+        }
+      }
       queryLog.success = true;
       queryLog.elapsedTimeMs = resolvedResult.elapsedTimeMs();
       return resolvedResult;

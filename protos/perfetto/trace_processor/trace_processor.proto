@@ -135,6 +135,7 @@ message TraceProcessorRpc {
     TPM_EXPORT = 21;
     TPM_CANCEL_REQUEST = 22;
     TPM_PARSE_FILE = 23;
+    TPM_UPDATE_TRACE_URL = 24;
   }
 
   oneof type {
@@ -185,6 +186,8 @@ message TraceProcessorRpc {
     CancelRequestArgs cancel_request_args = 117;
     // For TPM_PARSE_FILE.
     ParseFileArgs parse_file_args = 118;
+    // For TPM_UPDATE_TRACE_URL.
+    UpdateTraceUrlArgs update_trace_url_args = 119;
 
     // TraceProcessorMethod response args.
     // For TPM_APPEND_TRACE_DATA.
@@ -617,4 +620,10 @@ message CancelRequestArgs {
 message ParseFileArgs {
   optional string path = 1;
   optional bool lazy_only = 2;
+}
+
+// Input for TPM_UPDATE_TRACE_URL: updates the URL on the active remote HTTP
+// trace reader (e.g. after refreshing an expired signed URL).
+message UpdateTraceUrlArgs {
+  optional string url = 1;
 }

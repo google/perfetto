@@ -49,6 +49,7 @@ class DisableAndReadMetatraceResult;
 
 namespace trace_processor {
 
+class HttpRangeReader;
 class Iterator;
 
 // This class handles the binary {,un}marshalling for the Trace Processor RPC
@@ -286,6 +287,11 @@ class Rpc {
 
   // Manages Summarizer instances keyed by caller-provided ID.
   base::FlatHashMap<std::string, std::unique_ptr<Summarizer>> summarizers_;
+
+  // Non-owning pointer to the active HttpRangeReader retained by
+  // |trace_processor_| (cleared whenever |trace_processor_| is reset or
+  // replaced), so TPM_UPDATE_TRACE_URL can swap an expired signed URL in place.
+  HttpRangeReader* active_http_reader_ = nullptr;
 };
 
 }  // namespace trace_processor

@@ -431,6 +431,7 @@ void Rpc::ResetTraceProcessorInternal(const Config& config) {
   // Clear all summarizers before destroying the old trace processor, as they
   // hold pointers to it.
   summarizers_.Clear();
+  active_http_reader_ = nullptr;
 
   trace_processor_ = TraceProcessor::CreateInstance(config, platform_);
   if (on_trace_processor_created_) {
@@ -929,6 +930,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
         bool is_url = base::StartsWith(path, "http://") ||
                       base::StartsWith(path, "https://");
         std::unique_ptr<io::RandomAccessReader> reader;
+        HttpRangeReader* http_reader = nullptr;
         base::Status open_status;
         if (is_url) {
           if (!platform_ || !platform_->GetHttpClient()) {
@@ -938,6 +940,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
             auto reader_or =
                 HttpRangeReader::Create(platform_->GetHttpClient(), path);
             if (reader_or.ok()) {
+              http_reader = reader_or->get();
               reader = std::move(*reader_or);
             } else {
               open_status = reader_or.status();
@@ -969,6 +972,7 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
             result->set_error(res.message());
           } else {
             summarizers_.Clear();
+            active_http_reader_ = args.lazy_only() ? http_reader : nullptr;
             trace_processor_ = std::move(new_tp);
             if (on_trace_processor_created_) {
               on_trace_processor_created_(trace_processor_.get());
@@ -977,6 +981,21 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
             eof_ = false;
           }
         }
+      }
+      resp.Send(outbox);
+      break;
+    }
+    case RpcProto::TPM_UPDATE_TRACE_URL: {
+      Response resp(tx_seq_id_++, reply_ctx);
+      auto* result = resp->set_append_result();
+      if (!req.has_update_trace_url_args()) {
+        result->set_error(kErrFieldNotSet);
+      } else if (active_http_reader_) {
+        protos::pbzero::UpdateTraceUrlArgs::Decoder args(
+            req.update_trace_url_args());
+        active_http_reader_->UpdateUrl(args.url().ToStdString());
+      } else {
+        result->set_error("No active remote HTTP trace to update");
       }
       resp.Send(outbox);
       break;
