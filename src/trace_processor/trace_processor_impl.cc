@@ -608,6 +608,9 @@ base::Status TraceProcessorImpl::CreateFromFile(
       options.progress_callback(total_size);
     }
   } else {
+    if (options.on_demand_only) {
+      return base::ErrStatus("Trace does not support on-demand reading");
+    }
     tp->InitEngine();
     RETURN_IF_ERROR(ReadFromRandomAccessReader(tp.get(), reader.get(),
                                                options.progress_callback));
