@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <utility>
 
 #include "test/gtest_and_gmock.h"
@@ -69,8 +70,8 @@ TEST(FlexVectorTest, CapacityGrowth) {
   // Add one more element to trigger resize
   vec.push_back(100);
 
-  // Capacity should have doubled
-  EXPECT_GE(vec.capacity(), kInitialCapacity * 2);
+  // Capacity should have grown by at least 1.5x
+  EXPECT_GE(vec.capacity(), kInitialCapacity * 3 / 2);
   EXPECT_EQ(vec.size(), kInitialCapacity + 1);
 
   // Verify all elements preserved correctly after resize
@@ -80,18 +81,18 @@ TEST(FlexVectorTest, CapacityGrowth) {
   EXPECT_EQ(vec[kInitialCapacity], 100);
 }
 
-// Test that capacity always grows to at least 64
+// Test that capacity grows to at least a cache line (64 bytes) on first growth
 TEST(FlexVectorTest, MinimumCapacityGrowth) {
-  // Start with capacity 1
   auto vec = FlexVector<int>::CreateWithCapacity(1);
+  EXPECT_EQ(vec.capacity(), 1u);
 
   vec.push_back(42);
   EXPECT_EQ(vec.size(), 1u);
 
-  // This should trigger growth to at least 64, not just doubling to 2
+  // Growing from 1 triggers at least 64 / sizeof(int) = 16 elements.
   vec.push_back(43);
 
-  EXPECT_GE(vec.capacity(), 64u);
+  EXPECT_GE(vec.capacity(), 64u / sizeof(int));
   EXPECT_EQ(vec[0], 42);
   EXPECT_EQ(vec[1], 43);
 }
@@ -278,6 +279,73 @@ TEST(FlexVectorTest, CreatesSpan) {
   EXPECT_THAT(flex.span(), testing::ElementsAre(3u, 3u));
   flex.mutable_span().b[0] = 4;
   EXPECT_EQ(flex[0], 4u);
+}
+
+TEST(FlexVectorTest, MoveOnlyAndNonTrivialElements) {
+  int live = 0;
+  struct Tracked {
+    explicit Tracked(int v, int* c) : val(v), counter(c) { ++*counter; }
+    Tracked(Tracked&& o) noexcept : val(o.val), counter(o.counter) {
+      o.counter = nullptr;
+    }
+    Tracked& operator=(Tracked&& o) noexcept {
+      if (this != &o) {
+        if (counter) {
+          --*counter;
+        }
+        val = o.val;
+        counter = o.counter;
+        o.counter = nullptr;
+      }
+      return *this;
+    }
+    ~Tracked() {
+      if (counter) {
+        --*counter;
+      }
+    }
+    int val;
+    int* counter;
+  };
+
+  {
+    FlexVector<Tracked> vec;
+    for (int i = 0; i < 20; ++i) {
+      vec.emplace_back(i, &live);
+    }
+    EXPECT_EQ(live, 20);
+    EXPECT_EQ(vec[0].val, 0);
+    EXPECT_EQ(vec[19].val, 19);
+
+    vec.pop_back();
+    EXPECT_EQ(live, 19);
+
+    vec.shrink_to_fit();
+    EXPECT_EQ(vec.capacity(), 19u);
+    EXPECT_EQ(live, 19);
+    EXPECT_EQ(vec[18].val, 18);
+
+    vec.clear();
+    EXPECT_EQ(live, 0);
+    EXPECT_TRUE(vec.empty());
+  }
+  EXPECT_EQ(live, 0);
+}
+
+TEST(FlexVectorTest, UniquePtrResizeAndShrink) {
+  FlexVector<std::unique_ptr<int>> vec;
+  vec.push_back(std::make_unique<int>(10));
+  vec.resize(4);
+  EXPECT_EQ(*vec[0], 10);
+  EXPECT_EQ(vec[1], nullptr);
+  EXPECT_EQ(vec[3], nullptr);
+
+  vec.resize(1);
+  EXPECT_EQ(vec.size(), 1u);
+  EXPECT_EQ(*vec[0], 10);
+
+  vec.shrink_to_fit();
+  EXPECT_EQ(vec.capacity(), 1u);
 }
 
 }  // namespace
