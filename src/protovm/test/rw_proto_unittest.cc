@@ -1226,6 +1226,94 @@ TEST_F(RwProtoTest, AccessNonRootFieldAfterDeleteAborts) {
   ASSERT_TRUE(cursor.Delete().IsAbort());
 }
 
+TEST_F(RwProtoTest,
+       ConvertToMappedRepeatedField_DuplicateKeyAbortsWithoutLeak) {
+  Allocator alloc{10 * 1024 * 1024};
+  {
+    RwProto proto{&alloc};
+    protos::TraceEntry entry;
+    auto* e0 = entry.add_elements();
+    e0->set_id(42);
+    e0->set_value(10);
+    auto* e1 = entry.add_elements();
+    e1->set_id(42);
+    e1->set_value(20);
+    auto* e2 = entry.add_elements();
+    e2->set_id(99);
+    e2->set_value(30);
+    std::string serialized = entry.SerializeAsString();
+
+    auto root = proto.GetRoot();
+    ASSERT_TRUE(root.SetBytes(AsConstBytes(serialized)).IsOk());
+    ASSERT_TRUE(
+        root.EnterRepeatedFieldByKey(protos::TraceEntry::kElementsFieldNumber,
+                                     protos::Element::kIdFieldNumber, 42)
+            .IsAbort());
+
+    // Live VM continuation after abort: elements must remain a valid dense
+    // 0-based IndexedRepeatedField with no stale unmigrated entries.
+    auto elem0 = proto.GetRoot();
+    ASSERT_TRUE(
+        elem0.EnterRepeatedFieldAt(protos::TraceEntry::kElementsFieldNumber, 0)
+            .IsOk());
+    ASSERT_TRUE(elem0.EnterField(protos::Element::kIdFieldNumber).IsOk());
+    ASSERT_TRUE(elem0.SetScalar(Scalar::VarInt(7)).IsOk());
+
+    auto elem1 = proto.GetRoot();
+    ASSERT_TRUE(
+        elem1.EnterRepeatedFieldAt(protos::TraceEntry::kElementsFieldNumber, 1)
+            .IsOk());
+    ASSERT_TRUE(elem1.EnterField(protos::Element::kIdFieldNumber).IsOk());
+    ASSERT_TRUE(elem1.SetScalar(Scalar::VarInt(8)).IsOk());
+
+    protos::TraceEntry after;
+    ASSERT_TRUE(after.ParseFromString(SerializeAsString(proto)));
+    ASSERT_EQ(after.elements_size(), 2);
+    EXPECT_EQ(after.elements(0).id(), 7);
+    EXPECT_EQ(after.elements(1).id(), 8);
+  }
+  EXPECT_EQ(alloc.GetMemoryUsageBytes(), 0u);
+}
+
+TEST_F(RwProtoTest, ConvertToMappedRepeatedField_MissingKeyAbortsWithoutLeak) {
+  Allocator alloc{10 * 1024 * 1024};
+  {
+    RwProto proto{&alloc};
+    protos::TraceEntry entry;
+    auto* e0 = entry.add_elements();
+    e0->set_id(42);
+    e0->set_value(10);
+    auto* e1 = entry.add_elements();
+    e1->set_value(20);  // Missing id field.
+    auto* e2 = entry.add_elements();
+    e2->set_id(99);
+    e2->set_value(30);
+    std::string serialized = entry.SerializeAsString();
+
+    auto root = proto.GetRoot();
+    ASSERT_TRUE(root.SetBytes(AsConstBytes(serialized)).IsOk());
+    ASSERT_TRUE(
+        root.EnterRepeatedFieldByKey(protos::TraceEntry::kElementsFieldNumber,
+                                     protos::Element::kIdFieldNumber, 42)
+            .IsAbort());
+
+    // Live VM continuation after abort: elements must remain a valid dense
+    // 0-based IndexedRepeatedField with no stale unmigrated entries.
+    auto elem0 = proto.GetRoot();
+    ASSERT_TRUE(
+        elem0.EnterRepeatedFieldAt(protos::TraceEntry::kElementsFieldNumber, 0)
+            .IsOk());
+    ASSERT_TRUE(elem0.EnterField(protos::Element::kIdFieldNumber).IsOk());
+    ASSERT_TRUE(elem0.SetScalar(Scalar::VarInt(7)).IsOk());
+
+    protos::TraceEntry after;
+    ASSERT_TRUE(after.ParseFromString(SerializeAsString(proto)));
+    ASSERT_EQ(after.elements_size(), 1);
+    EXPECT_EQ(after.elements(0).id(), 7);
+  }
+  EXPECT_EQ(alloc.GetMemoryUsageBytes(), 0u);
+}
+
 }  // namespace test
 }  // namespace protovm
 }  // namespace perfetto
