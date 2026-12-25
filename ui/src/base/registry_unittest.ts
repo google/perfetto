@@ -58,3 +58,19 @@ test('registry allows iteration', () => {
   expect(values.includes(a)).toBe(true);
   expect(values.includes(b)).toBe(true);
 });
+
+test('registry overwrite replaces registrant and ignores stale dispose', () => {
+  const registry = Registry.kindRegistry<Registrant>();
+  const a1: Registrant = {kind: 'a', n: 1};
+  const a2: Registrant = {kind: 'a', n: 2};
+
+  const d1 = registry.register(a1);
+  const d2 = registry.register(a2, true);
+  expect(registry.get('a')).toBe(a2);
+
+  d1[Symbol.dispose]();
+  expect(registry.get('a')).toBe(a2);
+
+  d2[Symbol.dispose]();
+  expect(registry.has('a')).toBe(false);
+});
