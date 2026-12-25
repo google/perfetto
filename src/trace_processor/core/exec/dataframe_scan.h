@@ -61,12 +61,15 @@ class DataframeWindows {
   void FillChunk(uint32_t chunk,
                  uint32_t offset,
                  uint32_t count,
+                 Context& context,
                  RowBatch& out);
 
   // Points `out` at a window holding `rows`, keeping only them, if `rows`
   // strictly increase within a single kChunkSize chunk. Returns false, leaving
   // `out` as it was, otherwise.
-  bool LendRows(base::Span<const uint32_t> rows, RowBatch& out);
+  bool LendRows(base::Span<const uint32_t> rows,
+                Context& context,
+                RowBatch& out);
 
   // Fills `out` with copies of the values at `rows`, in buffers taken from
   // `context`. A non-null id column is lent `rows` itself if
@@ -119,7 +122,7 @@ class RangeReader {
     uint32_t chunk = next_ >> kChunkBits;
     uint32_t offset = next_ & kChunkMask;
     uint32_t count = std::min(kChunkSize - offset, range_.e - next_);
-    windows_->FillChunk(chunk, offset, count, out);
+    windows_->FillChunk(chunk, offset, count, *context_, out);
     next_ += count;
     out.SetLast(next_ == range_.e);
     return true;
@@ -130,6 +133,7 @@ class RangeReader {
   bool ReadBackwards(RowBatch& out);
 
   DataframeWindows* windows_ = nullptr;
+  Context* context_ = nullptr;
   Range range_{0, 0};
   uint32_t next_ = 0;
   ReadDirection direction_ = Forwards{};
@@ -165,7 +169,7 @@ class RowListReader {
     auto count =
         static_cast<uint32_t>(std::min<ptrdiff_t>(kMaxBatchRows, end_ - next_));
     base::Span<const uint32_t> rows(next_, next_ + count);
-    if (!windows_->LendRows(rows, out)) {
+    if (!windows_->LendRows(rows, *context_, out)) {
       windows_->Gather(rows, rows_outlive_run_, *context_, out);
     }
     next_ += count;

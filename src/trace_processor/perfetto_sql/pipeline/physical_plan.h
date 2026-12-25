@@ -123,14 +123,6 @@ class PhysicalPlan {
 // What lowering needs from whoever runs the plan. Everything here must outlive
 // every run of the plan.
 struct LoweringContext {
-  // How the caller reads the plan's output columns which a scan lends sparse
-  // (see core::exec::ColumnView::SparseColumn{}).
-  // Expanded before the output, so the caller reads only flat columns.
-  struct ExpandSparse {};
-  // Left as lent, as the caller reads sparse columns.
-  struct LendSparse {};
-  using SparseOutputs = base::TypeSet<ExpandSparse, LendSparse>;
-
   // How the caller reads the rows of a plan ending in a sort.
   // Copied into batches in sorted order.
   struct CopySorted {};
@@ -141,7 +133,6 @@ struct LoweringContext {
   // Holds the strings of the columns read, and takes the strings of literals
   // which expressions output.
   StringPool* pool = nullptr;
-  SparseOutputs sparse_outputs{ExpandSparse{}};
   SortedOutputs sorted_outputs{CopySorted{}};
 };
 
@@ -211,9 +202,6 @@ class Lowering {
 
   // Sets the pipeline's input. It must not already be set.
   void SetSource(core::exec::Source* source);
-  // The columns the source lends sparse (see ColumnView::SparseColumn{}),
-  // which Build() expands where they are first needed laid out.
-  void SetSparseColumns(std::vector<uint32_t> columns);
 
   // Adds an operator.
   void AddOperator(core::exec::Transform*);
@@ -320,7 +308,6 @@ class Lowering {
 
   // The pipeline's operators, in the order they run.
   std::vector<LoweredStep> operators_;
-  std::vector<uint32_t> sparse_columns_;
 };
 
 // State shared by all pipelines while lowering a plan.

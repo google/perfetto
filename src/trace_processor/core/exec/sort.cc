@@ -52,23 +52,14 @@ void AppendStrings(const ColumnView& column,
                    FlexVector<StringPool::Id>* ids,
                    BitVector* present,
                    StringRanks* ranks) {
-  bool sparse = column.kind().Is<ColumnView::SparseColumn>();
-  const auto* data = static_cast<const StringPool::Id*>(
-      sparse ? column.sparse_data() : column.data());
+  const auto* data = static_cast<const StringPool::Id*>(column.data());
   const ChunkBits* validity = column.validity();
-  uint32_t popcount[kChunkSize / 64];
-  if (sparse) {
-    validity->PrefixPopcountInto(popcount);
-  }
   uint32_t start = column.start();
   uint32_t count = selection.size();
   Selection::Local rows = selection.local();
   for (uint32_t row = 0; row < count; ++row) {
     uint32_t index = start + rows[row];
     bool valid = !validity || validity->is_set(index);
-    if (valid && sparse) {
-      index = filter::SparseStorageIndex(index, validity, popcount);
-    }
     ids->push_back(valid ? data[index] : StringPool::Id::Null());
     present->push_back(valid);
     if (valid) {
@@ -86,11 +77,7 @@ std::optional<SortedRows::KeyType> SortedRows::GetKeyType(
     case ColumnView::Kind::GetTypeIndex<ColumnView::SequenceColumn>():
       return KeyType{RowLayout::Type::kUint32, false};
     case ColumnView::Kind::GetTypeIndex<ColumnView::FlatColumn>():
-    case ColumnView::Kind::GetTypeIndex<ColumnView::SparseColumn>():
       switch (column.type().index()) {
-        case StorageType::GetTypeIndex<Id>():
-          // Only a sparse column stores ids: as their positions in storage.
-          return KeyType{RowLayout::Type::kUint32, false};
         case StorageType::GetTypeIndex<Uint32>():
           return KeyType{RowLayout::Type::kUint32, false};
         case StorageType::GetTypeIndex<Int32>():
@@ -192,9 +179,7 @@ void SortedRows::LayOutKeys(const RowBatch& in,
   for (uint32_t k = 0; k < keys.size(); ++k) {
     const ColumnView& column = in.column(keys[k].column);
     const RowLayout::Slot& slot = layout_.slot(k);
-    bool sparse = column.kind().Is<ColumnView::SparseColumn>();
-    if (column.kind().Is<ColumnView::SequenceColumn>() ||
-        (sparse && column.type().Is<Id>())) {
+    if (column.kind().Is<ColumnView::SequenceColumn>()) {
       WriteLayoutColumn<uint32_t>(column, in.selection(), slot, rows,
                                   [](uint32_t index) { return index; });
       continue;
@@ -202,7 +187,7 @@ void SortedRows::LayOutKeys(const RowBatch& in,
     if (types_[k].string) {
       continue;
     }
-    const void* data = sparse ? column.sparse_data() : column.data();
+    const void* data = column.data();
     switch (types_[k].layout) {
       case RowLayout::Type::kUint32:
         WriteLayoutColumn<uint32_t>(

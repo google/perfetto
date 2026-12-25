@@ -111,10 +111,6 @@ bool RowStore::Shares(const RowBatch& in) {
   }
   bool buffers = false;
   for (uint32_t c = 0; c < in.column_count(); ++c) {
-    // A sparse column cannot be packed, and borrows its storage.
-    if (in.column(c).kind().Is<ColumnView::SparseColumn>()) {
-      return true;
-    }
     buffers |= static_cast<bool>(in.buffer(c));
   }
   return !buffers;
@@ -136,12 +132,6 @@ void RowStore::Hold(const RowBatch& in) {
   held.CopyFrom(in);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = held.column(c);
-    if (column.kind().Is<ColumnView::SparseColumn>()) {
-      // Read only in place (see Place()): never gathered.
-      holds_sparse_ = true;
-      sources_[c].push_back({nullptr, nullptr, 0});
-      continue;
-    }
     sources_[c].push_back(GatherSourceOf(column));
     if (column.validity()) {
       nullable_[c] = true;
@@ -189,7 +179,6 @@ void RowStore::Clear() {
   sequence_.clear();
   packing_.Clear();
   packed_ = false;
-  holds_sparse_ = false;
   for (uint32_t i = 0; i < views_.size(); ++i) {
     views_[i]->Reset();
   }
@@ -282,7 +271,6 @@ uint32_t RowStore::Gather(RowBatch* out,
                           base::Span<const uint32_t> rows,
                           const Selection* kept,
                           Context& context) {
-  PERFETTO_DCHECK(!holds_sparse_);
   out->Reset();
   auto count =
       static_cast<uint32_t>(std::min<size_t>(rows.size(), kMaxBatchRows));

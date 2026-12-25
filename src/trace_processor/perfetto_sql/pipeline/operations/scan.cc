@@ -63,17 +63,6 @@ using core::StorageType;
 
 namespace {
 
-// The columns of `data` a scan lends sparse (see ColumnView::SparseColumn{}).
-std::vector<uint32_t> SparseColumns(const Bindings::Dataframe& data) {
-  std::vector<uint32_t> sparse;
-  for (uint32_t i = 0; i < data.columns.size(); ++i) {
-    if (data.columns[i]->HasSparseChunks()) {
-      sparse.push_back(i);
-    }
-  }
-  return sparse;
-}
-
 // Returns the sorted search kind if `op` can narrow `column` by its sort order.
 std::optional<ex::SortedScan::Search::Kind> SortedSearchKind(
     const dataframe::Column& column,
@@ -328,7 +317,6 @@ void Scan::Lower(Lowering* c, const PlanNode& node) const {
   c->SetSource(c->New<ex::DataframeScan>(c->KeepColumns(data.columns),
                                          data.row_count,
                                          c->QueryScanDirection(node)));
-  c->SetSparseColumns(SparseColumns(data));
 }
 
 void Scan::LowerSearch(Lowering* c,
@@ -377,13 +365,11 @@ void Scan::LowerSearch(Lowering* c,
     c->SetSource(c->New<ex::IndexScan>(std::move(kept), index,
                                        std::move(equalities),
                                        std::move(searches), pool));
-    c->SetSparseColumns(SparseColumns(data));
     return;
   }
   c->SetSource(c->New<ex::SortedScan>(std::move(kept), data.row_count,
                                       std::move(searches), pool,
                                       c->QueryScanDirection(node)));
-  c->SetSparseColumns(SparseColumns(data));
 }
 
 uint32_t Scan::Position(ColumnId column) const {
