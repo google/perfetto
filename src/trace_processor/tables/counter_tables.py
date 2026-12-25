@@ -41,19 +41,19 @@ COUNTER_TABLE = Table(
         C(
             'track_id',
             CppTableId(TRACK_TABLE),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'value',
             CppDouble(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'arg_set_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],

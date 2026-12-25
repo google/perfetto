@@ -33,7 +33,6 @@ from python.generators.trace_processor_table.public import CppSelfTableId
 from python.generators.trace_processor_table.public import CppString
 from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import SqlAccess
 from python.generators.trace_processor_table.public import Table
 
 
@@ -200,7 +199,6 @@ def _create_implicit_columns_for_root(table: Table) -> list[ParsedColumn]:
               'id',
               CppSelfTableId(),
               ColumnFlag.SORTED,
-              sql_access=SqlAccess.HIGH_PERF,
               cpp_access=CppAccess.READ,
               cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
           ),

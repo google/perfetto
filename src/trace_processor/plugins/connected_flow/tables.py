@@ -17,7 +17,6 @@ from python.generators.trace_processor_table.public import CppInt64
 from python.generators.trace_processor_table.public import CppOptional
 from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 from src.trace_processor.tables.slice_tables import SLICE_TABLE
@@ -25,7 +24,6 @@ from src.trace_processor.tables.slice_tables import SLICE_TABLE
 CONNECTED_FLOW_TABLE = Table(
     python_module=__file__,
     class_name="ConnectedFlowTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="not_exposed_to_sql",
     columns=[
         C('slice_out', CppTableId(SLICE_TABLE)),

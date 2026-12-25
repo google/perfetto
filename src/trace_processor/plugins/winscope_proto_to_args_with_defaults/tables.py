@@ -20,53 +20,51 @@ from python.generators.trace_processor_table.public import CppInt64
 from python.generators.trace_processor_table.public import CppOptional
 from python.generators.trace_processor_table.public import CppString
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 ARGS_WITH_DEFAULTS_TABLE = Table(
     python_module=__file__,
     class_name='WinscopeArgsWithDefaultsTable',
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name='__intrinsic_winscope_proto_to_args_with_defaults',
     columns=[
         C("table_name",
           CppString(),
           flags=ColumnFlag.HIDDEN,
-          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+          cpp_access=CppAccess.READ_AND_WRITE),
         C(
             'base64_proto_id',
             CppUint32(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'flat_key',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'key',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'int_value',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'string_value',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'real_value',
             CppOptional(CppDouble()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'value_type',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
     ],
 )

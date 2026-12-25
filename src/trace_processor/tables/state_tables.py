@@ -41,7 +41,7 @@ STATE_TABLE = Table(
         C(
             'dur',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
@@ -53,19 +53,19 @@ STATE_TABLE = Table(
         C(
             'category',
             CppOptional(CppString()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'value',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'arg_set_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],

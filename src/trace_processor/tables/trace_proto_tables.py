@@ -35,7 +35,7 @@ EXPERIMENTAL_PROTO_PATH_TABLE = Table(
         C(
             'arg_set_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
     ],
     tabledoc=TableDoc(

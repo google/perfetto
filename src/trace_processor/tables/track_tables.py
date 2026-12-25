@@ -21,7 +21,6 @@ from python.generators.trace_processor_table.public import CppSelfTableId
 from python.generators.trace_processor_table.public import CppString
 from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import SqlAccess
 from python.generators.trace_processor_table.public import Table
 
 from src.trace_processor.tables.metadata_tables import MACHINE_TABLE
@@ -36,21 +35,19 @@ TRACK_TABLE = Table(
         C(
             "name",
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             "parent_id",
             CppOptional(CppSelfTableId()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             "source_arg_set_id",
             CppOptional(CppUint32()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C('machine_id', CppTableId(MACHINE_TABLE)),
@@ -63,15 +60,13 @@ TRACK_TABLE = Table(
         C(
             "dimension_arg_set_id",
             CppOptional(CppUint32()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             "track_group_id",
             CppOptional(CppUint32()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C("event_type", CppString()),
         C("counter_unit", CppOptional(CppString())),
