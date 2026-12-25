@@ -32,7 +32,8 @@
 #include "src/perfetto_sql/analysis/relation.h"
 #include "src/perfetto_sql/syntaqlite/syntaqlite_perfetto.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/schema/type_mapping.h"
@@ -56,7 +57,7 @@ bool IsSubpipeline(Translator* t, const SyntaqlitePerfettoPipeSource& n) {
   return node->tag == SYNTAQLITE_NODE_PERFETTO_PIPELINE;
 }
 
-const dataframe::Dataframe* FindDirectDataframe(
+const core::exec::Scannable* FindDirectTable(
     Translator* t,
     const SyntaqlitePerfettoPipeSource& n) {
   bool table_name =
@@ -64,10 +65,10 @@ const dataframe::Dataframe* FindDirectDataframe(
   if (!table_name) {
     return nullptr;
   }
-  const dataframe::Dataframe* dataframe =
-      t->catalog().FindDataframe(SpanText(t->parser(), n.table_name));
-  // Columns can only be shared out of a finalized dataframe.
-  return dataframe && dataframe->finalized() ? dataframe : nullptr;
+  const core::exec::Scannable* table =
+      t->catalog().FindScannable(SpanText(t->parser(), n.table_name));
+  // Columns can only be shared out of a finalized table.
+  return table && table->is_immutable() ? table : nullptr;
 }
 
 base::StatusOr<analysis::RelationLineage> AnalyzeSource(Translator* t,
@@ -92,7 +93,7 @@ base::StatusOr<analysis::RelationLineage> AnalyzeSource(Translator* t,
   return lineage;
 }
 
-const dataframe::Dataframe* FindRenamedDataframe(
+const core::exec::Scannable* FindRenamedTable(
     Translator* t,
     const analysis::RelationLineage& lineage,
     std::vector<Builder::TableColumn>* columns) {
@@ -100,22 +101,22 @@ const dataframe::Dataframe* FindRenamedDataframe(
   if (!origin) {
     return nullptr;
   }
-  const dataframe::Dataframe* dataframe = t->catalog().FindDataframe(*origin);
-  if (!dataframe || !dataframe->finalized()) {
+  const core::exec::Scannable* table = t->catalog().FindScannable(*origin);
+  if (!table || !table->is_immutable()) {
     return nullptr;
   }
   for (const analysis::ColumnLineage& column : lineage.columns()) {
     if (column.origins.size() != 1) {
       return nullptr;
     }
-    std::optional<uint32_t> i = pipeline::FindNonHiddenColumn(
-        *dataframe, column.origins[0].column_name);
+    std::optional<uint32_t> i =
+        pipeline::FindNonHiddenColumn(*table, column.origins[0].column_name);
     if (!i) {
       return nullptr;
     }
     columns->push_back({t->Name(column.output_name), *i});
   }
-  return dataframe;
+  return table;
 }
 
 base::Status CheckSourceNames(Translator* t,
@@ -169,23 +170,24 @@ base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
     return sub;
   }
   Builder::ScanResult out;
-  if (const dataframe::Dataframe* dataframe = FindDirectDataframe(t, *n)) {
+  if (const core::exec::Scannable* table = FindDirectTable(t, *n)) {
     // Hidden from SELECT * in SQLite, so hidden here too.
     std::vector<Builder::TableColumn> columns;
-    const std::vector<std::string>& names = dataframe->column_names();
-    for (uint32_t i = 0; i < names.size(); ++i) {
-      if (!dataframe::IsHiddenColumn(names[i])) {
-        columns.push_back({t->Name(names[i]), i});
+    uint32_t count = table->column_count();
+    for (uint32_t i = 0; i < count; ++i) {
+      std::string_view name = table->column_name(i);
+      if (!core::dataframe::IsHiddenColumn(name)) {
+        columns.push_back({t->Name(name), i});
       }
     }
-    out = t->builder().ScanTable(*dataframe,
-                                 SpanText(t->parser(), n->table_name), columns);
+    out = t->builder().ScanTable(*table, SpanText(t->parser(), n->table_name),
+                                 columns);
   } else {
     ASSIGN_OR_RETURN(analysis::RelationLineage lineage,
                      AnalyzeSource(t, source));
     std::vector<Builder::TableColumn> columns;
-    if (const dataframe::Dataframe* renamed =
-            FindRenamedDataframe(t, lineage, &columns)) {
+    if (const core::exec::Scannable* renamed =
+            FindRenamedTable(t, lineage, &columns)) {
       out = t->builder().ScanTable(*renamed, *lineage.row_origin(), columns);
     } else {
       std::vector<Builder::SqlColumn> sql_cols;

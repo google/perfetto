@@ -106,9 +106,6 @@ class PhysicalPlan {
     bool match_pool;
   };
 
-  // What the operators read which the plan keeps alive, such as dataframe
-  // columns and index rows. Declared first so it is destroyed last.
-  std::vector<std::shared_ptr<const void>> kept_;
   // Owns the plan's sources, operators and pipelines.
   core::ObjectArena arena_;
   core::exec::Pipelines pipelines_;
@@ -194,12 +191,6 @@ class Lowering {
   // Where New makes them.
   core::ObjectArena* arena();
 
-  // Keeps `object` alive as long as the plan, for operators which read it.
-  void Keep(std::shared_ptr<const void> object);
-  // Pointers to `columns`, which the plan keeps alive.
-  core::FlexVector<const core::dataframe::Column*> KeepColumns(
-      base::Span<const std::shared_ptr<const core::dataframe::Column>> columns);
-
   // Sets the pipeline's input. It must not already be set.
   void SetSource(core::exec::Source* source);
 
@@ -267,8 +258,8 @@ class Lowering {
 
   const LogicalPlan& plan() const;
 
-  // The dataframe the scan `node` is bound to.
-  const Bindings::Dataframe& QueryDataframe(const PlanNode& node) const;
+  // The table the scan `node` is bound to.
+  const Bindings::Table& QueryTable(const PlanNode& node) const;
   bool has_source() const { return input_ != nullptr; }
 
  private:

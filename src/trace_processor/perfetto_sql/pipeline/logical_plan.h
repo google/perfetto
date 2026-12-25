@@ -28,7 +28,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
-#include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/util/object_arena.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/output_properties.h"
@@ -36,9 +36,6 @@
 
 namespace perfetto::trace_processor {
 class StringPool;
-namespace core::dataframe {
-class Dataframe;
-}  // namespace core::dataframe
 }  // namespace perfetto::trace_processor
 
 namespace perfetto::trace_processor::pipeline {
@@ -90,21 +87,21 @@ class PlanOperation {
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
   //
-  // Resolves named dataframes against the catalog. A plan read back is
-  // checked against the stamp `key` gave each when it was written; a plan
-  // compiled in this process passes no key. `catalog` may be null if the plan
-  // does not scan any catalog-named dataframes.
-  virtual base::Status ResolveDataframes(const LogicalPlan&,
-                                         PlanNodeId self,
-                                         const Catalog* catalog,
-                                         const PlanKey* key,
-                                         Bindings* bindings) const;
+  // Resolves named tables against the catalog. A plan read back is checked
+  // against the stamp `key` gave each when it was written; a plan compiled in
+  // this process passes no key. `catalog` may be null if the plan does not scan
+  // any catalog-named tables.
+  virtual base::Status ResolveTables(const LogicalPlan&,
+                                     PlanNodeId self,
+                                     const Catalog* catalog,
+                                     const PlanKey* key,
+                                     Bindings* bindings) const;
 
-  // Attaches the dataframes a plan is passed when it runs.
-  virtual base::Status BindDataframeArgs(
+  // Attaches the tables a plan is passed when it runs.
+  virtual base::Status BindTableArgs(
       const LogicalPlan&,
       PlanNodeId self,
-      base::Span<const core::dataframe::Dataframe* const>,
+      base::Span<const core::exec::Scannable* const>,
       StringPool*,
       Bindings* bindings) const;
 
@@ -311,25 +308,20 @@ class LogicalPlan {
 };
 
 // What binding a plan found for it, kept beside the plan so the plan stays as
-// it was written: the dataframe each scan reads and the type of each column.
+// it was written: the table each scan reads and the type of each column.
 struct Bindings {
-  // A dataframe a scan reads.
-  struct Dataframe {
-    // By scan column, the dataframe column it reads.
-    std::vector<std::shared_ptr<const core::dataframe::Column>> columns;
-    // By scan column, its index in the source dataframe (used to match
-    // dataframe indexes during search planning).
+  // A bound table a scan reads. Null `table` represents an empty relation.
+  struct Table {
+    const core::exec::Scannable* table = nullptr;
+    // By scan column, its index in the source table.
     std::vector<uint32_t> column_indices;
-    uint32_t row_count = 0;
-    // The dataframe's indexes on columns the scan reads.
-    std::vector<core::dataframe::Index> indexes;
   };
 
-  // By node, the dataframe a scan reads. Unset for any other node.
-  std::vector<std::optional<Dataframe>> dataframes;
+  // By node, the table a scan reads. Unset for any other node.
+  std::vector<std::optional<Table>> tables;
 
-  // By column, its type: the one it was written with, unless a dataframe
-  // passed to the plan decides it.
+  // By column, its type: the one it was written with, unless a table passed to
+  // the plan decides it.
   std::vector<PlanType> types;
 };
 

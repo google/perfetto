@@ -255,21 +255,6 @@ core::exec::IntervalLaneSpec Lowering::QueryIntervalLanes(
   return spec;
 }
 
-void Lowering::Keep(std::shared_ptr<const void> object) {
-  plan_->out_->kept_.push_back(std::move(object));
-}
-
-core::FlexVector<const core::dataframe::Column*> Lowering::KeepColumns(
-    base::Span<const std::shared_ptr<const core::dataframe::Column>> columns) {
-  core::FlexVector<const core::dataframe::Column*> out;
-  out.reserve(columns.size());
-  for (const auto& column : columns) {
-    out.push_back(column.get());
-    Keep(column);
-  }
-  return out;
-}
-
 void Lowering::SetSource(core::exec::Source* source) {
   PERFETTO_DCHECK(!input_);
   input_ = source;
@@ -332,12 +317,11 @@ const LogicalPlan& Lowering::plan() const {
   return plan_->plan();
 }
 
-const Bindings::Dataframe& Lowering::QueryDataframe(
-    const PlanNode& node) const {
-  const std::optional<Bindings::Dataframe>& dataframe =
-      plan_->bound_.bindings.dataframes[plan().IdOf(node)];
-  PERFETTO_CHECK(dataframe);
-  return *dataframe;
+const Bindings::Table& Lowering::QueryTable(const PlanNode& node) const {
+  const std::optional<Bindings::Table>& table =
+      plan_->bound_.bindings.tables[plan().IdOf(node)];
+  PERFETTO_CHECK(table);
+  return *table;
 }
 
 const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {

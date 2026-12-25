@@ -28,6 +28,8 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -36,10 +38,10 @@
 
 namespace perfetto::trace_processor::core::dataframe {
 
-pipeline::PreparedStatement BuildStatement(const Dataframe& dataframe,
+pipeline::PreparedStatement BuildStatement(const core::exec::Scannable& table,
                                            const DataframeQuery& query) {
-  uint32_t count = dataframe.column_count();
-  // By dataframe column, whether the scan reads it.
+  uint32_t count = table.column_count();
+  // By table column, whether the scan reads it.
   std::vector<uint8_t> read(count, 0);
   for (uint32_t col : query.outputs) {
     read[col] = true;
@@ -64,7 +66,7 @@ pipeline::PreparedStatement BuildStatement(const Dataframe& dataframe,
   }
 
   pipeline::Builder b;
-  auto [rel, scanned] = b.Scan(dataframe, scan_cols);
+  auto [rel, scanned] = b.Scan(table, scan_cols);
   std::vector<pipeline::ColumnId> col(count, 0);
   for (size_t i = 0; i < scan_cols.size(); ++i) {
     col[scan_cols[i]] = scanned[i].id;
@@ -138,10 +140,20 @@ base::StatusOr<Index> BuildIndex(const Dataframe& dataframe,
     sorts.push_back(SortSpec{col, SortDirection::kAscending});
   }
 
+  std::optional<uint32_t> id_col;
+  for (uint32_t i = 0; i < dataframe.column_count(); ++i) {
+    if (dataframe.column(i).storage.type().Is<Id>()) {
+      id_col = i;
+      break;
+    }
+  }
+  PERFETTO_CHECK(id_col);
+  core::exec::DataframeScannable scannable(&dataframe);
   // Heap allocate to avoid potential stack overflows due to large cursor
   // object.
-  auto c = std::make_unique<TypedCursor>(&dataframe, std::vector<FilterSpec>(),
-                                         std::move(sorts));
+  auto c = std::make_unique<TypedCursor>(&scannable, std::vector<FilterSpec>(),
+                                         std::move(sorts),
+                                         std::vector<uint32_t>{*id_col});
   c->ExecuteUnchecked();
 
   std::vector<uint32_t> permutation;

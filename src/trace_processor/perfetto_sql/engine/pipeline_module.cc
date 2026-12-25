@@ -33,6 +33,8 @@
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/runtime_dataframe_builder.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/perfetto_sql/engine/sqlite_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
@@ -106,8 +108,9 @@ PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
                                    "__intrinsic_pipeline: expected a plan");
   }
   // Only alive while Load runs: once bound, the iterator shares ownership of
-  // each column it reads, so nothing needs to keep the dataframes alive.
-  std::vector<const dataframe::Dataframe*> inputs;
+  // each bound snapshot, so nothing needs to keep the wrappers alive.
+  std::vector<std::unique_ptr<core::exec::DataframeScannable>> wrappers;
+  std::vector<const core::exec::Scannable*> inputs;
   if (idx_num & kHasDataframes) {
     const auto* list =
         sqlite::value::Pointer<DataframeList>(argv[1], kDataframesPointerType);
@@ -115,8 +118,16 @@ PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
       return sqlite::utils::SetError(
           c->pVtab, "__intrinsic_pipeline: expected dataframes");
     }
+    wrappers.reserve(list->dataframes.size());
+    inputs.reserve(list->dataframes.size());
     for (const SharedDataframe& input : list->dataframes) {
-      inputs.push_back(input.get());
+      if (input) {
+        wrappers.push_back(
+            std::make_unique<core::exec::DataframeScannable>(input.get()));
+        inputs.push_back(wrappers.back().get());
+      } else {
+        inputs.push_back(nullptr);
+      }
     }
   }
   PipelineModule::Context* context = PipelineModule::GetVtab(c->pVtab)->context;

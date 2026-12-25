@@ -35,14 +35,14 @@
 namespace perfetto::trace_processor::pipeline {
 namespace {
 
-// Binds each dataframe scan to the dataframe now registered under its name,
-// which must still have every column the plan reads, with the same type.
-base::Status ResolveDataframes(BoundPlan* bound,
-                               const Catalog* catalog,
-                               const PlanKey* key) {
+// Binds each table scan to the table now registered under its name, which must
+// still have every column the plan reads, with the same type.
+base::Status ResolveTables(BoundPlan* bound,
+                           const Catalog* catalog,
+                           const PlanKey* key) {
   const LogicalPlan& plan = bound->plan;
   for (uint32_t i = 0; i < plan.nodes().size(); ++i) {
-    RETURN_IF_ERROR(plan.nodes()[i].operation().ResolveDataframes(
+    RETURN_IF_ERROR(plan.nodes()[i].operation().ResolveTables(
         plan, i, catalog, key, &bound->bindings));
   }
   return base::OkStatus();
@@ -168,13 +168,12 @@ base::StatusOr<LogicalPlan> DeserializePlanBytes(std::string_view bytes,
   return std::move(plan);
 }
 
-base::Status BindDataframeArgs(
-    BoundPlan* bound,
-    base::Span<const dataframe::Dataframe* const> args,
-    StringPool* pool) {
+base::Status BindTableArgs(BoundPlan* bound,
+                           base::Span<const core::exec::Scannable* const> args,
+                           StringPool* pool) {
   const LogicalPlan& plan = bound->plan;
   for (uint32_t i = 0; i < plan.nodes().size(); ++i) {
-    RETURN_IF_ERROR(plan.nodes()[i].operation().BindDataframeArgs(
+    RETURN_IF_ERROR(plan.nodes()[i].operation().BindTableArgs(
         plan, i, args, pool, &bound->bindings));
   }
   return base::OkStatus();
@@ -184,18 +183,18 @@ base::StatusOr<BoundPlan> BindPlan(
     LogicalPlan plan,
     const Catalog* catalog,
     const PlanKey* key,
-    base::Span<const dataframe::Dataframe* const> args,
+    base::Span<const core::exec::Scannable* const> args,
     StringPool* pool) {
   BoundPlan bound(std::move(plan));
-  RETURN_IF_ERROR(ResolveDataframes(&bound, catalog, key));
-  RETURN_IF_ERROR(BindDataframeArgs(&bound, args, pool));
+  RETURN_IF_ERROR(ResolveTables(&bound, catalog, key));
+  RETURN_IF_ERROR(BindTableArgs(&bound, args, pool));
   return std::move(bound);
 }
 
 base::StatusOr<BoundPlan> ResolveCompiledPlan(LogicalPlan plan,
                                               const Catalog& catalog) {
   BoundPlan bound(std::move(plan));
-  RETURN_IF_ERROR(ResolveDataframes(&bound, &catalog, nullptr));
+  RETURN_IF_ERROR(ResolveTables(&bound, &catalog, nullptr));
   return std::move(bound);
 }
 
@@ -204,7 +203,7 @@ base::StatusOr<BoundPlan> DeserializePlan(std::string_view bytes,
                                           const Catalog& catalog) {
   ASSIGN_OR_RETURN(LogicalPlan plan, DeserializePlanBytes(bytes, key));
   BoundPlan bound(std::move(plan));
-  RETURN_IF_ERROR(ResolveDataframes(&bound, &catalog, &key));
+  RETURN_IF_ERROR(ResolveTables(&bound, &catalog, &key));
   return std::move(bound);
 }
 

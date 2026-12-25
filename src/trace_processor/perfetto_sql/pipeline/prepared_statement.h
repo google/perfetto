@@ -30,9 +30,9 @@
 
 namespace perfetto::trace_processor {
 class StringPool;
-namespace core::dataframe {
-class Dataframe;
-}  // namespace core::dataframe
+namespace core::exec {
+class Scannable;
+}  // namespace core::exec
 }  // namespace perfetto::trace_processor
 
 namespace perfetto::trace_processor::pipeline {
@@ -50,8 +50,8 @@ struct ExecutionContext {
   const Catalog* catalog = nullptr;
   // Required when executing a statement loaded via Deserialize(bytes, key).
   const PlanKey* plan_key = nullptr;
-  // Positional dataframe inputs for Builder::Scan and hoisted SQL sources.
-  base::Span<const core::dataframe::Dataframe* const> args;
+  // Positional table inputs for Builder::Scan and hoisted SQL sources.
+  base::Span<const core::exec::Scannable* const> args;
 };
 
 // What planning a statement expects of running it.

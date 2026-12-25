@@ -43,6 +43,7 @@
 #include "src/trace_processor/core/dataframe/dataframe_test_utils.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/util/concurrency_stress_test_util.h"
 #include "test/gtest_and_gmock.h"
 
@@ -117,7 +118,8 @@ class DataframeConcurrencyTest : public ::testing::Test {
                                            std::vector<FilterSpec> filters,
                                            std::vector<SortSpec> sorts,
                                            int64_t filter_value) {
-    TypedCursor cursor(&df, std::move(filters), std::move(sorts));
+    core::exec::DataframeScannable scannable(&df);
+    TypedCursor cursor(&scannable, std::move(filters), std::move(sorts));
     cursor.SetFilterValueUnchecked(0, filter_value);
     cursor.ExecuteUnchecked();
 

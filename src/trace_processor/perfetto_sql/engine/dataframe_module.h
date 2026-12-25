@@ -31,6 +31,8 @@
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
@@ -49,12 +51,24 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
   static constexpr bool kDoesSupportTransactions = true;
 
   struct State {
-    explicit State(dataframe::Dataframe* _dataframe) : dataframe(_dataframe) {}
+    explicit State(dataframe::Dataframe* _dataframe)
+        : owned_scannable(
+              std::make_unique<core::exec::DataframeScannable>(_dataframe)),
+          scannable(owned_scannable.get()),
+          dataframe(_dataframe) {}
     explicit State(std::unique_ptr<dataframe::Dataframe> _owned_dataframe)
         : owned_dataframe(std::move(_owned_dataframe)),
+          owned_scannable(std::make_unique<core::exec::DataframeScannable>(
+              owned_dataframe.get())),
+          scannable(owned_scannable.get()),
           dataframe(owned_dataframe.get()) {}
+    explicit State(std::unique_ptr<core::exec::Scannable> _owned_scannable)
+        : owned_scannable(std::move(_owned_scannable)),
+          scannable(owned_scannable.get()) {}
     std::unique_ptr<dataframe::Dataframe> owned_dataframe;
-    dataframe::Dataframe* dataframe;
+    std::unique_ptr<core::exec::Scannable> owned_scannable;
+    core::exec::Scannable* scannable = nullptr;
+    dataframe::Dataframe* dataframe = nullptr;
     std::vector<std::string> named_indexes;
   };
   struct Context : sqlite::ModuleStateManager<DataframeModule> {
@@ -127,6 +141,7 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
   struct ExecQuery;
   struct Vtab : sqlite::Module<DataframeModule>::Vtab {
     sqlite::ModuleStateManager<DataframeModule>::PerVtabState* state;
+    Context* context = nullptr;
     // Queries of closed cursors, by idxStr, for the next cursor to reuse.
     std::vector<std::pair<std::string, std::unique_ptr<ExecQuery>>> spare;
     std::string name;

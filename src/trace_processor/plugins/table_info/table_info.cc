@@ -19,15 +19,18 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/string_view.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
@@ -67,15 +70,17 @@ class TableInfo : public StaticTableFunction {
   const PerfettoSqlConnection* engine_ = nullptr;
 };
 
-std::vector<TableInfoTable::Row> GetColInfoRows(const dataframe::Dataframe* df,
-                                                StringPool* pool) {
-  auto spec = df->CreateSpec();
+std::vector<TableInfoTable::Row> GetColInfoRows(
+    const core::exec::Scannable* table,
+    StringPool* pool) {
   std::vector<TableInfoTable::Row> rows;
-  for (uint32_t i = 0; i < spec.column_specs.size(); ++i) {
+  uint32_t col_count = table->column_count();
+  for (uint32_t i = 0; i < col_count; ++i) {
     TableInfoTable::Row row;
-    row.name = pool->InternString(spec.column_names[i].c_str());
+    std::string_view col_name = table->column_name(i);
+    row.name = pool->InternString(base::StringView(col_name));
 
-    const auto& col_spec = spec.column_specs[i];
+    core::exec::ScannableColumn col_spec = table->column_info(i);
     switch (col_spec.type.index()) {
       case dataframe::StorageType::GetTypeIndex<dataframe::String>():
         row.col_type = pool->InternString("string");
@@ -122,8 +127,8 @@ bool TableInfo::Cursor::Run(const std::vector<SqlValue>& arguments) {
   std::string table_name_str = arguments[0].AsString();
   auto table_name_id = string_pool_->InternString(table_name_str.c_str());
 
-  if (const auto* df = engine_->GetDataframeOrNull(table_name_str); df) {
-    for (auto& row : GetColInfoRows(df, string_pool_)) {
+  if (const auto* table = engine_->GetScannableOrNull(table_name_str); table) {
+    for (auto& row : GetColInfoRows(table, string_pool_)) {
       row.table_name = table_name_id;
       table_.Insert(row);
     }

@@ -515,6 +515,24 @@ void PerfettoSqlConnection::RegisterStaticTable(dataframe::Dataframe* df,
   PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
 }
 
+void PerfettoSqlConnection::RegisterScannable(
+    std::unique_ptr<core::exec::Scannable> table,
+    const std::string& table_name) {
+  PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
+  dataframe_context_->temporary_create_state =
+      std::make_unique<DataframeModule::State>(std::move(table));
+  base::StackString<1024> sql(
+      "CREATE VIRTUAL TABLE %s USING __intrinsic_dataframe;"
+      "INSERT INTO perfetto_tables(name) VALUES('%s');",
+      table_name.c_str(), table_name.c_str());
+  auto s =
+      Execute(SqlSource::FromTraceProcessorImplementation(sql.ToStdString()));
+  if (!s.ok()) {
+    PERFETTO_FATAL("%s", s.status().c_message());
+  }
+  PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
+}
+
 void PerfettoSqlConnection::RegisterStaticTableFunction(
     std::unique_ptr<StaticTableFunction> fn) {
   std::string name = fn->TableName();
@@ -953,6 +971,12 @@ PerfettoSqlConnection::ExecuteStatementsImpl(SqlSource sql_source,
   PERFETTO_FATAL("Unexpected empty execution stack");
 }
 
+const core::exec::Scannable* PerfettoSqlConnection::GetScannableOrNull(
+    std::string_view name) const {
+  auto* state = dataframe_context_->GetStateByName(name);
+  return state ? state->scannable : nullptr;
+}
+
 const dataframe::Dataframe* PerfettoSqlConnection::GetDataframeOrNull(
     std::string_view name) const {
   auto* state = dataframe_context_->GetStateByName(name);
@@ -1114,7 +1138,7 @@ PerfettoSqlConnection::PreparePipeline(pipeline::PreparedStatement statement,
 
 base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
     std::string_view serialized,
-    base::Span<const dataframe::Dataframe* const> args) {
+    base::Span<const core::exec::Scannable* const> args) {
   PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "PIPELINE_LOAD");
   ASSIGN_OR_RETURN(
       pipeline::PreparedStatement stmt,
@@ -1267,6 +1291,8 @@ base::Status PerfettoSqlConnection::ExecuteCreateIndex(
   state->owned_dataframe = std::make_unique<dataframe::Dataframe>(
       state->dataframe->AddIndex(std::move(index)));
   state->dataframe = state->owned_dataframe.get();
+  static_cast<core::exec::DataframeScannable*>(state->scannable)
+      ->SetDataframe(state->dataframe);
   state->named_indexes.push_back(create_index.name);
   return base::OkStatus();
 }
@@ -1284,6 +1310,8 @@ base::Status PerfettoSqlConnection::DropIndexBeforeCreate(
         state->owned_dataframe = std::make_unique<dataframe::Dataframe>(
             state->dataframe->RemoveIndexAt(i));
         state->dataframe = state->owned_dataframe.get();
+        static_cast<core::exec::DataframeScannable*>(state->scannable)
+            ->SetDataframe(state->dataframe);
         state->named_indexes.erase(state->named_indexes.begin() +
                                    static_cast<std::ptrdiff_t>(i));
         return base::OkStatus();
@@ -1308,6 +1336,8 @@ base::Status PerfettoSqlConnection::ExecuteDropIndex(
         state->owned_dataframe = std::make_unique<dataframe::Dataframe>(
             state->dataframe->RemoveIndexAt(i));
         state->dataframe = state->owned_dataframe.get();
+        static_cast<core::exec::DataframeScannable*>(state->scannable)
+            ->SetDataframe(state->dataframe);
         state->named_indexes.erase(state->named_indexes.begin() +
                                    static_cast<std::ptrdiff_t>(i));
         return base::OkStatus();

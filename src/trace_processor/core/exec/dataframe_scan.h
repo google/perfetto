@@ -35,6 +35,7 @@
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 
@@ -89,12 +90,6 @@ class DataframeWindows {
   // Buffers for gathered batches, reused across calls when unshared.
   std::vector<ColumnBuffer> gathered_buffers_;
 };
-
-// Which way a range of a dataframe's rows is read.
-struct Forwards {};
-// From the last row to the first.
-struct Backwards {};
-using ReadDirection = base::TypeSet<Forwards, Backwards>;
 
 // Reads a range of a dataframe's rows a chunk at a time, for the sources
 // which find the rows they read as a range.

@@ -22,7 +22,7 @@
 #include <string_view>
 
 #include "src/perfetto_sql/analysis/relation.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/perfetto_sql/pipesql/translator.h"
 
@@ -38,7 +38,7 @@ class ConnectionCatalog final : public pipesql::Catalog {
       std::string_view name) const override;
   std::optional<std::string> FindViewSql(std::string_view name) const override;
 
-  const dataframe::Dataframe* FindDataframe(
+  const core::exec::Scannable* FindScannable(
       std::string_view name) const override;
 
  private:
