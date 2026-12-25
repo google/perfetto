@@ -31,24 +31,39 @@ is still supported and behaves identically.
 
 ## Re-using a parsed trace without re-parsing
 
-Parsing is the expensive part of working with a large trace. If you will load
-the same trace more than once (or hand it to another instance), export the
-parsed result once and load the archive instead:
+Parsing is the expensive part of working with a large trace. If you will open
+the same trace more than once—or host it in CI or object storage for others to
+inspect—export the parsed result once and load that archive lazily instead:
 
 ```bash
+# Export once where the trace was captured
 ./trace_processor export perfetto -o parsed.tar trace.pftrace
-./trace_processor query parsed.tar "SELECT count(*) FROM slice"
+
+# Query directly over HTTP (or from local disk) without downloading untouched data
+./trace_processor query "https://example.com/traces/parsed.tar" \
+  "SELECT count(*) FROM slice"
 ```
 
-The `perfetto` format restores trace processor's static tables directly from
-the archive, skipping the packet ingestion and sorting of a full parse. It is
-version-coupled: load it with the same version of trace processor that
-produced it (a different version may work, but is not guaranteed).
+You can also open a hosted archive directly in the browser via
+`https://ui.perfetto.dev/#!/?url=https://example.com/traces/parsed.tar`.
+
+The `perfetto` format stores the parsed tables in a single archive that Trace
+Processor loads lazily on demand—skipping parsing and reading only the tables
+and columns a query or track actually touches. It is version-coupled and only
+accepts archives written by Perfetto itself: load it with the same version of
+Trace Processor that produced it (a different version may work, but is not
+guaranteed).
 
 For repeated work on one machine, a background
 [session](/docs/getting-started/command-line-analysis.md#iterate-without-re-parsing-sessions)
-is the lighter-weight alternative; the `perfetto` archive is the portable
-one, e.g. to move a parsed trace between machines or into a batch job.
+is the lighter-weight alternative. The `perfetto` archive is portable—useful for
+moving a parsed trace between machines, storing it in CI or object storage, or
+loading large traces lazily over the network and in the browser:
+
+- [Lazy loading with Perfetto exports](/docs/visualization/remote-parquet-traces.md):
+  tutorial and overview of how `export perfetto` enables fast lazy loading.
+- [Perfetto export format](/docs/reference/parquet-format.md):
+  format reference for the archive and its Parquet tables.
 
 ## Using more than one instance in parallel
 

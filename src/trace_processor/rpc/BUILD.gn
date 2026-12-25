@@ -30,6 +30,7 @@ source_set("rpc") {
     "rpc.h",
   ]
   deps = [
+    "..:http_range_reader",
     "..:lib",
     "..:metatrace",
     "../../../gn:default_deps",

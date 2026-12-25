@@ -338,10 +338,14 @@ trace_processor export sqlite -o trace.db trace.pftrace
 
 Formats:
 
-- **`perfetto`**: a version-coupled archive of the non-empty static tables.
-  A fresh trace processor instance from the same version can load it back as
-  a trace; a different version may load it, but this is not guaranteed. The
-  only format that can be reloaded.
+- **`perfetto`**: a version-coupled archive (`perfetto_manifest.json` plus one
+  Zstd-compressed Parquet file per non-empty static table). A fresh trace
+  processor instance from the same version loads it back lazily without
+  re-parsing or reading untouched columns; a different version may load it, but
+  this is not guaranteed. The only format that can be reloaded (standalone or
+  third-party Parquet files are rejected). See
+  [Lazy loading with Perfetto exports](/docs/visualization/remote-parquet-traces.md)
+  and [Perfetto export format](/docs/reference/parquet-format.md).
 - **`arrow_tar`**: a tar of standard [Apache Arrow](https://arrow.apache.org/)
   files, one per statically registered table, including empty tables and
   implicit ID columns. Stable and forwards-compatible across versions, for

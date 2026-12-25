@@ -16,19 +16,174 @@
 
 #include <emscripten/emscripten.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <new>
+#include <string>
+#include <utility>
 
 #include "perfetto/base/compiler.h"
+#include "perfetto/base/status.h"
+#include "perfetto/trace_processor/io.h"
+#include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/rpc/rpc.h"
 
 namespace perfetto::trace_processor {
 
 namespace {
+
+// Closure-safe host bridge installed by wasm_bridge.ts on
+// globalThis['__perfettoHost'].
+EM_JS(int,
+      perfetto_http_send,
+      (const char* url,
+       uint32_t url_len,
+       const char* range,
+       uint32_t range_len,
+       void* resp_ctx),
+      {
+        const h = globalThis['__perfettoHost'];
+        return h ? h['httpSend'](url, url_len, range, range_len, resp_ctx) : 0;
+      });
+
+EM_JS(double, perfetto_blob_size, (const char* path, uint32_t path_len), {
+  const h = globalThis['__perfettoHost'];
+  return h ? h['blobSize'](path, path_len) : -1;
+});
+
+EM_JS(int,
+      perfetto_blob_read,
+      (const char* path,
+       uint32_t path_len,
+       double offset,
+       void* dst,
+       uint32_t len),
+      {
+        const h = globalThis['__perfettoHost'];
+        return h ? h['blobRead'](path, path_len, offset, dst, len) : -1;
+      });
+
+struct HttpAllocCtx {
+  io::HttpResponse* response = nullptr;
+  uint32_t content_range_len = 0;
+};
+
+class WasmHttpClient final : public io::HttpClient {
+ public:
+  base::Status Send(const io::HttpRequest& request,
+                    io::HttpResponse* response) override {
+    *response = {};
+    const char* range_ptr = nullptr;
+    uint32_t range_len = 0;
+    for (const auto& kv : request.headers) {
+      if (kv.first == "Range" || kv.first == "range") {
+        range_ptr = kv.second.data();
+        range_len = static_cast<uint32_t>(kv.second.size());
+        break;
+      }
+    }
+    HttpAllocCtx ctx{response, 0};
+    if (!perfetto_http_send(request.url.data(),
+                            static_cast<uint32_t>(request.url.size()),
+                            range_ptr, range_len, &ctx)) {
+      return base::ErrStatus("WASM HTTP request failed for '%s'",
+                             request.url.c_str());
+    }
+    if (ctx.content_range_len > 0 &&
+        ctx.content_range_len <= response->body.size()) {
+      size_t body_len = response->body.size() - ctx.content_range_len;
+      response->headers.emplace_back("Content-Range",
+                                     response->body.substr(body_len));
+      response->body.resize(body_len);
+    }
+    return base::OkStatus();
+  }
+};
+
+class WasmBlobFile final : public io::File {
+ public:
+  WasmBlobFile(std::string path, uint64_t size)
+      : path_(std::move(path)), size_(size) {}
+
+  base::Status ReadAt(uint64_t offset,
+                      void* data,
+                      size_t size,
+                      size_t* bytes_read) override {
+    if (offset >= size_ || size == 0) {
+      *bytes_read = 0;
+      return base::OkStatus();
+    }
+    auto to_read =
+        static_cast<uint32_t>(std::min<uint64_t>(size, size_ - offset));
+    int n =
+        perfetto_blob_read(path_.data(), static_cast<uint32_t>(path_.size()),
+                           static_cast<double>(offset), data, to_read);
+    if (n < 0) {
+      return base::ErrStatus("Failed to read browser file '%s'", path_.c_str());
+    }
+    *bytes_read = static_cast<size_t>(n);
+    return base::OkStatus();
+  }
+
+  base::Status GetSize(uint64_t* size) override {
+    *size = size_;
+    return base::OkStatus();
+  }
+
+  base::Status WriteAt(uint64_t, const void*, size_t) override {
+    return base::ErrStatus("Browser Blob file is read-only");
+  }
+  base::Status Truncate(uint64_t) override {
+    return base::ErrStatus("Browser Blob file is read-only");
+  }
+  base::Status Flush() override { return base::OkStatus(); }
+
+ private:
+  std::string path_;
+  uint64_t size_;
+};
+
+class WasmFileSystem final : public io::FileSystem {
+ public:
+  base::Status OpenFile(const std::string& path,
+                        const io::FileOpenOptions& options,
+                        std::unique_ptr<io::File>* file) override {
+    if (options.access == io::FileAccess::kReadOnly) {
+      double sz =
+          perfetto_blob_size(path.data(), static_cast<uint32_t>(path.size()));
+      if (sz >= 0) {
+        file->reset(new WasmBlobFile(path, static_cast<uint64_t>(sz)));
+        return base::OkStatus();
+      }
+    }
+    return base::ErrStatus("Named file I/O is not supported on WASM");
+  }
+
+  base::Status DeleteFile(const std::string&) override {
+    return base::ErrStatus("Named file I/O is not supported on WASM");
+  }
+
+  base::Status FileExists(const std::string&, bool*) override {
+    return base::ErrStatus("Named file I/O is not supported on WASM");
+  }
+};
+
+class WasmPlatform final : public TraceProcessor::PlatformInterface {
+ public:
+  io::FileSystem* GetFileSystem() override { return &fs_; }
+  io::HttpClient* GetHttpClient() override { return &http_; }
+
+ private:
+  WasmFileSystem fs_;
+  WasmHttpClient http_;
+};
+
 using RpcResponseFn = void(const void*, uint32_t);
 
+WasmPlatform* g_wasm_platform;
 Rpc* g_trace_processor_rpc;
 Rpc::Stream* g_rpc_stream;
 Rpc::RequestHandle* g_pending_request;
@@ -59,7 +214,8 @@ uint8_t* trace_processor_rpc_init(RpcResponseFn* resp_function,
   // _emscripten_resize_heap uses, so error_dialog.ts shows a OOM message.
   std::set_new_handler(&OutOfMemoryHandler);
 
-  g_trace_processor_rpc = new Rpc();
+  g_wasm_platform = new WasmPlatform();
+  g_trace_processor_rpc = new Rpc(Config(), g_wasm_platform);
 
   // |resp_function| is a JS-bound function passed by wasm_bridge.ts. It will
   // call back into JavaScript. There the JS code will copy the passed
@@ -81,6 +237,24 @@ uint8_t* trace_processor_on_rpc_request(uint32_t size) {
   g_pending_request->EndRequest(size);
   *g_pending_request = g_rpc_stream->BeginRequest(g_max_write_size);
   return g_pending_request->data();
+}
+
+uint8_t* EMSCRIPTEN_KEEPALIVE
+trace_processor_wasm_http_alloc_body(void* resp_ctx,
+                                     int32_t status_code,
+                                     uint32_t body_len,
+                                     uint32_t cr_len);
+uint8_t* trace_processor_wasm_http_alloc_body(void* resp_ctx,
+                                              int32_t status_code,
+                                              uint32_t body_len,
+                                              uint32_t cr_len) {
+  auto* ctx = static_cast<HttpAllocCtx*>(resp_ctx);
+  ctx->response->status_code = status_code;
+  ctx->content_range_len = cr_len;
+  ctx->response->body.resize(static_cast<size_t>(body_len) + cr_len);
+  return ctx->response->body.empty()
+             ? nullptr
+             : reinterpret_cast<uint8_t*>(ctx->response->body.data());
 }
 
 }  // extern "C"
