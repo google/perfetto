@@ -1247,9 +1247,10 @@ void SystemProbesParser::ParseSystemInfo(ConstBytes blob) {
         Variadic::String(context_->storage->InternString(it->as_string())));
   }
 
-  page_size_ = packet.page_size();
-  if (!page_size_) {
-    page_size_ = 4096;
+  if (packet.page_size()) {
+    page_size_ = packet.page_size();
+    context_->metadata_tracker->SetMetadata(metadata::system_page_size_bytes,
+                                            Variadic::Integer(page_size_));
   }
 
   if (packet.has_num_cpus()) {
