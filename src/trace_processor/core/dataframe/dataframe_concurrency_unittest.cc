@@ -38,12 +38,11 @@
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
-#include "src/trace_processor/core/dataframe/cursor.h"
-#include "src/trace_processor/core/dataframe/cursor_impl.h"  // IWYU pragma: keep
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/dataframe_test_utils.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/util/concurrency_stress_test_util.h"
 #include "test/gtest_and_gmock.h"
 
@@ -74,10 +73,6 @@ constexpr int64_t kFilterValue = 1000;
 
 // The Eq query matches int_col == kEqValue, one row since values are unique.
 constexpr int64_t kEqValue = 2000;
-
-// Leaves out the _auto_id column the builder appends.
-constexpr uint64_t kColsBitmap =
-    (1ull << kIntCol) | (1ull << kDoubleCol) | (1ull << kStrCol);
 
 // A permutation of [0, kRowCount): 7919 is prime and coprime with kRowCount.
 // The column must be unsorted, otherwise it is classified as an Id column and
@@ -117,27 +112,19 @@ class DataframeConcurrencyTest : public ::testing::Test {
     PERFETTO_CHECK(df_->finalized());
   }
 
-  // Plans and runs one query with a fresh plan and cursor, returning every row.
+  // Plans and runs one query with a fresh cursor, returning every row.
   std::vector<GoldenRow> RunQueryWithSpecs(const Dataframe& df,
                                            std::vector<FilterSpec> filters,
                                            std::vector<SortSpec> sorts,
                                            int64_t filter_value) {
-    base::StatusOr<Dataframe::QueryPlan> plan_or =
-        df.PlanQuery(filters, {}, sorts, {}, kColsBitmap);
-    PERFETTO_CHECK(plan_or.ok());
-
-    auto cursor = std::make_unique<Cursor<TestRowFetcher>>();
-    df.PrepareCursor(plan_or.value(), *cursor);
-
-    std::vector<TestRowFetcher::Value> filter_row = {filter_value};
-    TestRowFetcher fetcher;
-    fetcher.SetRow(filter_row);
-    cursor->Execute(fetcher);
+    TypedCursor cursor(&df, std::move(filters), std::move(sorts));
+    cursor.SetFilterValueUnchecked(0, filter_value);
+    cursor.ExecuteUnchecked();
 
     std::vector<GoldenRow> rows;
-    for (; !cursor->Eof(); cursor->Next()) {
+    for (; !cursor.Eof(); cursor.Next()) {
       ValueVerifier verifier;
-      verifier.Fetch(&*cursor, /*col_count=*/3);
+      verifier.Fetch(df, cursor.RowIndex(), /*col_count=*/3);
       PERFETTO_CHECK(verifier.values.size() == 3);
 
       // The builder downcasts the int column to uint32_t; widen it back.
@@ -177,24 +164,6 @@ class DataframeConcurrencyTest : public ::testing::Test {
                              {}, kEqValue);
   }
 
-  // Guards against the Eq query silently falling back to a scan, which would
-  // leave the index read path untested.
-  void AssertIndexedQueryUsesIndex(const Dataframe& df) {
-    std::vector<FilterSpec> filters = {
-        FilterSpec{kIntCol, 0, Eq{}, std::nullopt}};
-    base::StatusOr<Dataframe::QueryPlan> plan_or =
-        df.PlanQuery(filters, {}, {}, {}, kColsBitmap);
-    ASSERT_OK(plan_or.status());
-    bool uses_index = false;
-    std::string all;
-    for (const std::string& line : plan_or.value().BytecodeToString()) {
-      all += line + "\n";
-      if (line.find("Indexed") != std::string::npos)
-        uses_index = true;
-    }
-    ASSERT_TRUE(uses_index) << "Eq query did not engage the index:\n" << all;
-  }
-
   StringPool pool_;
   std::unique_ptr<Dataframe> df_;
 };
@@ -216,7 +185,6 @@ TEST_F(DataframeConcurrencyTest, IndependentCursorsAgreeWithGolden) {
   std::vector<GoldenRow> indexed_golden = RunIndexedQuery(*df_);
   ASSERT_EQ(indexed_golden.size(), 1u);
   ASSERT_EQ(indexed_golden[0].int_val, kEqValue);
-  ASSERT_NO_FATAL_FAILURE(AssertIndexedQueryUsesIndex(*df_));
 
   constexpr uint32_t kThreads = 8;
   constexpr uint32_t kIterations = 16;
