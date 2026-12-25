@@ -18297,6 +18297,9 @@ filegroup {
         "src/trace_processor/core/dataframe/column_store.cc",
         "src/trace_processor/core/dataframe/dataframe.cc",
         "src/trace_processor/core/dataframe/disk_spill.cc",
+        "src/trace_processor/core/dataframe/parquet_codec.cc",
+        "src/trace_processor/core/dataframe/parquet_column_store.cc",
+        "src/trace_processor/core/dataframe/parquet_serializer.cc",
         "src/trace_processor/core/dataframe/types.cc",
     ],
 }
@@ -18313,6 +18316,7 @@ filegroup {
         "src/trace_processor/core/dataframe/dataframe_concurrency_unittest.cc",
         "src/trace_processor/core/dataframe/dataframe_unittest.cc",
         "src/trace_processor/core/dataframe/disk_spill_unittest.cc",
+        "src/trace_processor/core/dataframe/parquet_column_store_unittest.cc",
         "src/trace_processor/core/dataframe/runtime_dataframe_builder_unittest.cc",
     ],
 }

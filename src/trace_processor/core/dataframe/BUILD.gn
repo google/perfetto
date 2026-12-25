@@ -30,6 +30,12 @@ source_set("storage") {
     "dataframe.h",
     "disk_spill.cc",
     "disk_spill.h",
+    "parquet_codec.cc",
+    "parquet_codec.h",
+    "parquet_column_store.cc",
+    "parquet_column_store.h",
+    "parquet_serializer.cc",
+    "parquet_serializer.h",
     "runtime_dataframe_builder.h",
     "specs.h",
     "types.cc",
@@ -37,6 +43,7 @@ source_set("storage") {
   ]
   deps = [
     "../../../../gn:default_deps",
+    "../../../../include/perfetto/protozero",
     "../../../../include/perfetto/trace_processor:io",
     "../../../../include/perfetto/trace_processor:util",
     "../../../base",
@@ -89,6 +96,7 @@ perfetto_unittest_source_set("unittests") {
     "dataframe_test_utils.h",
     "dataframe_unittest.cc",
     "disk_spill_unittest.cc",
+    "parquet_column_store_unittest.cc",
     "runtime_dataframe_builder_unittest.cc",
   ]
   deps = [
