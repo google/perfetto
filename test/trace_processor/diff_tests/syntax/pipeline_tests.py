@@ -4167,3 +4167,21 @@ class PerfettoPipeline(TestSuite):
         FROM t |> AGGREGATE SUM() AS s;
         """,
         out=ExpectedError('expected SUM to have 1 argument'))
+
+  def test_pipe_source_relation_argument_refused(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM &1(x) |> WHERE x > 1;
+        """,
+        out=ExpectedError('&1 cannot be written in SQL'))
+
+  def test_pipe_source_table_function_refused(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM f(1) |> WHERE x > 1;
+        """,
+        out=ExpectedError('reading a table function'))
