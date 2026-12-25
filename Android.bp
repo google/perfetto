@@ -18381,6 +18381,22 @@ filegroup {
     ],
 }
 
+// GN: //src/trace_processor/core/memory:memory
+filegroup {
+    name: "perfetto_src_trace_processor_core_memory_memory",
+    srcs: [
+        "src/trace_processor/core/memory/memory_budget.cc",
+    ],
+}
+
+// GN: //src/trace_processor/core/memory:unittests
+filegroup {
+    name: "perfetto_src_trace_processor_core_memory_unittests",
+    srcs: [
+        "src/trace_processor/core/memory/memory_budget_unittest.cc",
+    ],
+}
+
 // GN: //src/trace_processor/core/parquet:parquet
 filegroup {
     name: "perfetto_src_trace_processor_core_parquet_parquet",
@@ -25190,6 +25206,8 @@ cc_test {
         ":perfetto_src_trace_processor_core_exec_exec",
         ":perfetto_src_trace_processor_core_exec_test_utils",
         ":perfetto_src_trace_processor_core_exec_unittests",
+        ":perfetto_src_trace_processor_core_memory_memory",
+        ":perfetto_src_trace_processor_core_memory_unittests",
         ":perfetto_src_trace_processor_core_parquet_parquet",
         ":perfetto_src_trace_processor_core_parquet_unittests",
         ":perfetto_src_trace_processor_core_plugin_plugin",
