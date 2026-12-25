@@ -1506,21 +1506,111 @@ std::string* TraceProcessorPerfettoExportTest::tar_ = nullptr;
 TEST_F(TraceProcessorPerfettoExportTest, ExportPerfetto) {
   const std::string& tar = *tar_;
 
-  // The archive must start with the manifest entry: a tar file begins with
-  // the first entry's 100-byte name field.
-  ASSERT_GT(tar.size(), 1024u);
+  // The archive starts with perfetto_manifest.json (for streaming readers) and
+  // ends with .perfetto_index.json + 1-block .perfetto_footer.json at
+  // file_size - 2048 (for deterministic random-access reads).
+  ASSERT_GT(tar.size(), 2048u);
   ASSERT_EQ(std::string(tar.data(), 22), "perfetto_manifest.json");
   ASSERT_EQ(std::string(tar.data() + 257, 5), "ustar");
 
+  size_t footer_hdr = tar.size() - 2048u;
+  ASSERT_EQ(std::string(tar.data() + footer_hdr, 21), ".perfetto_footer.json");
+  ASSERT_EQ(std::string(tar.data() + footer_hdr + 257, 5), "ustar");
+
   std::vector<TarMember> members = ReadTarMembers(tar);
-  ASSERT_GT(members.size(), 2u);
-  EXPECT_EQ(members[0].name, "perfetto_manifest.json");
-  for (size_t i = 1; i < members.size(); ++i) {
+  ASSERT_GT(members.size(), 4u);
+  EXPECT_EQ(members.front().name, "perfetto_manifest.json");
+  const TarMember& index_member = members[members.size() - 2];
+  const TarMember& footer_member = members[members.size() - 1];
+  EXPECT_EQ(index_member.name, ".perfetto_index.json");
+  EXPECT_EQ(footer_member.name, ".perfetto_footer.json");
+  EXPECT_EQ(footer_member.data_offset, tar.size() - 1536u);
+
+  std::string footer =
+      tar.substr(footer_member.data_offset, footer_member.size);
+  std::string expected_footer =
+      "{\"index_offset\":" + std::to_string(index_member.data_offset) +
+      ",\"index_size\":" + std::to_string(index_member.size) + "}";
+  EXPECT_EQ(footer, expected_footer);
+
+  for (size_t i = 1; i + 2 < members.size(); ++i) {
     const TarMember& member = members[i];
-    EXPECT_TRUE(base::EndsWith(member.name, ".arrow")) << member.name;
-    ASSERT_GE(member.size, 6u);
-    EXPECT_EQ(tar.substr(member.data_offset, 6), "ARROW1") << member.name;
+    EXPECT_TRUE(base::EndsWith(member.name, ".parquet")) << member.name;
+    ASSERT_GE(member.size, 8u);
+    EXPECT_EQ(tar.substr(member.data_offset, 4), "PAR1") << member.name;
+    EXPECT_EQ(tar.substr(member.data_offset + member.size - 4, 4), "PAR1")
+        << member.name;
   }
+}
+
+TEST_F(TraceProcessorPerfettoExportTest, ParseFileLazyPerfettoExport) {
+  const std::string& tar = *tar_;
+  struct ReadStats {
+    uint64_t bytes_read = 0;
+  };
+  auto stats = std::make_shared<ReadStats>();
+
+  class CountingReader final : public io::RandomAccessReader {
+   public:
+    CountingReader(const std::string* data, std::shared_ptr<ReadStats> stats)
+        : data_(data), stats_(std::move(stats)) {}
+
+    base::Status ReadAt(uint64_t offset,
+                        void* dst,
+                        size_t size,
+                        size_t* bytes_read) override {
+      if (offset >= data_->size()) {
+        *bytes_read = 0;
+        return base::OkStatus();
+      }
+      size_t n = std::min(size, data_->size() - static_cast<size_t>(offset));
+      memcpy(dst, data_->data() + offset, n);
+      *bytes_read = n;
+      stats_->bytes_read += n;
+      return base::OkStatus();
+    }
+
+    base::Status GetSize(uint64_t* size) override {
+      *size = data_->size();
+      return base::OkStatus();
+    }
+
+   private:
+    const std::string* data_;
+    std::shared_ptr<ReadStats> stats_;
+  };
+
+  auto reimport = TraceProcessor::CreateInstance(Config());
+  ASSERT_OK(reimport->ParseFile(std::make_shared<CountingReader>(&tar, stats)));
+  ASSERT_OK(reimport->NotifyEndOfFile());
+
+  // Opening must read only the tar footer, index, manifest, and Parquet
+  // footers.
+  uint64_t bytes_on_open = stats->bytes_read;
+  EXPECT_LT(bytes_on_open, tar.size() / 2)
+      << "Opened lazy archive read " << bytes_on_open << " / " << tar.size()
+      << " bytes";
+
+  // trace_bounds must match the original trace without scanning tables.
+  auto orig_bounds =
+      processor_->ExecuteQuery("SELECT start_ts, end_ts FROM trace_bounds");
+  ASSERT_TRUE(orig_bounds.Next());
+  int64_t orig_start = orig_bounds.Get(0).long_value;
+  int64_t orig_end = orig_bounds.Get(1).long_value;
+
+  auto lazy_bounds =
+      reimport->ExecuteQuery("SELECT start_ts, end_ts FROM trace_bounds");
+  ASSERT_TRUE(lazy_bounds.Next());
+  EXPECT_EQ(lazy_bounds.Get(0).long_value, orig_start);
+  EXPECT_EQ(lazy_bounds.Get(1).long_value, orig_end);
+  EXPECT_EQ(stats->bytes_read, bytes_on_open);
+
+  // Querying a single table matches original counts while staying partial.
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT count(*) FROM slice"),
+            QuerySingleInt(processor_, "SELECT count(*) FROM slice"));
+  EXPECT_EQ(QuerySingleInt(reimport.get(), "SELECT sum(dur) FROM slice"),
+            QuerySingleInt(processor_, "SELECT sum(dur) FROM slice"));
+  EXPECT_LT(stats->bytes_read, tar.size() / 2);
 }
 
 TEST_F(TraceProcessorIntegrationTest, ExportArrowTar) {

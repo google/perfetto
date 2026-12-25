@@ -92,10 +92,6 @@ class Dataframe {
                      spec.column_specs.data(), store_factory);
   }
 
-  // Creates empty columns matching `specs`, for builders/deserializers.
-  static std::vector<std::shared_ptr<Column>> CreateColumns(
-      base::Span<const ColumnSpec> specs);
-
   // Constructs an unfinalized Dataframe from pre-populated `columns`.
   static Dataframe FromColumns(std::vector<std::string> column_names,
                                std::vector<std::shared_ptr<Column>> columns,

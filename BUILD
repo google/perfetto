@@ -489,6 +489,7 @@ perfetto_cc_library(
         ":src_trace_processor_importers_systrace_systrace_parser",
         ":src_trace_processor_io",
         ":src_trace_processor_lib",
+        ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
         ":src_trace_processor_perfetto_sql_engine_engine",
@@ -604,7 +605,6 @@ perfetto_cc_library(
         ":src_trace_processor_util_decompressor",
         ":src_trace_processor_util_descriptors",
         ":src_trace_processor_util_elf_elf",
-        ":src_trace_processor_util_flatbuffer_reader",
         ":src_trace_processor_util_flatbuffer_writer",
         ":src_trace_processor_util_glob",
         ":src_trace_processor_util_graph",
@@ -946,7 +946,6 @@ perfetto_cc_library(
         ":src_trace_processor_util_decompressor",
         ":src_trace_processor_util_descriptors",
         ":src_trace_processor_util_elf_elf",
-        ":src_trace_processor_util_flatbuffer_reader",
         ":src_trace_processor_util_flatbuffer_writer",
         ":src_trace_processor_util_glob",
         ":src_trace_processor_util_graph",
@@ -2721,8 +2720,6 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/core/dataframe/adhoc_dataframe_builder.cc",
         "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h",
-        "src/trace_processor/core/dataframe/arrow_deserializer.cc",
-        "src/trace_processor/core/dataframe/arrow_deserializer.h",
         "src/trace_processor/core/dataframe/arrow_internal.h",
         "src/trace_processor/core/dataframe/arrow_serializer.cc",
         "src/trace_processor/core/dataframe/arrow_serializer.h",
@@ -6463,15 +6460,6 @@ perfetto_filegroup(
     srcs = [
         "src/trace_processor/util/descriptors.cc",
         "src/trace_processor/util/descriptors.h",
-    ],
-)
-
-# GN target: //src/trace_processor/util:flatbuffer_reader
-perfetto_filegroup(
-    name = "src_trace_processor_util_flatbuffer_reader",
-    srcs = [
-        "src/trace_processor/util/flatbuffer_reader.cc",
-        "src/trace_processor/util/flatbuffer_reader.h",
     ],
 )
 
@@ -14109,6 +14097,7 @@ perfetto_cc_library(
         ":src_trace_processor_importers_systrace_systrace_parser",
         ":src_trace_processor_io",
         ":src_trace_processor_lib",
+        ":src_trace_processor_local_file_system",
         ":src_trace_processor_metatrace",
         ":src_trace_processor_metrics_metrics",
         ":src_trace_processor_perfetto_sql_engine_engine",
@@ -14223,7 +14212,6 @@ perfetto_cc_library(
         ":src_trace_processor_util_decompressor",
         ":src_trace_processor_util_descriptors",
         ":src_trace_processor_util_elf_elf",
-        ":src_trace_processor_util_flatbuffer_reader",
         ":src_trace_processor_util_flatbuffer_writer",
         ":src_trace_processor_util_glob",
         ":src_trace_processor_util_graph",

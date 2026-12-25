@@ -27,12 +27,15 @@
 
 namespace perfetto::trace_processor::trace_export {
 
-// kPerfetto archives use a perfetto_manifest to associate each Arrow member
+// kPerfetto archives use a perfetto_manifest to associate each Parquet member
 // with the static dataframe into which it must be restored. This manifest is
 // internal to Perfetto. Loading it in a different version may work but is not
 // guaranteed.
 constexpr char kPerfettoManifestFileName[] = "perfetto_manifest.json";
-constexpr int64_t kPerfettoExportFormatVersion = 4;
+constexpr char kPerfettoArchiveIndexFileName[] = ".perfetto_index.json";
+constexpr char kPerfettoArchiveFooterFileName[] = ".perfetto_footer.json";
+constexpr uint64_t kPerfettoArchiveFooterTailSize = 2048;
+constexpr int64_t kPerfettoExportFormatVersion = 5;
 
 std::string SerializePerfettoExportManifest(
     const std::vector<const PluginDataframe*>& tables,

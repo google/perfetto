@@ -28,6 +28,10 @@
 
 namespace perfetto::trace_processor {
 
+namespace io {
+class RandomAccessReader;
+}  // namespace io
+
 // Coordinates the loading of traces from an arbitrary source.
 class PERFETTO_EXPORT_COMPONENT TraceProcessorStorage {
  public:
@@ -41,6 +45,13 @@ class PERFETTO_EXPORT_COMPONENT TraceProcessorStorage {
 
   // See comment on TraceProcessor::Parse.
   base::Status Parse(std::unique_ptr<uint8_t[]> buf, size_t size);
+
+  // Parses a trace from a random-access byte source. Formats that support
+  // lazy random-access loading (such as `export perfetto` archives) retain
+  // |reader| and read data on demand; all other formats are streamed
+  // sequentially through Parse(). Does not call NotifyEndOfFile().
+  virtual base::Status ParseFile(
+      std::shared_ptr<io::RandomAccessReader> reader);
 
   // See comment on TraceProcessor::Flush.
   virtual void Flush() = 0;

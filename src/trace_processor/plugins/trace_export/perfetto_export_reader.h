@@ -18,10 +18,15 @@
 #define SRC_TRACE_PROCESSOR_PLUGINS_TRACE_EXPORT_PERFETTO_EXPORT_READER_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/status_or.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/importers/common/chunked_trace_reader.h"
@@ -42,11 +47,29 @@ struct PerfettoExportPluginState {
   std::vector<bool> seen;
 };
 
-// Creates the importer for Arrow members declared by a kPerfetto archive's
-// perfetto_manifest. Standalone Arrow files and kArrowTar archives are for
-// external consumers and cannot be loaded as input traces.
+// Creates the importer for Parquet members declared by a kPerfetto archive's
+// perfetto_manifest. Standalone Parquet files are rejected.
 std::unique_ptr<TraceImporterBase> CreatePerfettoExportTableImporter(
     PerfettoExportPluginState* state);
+
+struct RemotePerfettoArchiveResult {
+  bool opened = false;
+  std::optional<std::pair<int64_t, int64_t>> trace_bounds;
+};
+
+// Probes |reader| for a kPerfetto tar archive footer (`.perfetto_footer.json`
+// at `file_size - 2048`). If present, reads only `.perfetto_index.json`,
+// `perfetto_manifest.json`, and each table's Parquet footer, attaching every
+// table lazily onto |dataframes| backed by |reader|.
+//
+// Returns `opened = false` (with OkStatus) if |reader| is not a kPerfetto
+// random-access archive so the caller can fall back to streaming Parse().
+base::StatusOr<RemotePerfettoArchiveResult> TryOpenRemotePerfettoArchive(
+    TraceProcessorContext* context,
+    const std::vector<PluginDataframe>& dataframes,
+    std::shared_ptr<io::RandomAccessReader> reader,
+    std::function<base::Status(TraceBlobView)> parse_manifest_fn,
+    std::function<void(base::Status)> on_read_error);
 
 class PerfettoExportTableReader : public ChunkedTraceReader {
  public:

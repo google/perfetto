@@ -41,9 +41,11 @@
 #include "perfetto/ext/base/scoped_mmap.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/local_file_system.h"
 
 // URL fetching shells out to `curl` via base::Subprocess. Keep in sync with
 // `_subprocess_supported` in src/base/BUILD.gn; elsewhere we error out cleanly.
@@ -538,6 +540,36 @@ base::Status ReadTraceUsingRead(
   }
   return base::OkStatus();
 }
+
+// If |reader| ends with a `.perfetto_footer.json` tar header at deterministic
+// offset `size - 2048`, loads it lazily via ParseFile() and sets `*opened`.
+base::Status TryReadLazyPerfettoArchive(
+    TraceProcessor* tp,
+    const char* trace_name,
+    std::shared_ptr<io::RandomAccessReader> reader,
+    const std::function<void(uint64_t parsed_size)>& progress_callback,
+    bool* opened) {
+  *opened = false;
+  uint64_t size = 0;
+  if (!reader || !reader->GetSize(&size).ok() || size < 2048) {
+    return base::OkStatus();
+  }
+  uint8_t header[32];
+  size_t n = 0;
+  static constexpr char kFooterName[] = ".perfetto_footer.json";
+  if (!reader->ReadAt(size - 2048, header, sizeof(header), &n).ok() ||
+      n < sizeof(kFooterName) ||
+      memcmp(header, kFooterName, sizeof(kFooterName)) != 0) {
+    return base::OkStatus();
+  }
+  RETURN_IF_ERROR(tp->ParseFile(std::move(reader)));
+  tp->SetCurrentTraceName(trace_name);
+  if (progress_callback) {
+    progress_callback(size);
+  }
+  *opened = true;
+  return base::OkStatus();
+}
 }  // namespace
 
 bool IsAllowedPermalinkTraceUrl(std::string_view url) {
@@ -596,6 +628,27 @@ base::Status ReadTraceUnfinalized(
     }
     return ReadTraceFromUrl(tp, filename, permalink_hash, args.cache_downloads,
                             progress_callback);
+  }
+
+  // Fast path for local lazy Perfetto export archives: check the deterministic
+  // footer at `size - 2048` via RandomAccessReader before mmapping/streaming.
+  {
+    io::FileOpenOptions opts;
+    opts.access = io::FileAccess::kReadOnly;
+    std::unique_ptr<io::File> local_file;
+    if (io::CreateLocalFileSystem()
+            ->OpenFile(filename, opts, &local_file)
+            .ok() &&
+        local_file) {
+      bool opened = false;
+      RETURN_IF_ERROR(TryReadLazyPerfettoArchive(
+          tp, filename,
+          std::shared_ptr<io::RandomAccessReader>(std::move(local_file)),
+          progress_callback, &opened));
+      if (opened) {
+        return base::OkStatus();
+      }
+    }
   }
 
   uint64_t bytes_read = 0;

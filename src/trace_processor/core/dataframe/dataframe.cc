@@ -33,13 +33,6 @@
 namespace perfetto::trace_processor::core::dataframe {
 
 // static
-std::vector<std::shared_ptr<Column>> Dataframe::CreateColumns(
-    base::Span<const ColumnSpec> specs) {
-  return CreateColumnVector(specs.data(), static_cast<uint32_t>(specs.size()),
-                            nullptr);
-}
-
-// static
 Dataframe Dataframe::FromColumns(std::vector<std::string> column_names,
                                  std::vector<std::shared_ptr<Column>> columns,
                                  uint32_t row_count,

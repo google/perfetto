@@ -143,6 +143,7 @@
 #include "src/trace_processor/plugins/table_pointer_module/table_pointer_module.h"
 #include "src/trace_processor/plugins/time_functions/time_functions.h"
 #include "src/trace_processor/plugins/to_ftrace/to_ftrace.h"
+#include "src/trace_processor/plugins/trace_export/perfetto_export_reader.h"
 #include "src/trace_processor/plugins/trace_export/trace_export.h"
 #include "src/trace_processor/plugins/tree_functions/tree_functions.h"
 #include "src/trace_processor/plugins/type_builder_functions/type_builder_functions.h"
@@ -561,6 +562,42 @@ base::Status TraceProcessorImpl::Parse(TraceBlobView blob) {
   return TraceProcessorStorageImpl::Parse(std::move(blob));
 }
 
+base::Status TraceProcessorImpl::ParseFile(
+    std::shared_ptr<io::RandomAccessReader> reader) {
+  if (!reader) {
+    return base::ErrStatus("ParseFile: reader is null");
+  }
+  auto parse_manifest = [this](TraceBlobView blob) -> base::Status {
+    RETURN_IF_ERROR(TraceProcessorStorageImpl::Parse(std::move(blob)));
+    RETURN_IF_ERROR(TraceProcessorStorageImpl::OnPushDataToSorter());
+    parser_.reset();
+    return base::OkStatus();
+  };
+  auto on_read_error = [this](base::Status status) {
+    if (remote_io_error_.ok()) {
+      remote_io_error_ = std::move(status);
+    }
+    InterruptQuery();
+  };
+
+  ASSIGN_OR_RETURN(auto lazy_res,
+                   trace_export::TryOpenRemotePerfettoArchive(
+                       context(), plugin_dataframes_, reader,
+                       std::move(parse_manifest), std::move(on_read_error)));
+  if (lazy_res.opened) {
+    lazy_archive_opened_ = true;
+    uint64_t total_size = 0;
+    base::ignore_result(reader->GetSize(&total_size));
+    bytes_parsed_ += total_size;
+    if (lazy_res.trace_bounds) {
+      cached_trace_bounds_ = *lazy_res.trace_bounds;
+      has_lazy_trace_bounds_ = true;
+    }
+    return base::OkStatus();
+  }
+  return TraceProcessorStorageImpl::ParseFile(std::move(reader));
+}
+
 void TraceProcessorImpl::Flush() {
   TraceProcessorStorageImpl::Flush();
   CacheBoundsAndBuildTable();
@@ -614,7 +651,7 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
   TraceProcessorStorageImpl::DestroyContext();
   for (const auto& df : plugin_dataframes_) {
     df.dataframe->Finalize();
-    if (config_.dataframe_memory_limit_bytes > 0) {
+    if (config_.dataframe_memory_limit_bytes > 0 || lazy_archive_opened_) {
       continue;
     }
     for (const auto& idx_col_names : df.indexes) {
@@ -645,6 +682,10 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
 }
 
 void TraceProcessorImpl::CacheBoundsAndBuildTable() {
+  if (has_lazy_trace_bounds_) {
+    BuildBoundsTable(engine_.get(), cached_trace_bounds_);
+    return;
+  }
   uint64_t mutations = AggregatePluginBoundsMutationCount(plugins_);
   if (mutations == bounds_tables_mutations_) {
     return;
@@ -666,6 +707,7 @@ auto TraceProcessorImpl::EnterApiCall() {
   bool nested = std::exchange(in_api_call_, true);
   if (!nested) {
     engine_->ClearInterrupt();
+    remote_io_error_ = base::OkStatus();
   }
   return base::OnScopeExit([this, nested] { in_api_call_ = nested; });
 }
@@ -697,6 +739,7 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
   // arrived between two statements of this query must still stop the next one.
   if (*offset == 0 && !in_api_call_) {
     engine_->ClearInterrupt();
+    remote_io_error_ = base::OkStatus();
   }
 
   // Offsets are relative to the normalized SQL: since the normalization is
@@ -1279,8 +1322,9 @@ base::Status TraceProcessorImpl::Export(ExportFormat format,
         base::OnScopeExit([conn] { conn->SetAttachCreateWriteEnabled(false); });
     return ExportSqliteDatabase(this, file_system, *path);
   }
-  return trace_export::WriteExport(
-      plugin_dataframes_, context()->storage->string_pool(), format, output);
+  return trace_export::WriteExport(plugin_dataframes_,
+                                   context()->storage->string_pool(), format,
+                                   output, cached_trace_bounds_);
 }
 
 }  // namespace perfetto::trace_processor

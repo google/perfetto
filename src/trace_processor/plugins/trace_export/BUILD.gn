@@ -39,6 +39,7 @@ source_set("trace_export") {
     "../../tables",
     "../../types",
     "../../util:decompressor",
+    "../../util:json_value",
     "../../util:simple_json_serializer",
     "../../util:tar_writer",
     "../../util:trace_blob_view_reader",

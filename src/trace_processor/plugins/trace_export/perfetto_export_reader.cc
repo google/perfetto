@@ -20,22 +20,148 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/status_macros.h"
+#include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/string_utils.h"
+#include "perfetto/trace_processor/io.h"
+#include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
-#include "src/trace_processor/core/dataframe/arrow_deserializer.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/parquet_column_store.h"
+#include "src/trace_processor/importers/common/trace_file_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/types/trace_manifest_state.h"
 #include "src/trace_processor/types/trace_processor_context.h"
+#include "src/trace_processor/util/json_value.h"
 #include "src/trace_processor/util/trace_type.h"
 
 namespace perfetto::trace_processor::trace_export {
+namespace {
+
+class TraceBlobViewRandomAccessReader final : public io::RandomAccessReader {
+ public:
+  explicit TraceBlobViewRandomAccessReader(util::TraceBlobViewReader reader)
+      : reader_(std::move(reader)),
+        base_off_(reader_.start_offset()),
+        size_(reader_.avail()) {}
+
+  base::Status ReadAt(uint64_t offset,
+                      void* dst,
+                      size_t size,
+                      size_t* bytes_read) override {
+    if (offset >= size_) {
+      *bytes_read = 0;
+      return base::OkStatus();
+    }
+    size_t n = std::min(size, size_ - static_cast<size_t>(offset));
+    auto slice = reader_.SliceOff(base_off_ + static_cast<size_t>(offset), n);
+    if (!slice.has_value()) {
+      return base::ErrStatus("perfetto_export: failed to slice buffered table");
+    }
+    memcpy(dst, slice->data(), n);
+    *bytes_read = n;
+    return base::OkStatus();
+  }
+
+  base::Status GetSize(uint64_t* size) override {
+    *size = size_;
+    return base::OkStatus();
+  }
+
+ private:
+  util::TraceBlobViewReader reader_;
+  size_t base_off_;
+  size_t size_;
+};
+
+struct ArchiveMemberRange {
+  uint64_t offset = 0;
+  uint64_t size = 0;
+};
+
+bool ManifestHasExportedTables(const TraceManifestState* manifest) {
+  return manifest &&
+         std::any_of(manifest->files.begin(), manifest->files.end(),
+                     [](const TraceManifestState::FileEntry& entry) {
+                       return entry.exported_table_schema.has_value();
+                     });
+}
+
+base::Status OpenValidatedExportTable(
+    TraceProcessorContext* context,
+    const ResolvedPerfettoExportTable& table,
+    std::shared_ptr<io::RandomAccessReader> reader,
+    uint64_t base_offset,
+    uint64_t size,
+    std::function<void(base::Status)> on_read_error) {
+  ASSIGN_OR_RETURN(
+      auto df, core::dataframe::OpenParquetDataframe(
+                   std::move(reader), base_offset, size,
+                   context->storage->mutable_string_pool(),
+                   table.dataframe->CreateSpec(), std::move(on_read_error)));
+  const TraceManifestState::PerfettoExportTable& schema =
+      *table.entry->exported_table_schema;
+  if (df.row_count() != schema.row_count) {
+    return base::ErrStatus(
+        "perfetto_export: table '%s' has %u rows but the manifest declares %u",
+        schema.name.c_str(), df.row_count(), schema.row_count);
+  }
+  *table.dataframe = std::move(df);
+  return base::OkStatus();
+}
+
+// A Parquet file ("PAR1" magic). Only meaningful to Trace Processor when a
+// kPerfetto manifest declares it; standalone Parquet files are rejected.
+class PerfettoExportTableImporter
+    : public TraceImporter<PerfettoExportTableImporter> {
+ public:
+  explicit PerfettoExportTableImporter(PerfettoExportPluginState* state)
+      : TraceImporter(MakeDescriptor()), state_(state) {}
+  ~PerfettoExportTableImporter() override;
+
+  SniffResult Sniff(const uint8_t* data, size_t size) const override {
+    static constexpr char kMagic[] = {'P', 'A', 'R', '1'};
+    return {size >= sizeof(kMagic) &&
+            memcmp(data, kMagic, sizeof(kMagic)) == 0};
+  }
+
+  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
+      TraceProcessorContext* context,
+      uint32_t file_id) const override {
+    return std::unique_ptr<ChunkedTraceReader>(
+        std::make_unique<PerfettoExportTableReader>(context, state_, file_id));
+  }
+
+ private:
+  static TraceTypeDescriptor MakeDescriptor() {
+    TraceTypeDescriptor d;
+    d.name = "parquet";
+    d.sort_policy = TraceSortPolicy::kNone;
+    d.clock_policy = TraceClockPolicy::kNone;
+    d.sets_default_clock = false;
+    d.claims_global_clock = false;
+    d.forks_context = false;
+    d.detection_priority = 15;
+    return d;
+  }
+
+  PerfettoExportPluginState* const state_;
+};
+
+PerfettoExportTableImporter::~PerfettoExportTableImporter() = default;
+
+}  // namespace
 
 PerfettoExportTableReader::PerfettoExportTableReader(
     TraceProcessorContext* context,
@@ -52,19 +178,13 @@ base::Status PerfettoExportTableReader::Parse(TraceBlobView blob) {
 
 base::Status PerfettoExportTableReader::OnPushDataToSorter() {
   TraceManifestState* manifest = context_->trace_manifest_state.get();
-  if (std::none_of(manifest->files.begin(), manifest->files.end(),
-                   [](const TraceManifestState::FileEntry& entry) {
-                     return entry.exported_table_schema.has_value();
-                   })) {
+  if (!ManifestHasExportedTables(manifest)) {
     return base::ErrStatus(
-        "Arrow files can only be loaded from a Perfetto export whose "
+        "Parquet files can only be loaded from a Perfetto export whose "
         "perfetto_manifest declares each member's "
         "__exported_table_schema");
   }
 
-  // The archive flow guarantees the manifest is parsed before any member, so
-  // the first member to get here validates every declared table against this
-  // build up front.
   if (!state_->validated) {
     if (!state_->dataframes) {
       return base::ErrStatus(
@@ -76,7 +196,6 @@ base::Status PerfettoExportTableReader::OnPushDataToSorter() {
     state_->validated = true;
   }
 
-  // Resolve which declared table this member is, by its archive path.
   auto row =
       (*context_->storage
             ->mutable_trace_file_table())[tables::TraceFileTable::Id(file_id_)];
@@ -103,74 +222,143 @@ base::Status PerfettoExportTableReader::OnPushDataToSorter() {
   }
   state_->seen[table_idx] = true;
 
-  ASSIGN_OR_RETURN(auto dataframe,
-                   core::dataframe::DeserializeFromArrow(
-                       buffer_, context_->storage->mutable_string_pool(),
-                       table->dataframe->CreateSpec(),
-                       core::dataframe::ArrowSparseColumns::kSplit));
-
-  const TraceManifestState::PerfettoExportTable& schema =
-      *table->entry->exported_table_schema;
-  if (dataframe.row_count() != schema.row_count) {
-    return base::ErrStatus(
-        "perfetto_export: table '%s' has %u rows but the manifest declares "
-        "%u",
-        schema.name.c_str(), dataframe.row_count(), schema.row_count);
-  }
-  *table->dataframe = std::move(dataframe);
+  uint64_t member_size = buffer_.avail();
+  auto reader =
+      std::make_shared<TraceBlobViewRandomAccessReader>(std::move(buffer_));
   buffer_ = util::TraceBlobViewReader();
-  return base::OkStatus();
+  return OpenValidatedExportTable(context_, *table, std::move(reader),
+                                  /*base_offset=*/0, member_size,
+                                  /*on_read_error=*/nullptr);
 }
-
-namespace {
-
-// An Arrow file ("ARROW1" magic). Only meaningful to Trace Processor when a
-// kPerfetto manifest declares it; standalone files and kArrowTar are rejected.
-class PerfettoExportTableImporter
-    : public TraceImporter<PerfettoExportTableImporter> {
- public:
-  explicit PerfettoExportTableImporter(PerfettoExportPluginState* state)
-      : TraceImporter(MakeDescriptor()), state_(state) {}
-  ~PerfettoExportTableImporter() override;
-
-  SniffResult Sniff(const uint8_t* data, size_t size) const override {
-    static constexpr char kMagic[] = {'A', 'R', 'R', 'O', 'W', '1'};
-    return {size >= sizeof(kMagic) &&
-            memcmp(data, kMagic, sizeof(kMagic)) == 0};
-  }
-
-  base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(
-      TraceProcessorContext* context,
-      uint32_t file_id) const override {
-    return std::unique_ptr<ChunkedTraceReader>(
-        std::make_unique<PerfettoExportTableReader>(context, state_, file_id));
-  }
-
- private:
-  static TraceTypeDescriptor MakeDescriptor() {
-    TraceTypeDescriptor d;
-    d.name = "arrow";
-    d.sort_policy = TraceSortPolicy::kNone;
-    d.clock_policy = TraceClockPolicy::kNone;
-    d.sets_default_clock = false;
-    d.claims_global_clock = false;
-    // A serialized table restores rows directly: it produces no timeline of
-    // its own, so it must not fork a per-trace context.
-    d.forks_context = false;
-    d.detection_priority = 15;
-    return d;
-  }
-
-  PerfettoExportPluginState* const state_;
-};
-
-PerfettoExportTableImporter::~PerfettoExportTableImporter() = default;
-
-}  // namespace
 
 std::unique_ptr<TraceImporterBase> CreatePerfettoExportTableImporter(
     PerfettoExportPluginState* state) {
   return std::make_unique<PerfettoExportTableImporter>(state);
+}
+
+base::StatusOr<RemotePerfettoArchiveResult> TryOpenRemotePerfettoArchive(
+    TraceProcessorContext* context,
+    const std::vector<PluginDataframe>& dataframes,
+    std::shared_ptr<io::RandomAccessReader> reader,
+    std::function<base::Status(TraceBlobView)> parse_manifest_fn,
+    std::function<void(base::Status)> on_read_error) {
+  RemotePerfettoArchiveResult res;
+  if (!reader) {
+    return res;
+  }
+  uint64_t file_size = 0;
+  RETURN_IF_ERROR(reader->GetSize(&file_size));
+  if (file_size < kPerfettoArchiveFooterTailSize) {
+    return res;
+  }
+
+  uint8_t tail[kPerfettoArchiveFooterTailSize];
+  RETURN_IF_ERROR(reader->ReadExact(file_size - kPerfettoArchiveFooterTailSize,
+                                    tail, kPerfettoArchiveFooterTailSize));
+
+  // Deterministic tar header for `.perfetto_footer.json` sits at
+  // file_size - 2048.
+  if (memcmp(tail, kPerfettoArchiveFooterFileName,
+             sizeof(kPerfettoArchiveFooterFileName)) != 0) {
+    return res;
+  }
+  const char* size_field = reinterpret_cast<const char*>(tail + 124);
+  std::optional<uint64_t> footer_size = base::StringToUInt64(
+      base::TrimWhitespace(std::string(size_field, strnlen(size_field, 12))),
+      /*base=*/8);
+  if (!footer_size || *footer_size == 0 || *footer_size > 512) {
+    return res;
+  }
+
+  std::string_view footer_str(reinterpret_cast<const char*>(tail + 512),
+                              static_cast<size_t>(*footer_size));
+  ASSIGN_OR_RETURN(json::Dom footer_dom, json::Parse(footer_str));
+  const json::Dom& idx_off = footer_dom["index_offset"];
+  const json::Dom& idx_sz = footer_dom["index_size"];
+  if (!idx_off.IsIntegral() || !idx_sz.IsIntegral()) {
+    return base::ErrStatus(
+        "perfetto_export: invalid .perfetto_footer.json index bounds");
+  }
+  uint64_t index_offset = idx_off.AsUint64();
+  uint64_t index_size = idx_sz.AsUint64();
+  if (index_size == 0 || index_offset > file_size ||
+      index_size > file_size - index_offset) {
+    return base::ErrStatus(
+        "perfetto_export: invalid .perfetto_footer.json index bounds");
+  }
+
+  std::string index_buf(static_cast<size_t>(index_size), '\0');
+  RETURN_IF_ERROR(
+      reader->ReadExact(index_offset, index_buf.data(), index_buf.size()));
+
+  ASSIGN_OR_RETURN(json::Dom index_dom, json::Parse(index_buf));
+  std::optional<std::pair<int64_t, int64_t>> trace_bounds;
+  if (const json::Dom& tb = index_dom["trace_bounds"];
+      tb.IsArray() && tb.size() == 2 && tb[0].IsIntegral() &&
+      tb[1].IsIntegral()) {
+    trace_bounds = {tb[0].AsInt64(), tb[1].AsInt64()};
+  }
+
+  base::FlatHashMapV2<std::string, ArchiveMemberRange> members;
+  if (const json::Dom& ms = index_dom["members"]; ms.IsArray()) {
+    for (const json::Dom& m : ms) {
+      if (m["path"].IsString() && m["offset"].IsIntegral() &&
+          m["size"].IsIntegral()) {
+        members[m["path"].AsString()] =
+            ArchiveMemberRange{m["offset"].AsUint64(), m["size"].AsUint64()};
+      }
+    }
+  }
+
+  ArchiveMemberRange* manifest_range = members.Find(kPerfettoManifestFileName);
+  if (!manifest_range || manifest_range->offset > file_size ||
+      manifest_range->size > file_size - manifest_range->offset) {
+    return base::ErrStatus("perfetto_export: archive index missing %s",
+                           kPerfettoManifestFileName);
+  }
+
+  // Register every indexed member in trace_file_tracker before parsing the
+  // manifest so PerfettoManifestReader's presence validation sees the archive
+  // contents (matching TarTraceReader).
+  for (auto it = members.GetIterator(); it; ++it) {
+    if (it.key() == kPerfettoManifestFileName) {
+      continue;
+    }
+    auto fid = context->trace_file_tracker->AddFile(it.key());
+    context->trace_file_tracker->SetSize(fid, it.value().size);
+  }
+
+  TraceBlob manifest_blob =
+      TraceBlob::Allocate(static_cast<size_t>(manifest_range->size));
+  RETURN_IF_ERROR(reader->ReadExact(manifest_range->offset,
+                                    manifest_blob.mutable_data(),
+                                    manifest_blob.size()));
+  RETURN_IF_ERROR(parse_manifest_fn(TraceBlobView(std::move(manifest_blob))));
+
+  TraceManifestState* manifest = context->trace_manifest_state.get();
+  if (!ManifestHasExportedTables(manifest)) {
+    return base::ErrStatus(
+        "perfetto_export: manifest does not declare any exported tables");
+  }
+
+  ASSIGN_OR_RETURN(std::vector<ResolvedPerfettoExportTable> tables,
+                   ValidatePerfettoExportTables(manifest->files, dataframes));
+
+  for (const ResolvedPerfettoExportTable& table : tables) {
+    ArchiveMemberRange* member = members.Find(table.entry->path);
+    if (!member || member->offset > file_size ||
+        member->size > file_size - member->offset) {
+      return base::ErrStatus(
+          "perfetto_export: archive index missing member '%s'",
+          table.entry->path.c_str());
+    }
+    RETURN_IF_ERROR(OpenValidatedExportTable(
+        context, table, reader, member->offset, member->size, on_read_error));
+  }
+
+  res.opened = true;
+  res.trace_bounds = trace_bounds;
+  return res;
 }
 
 }  // namespace perfetto::trace_processor::trace_export

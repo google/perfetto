@@ -67,13 +67,16 @@ class SqliteIteratorImpl final : public IteratorImpl {
       // file.
       RecordFirstNextInSqlStats();
       called_next_ = true;
-      return result_.ok() && !result_->stmt.IsDone();
+      return !HasRemoteIoError() && result_.ok() && !result_->stmt.IsDone();
     }
-    if (!result_.ok()) {
+    if (HasRemoteIoError() || !result_.ok()) {
       return false;
     }
 
     bool has_more = result_->stmt.Step();
+    if (HasRemoteIoError()) {
+      return false;
+    }
     if (!result_->stmt.status().ok()) {
       PERFETTO_DCHECK(!has_more);
       result_ = result_->stmt.status();
@@ -121,7 +124,7 @@ class SqliteIteratorImpl final : public IteratorImpl {
                         : "";
   }
 
-  base::Status Status() const override { return result_.status(); }
+  base::Status Status() const override;
 
   uint32_t ColumnCount() const override {
     return result_.ok() ? result_->stats.column_count : 0;
@@ -155,6 +158,7 @@ class SqliteIteratorImpl final : public IteratorImpl {
       base::ScopedResource<TraceProcessorImpl*, &DummyClose, nullptr>;
 
   void RecordFirstNextInSqlStats();
+  bool HasRemoteIoError() const;
 
   ScopedTraceProcessor trace_processor_;
   base::StatusOr<PerfettoSqlConnection::ExecutionResult> result_;

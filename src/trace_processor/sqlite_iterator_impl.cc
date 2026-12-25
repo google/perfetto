@@ -44,6 +44,17 @@ SqliteIteratorImpl::~SqliteIteratorImpl() {
   }
 }
 
+bool SqliteIteratorImpl::HasRemoteIoError() const {
+  return trace_processor_ && !trace_processor_.get()->remote_io_error_.ok();
+}
+
+base::Status SqliteIteratorImpl::Status() const {
+  if (HasRemoteIoError()) {
+    return trace_processor_.get()->remote_io_error_;
+  }
+  return result_.status();
+}
+
 void SqliteIteratorImpl::RecordFirstNextInSqlStats() {
   base::TimeNanos t_first_next = base::GetWallTimeNs();
   auto* sql_stats =

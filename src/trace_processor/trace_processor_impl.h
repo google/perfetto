@@ -67,6 +67,8 @@ class TraceProcessorImpl : public TraceProcessor,
   // =================================================================
 
   base::Status Parse(TraceBlobView) override;
+  base::Status ParseFile(
+      std::shared_ptr<io::RandomAccessReader> reader) override;
   void Flush() override;
   base::Status NotifyEndOfFile() override;
 
@@ -234,6 +236,14 @@ class TraceProcessorImpl : public TraceProcessor,
   // True while the body of an API call runs (EnterApiCall()). Only the thread
   // calling the API touches it.
   bool in_api_call_ = false;
+
+  // Set when a lazy remote Perfetto export archive was opened via ParseFile().
+  bool lazy_archive_opened_ = false;
+  bool has_lazy_trace_bounds_ = false;
+
+  // Last I/O error raised inside a lazy ParquetColumnStore read during query
+  // execution. Cleared on each query start and surfaced by SqliteIteratorImpl.
+  base::Status remote_io_error_;
 };
 
 }  // namespace perfetto::trace_processor
