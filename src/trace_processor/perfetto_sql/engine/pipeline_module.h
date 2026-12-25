@@ -19,11 +19,15 @@
 
 #include <sqlite3.h>
 
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/runtime_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
+#include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_aggregate_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
@@ -59,6 +63,20 @@ struct DataframesFunction : sqlite::Function<DataframesFunction> {
   static void Step(sqlite3_context*, int argc, sqlite3_value** argv);
 };
 
+// The values of a pipeline's parameters, as `__intrinsic_values` packs them.
+struct ParamValues {
+  std::vector<pipeline::Literal> values;
+};
+
+// `__intrinsic_values(v, ...)`: packs the values of a pipeline's parameters
+// into one argument.
+struct ValuesFunction : sqlite::Function<ValuesFunction> {
+  static constexpr const char* kName = pipeline::kValuesFunction;
+  static constexpr int kArgCount = -1;
+
+  static void Step(sqlite3_context*, int argc, sqlite3_value** argv);
+};
+
 // The dataframe of the row `stmt` is at: `stmt` is a
 // `SELECT __intrinsic_dataframe_agg(...)`. Null for a relation with no rows.
 std::shared_ptr<const dataframe::Dataframe> DataframeOfArg(sqlite3_stmt* stmt);
@@ -83,8 +101,40 @@ struct PipelineModule : sqlite::Module<PipelineModule> {
   struct Vtab : sqlite::Module<PipelineModule>::Vtab {
     Context* context = nullptr;
   };
+  // The values of a pipeline's parameters, as `__intrinsic_values` packs
+  // them, by the bound value each is read as.
+  struct ParamFetcher : core::ValueFetcher {
+    using Type = int;
+    static constexpr Type kInt64 = 0;
+    static constexpr Type kDouble = 1;
+    static constexpr Type kString = 2;
+    static constexpr Type kNull = 3;
+
+    int64_t GetInt64Value(uint32_t i) const { return (*values)[i].int_value; }
+    double GetDoubleValue(uint32_t i) const {
+      return (*values)[i].double_value;
+    }
+    const char* GetStringValue(uint32_t i) const {
+      return (*values)[i].text.c_str();
+    }
+    Type GetValueType(uint32_t i) const {
+      const pipeline::Literal& value = (*values)[i];
+      return value.is_double()   ? kDouble
+             : value.is_string() ? kString
+             : value.is_null()   ? kNull
+                                 : kInt64;
+    }
+    // A parameter is never a list.
+    bool IteratorInit(uint32_t) const { return false; }
+    bool IteratorNext(uint32_t) const { return false; }
+
+    const std::vector<pipeline::Literal>* values = nullptr;
+  };
+
   struct Cursor : sqlite::Module<PipelineModule>::Cursor {
     std::optional<pipeline::RowIterator> rows;
+    // Set if the pipeline reads parameters, which each filter binds.
+    std::optional<pipeline::ParamBindings<ParamFetcher>> bindings;
     bool eof = true;
   };
 

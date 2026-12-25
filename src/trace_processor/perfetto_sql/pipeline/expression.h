@@ -39,6 +39,7 @@ namespace perfetto::trace_processor::pipeline {
 class LogicalPlan;
 struct OutputProperties;
 class PlanCodec;
+struct PlannedParam;
 
 // A scalar expression over the columns of a row, as a stage computes it:
 // column references, literals, NULL and arithmetic.
@@ -81,9 +82,11 @@ struct TypedExpr {
 
 // Builds the executor's program for `expr`, with columns at their positions in
 // `rows`, and the type it computes. `pool` takes the strings of the
-// expression's literals, which the program refers to by id.
+// expression's literals, which the program refers to by id, and `values` the
+// bound values it reads, which its kBound steps refer to by index there.
 base::StatusOr<TypedExpr> TypeExpr(const OutputProperties& rows,
                                    const Expr&,
+                                   std::vector<PlannedParam>* values,
                                    StringPool* pool);
 
 // The operands of `expr`'s top-level ANDs, with `x OR NULL` taken as `x`.
@@ -115,10 +118,12 @@ std::vector<ColumnId> NullRejectingColumns(const Expr& conjunct);
 // The conjunct testing `column` with `literals` by `op`.
 Expr MakePredicate(ColumnId column, core::Op op, std::vector<Literal> literals);
 
-// The executor's program testing `condition`, a number true unless zero.
+// The executor's program testing `condition`, a number true unless zero, as
+// TypeExpr builds it.
 base::StatusOr<core::exec::ExprProgram> TypeCondition(
     const OutputProperties& rows,
     const Expr& condition,
+    std::vector<PlannedParam>* values,
     StringPool* pool);
 
 // Writes or reads `expr`.

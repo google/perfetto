@@ -70,7 +70,8 @@ class PlanSerializationTest : public ::testing::Test {
   // arguments, whose dataframes are built into `dataframes_`.
   LogicalPlan Compile(const std::string& sql) {
     auto statement = PerfettoSqlParser::TranslatePipelineText(
-        SqlSource::FromExecuteQuery(sql), catalog_, {});
+        SqlSource::FromExecuteQuery(sql), catalog_, {},
+        std::vector<pipeline::PipelineParam>{});
     PERFETTO_CHECK(statement.ok());
     LogicalPlan plan = TestCatalog::ExtractPlan(std::move(*statement));
     auto dataframes =
@@ -143,12 +144,13 @@ TEST_F(PlanSerializationTest, PlansRoundTrip) {
 }
 
 TEST_F(PlanSerializationTest, PipelinesWithTooManyOutputsAreNotWritten) {
-  EXPECT_TRUE(NestedPipelineSql(
-                  "", std::vector<std::string>(kMaxPipelineColumns, "a"), {})
-                  .ok());
+  EXPECT_TRUE(
+      NestedPipelineSql("", std::vector<std::string>(kMaxPipelineColumns, "a"),
+                        {}, {})
+          .ok());
   EXPECT_FALSE(
       NestedPipelineSql(
-          "", std::vector<std::string>(kMaxPipelineColumns + 1, "a"), {})
+          "", std::vector<std::string>(kMaxPipelineColumns + 1, "a"), {}, {})
           .ok());
 }
 
