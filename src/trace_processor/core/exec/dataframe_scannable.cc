@@ -105,8 +105,7 @@ struct KeptDataframeColumns {
 ScannableColumn DataframeScannable::column_info(uint32_t col) const {
   const dataframe::Column& column = dataframe_->column(col);
   uint32_t rows = dataframe_->row_count();
-  const auto* bv = column.null_storage.MaybeGetNullBitVector();
-  bool all_null = rows == 0 || (bv && !bv->AnyBitSet());
+  bool all_null = rows == 0 || !column.AnyNonNull();
   return ScannableColumn{
       column.storage.type(),     column.null_storage.nullability(),
       column.sort_state,         column.duplicate_state,

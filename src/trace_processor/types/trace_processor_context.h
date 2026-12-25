@@ -75,6 +75,9 @@ class TraceProcessor_PlatformInterface;
 namespace io {
 class FileSystem;
 }
+namespace core {
+class MemoryBudget;
+}
 class TrackCompressor;
 class TrackTracker;
 struct ProtoImporterModuleContext;
@@ -179,6 +182,9 @@ class TraceProcessorContext {
   // each Trace Processor instance uses a stable snapshot of its platform's
   // filesystem for its whole lifetime. Borrowed; must outlive this instance.
   io::FileSystem* file_system = nullptr;
+  // Declared before `storage` so all tables release resident bytes and
+  // unregister before the shared budget is destroyed.
+  GlobalPtr<core::MemoryBudget> memory_budget;
   GlobalPtr<TraceStorage> storage;
   GlobalPtr<TraceSorter> sorter;
   GlobalPtr<TraceReaderRegistry> reader_registry;

@@ -425,6 +425,8 @@ struct GatherSource {
   uint32_t start = 0;
   // Whether `data` stores only non-null rows (indexed by CountSetBitsBefore).
   bool sparse = false;
+  // Whether this chunk has been spilled out of memory (data/validity are null).
+  bool spilled = false;
 };
 
 }  // namespace perfetto::trace_processor::core

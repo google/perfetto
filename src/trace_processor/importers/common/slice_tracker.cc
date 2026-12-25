@@ -369,13 +369,13 @@ bool SliceTracker::MaybeCloseStack(TrackInfo& track_info,
     tables::SliceTable::RowReference ref =
         stack[static_cast<size_t>(i)].row.ToRowReference(slices);
 
-    int64_t start_ts = ref.ts();
     int64_t dur = ref.dur();
-    int64_t end_ts = start_ts + dur;
     if (dur == kPendingDuration) {
       incomplete_descendent = true;
       continue;
     }
+    int64_t start_ts = ref.ts();
+    int64_t end_ts = start_ts + dur;
 
     if (incomplete_descendent) {
       PERFETTO_DCHECK(new_ts >= start_ts);

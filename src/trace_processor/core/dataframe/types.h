@@ -3,7 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -16,12 +18,19 @@
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/duplicate_types.h"
+#include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/null_types.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/core/util/slab.h"
+
+namespace perfetto::trace_processor::core {
+class MemoryBudget;
+}  // namespace perfetto::trace_processor::core
 
 namespace perfetto::trace_processor::core::dataframe {
 
@@ -69,6 +78,8 @@ class ChunkedStorage {
   void ExpandChunk(uint32_t chunk, const ChunkBits& bv, uint32_t len);
 
   void ResizeChunk(uint32_t chunk, uint32_t len);
+  void FreeChunk(uint32_t chunk) { chunks_[chunk].reset(); }
+  T* AllocChunkForReload(uint32_t chunk, uint32_t len);
   void shrink_to_fit(uint32_t tail_len);
   void clear();
 
@@ -136,6 +147,13 @@ class ChunkedBits {
   uint32_t chunk_count() const { return static_cast<uint32_t>(chunks_.size()); }
   ChunkBits& chunk(uint32_t c) { return *chunks_[c]; }
   const ChunkBits& chunk(uint32_t c) const { return *chunks_[c]; }
+  ChunkBits* chunk_or_null(uint32_t c) { return chunks_[c].get(); }
+  const ChunkBits* chunk_or_null(uint32_t c) const { return chunks_[c].get(); }
+  void FreeChunk(uint32_t c) { chunks_[c].reset(); }
+  ChunkBits& AllocChunkForReload(uint32_t c) {
+    chunks_[c] = std::make_unique<ChunkBits>();
+    return *chunks_[c];
+  }
 
  private:
   FlexVector<std::unique_ptr<ChunkBits>> chunks_;
@@ -365,8 +383,22 @@ struct SpecializedStorage {
   Variant data_;
 };
 
+struct ColumnSpillState;
+
 // Represents a complete column in the dataframe.
 struct Column {
+  Column(Storage storage_in,
+         NullStorage null_storage_in,
+         SortState sort_state_in,
+         DuplicateState duplicate_state_in,
+         SpecializedStorage specialized_storage_in = SpecializedStorage{});
+
+  Column(const Column&) = delete;
+  Column& operator=(const Column&) = delete;
+  Column(Column&&) = delete;
+  Column& operator=(Column&&) = delete;
+  ~Column();
+
   Storage storage;
   NullStorage null_storage;
   SortState sort_state;
@@ -384,10 +416,77 @@ struct Column {
   // Also the single source of truth for per-chunk sparsity.
   FlexVector<GatherSource> sources = {};
 
+  // Lazily allocated only when attached to a core::MemoryBudget.
+  std::unique_ptr<ColumnSpillState> spill;
+
+  void AttachMemoryBudget(core::MemoryBudget* budget);
   void InitSources(uint32_t row_count);
   void CompactChunkIfSparse(uint32_t chunk, uint32_t len);
   void CompactSparseChunks(uint32_t row_count);
   bool HasSparseChunks() const;
+
+  uint32_t ElementSize() const;
+  bool HasSpilledChunks() const;
+  bool AnyNonNull() const;
+
+  void TrackCompletedChunk(uint32_t chunk, uint32_t rows_in_chunk);
+  void OnSparseExpandedForWrite(uint32_t chunk, uint32_t len);
+  void ClearSpillState();
+
+  PERFETTO_NO_INLINE GatherSource LoadSpilledChunk(uint32_t chunk) const;
+  PERFETTO_ALWAYS_INLINE GatherSource ResolveChunk(uint32_t chunk) const {
+    const GatherSource& s = sources[chunk];
+    if (PERFETTO_UNLIKELY(s.spilled)) {
+      return LoadSpilledChunk(chunk);
+    }
+    return s;
+  }
+  PERFETTO_NO_INLINE void ReloadChunkInPlace(uint32_t chunk);
+
+  // Searches an ascending non-null column (resident or spilled) using
+  // per-chunk bounds for zero-I/O coarse binary search and per-chunk
+  // filter_kernels for the boundary chunk.
+  Range SearchSorted(RangeOp op,
+                     const filter::CastFilterValueResult::Value& value,
+                     const StringPool* pool,
+                     Range range) const;
+
+  // Narrows `range` to rows equal to `val` in a SetIdSorted Uint32 column.
+  void SetIdSortedEqualRange(uint32_t val, Range& range) const;
+
+  // Narrows `entries` (sorted by this column's values) to those equal to
+  // `value`. Handles resident, sparse, and spilled chunks.
+  base::Span<const uint32_t> SearchIndexEqual(
+      const filter::CastFilterValueResult::Value& value,
+      const StringPool* pool,
+      base::Span<const uint32_t> entries) const;
+
+  // Writes rows of `entries` whose value is in `list` to `out` in ascending
+  // row order, returning the end pointer.
+  uint32_t* SearchIndexIn(const filter::CastFilterValueListResult& list,
+                          const StringPool* pool,
+                          base::Span<const uint32_t> entries,
+                          uint32_t row_count,
+                          uint32_t* out) const;
+
+  template <typename T>
+  PERFETTO_NO_INLINE T GetSpilledCellNonNull(uint32_t chunk,
+                                             uint32_t offset) const {
+    GatherSource s = LoadSpilledChunk(chunk);
+    return static_cast<const T*>(s.data)[offset];
+  }
+
+  template <typename T>
+  PERFETTO_NO_INLINE std::optional<T> GetSpilledCellNullable(
+      uint32_t chunk,
+      uint32_t offset) const {
+    GatherSource s = LoadSpilledChunk(chunk);
+    if (!s.validity->is_set(offset)) {
+      return std::nullopt;
+    }
+    uint32_t idx = s.sparse ? s.validity->CountSetBitsBefore(offset) : offset;
+    return static_cast<const T*>(s.data)[idx];
+  }
 };
 
 }  // namespace perfetto::trace_processor::core::dataframe

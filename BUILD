@@ -440,6 +440,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_dataframe_dataframe",
         ":src_trace_processor_core_dataframe_storage",
         ":src_trace_processor_core_exec_exec",
+        ":src_trace_processor_core_memory_memory",
         ":src_trace_processor_core_parquet_parquet",
         ":src_trace_processor_core_plugin_plugin",
         ":src_trace_processor_core_tree_tree",
@@ -776,6 +777,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_dataframe_dataframe",
         ":src_trace_processor_core_dataframe_storage",
         ":src_trace_processor_core_exec_exec",
+        ":src_trace_processor_core_memory_memory",
         ":src_trace_processor_core_parquet_parquet",
         ":src_trace_processor_core_plugin_plugin",
         ":src_trace_processor_core_tree_tree",
@@ -2790,6 +2792,15 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/tree_order.h",
         "src/trace_processor/core/exec/window.cc",
         "src/trace_processor/core/exec/window.h",
+    ],
+)
+
+# GN target: //src/trace_processor/core/memory:memory
+perfetto_filegroup(
+    name = "src_trace_processor_core_memory_memory",
+    srcs = [
+        "src/trace_processor/core/memory/memory_budget.cc",
+        "src/trace_processor/core/memory/memory_budget.h",
     ],
 )
 
@@ -14090,6 +14101,7 @@ perfetto_cc_library(
         ":src_trace_processor_core_dataframe_dataframe",
         ":src_trace_processor_core_dataframe_storage",
         ":src_trace_processor_core_exec_exec",
+        ":src_trace_processor_core_memory_memory",
         ":src_trace_processor_core_parquet_parquet",
         ":src_trace_processor_core_plugin_plugin",
         ":src_trace_processor_core_tree_tree",

@@ -158,23 +158,17 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
       if (current_row_count > 0) {
         empty.ResizeChunk((current_row_count - 1) >> kChunkBits, 0);
       }
-      col = std::make_shared<Column>(Column{
-          Storage{std::move(empty)},
-          std::move(null_storage),
-          Unsorted{},
-          HasDuplicates{},
-      });
+      col = std::make_shared<Column>(Storage{std::move(empty)},
+                                     std::move(null_storage), Unsorted{},
+                                     HasDuplicates{});
       col->InitSources(current_row_count);
       for (GatherSource& s : col->sources) {
         s.sparse = true;
       }
     } else if (!analyze_) {
-      col = std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          std::move(null_storage),
-          Unsorted{},
-          HasDuplicates{},
-      });
+      col = std::make_shared<Column>(std::move(*state.storage),
+                                     std::move(null_storage), Unsorted{},
+                                     HasDuplicates{});
       col->InitSources(current_row_count);
       col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<Int64>()) {
@@ -206,15 +200,13 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
           CreateIntegerStorage(std::move(data), current_row_count, summary);
       SpecializedStorage specialized_storage =
           GetSpecializedStorage(integer, current_row_count, summary);
-      col = std::make_shared<Column>(Column{
-          std::move(integer),
-          std::move(null_storage),
-          GetIntegerSortStateFromProperties(summary),
-          summary.is_nullable || summary.has_duplicates
-              ? DuplicateState{HasDuplicates{}}
-              : DuplicateState{NoDuplicates{}},
-          std::move(specialized_storage),
-      });
+      col =
+          std::make_shared<Column>(std::move(integer), std::move(null_storage),
+                                   GetIntegerSortStateFromProperties(summary),
+                                   summary.is_nullable || summary.has_duplicates
+                                       ? DuplicateState{HasDuplicates{}}
+                                       : DuplicateState{NoDuplicates{}},
+                                   std::move(specialized_storage));
       col->InitSources(current_row_count);
       col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<Double>()) {
@@ -223,12 +215,10 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
       for (uint32_t j = 1; is_sorted && j < current_row_count; ++j) {
         is_sorted = data[j - 1] <= data[j];
       }
-      col = std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          std::move(null_storage),
+      col = std::make_shared<Column>(
+          std::move(*state.storage), std::move(null_storage),
           is_sorted ? SortState{Sorted{}} : SortState{Unsorted{}},
-          HasDuplicates{},
-      });
+          HasDuplicates{});
       col->InitSources(current_row_count);
       col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<String>()) {
@@ -242,12 +232,10 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
           prev = curr;
         }
       }
-      col = std::make_shared<Column>(Column{
-          std::move(*state.storage),
-          std::move(null_storage),
+      col = std::make_shared<Column>(
+          std::move(*state.storage), std::move(null_storage),
           is_sorted ? SortState{Sorted{}} : SortState{Unsorted{}},
-          HasDuplicates{},
-      });
+          HasDuplicates{});
       col->InitSources(current_row_count);
       col->CompactSparseChunks(current_row_count);
     } else {
@@ -271,8 +259,8 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
   if (emit_auto_id_) {
     column_names_.emplace_back(kAutoIdColumnName);
     columns.emplace_back(std::make_shared<Column>(
-        Column{Storage{Storage::Id{static_cast<uint32_t>(row_count)}},
-               NullStorage::NonNull{}, IdSorted{}, NoDuplicates{}}));
+        Storage{Storage::Id{static_cast<uint32_t>(row_count)}},
+        NullStorage::NonNull{}, IdSorted{}, NoDuplicates{}));
   }
   Dataframe dataframe =
       Dataframe::FromColumns(std::move(column_names_), std::move(columns),

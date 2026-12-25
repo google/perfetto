@@ -80,13 +80,14 @@ static_assert(
 
 }  // namespace
 
-TraceStorage::TraceStorage(const Config&) {
+TraceStorage::TraceStorage(const Config&, core::MemoryBudget* memory_budget) {
   // Initialize all tables using placement new in a simple loop.
   for (size_t i = 0; i < tables::kTableCount; ++i) {
     const auto& params = kTableInitParams[i];
     new (&tables_storage_[i * sizeof(dataframe::Dataframe)])
         dataframe::Dataframe(&string_pool_, params.column_count,
-                             params.column_names, params.column_specs);
+                             params.column_names, params.column_specs,
+                             memory_budget);
   }
   for (uint32_t i = 0; i < variadic_type_ids_.size(); ++i) {
     variadic_type_ids_[i] = InternString(Variadic::kTypeNames[i]);

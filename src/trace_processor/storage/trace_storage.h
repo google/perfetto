@@ -46,6 +46,9 @@
 #include "src/trace_processor/types/variadic.h"
 
 namespace perfetto::trace_processor {
+namespace core {
+class MemoryBudget;
+}
 namespace etm {
 class TargetMemory;
 }
@@ -102,7 +105,8 @@ static constexpr uint32_t kDefaultMachineId = 0;
 // names for a given CPU).
 class TraceStorage {
  public:
-  explicit TraceStorage(const Config& = Config());
+  explicit TraceStorage(const Config& = Config(),
+                        core::MemoryBudget* memory_budget = nullptr);
 
   virtual ~TraceStorage();
 

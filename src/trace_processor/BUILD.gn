@@ -180,6 +180,7 @@ source_set("storage_minimal") {
     "../base",
     "../protozero",
     "containers",
+    "core/memory",
     "importers/common",
     "importers/common:parser_types",
     "importers/etw:minimal",
@@ -468,6 +469,8 @@ perfetto_unittest_source_set("top_level_unittests") {
     sources += [ "trace_processor_impl_unittest.cc" ]
     deps += [
       ":lib",
+      ":local_file_system",
+      "core/memory",
       "perfetto_sql/engine",
       "sqlite",
     ]
