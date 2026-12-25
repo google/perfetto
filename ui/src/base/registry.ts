@@ -36,9 +36,9 @@ export class Registry<T> {
     this.key = key;
   }
 
-  register(registrant: T): Disposable {
+  register(registrant: T, overwrite = false): Disposable {
     const kind = this.key(registrant);
-    if (this.registry.has(kind)) {
+    if (!overwrite && this.registry.has(kind)) {
       throw new RegistryError(
         `Registrant ${kind} already exists in the registry`,
       );
@@ -46,7 +46,11 @@ export class Registry<T> {
     this.registry.set(kind, registrant);
 
     return {
-      [Symbol.dispose]: () => this.registry.delete(kind),
+      [Symbol.dispose]: () => {
+        if (this.registry.get(kind) === registrant) {
+          this.registry.delete(kind);
+        }
+      },
     };
   }
 

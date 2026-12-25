@@ -59,7 +59,7 @@ export interface TrackManager {
    * shown by default and callers need to either manually add it to a
    * Workspace or use registerTrackAndShowOnTraceLoad() below.
    */
-  registerTrack(track: Track): void;
+  registerTrack(track: Track, opts?: {overwrite?: boolean}): void;
 
   findTrack(
     predicate: (track: Track) => boolean | undefined,
