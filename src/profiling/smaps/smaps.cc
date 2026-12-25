@@ -15,22 +15,35 @@
  */
 
 #include "perfetto/ext/profiling/smaps.h"
+#include "src/profiling/smaps/smaps_internal.h"
 
 #include <fnmatch.h>
 #include <stdio.h>
+#include <cinttypes>
 #include <cstdlib>
 #include <cstring>
 
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
 #include "perfetto/ext/base/utils.h"
 #include "perfetto/protozero/packed_repeated_fields.h"
 #include "protos/perfetto/trace/profiling/smaps.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
+#include "src/profiling/smaps/archive_entry_resolver.h"
+
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+#include <sys/sysmacros.h>
+#else
+#include <sys/types.h>
+#endif
 
 namespace perfetto {
 namespace profiling {
@@ -38,6 +51,33 @@ namespace {
 
 constexpr std::string_view kDeletedSuffix = " (deleted)";
 constexpr std::string_view kDefaultReplacement = "<pf_redacted>";
+
+struct InternedString {
+  std::string value;
+  // Byte offset of the synthetic "!/<entry>" separator for resolved archive
+  // mappings, or 0 for literal kernel paths (never 0 when resolved since
+  // archive paths start with '/').
+  size_t archive_sep_pos = 0;
+};
+
+// Include |archive_sep_pos| so a literal path like "/dir/a.apk!/foo" stays
+// distinct from a resolved entry with the same text and never has its suffix
+// stripped during redaction.
+struct InternedKey {
+  std::string_view value;
+  size_t archive_sep_pos = 0;
+
+  bool operator==(const InternedKey& other) const {
+    return archive_sep_pos == other.archive_sep_pos && value == other.value;
+  }
+};
+
+struct InternedKeyHash {
+  size_t operator()(const InternedKey& k) const {
+    return static_cast<size_t>(
+        base::MurmurHashCombine(k.value, k.archive_sep_pos));
+  }
+};
 
 class StringInterner {
  public:
@@ -48,18 +88,18 @@ class StringInterner {
     Intern(std::string_view{});
   }
 
-  StringId Intern(std::string_view s) {
-    if (auto* p = map_.Find(s); p) {
+  StringId Intern(std::string_view s, size_t archive_sep_pos = 0) {
+    InternedKey key{s, archive_sep_pos};
+    if (auto* p = map_.Find(key); p) {
       return *p;
     }
     size_t index = storage_.size();
-    storage_.emplace_back(s);
-    std::string_view stable_sv(storage_.back());
-    map_.Insert(stable_sv, index);
+    storage_.push_back(InternedString{std::string(s), archive_sep_pos});
+    map_.Insert(InternedKey{storage_.back().value, archive_sep_pos}, index);
     return index;
   }
 
-  std::deque<std::string> ConsumeStringsAndReset() {
+  std::deque<InternedString> ConsumeStringsAndReset() {
     map_.Clear();
     auto ret = std::move(storage_);
     storage_.clear();
@@ -68,8 +108,8 @@ class StringInterner {
   }
 
  private:
-  base::FlatHashMap<std::string_view, StringId> map_;
-  std::deque<std::string> storage_;
+  base::FlatHashMap<InternedKey, StringId, InternedKeyHash> map_;
+  std::deque<InternedString> storage_;
 };
 
 struct Vma {
@@ -159,6 +199,103 @@ std::string_view ExtractMappingName(std::string_view line) {
   return line.substr(pos, end - pos);
 }
 
+struct VmaHeaderMetadata {
+  uint64_t file_offset = 0;
+  uint64_t vma_len = 0;
+  uint64_t dev = 0;
+  uint64_t inode = 0;
+};
+
+// Parses "<start>-<end> <perms> <file_offset> <maj>:<min> <inode>" from a
+// trusted kernel-formatted, NUL-terminated smaps header line. Only invoked on
+// candidate archive VMAs.
+std::optional<VmaHeaderMetadata> ParseVmaHeaderMetadata(const char* line) {
+  uint64_t start = 0;
+  uint64_t vma_end = 0;
+  uint64_t file_offset = 0;
+  unsigned int maj = 0;
+  unsigned int min = 0;
+  uint64_t inode = 0;
+  int consumed = 0;
+
+  // Require a trailing space after the inode to reject malformed tokens (e.g.,
+  // "123x") and guarantee the path field starts after whitespace.
+  if (sscanf(
+          line, "%" SCNx64 "-%" SCNx64 " %*s %" SCNx64 " %x:%x %" SCNu64 "%n",
+          &start, &vma_end, &file_offset, &maj, &min, &inode, &consumed) != 6 ||
+      vma_end <= start || consumed <= 0 || line[consumed] != ' ') {
+    return std::nullopt;
+  }
+  return VmaHeaderMetadata{
+      file_offset,
+      vma_end - start,
+      static_cast<uint64_t>(makedev(maj, min)),
+      inode,
+  };
+}
+
+bool MatchPathPattern(const char* name,
+                      const std::string& pattern,
+                      protos::gen::RedactionRule::MatchMode mode,
+                      bool match_unknown) {
+  using RR = protos::gen::RedactionRule;
+  if (mode == RR::MATCH_MODE_PREFIX) {
+    return strncmp(name, pattern.c_str(), pattern.length()) == 0;
+  }
+  if (mode == RR::MATCH_MODE_GLOB_PATH) {
+    return fnmatch(pattern.c_str(), name, FNM_NOESCAPE | FNM_PATHNAME) == 0;
+  }
+  if (mode == RR::MATCH_MODE_GLOB_STRING) {
+    return fnmatch(pattern.c_str(), name, FNM_NOESCAPE) == 0;
+  }
+  return match_unknown;
+}
+
+bool ShouldResolveArchivePath(
+    const char* path,
+    const protos::gen::ArchiveResolutionConfig& config) {
+  for (const auto& rule : config.path_rules()) {
+    // Unrecognised match modes fail closed: they match deny rules but not allow
+    // rules.
+    if (MatchPathPattern(path, rule.pattern(), rule.match_mode(),
+                         /*match_unknown=*/!rule.allow())) {
+      return rule.allow();
+    }
+  }
+  return true;
+}
+
+InternedKey ResolveMappingName(char* line_buf,
+                               std::string_view line,
+                               const protos::gen::SmapsConfig& config,
+                               ArchiveEntryResolver* opt_resolver,
+                               std::string* scratch) {
+  std::string_view name = ExtractMappingName(line);
+  if (!opt_resolver || !HasZipArchiveExtension(name)) {
+    return InternedKey{name, /*archive_sep_pos=*/0};
+  }
+  if (!config.archive_resolution().path_rules().empty()) {
+    // Temporarily NUL-terminate |name| in |line_buf| for fnmatch() without
+    // allocating; ExtractMappingName() leaves at least the trailing byte.
+    const size_t name_start = static_cast<size_t>(name.data() - line_buf);
+    const size_t name_end = name_start + name.size();
+    const char saved = line_buf[name_end];
+    line_buf[name_end] = '\0';
+    const bool allowed = ShouldResolveArchivePath(line_buf + name_start,
+                                                  config.archive_resolution());
+    line_buf[name_end] = saved;
+    if (!allowed) {
+      return InternedKey{name, /*archive_sep_pos=*/0};
+    }
+  }
+  std::optional<VmaHeaderMetadata> meta = ParseVmaHeaderMetadata(line_buf);
+  if (!meta || !opt_resolver->Resolve(name, meta->file_offset, meta->vma_len,
+                                      meta->dev, meta->inode, scratch)) {
+    return InternedKey{name, /*archive_sep_pos=*/0};
+  }
+  return InternedKey{*scratch, name.size()};
+}
+
 void ParseSmapsLine(const char* line, Vma& vma, uint32_t& fields) {
   if (!line)
     return;
@@ -235,6 +372,8 @@ template <typename FN>
 void Parse(FILE* file,
            StringInterner& interner,
            uint32_t requested_fields,
+           const protos::gen::SmapsConfig& config,
+           ArchiveEntryResolver* opt_archive_resolver,
            FN callback) {
   Vma vma = Vma{};
   bool in_vma = false;
@@ -245,6 +384,7 @@ void Parse(FILE* file,
   char* buf = nullptr;
   auto getline_cleanup = base::OnScopeExit([&] { free(buf); });
 
+  std::string resolved_name;
   size_t buf_len = 0;
   ssize_t read_len = 0;
   while ((read_len = getline(&buf, &buf_len, file)) != -1) {
@@ -265,7 +405,9 @@ void Parse(FILE* file,
       }
 
       vma = Vma{};
-      vma.name_id = interner.Intern(ExtractMappingName(line));
+      InternedKey resolved = ResolveMappingName(
+          buf, line, config, opt_archive_resolver, &resolved_name);
+      vma.name_id = interner.Intern(resolved.value, resolved.archive_sep_pos);
       in_vma = true;
       fields_to_parse = requested_fields;
 
@@ -282,58 +424,55 @@ void Parse(FILE* file,
   }
 }
 
-bool MatchRedactionPattern(const char* name,
-                           const protos::gen::RedactionRule& rule) {
-  using RR = protos::gen::RedactionRule;
-  const char* pattern = rule.pattern().c_str();
-  if (rule.match_mode() == RR::MATCH_MODE_PREFIX) {
-    return !strncmp(name, pattern, rule.pattern().length());
-  }
-  if (rule.match_mode() == RR::MATCH_MODE_GLOB_PATH) {
-    return !fnmatch(pattern, name, FNM_NOESCAPE | FNM_PATHNAME);
-  }
-  if (rule.match_mode() == RR::MATCH_MODE_GLOB_STRING) {
-    return !fnmatch(pattern, name, FNM_NOESCAPE);
-  }
-  // unknown enum: default to matching against any pattern.
-  return true;
-}
-
 const std::string& MaybeRedactName(
     std::string& name,
+    size_t archive_sep_pos,
     const std::vector<protos::gen::RedactionRule>& rules,
     std::string& extra_storage) {
   if (name.empty())
     return name;
 
-  // Trim any "(deleted)" suffix that the kernel appends
-  // for file-backed mappings where the file has been deleted.
-  // Do the edit in-place as we're minimising allocations. We'll restore the
-  // original string after matching.
+  // Trim any recorded synthetic "!/<entry>" suffix or kernel "(deleted)"
+  // suffix so redaction rules match against the underlying file path. Edit
+  // in-place to minimise allocations, then restore the original string after
+  // matching.
   size_t deleted_suffix_pos = std::string_view::npos;
-  if (name.size() >= kDeletedSuffix.size() &&
-      !name.compare(name.size() - kDeletedSuffix.size(), kDeletedSuffix.size(),
-                    kDeletedSuffix)) {
+  const bool has_archive_suffix = archive_sep_pos > 0;
+  if (has_archive_suffix) {
+    name[archive_sep_pos] = '\0';
+  } else if (name.size() >= kDeletedSuffix.size() &&
+             !name.compare(name.size() - kDeletedSuffix.size(),
+                           kDeletedSuffix.size(), kDeletedSuffix)) {
     deleted_suffix_pos = name.size() - kDeletedSuffix.size();
     name[deleted_suffix_pos] = '\0';
   }
 
   const protos::gen::RedactionRule* rule = nullptr;
   for (const auto& candidate_rule : rules) {
-    if (MatchRedactionPattern(name.c_str(), candidate_rule)) {
+    if (MatchPathPattern(name.c_str(), candidate_rule.pattern(),
+                         candidate_rule.match_mode(),
+                         /*match_unknown=*/true)) {
       rule = &candidate_rule;
       break;  // first matching rule wins
     }
   }
 
   // Restore original string.
-  if (deleted_suffix_pos != std::string_view::npos) {
+  if (has_archive_suffix) {
+    name[archive_sep_pos] = '!';
+  } else if (deleted_suffix_pos != std::string_view::npos) {
     name[deleted_suffix_pos] = ' ';
   }
 
   if (!rule || rule->keep_full()) {
     // No match or explicit allow -> keep original string.
     return name;
+  }
+
+  // Strip the resolved "!/<entry>" suffix before redacting so neither
+  // keep_path_elements nor keep_file_extension can leak archive entry names.
+  if (has_archive_suffix) {
+    name.erase(archive_sep_pos);
   }
 
   // At this point, we know that we need to redact at least parts of the string.
@@ -420,18 +559,19 @@ const std::string& MaybeRedactName(
 
 void SerializeStringTable(
     protos::pbzero::PackedSmaps* packed_smaps,
-    std::deque<std::string>& strings,
+    std::deque<InternedString>& strings,
     const std::vector<protos::gen::RedactionRule>& rules) {
   if (rules.empty()) {
     for (auto& v : strings) {
-      packed_smaps->add_string_table(v);
+      packed_smaps->add_string_table(v.value);
     }
     return;
   }
 
   std::string reusable_string;
   for (auto& v : strings) {
-    const auto& redacted = MaybeRedactName(v, rules, reusable_string);
+    const auto& redacted =
+        MaybeRedactName(v.value, v.archive_sep_pos, rules, reusable_string);
     packed_smaps->add_string_table(redacted);
   }
 }
@@ -440,7 +580,8 @@ void SerializeStringTable(
 
 void ParseAndSerializeSmaps(FILE* file,
                             const protos::gen::SmapsConfig& config,
-                            protos::pbzero::SmapsPacket* packet) {
+                            protos::pbzero::SmapsPacket* packet,
+                            ArchiveEntryResolver* opt_archive_resolver) {
   if (!file || !packet)
     return;
 
@@ -457,6 +598,8 @@ void ParseAndSerializeSmaps(FILE* file,
     }
   }
   bool aggregated = !config.unaggregated();
+  ArchiveEntryResolver* opt_active_resolver =
+      config.has_archive_resolution() ? opt_archive_resolver : nullptr;
 
   // Parse the file:
 
@@ -472,20 +615,21 @@ void ParseAndSerializeSmaps(FILE* file,
     vmas[0].aggregate_count = 0;
   }
 
-  Parse(file, interner, parser_mask, [&vmas, aggregated](Vma vma) {
-    if (!aggregated) {
-      vmas.push_back(vma);
-      return;
-    }
-    // aggregated: index into vector with interned id.
-    size_t name_id = vma.name_id;
-    if (name_id < vmas.size()) {
-      AggregateVma(vmas[name_id], vma);
-    } else {
-      vmas.resize(name_id + 1);
-      vmas[name_id] = vma;
-    }
-  });
+  Parse(file, interner, parser_mask, config, opt_active_resolver,
+        [&vmas, aggregated](Vma vma) {
+          if (!aggregated) {
+            vmas.push_back(vma);
+            return;
+          }
+          // aggregated: index into vector with interned id.
+          size_t name_id = vma.name_id;
+          if (name_id < vmas.size()) {
+            AggregateVma(vmas[name_id], vma);
+          } else {
+            vmas.resize(name_id + 1);
+            vmas[name_id] = vma;
+          }
+        });
 
   // Serialise the proto:
 
@@ -522,6 +666,17 @@ void ParseAndSerializeSmaps(FILE* file,
                                 packed.size());
     }
   }
+}
+
+void ParseAndSerializeSmaps(FILE* file,
+                            const protos::gen::SmapsConfig& config,
+                            protos::pbzero::SmapsPacket* packet) {
+  std::optional<ArchiveEntryResolver> local_resolver;
+  if (config.has_archive_resolution()) {
+    local_resolver.emplace();
+  }
+  ParseAndSerializeSmaps(file, config, packet,
+                         local_resolver ? &*local_resolver : nullptr);
 }
 
 }  // namespace profiling

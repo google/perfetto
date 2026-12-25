@@ -17147,7 +17147,9 @@ filegroup {
 filegroup {
     name: "perfetto_src_profiling_smaps_smaps",
     srcs: [
+        "src/profiling/smaps/archive_entry_resolver.cc",
         "src/profiling/smaps/smaps.cc",
+        "src/profiling/smaps/zip_central_directory.cc",
     ],
 }
 
@@ -17163,8 +17165,10 @@ filegroup {
 filegroup {
     name: "perfetto_src_profiling_smaps_unittests",
     srcs: [
+        "src/profiling/smaps/archive_entry_resolver_unittest.cc",
         "src/profiling/smaps/smaps_data_source_unittest.cc",
         "src/profiling/smaps/smaps_unittest.cc",
+        "src/profiling/smaps/zip_central_directory_unittest.cc",
     ],
 }
 
