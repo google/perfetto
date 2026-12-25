@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
 import type {Trace} from '../../public/trace';
 import type {Track} from '../../public/track';
 import {SLICE_TRACK_KIND} from '../../public/track_kinds';
@@ -34,6 +35,7 @@ export interface GpuDescriptorDimensions {
   readonly ugpu: number | null;
   readonly gpuDomain: bigint | null;
   readonly gpuHwQueue: bigint | null;
+  readonly gpuLogicalQueue: bigint | null;
 }
 
 export interface GpuHwQueueTarget {
@@ -44,13 +46,37 @@ export interface GpuHwQueueTarget {
   ): Promise<void> | void;
 }
 
+export interface GpuLogicalQueueBindContext {
+  readonly uri: string;
+  readonly description: string | null;
+  readonly trackEventTrackIds: ReadonlyArray<number>;
+  readonly upid: number;
+  readonly utid: number | null;
+  readonly hasCallstacks: boolean;
+  readonly createDetailsPanel?: () => TrackEventDetailsPanel;
+}
+
+export interface GpuLogicalQueueTarget {
+  readonly mergeableTrackEventIds: ReadonlyArray<number>;
+  bindLogicalQueueTrack(
+    createTrack: (bindCtx: GpuLogicalQueueBindContext) => Track,
+  ): void;
+}
+
 export interface GpuDescriptorTargets<
   TNode = TrackNode,
   THwQueue = GpuHwQueueTarget,
+  TLogicalQueue = GpuLogicalQueueTarget,
 > {
   getGpuNode(ugpu: number): TNode | undefined;
   getGpuDomainNode(ugpu: number, gpuDomain: bigint): TNode | undefined;
   getGpuHwQueueTarget(ugpu: number, gpuHwQueue: bigint): THwQueue | undefined;
+  hasLogicalQueueTargets(): boolean;
+  getGpuLogicalQueueTarget(
+    upid: number,
+    ugpu: number | null,
+    gpuLogicalQueue: bigint,
+  ): TLogicalQueue | undefined;
 }
 
 export interface StagedGpuDescriptorTargets {
@@ -106,11 +132,16 @@ function resolveCandidate<T>(
 export class GpuDescriptorTargetsBuilder<
   TNode = TrackNode,
   THwQueue = GpuHwQueueTarget,
+  TLogicalQueue = GpuLogicalQueueTarget,
 > {
   private readonly dimsByTrackId = new Map<number, GpuDescriptorDimensions>();
   private readonly gpuNodes = new Map<number, TNode | null>();
   private readonly domainNodes = new Map<string, ScopedSlot<TNode>>();
   private readonly hwQueueTargets = new Map<string, ScopedSlot<THwQueue>>();
+  private readonly logicalQueueTargets = new Map<
+    string,
+    TLogicalQueue | null
+  >();
 
   addTrack(args: {
     readonly trackId: number;
@@ -121,6 +152,7 @@ export class GpuDescriptorTargetsBuilder<
     readonly dims: GpuDescriptorDimensions;
     readonly node: TNode;
     readonly createHwQueueTarget: () => THwQueue;
+    readonly createLogicalQueueTarget?: () => TLogicalQueue;
   }): void {
     const {
       trackId,
@@ -131,6 +163,7 @@ export class GpuDescriptorTargetsBuilder<
       dims,
       node,
       createHwQueueTarget,
+      createLogicalQueueTarget,
     } = args;
     this.dimsByTrackId.set(trackId, dims);
     if (trackIds !== undefined) {
@@ -139,13 +172,31 @@ export class GpuDescriptorTargetsBuilder<
       }
     }
 
-    if (dims.ugpu === null) {
-      return;
-    }
-
     const parentDims =
       parentId !== null ? this.dimsByTrackId.get(parentId) : undefined;
     const isGlobal = upid === null && utid === null;
+
+    if (dims.gpuLogicalQueue !== null) {
+      if (
+        createLogicalQueueTarget !== undefined &&
+        upid !== null &&
+        utid === null &&
+        (parentDims?.gpuLogicalQueue !== dims.gpuLogicalQueue ||
+          parentDims?.ugpu !== dims.ugpu)
+      ) {
+        const gpuPart = dims.ugpu !== null ? `${dims.ugpu}` : '*';
+        addUniqueCandidate(
+          this.logicalQueueTargets,
+          `${upid}:${gpuPart}:${dims.gpuLogicalQueue}`,
+          createLogicalQueueTarget(),
+        );
+      }
+      return;
+    }
+
+    if (dims.ugpu === null) {
+      return;
+    }
 
     if (dims.gpuHwQueue !== null) {
       if (
@@ -176,8 +227,11 @@ export class GpuDescriptorTargetsBuilder<
     }
   }
 
-  build(): GpuDescriptorTargets<TNode, THwQueue> {
-    const {gpuNodes, domainNodes, hwQueueTargets} = this;
+  build(): GpuDescriptorTargets<TNode, THwQueue, TLogicalQueue> {
+    const {gpuNodes, domainNodes, hwQueueTargets, logicalQueueTargets} = this;
+    const hasLogicalQueues = [...logicalQueueTargets.values()].some(
+      (v) => v !== null,
+    );
     return {
       getGpuNode(ugpu: number): TNode | undefined {
         return gpuNodes.get(ugpu) ?? undefined;
@@ -190,6 +244,24 @@ export class GpuDescriptorTargetsBuilder<
         gpuHwQueue: bigint,
       ): THwQueue | undefined {
         return resolveCandidate(hwQueueTargets, `${ugpu}:${gpuHwQueue}`);
+      },
+      hasLogicalQueueTargets(): boolean {
+        return hasLogicalQueues;
+      },
+      getGpuLogicalQueueTarget(
+        upid: number,
+        ugpu: number | null,
+        gpuLogicalQueue: bigint,
+      ): TLogicalQueue | undefined {
+        if (ugpu !== null) {
+          const exactKey = `${upid}:${ugpu}:${gpuLogicalQueue}`;
+          if (logicalQueueTargets.has(exactKey)) {
+            return logicalQueueTargets.get(exactKey) ?? undefined;
+          }
+        }
+        return (
+          logicalQueueTargets.get(`${upid}:*:${gpuLogicalQueue}`) ?? undefined
+        );
       },
     };
   }
@@ -218,6 +290,7 @@ interface RawGpuDescriptorRow {
   readonly ugpu: number | null;
   readonly gpuDomain: bigint | null;
   readonly gpuHwQueue: bigint | null;
+  readonly gpuLogicalQueue: bigint | null;
 }
 
 function sortRowsTopologically(
@@ -261,7 +334,7 @@ export async function loadGpuDescriptorTargets(
   const hasAnyGpuDims = await ctx.engine.query(`
     select 1
     from args
-    where key in ('ugpu', 'gpu_domain', 'gpu_hw_queue')
+    where key in ('ugpu', 'gpu_domain', 'gpu_hw_queue', 'gpu_logical_queue')
     limit 1
   `);
   if (hasAnyGpuDims.numRows() === 0) {
@@ -295,7 +368,8 @@ export async function loadGpuDescriptorTargets(
       m.label_index as machineLabelIndex,
       extract_arg(t.dimension_arg_set_id, 'ugpu') as ugpu,
       extract_arg(t.dimension_arg_set_id, 'gpu_domain') as gpuDomain,
-      extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') as gpuHwQueue
+      extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') as gpuHwQueue,
+      extract_arg(t.dimension_arg_set_id, 'gpu_logical_queue') as gpuLogicalQueue
     from _track_event_tracks_ordered_groups g
     join track t on t.id = g.min_track_id
     left join process p on p.upid = g.upid
@@ -309,6 +383,7 @@ export async function loadGpuDescriptorTargets(
         ugpu is not null
         or gpuDomain is not null
         or gpuHwQueue is not null
+        or gpuLogicalQueue is not null
       )
     order by minTrackId
   `);
@@ -337,6 +412,7 @@ export async function loadGpuDescriptorTargets(
     ugpu: NUM_NULL,
     gpuDomain: LONG_NULL,
     gpuHwQueue: LONG_NULL,
+    gpuLogicalQueue: LONG_NULL,
   });
   for (; it.valid(); it.next()) {
     rawRows.push({
@@ -362,6 +438,7 @@ export async function loadGpuDescriptorTargets(
       ugpu: it.ugpu,
       gpuDomain: it.gpuDomain,
       gpuHwQueue: it.gpuHwQueue,
+      gpuLogicalQueue: it.gpuLogicalQueue,
     });
   }
 
@@ -430,6 +507,7 @@ export async function loadGpuDescriptorTargets(
         ugpu: row.ugpu,
         gpuDomain: row.gpuDomain,
         gpuHwQueue: row.gpuHwQueue,
+        gpuLogicalQueue: row.gpuLogicalQueue,
       },
       node: stagingNode,
       createHwQueueTarget: () => ({
@@ -487,6 +565,43 @@ export async function loadGpuDescriptorTargets(
           };
         },
       }),
+      createLogicalQueueTarget: () => {
+        let childSeq = 0;
+        const canMergeOnce = () => canMerge && entry.mergedTrack === undefined;
+        return {
+          get mergeableTrackEventIds(): ReadonlyArray<number> {
+            return canMergeOnce() && row.hasData ? row.trackIds : [];
+          },
+          bindLogicalQueueTrack: (createTrack) => {
+            if (!canMergeOnce()) {
+              const childUri = `/gpu_logical_queue_${row.upid ?? 0}_${row.minTrackId}_${childSeq++}`;
+              const childTrack = createTrack({
+                uri: childUri,
+                description: null,
+                trackEventTrackIds: [],
+                upid: row.upid ?? 0,
+                utid: row.utid,
+                hasCallstacks: false,
+              });
+              ctx.tracks.registerTrack(childTrack);
+              entry.extraChildTracks.push(childTrack);
+              return;
+            }
+            entry.mergedTrack = createTrack({
+              uri,
+              description: row.description,
+              trackEventTrackIds: row.hasData ? row.trackIds : [],
+              upid: row.upid ?? 0,
+              utid: row.utid,
+              hasCallstacks: row.hasCallstacks,
+              createDetailsPanel:
+                row.hasData || row.hasCallstacks
+                  ? createDetailsPanel
+                  : undefined,
+            });
+          },
+        };
+      },
     });
   }
 

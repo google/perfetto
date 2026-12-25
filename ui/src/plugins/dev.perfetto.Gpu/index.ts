@@ -12,20 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import m from 'mithril';
+import {exists} from '../../base/utils';
+import {getColorForSlice} from '../../components/colorizer';
+import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_details_tab';
 import {Gpu} from '../../components/gpu';
+import {SliceTrack, renderTooltip} from '../../components/tracks/slice_track';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
+import {SourceDataset} from '../../trace_processor/dataset';
 import {
+  LONG,
   LONG_NULL,
   NUM,
   NUM_NULL,
   STR,
   STR_NULL,
 } from '../../trace_processor/query_result';
-import {createPerfettoTable} from '../../trace_processor/sql_utils';
+import {
+  createPerfettoIndex,
+  createPerfettoTable,
+} from '../../trace_processor/sql_utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
@@ -33,6 +43,7 @@ import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/tr
 import {createTraceProcessorSliceTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
 import {
   type GpuDescriptorTargets,
+  type GpuLogicalQueueTarget,
   loadGpuDescriptorTargets,
 } from './gpu_track_targets';
 
@@ -175,6 +186,11 @@ export default class GpuPlugin implements PerfettoPlugin {
   private groups = new Map<string, TrackNode>();
   private gpuCount = 0;
   private numMachines = 0;
+  private claimedLogicalQueuesTable?: string;
+
+  getClaimedLogicalQueuesTable(): string | undefined {
+    return this.claimedLogicalQueuesTable;
+  }
 
   async onTraceLoad(ctx: Trace): Promise<void> {
     const gpuCountResult = await ctx.engine.query(`
@@ -187,6 +203,7 @@ export default class GpuPlugin implements PerfettoPlugin {
     await this.addGpuFreq(ctx, stagedTargets.targets);
     await this.addCounters(ctx, stagedTargets.targets);
     await this.addSlices(ctx, stagedTargets.targets);
+    await this.addLogicalQueues(ctx, stagedTargets.targets);
 
     stagedTargets.completeTraceLoad();
   }
@@ -842,6 +859,270 @@ export default class GpuPlugin implements PerfettoPlugin {
           name: trackName,
           sortOrder: hasGpuNode ? 0 : (gpu?.sortOrder ?? 0),
         }),
+      );
+    }
+  }
+
+  private async addLogicalQueues(ctx: Trace, gpuTargets: GpuDescriptorTargets) {
+    if (!gpuTargets.hasLogicalQueueTargets()) {
+      return;
+    }
+
+    const distinctQueues = await ctx.engine.query(`
+      select
+        d.upid,
+        d.track_id as trackId,
+        d.logical_queue_id as logicalQueueId,
+        extract_arg(t.dimension_arg_set_id, 'ugpu') as ugpu
+      from (
+        select distinct upid, track_id, logical_queue_id
+        from gpu_slice
+        where upid is not null and logical_queue_id is not null
+      ) d
+      left join track t on t.id = d.track_id
+      order by d.upid, d.track_id, d.logical_queue_id
+    `);
+    const it = distinctQueues.iter({
+      upid: NUM,
+      trackId: NUM,
+      logicalQueueId: LONG,
+      ugpu: NUM_NULL,
+    });
+
+    const targets: GpuLogicalQueueTarget[] = [];
+    const targetIdxByTarget = new Map<GpuLogicalQueueTarget, number>();
+    const claimedValues: string[] = [];
+    const trackEventValues: string[] = [];
+    for (; it.valid(); it.next()) {
+      const target = gpuTargets.getGpuLogicalQueueTarget(
+        it.upid,
+        it.ugpu,
+        it.logicalQueueId,
+      );
+      if (target === undefined) {
+        continue;
+      }
+      let targetIdx = targetIdxByTarget.get(target);
+      if (targetIdx === undefined) {
+        targetIdx = targets.length;
+        targets.push(target);
+        targetIdxByTarget.set(target, targetIdx);
+        for (const teTrackId of target.mergeableTrackEventIds) {
+          trackEventValues.push(`(${targetIdx}, ${teTrackId})`);
+        }
+      }
+      claimedValues.push(
+        `(${targetIdx}, ${it.upid}, ${it.trackId}, ${it.logicalQueueId})`,
+      );
+    }
+
+    if (claimedValues.length === 0) {
+      return;
+    }
+
+    const claimedTable = await createPerfettoTable({
+      engine: ctx.engine,
+      as: `
+        with c(target_idx, upid, track_id, logical_queue_id) as (
+          values ${claimedValues.join(', ')}
+        )
+        select * from c
+      `,
+    });
+    ctx.trash.defer(() => {
+      void claimedTable[Symbol.asyncDispose]();
+    });
+    await createPerfettoIndex({
+      engine: ctx.engine,
+      on: `${claimedTable.name}(upid, track_id, logical_queue_id)`,
+    });
+    this.claimedLogicalQueuesTable = claimedTable.name;
+
+    const trackEventUnionSql =
+      trackEventValues.length > 0
+        ? `
+            union all
+            select
+              te.target_idx,
+              0 as is_gpu,
+              s.depth as orig_depth,
+              s.id,
+              s.ts,
+              s.dur,
+              s.name,
+              s.category,
+              extract_arg(s.arg_set_id, 'correlation_id') as correlation_id,
+              s.arg_set_id,
+              s.parent_id
+            from (
+              with te(target_idx, track_id) as (
+                values ${trackEventValues.join(', ')}
+              )
+              select * from te
+            ) te
+            join slice s on s.track_id = te.track_id
+          `
+        : '';
+
+    // Ordering by (target_idx, ts, dur desc, is_gpu, orig_depth, id) marks
+    // target_idx as Sorted in Dataframe (enabling binary-searched eq/in filters
+    // and UnionDataset merging), keeps each target's contiguous row range
+    // sorted by ts for slice_mipmap, and nests GPU kernels below enclosing or
+    // equal-span TrackEvent annotations even when a kernel has a lower slice id.
+    const logicalSlicesTable = await createPerfettoTable({
+      engine: ctx.engine,
+      as: `
+        with
+          combined_slices as (
+            select
+              c.target_idx,
+              1 as is_gpu,
+              s.depth as orig_depth,
+              s.id,
+              s.ts,
+              s.dur,
+              s.name,
+              s.category,
+              extract_arg(s.arg_set_id, 'correlation_id') as correlation_id,
+              s.arg_set_id,
+              s.parent_id
+            from gpu_slice s
+            join ${claimedTable.name} c
+              on c.upid = s.upid
+              and c.track_id = s.track_id
+              and c.logical_queue_id = s.logical_queue_id
+            ${trackEventUnionSql}
+          )
+        select
+          target_idx,
+          id,
+          ts,
+          dur,
+          internal_layout(ts, dur) over (
+            partition by target_idx
+            order by
+              ts,
+              iif(dur < 0, 9223372036854775807, dur) desc,
+              is_gpu,
+              orig_depth,
+              id
+            rows between unbounded preceding and current row
+          ) as depth,
+          name,
+          category,
+          correlation_id,
+          arg_set_id,
+          parent_id
+        from combined_slices
+        order by
+          target_idx,
+          ts,
+          iif(dur < 0, 9223372036854775807, dur) desc,
+          is_gpu,
+          orig_depth,
+          id
+      `,
+    });
+    ctx.trash.defer(() => {
+      void logicalSlicesTable[Symbol.asyncDispose]();
+    });
+
+    const depthRes = await ctx.engine.query(`
+      select target_idx as targetIdx, max(depth) as maxDepth
+      from ${logicalSlicesTable.name}
+      group by target_idx
+    `);
+    const maxDepthByTarget = new Map<number, number>();
+    for (
+      const dit = depthRes.iter({targetIdx: NUM, maxDepth: NUM});
+      dit.valid();
+      dit.next()
+    ) {
+      maxDepthByTarget.set(dit.targetIdx, dit.maxDepth);
+    }
+
+    const sliceSchema = {
+      target_idx: NUM,
+      id: NUM,
+      ts: LONG,
+      dur: LONG,
+      depth: NUM,
+      name: STR_NULL,
+      category: STR_NULL,
+      correlation_id: STR_NULL,
+      arg_set_id: NUM_NULL,
+      parent_id: NUM_NULL,
+    };
+
+    for (let targetIdx = 0; targetIdx < targets.length; targetIdx++) {
+      const target = targets[targetIdx]!;
+      const maxDepth = maxDepthByTarget.get(targetIdx) ?? 0;
+
+      target.bindLogicalQueueTrack(
+        ({
+          uri: targetUri,
+          description,
+          trackEventTrackIds,
+          upid,
+          utid,
+          hasCallstacks,
+          createDetailsPanel,
+        }) => {
+          const dataset = new SourceDataset({
+            src: logicalSlicesTable.name,
+            schema: sliceSchema,
+            filter: {
+              col: 'target_idx',
+              eq: targetIdx,
+            },
+          });
+
+          return {
+            uri: targetUri,
+            description: description ?? undefined,
+            tags: {
+              kinds: [SLICE_TRACK_KIND],
+              upid,
+              utid: utid ?? undefined,
+              ...(trackEventTrackIds.length > 0
+                ? {
+                    trackIds: trackEventTrackIds,
+                    trackEvent: true,
+                    hasCallstacks,
+                  }
+                : {}),
+            },
+            renderer: SliceTrack.create({
+              trace: ctx,
+              uri: targetUri,
+              dataset,
+              initialMaxDepth: maxDepth,
+              rootTableName: 'slice',
+              sliceName: (row) => (row.name === null ? '[null]' : row.name),
+              tooltip: (slice) =>
+                renderTooltip(ctx, slice, {
+                  title: slice.title,
+                  extras:
+                    exists(slice.row.category) &&
+                    m('', 'Category: ', slice.row.category),
+                }),
+              detailsPanel: createDetailsPanel
+                ? () => createDetailsPanel()
+                : () => new ThreadSliceDetailsPanel(ctx),
+              colorizer: (row) => {
+                if (row.correlation_id) {
+                  return getColorForSlice(row.correlation_id, {
+                    stripTrailingDigits: false,
+                  });
+                }
+                if (row.name) {
+                  return getColorForSlice(row.name);
+                }
+                return getColorForSlice(`${row.id}`);
+              },
+            }),
+          };
+        },
       );
     }
   }
