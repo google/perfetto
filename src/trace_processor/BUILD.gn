@@ -120,6 +120,35 @@ source_set("local_file_system") {
   ]
 }
 
+source_set("http_range_reader") {
+  sources = [
+    "http_range_reader.cc",
+    "http_range_reader.h",
+  ]
+  deps = [
+    ":io",
+    "../../gn:default_deps",
+    "../../include/perfetto/ext/base",
+    "../base",
+  ]
+}
+
+source_set("native_http_client") {
+  sources = [
+    "native_http_client.cc",
+    "native_http_client.h",
+  ]
+  deps = [
+    ":io",
+    "../../gn:default_deps",
+    "../../include/perfetto/ext/base",
+    "../base",
+  ]
+  if (is_linux) {
+    libs = [ "dl" ]
+  }
+}
+
 target(_demangle_target_type, "demangle") {
   sources = [ "demangle.cc" ]
   deps = [
@@ -189,9 +218,11 @@ if (enable_perfetto_trace_processor_sqlite) {
     ]
     deps = [
       ":export_json",
+      ":http_range_reader",
       ":io",
       ":local_file_system",
       ":metatrace",
+      ":native_http_client",
       ":storage_minimal",
       "../../gn:default_deps",
       "../../protos/perfetto/common:zero",
@@ -334,6 +365,7 @@ if (enable_perfetto_trace_processor_sqlite) {
     deps = [
       ":lib",
       ":local_file_system",
+      ":native_http_client",
       "../../gn:default_deps",
       "../../include/perfetto/ext/trace_processor:trace_processor_shell",
       "../../protos/perfetto/trace_processor:zero",
@@ -538,6 +570,7 @@ if (enable_perfetto_integration_tests) {
         "trace_database_integrationtest.cc",
       ]
       deps += [
+        ":http_range_reader",
         ":lib",
         ":local_file_system",
         "../../gn:default_deps",

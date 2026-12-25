@@ -55,6 +55,8 @@ std::optional<TraceBlob> RandomAccessReader::TryMapWholeFile() {
 
 File::File() = default;
 File::~File() = default;
+HttpClient::HttpClient() = default;
+HttpClient::~HttpClient() = default;
 FileSystem::FileSystem() = default;
 FileSystem::~FileSystem() = default;
 

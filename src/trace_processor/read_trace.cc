@@ -25,16 +25,19 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
+#include "perfetto/ext/base/string_utils.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/protozero/proto_utils.h"
 #include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/http_range_reader.h"
 #include "src/trace_processor/importers/archive/decompressing_trace_reader.h"
 #include "src/trace_processor/importers/common/chunked_trace_reader.h"
 #include "src/trace_processor/importers/proto/proto_trace_tokenizer.h"
 #include "src/trace_processor/local_file_system.h"
+#include "src/trace_processor/native_http_client.h"
 #include "src/trace_processor/read_trace_internal.h"
 #include "src/trace_processor/util/decompressor.h"
 #include "src/trace_processor/util/trace_type.h"
@@ -121,6 +124,28 @@ base::Status OpenTrace(
     const std::function<void(uint64_t parsed_size)>& progress_callback,
     bool call_notify_end_of_file,
     const ReadTraceArgs& args) {
+  // Remote HTTP(S) URLs: try on-demand HTTP Range loading first before falling
+  // back to full download via ReadTrace().
+  if (args.allow_http && (base::StartsWith(filename, "http://") ||
+                          base::StartsWith(filename, "https://"))) {
+    auto range_reader =
+        HttpRangeReader::Create(CreateNativeHttpClient(), filename);
+    if (range_reader.ok()) {
+      TraceProcessor::OpenFileOptions open_opts;
+      open_opts.progress_callback = progress_callback;
+      open_opts.call_notify_end_of_file = call_notify_end_of_file;
+      open_opts.on_demand_only = true;
+      std::unique_ptr<TraceProcessor> tp;
+      if (TraceProcessor::OpenFile(config, std::move(*range_reader), &tp,
+                                   open_opts)
+              .ok()) {
+        tp->SetCurrentTraceName(filename);
+        *out = std::move(tp);
+        return base::OkStatus();
+      }
+    }
+  }
+
   // Regular local files go straight through TraceProcessor::OpenFile(), which
   // supports lazy loading of `export perfetto` Parquet archives and zero-copy
   // mmap streaming for regular traces.

@@ -44,6 +44,7 @@
 #include "perfetto/trace_processor/read_trace.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/local_file_system.h"
+#include "src/trace_processor/native_http_client.h"
 #include "src/trace_processor/read_trace_internal.h"
 #include "src/trace_processor/rpc/rpc.h"
 #include "src/trace_processor/rpc/stdiod.h"
@@ -841,6 +842,8 @@ class DefaultPlatformInterface : public TraceProcessorShell::PlatformInterface {
     }
     return file_system_;
   }
+
+  io::HttpClient* GetHttpClient() override { return CreateNativeHttpClient(); }
 
   base::Status OnTraceProcessorCreated(TraceProcessor*) override {
     return base::OkStatus();
