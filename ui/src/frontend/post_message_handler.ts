@@ -69,7 +69,15 @@ export interface PostedStreamTrace extends PostedTraceBase {
   bytesTotal: number;
 }
 
-export type PostedTrace = PostedBufferTrace | PostedStreamTrace;
+// A trace posted as a remote HTTP(S) URL (e.g. a signed URL to a kPerfetto
+// archive) with optional stateless refreshUrl for long-lived sessions.
+export interface PostedRemoteUrlTrace extends PostedTraceBase {
+  kind: 'remote_url';
+  remoteUrl: string;
+}
+
+export type PostedTrace =
+  PostedBufferTrace | PostedStreamTrace | PostedRemoteUrlTrace;
 
 // The raw, un-sanitized trace as received over postMessage(). Nothing here can
 // be trusted: sanitizePostedTrace() validates it and converts it to a
@@ -79,10 +87,11 @@ interface RawPostedTrace {
   appStateHash?: string;
   keepApiOpen?: boolean;
 
-  // Exactly one of |buffer| and |stream| must be set. Senders routinely pass a
-  // view (e.g. Uint8Array) for |buffer|, so accept either.
+  // Exactly one of |buffer|, |stream|, or |remoteUrl| must be set. Senders
+  // routinely pass a view (e.g. Uint8Array) for |buffer|, so accept either.
   buffer?: ArrayBuffer | ArrayBufferView;
   stream?: ReadableStream<unknown>;
+  remoteUrl?: string;
   bytesTotal?: number;
 
   fileName?: string;
@@ -329,6 +338,13 @@ export function postMessageHandler(messageEvent: MessageEvent) {
           appState,
         );
         break;
+      case 'remote_url':
+        AppImpl.instance.openTraceFromUrl(
+          postedTrace.remoteUrl,
+          appState,
+          postedTrace.title,
+        );
+        break;
     }
   };
 
@@ -374,19 +390,43 @@ export function postMessageHandler(messageEvent: MessageEvent) {
   });
 }
 
+function sanitizeHttpUrl(value: unknown): string | undefined {
+  return typeof value === 'string' &&
+    (value.startsWith('https://') || value.startsWith('http://'))
+    ? value
+    : undefined;
+}
+
 // Validates and normalizes a trace received over postMessage(). Returns
-// undefined unless exactly one of |buffer| and |stream| is valid.
+// undefined unless exactly one of |buffer|, |stream|, or |remoteUrl| is valid.
 function sanitizePostedTrace(
   postedTrace: RawPostedTrace,
 ): PostedTrace | undefined {
-  const {buffer, stream} = postedTrace;
+  const {buffer, stream, remoteUrl} = postedTrace;
   const base: PostedTraceBase = {
     title: sanitizeString(postedTrace.title),
     appStateHash: postedTrace.appStateHash,
     keepApiOpen: postedTrace.keepApiOpen,
   };
 
-  if (stream instanceof ReadableStream && buffer === undefined) {
+  const validRemoteUrl = sanitizeHttpUrl(remoteUrl);
+  if (
+    validRemoteUrl !== undefined &&
+    buffer === undefined &&
+    stream === undefined
+  ) {
+    return {
+      ...base,
+      kind: 'remote_url',
+      remoteUrl: validRemoteUrl,
+    };
+  }
+
+  if (
+    stream instanceof ReadableStream &&
+    buffer === undefined &&
+    remoteUrl === undefined
+  ) {
     return {
       ...base,
       kind: 'stream',
@@ -399,7 +439,7 @@ function sanitizePostedTrace(
   // rejected rather than slipping through and being treated as an ArrayBuffer
   // downstream.
   const isBinary = buffer instanceof ArrayBuffer || ArrayBuffer.isView(buffer);
-  if (!isBinary || stream !== undefined) {
+  if (!isBinary || stream !== undefined || remoteUrl !== undefined) {
     return undefined;
   }
 

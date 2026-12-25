@@ -134,6 +134,7 @@ message TraceProcessorRpc {
     TPM_STATEMENT_STREAMING = 20;
     TPM_EXPORT = 21;
     TPM_CANCEL_REQUEST = 22;
+    TPM_PARSE_FILE = 23;
   }
 
   oneof type {
@@ -182,6 +183,8 @@ message TraceProcessorRpc {
     ExportArgs export_args = 116;
     // For TPM_CANCEL_REQUEST.
     CancelRequestArgs cancel_request_args = 117;
+    // For TPM_PARSE_FILE.
+    ParseFileArgs parse_file_args = 118;
 
     // TraceProcessorMethod response args.
     // For TPM_APPEND_TRACE_DATA.
@@ -605,4 +608,13 @@ message ExportResult {
 message CancelRequestArgs {
   // The request_id of the request to stop.
   optional uint64 request_id = 1;
+}
+
+// Input for TPM_PARSE_FILE: loads a trace from a file path (via
+// PlatformInterface::GetFileSystem()) or an HTTP(S) URL (via
+// PlatformInterface::GetHttpClient()). When |lazy_only| is true, returns an
+// error without streaming if the source is not a lazy kPerfetto archive.
+message ParseFileArgs {
+  optional string path = 1;
+  optional bool lazy_only = 2;
 }

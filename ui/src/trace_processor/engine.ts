@@ -262,7 +262,8 @@ export abstract class EngineBase implements Engine, Disposable {
     let isFinalResponse = true;
 
     switch (rpc.response) {
-      case TPM.TPM_APPEND_TRACE_DATA: {
+      case TPM.TPM_APPEND_TRACE_DATA:
+      case TPM.TPM_PARSE_FILE: {
         const appendResult = ensureExists(rpc.appendResult);
         const pendingPromise = ensureExists(this.pendingParses.shift());
         if (exists(appendResult.error) && appendResult.error.length > 0) {
@@ -411,6 +412,18 @@ export abstract class EngineBase implements Engine, Disposable {
     rpc.appendTraceData = data;
     this.rpcSendRequest(rpc);
     return asyncRes; // Linearize with the worker.
+  }
+
+  // Opens a trace from a file path or HTTP(S) URL via the platform's
+  // FileSystem / HttpClient (enabling lazy reads for kPerfetto exports).
+  parseFile(path: string, lazyOnly = false): Promise<void> {
+    const asyncRes = defer<void>();
+    this.pendingParses.push(asyncRes);
+    const rpc = protos.TraceProcessorRpc.create();
+    rpc.request = TPM.TPM_PARSE_FILE;
+    rpc.parseFileArgs = new protos.ParseFileArgs({path, lazyOnly});
+    this.rpcSendRequest(rpc);
+    return asyncRes;
   }
 
   // Notify the engine that we reached the end of the trace.

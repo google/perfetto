@@ -109,6 +109,7 @@
     - [Data Explorer](visualization/data-explorer.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Flamegraphs and Call Trees](visualization/flamegraphs.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Opening Large Traces](visualization/large-traces.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Lazy Loading with Perfetto Exports](visualization/remote-parquet-traces.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Deep Linking](visualization/deep-linking-to-perfetto-ui.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Embedding the UI](visualization/embedding-the-ui.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Debug Tracks](analysis/debug-tracks.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
@@ -182,6 +183,7 @@
     - [Synthetic Track Events](reference/synthetic-track-event.md) {.tag-perf}
     - [Kernel Track Events](reference/kernel-track-event.md) {.tag-android .tag-linux}
     - [Trace manifest format](reference/perfetto-manifest.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
+    - [Perfetto export format](reference/parquet-format.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Extension Server Protocol](visualization/extension-server-protocol.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Embedding API](visualization/embedding-api-reference.md) {.tag-android .tag-linux .tag-sdk .tag-chrome .tag-perf}
     - [Android Version Notes](reference/android-version-notes.md) {.tag-android}
