@@ -605,6 +605,17 @@ base::Span<const uint32_t> SearchIndexEqual(
     const CastFilterValueResult::Value& value,
     base::Span<const uint32_t> entries);
 
+// The rows of `entries`, of an index sorted by `column`, whose value is in
+// `list`, written to `out` in increasing order; returns the end of those
+// written. `out` must have room for `entries`. A short list is searched for
+// value by value; a longer one is tested row by row, in table order if
+// `entries` are all `row_count` rows. Compiled once, in filter_kernels.cc.
+uint32_t* SearchIndexIn(const IndexColumn& column,
+                        const CastFilterValueListResult& list,
+                        base::Span<const uint32_t> entries,
+                        uint32_t row_count,
+                        uint32_t* out);
+
 // Sorts row indices ascending. Compiled once, in filter_kernels.cc, so every
 // column type and null mode shares it.
 void SortRowIndices(uint32_t* begin, uint32_t* end);
@@ -618,7 +629,7 @@ void SortRowIndices(uint32_t* begin, uint32_t* end);
 template <typename T, typename N>
 [[nodiscard]] inline PERFETTO_ALWAYS_INLINE bool IndexedFilterInBinarySearch(
     const CastFilterValueListResult& cast_result,
-    base::Span<uint32_t> index,
+    base::Span<const uint32_t> index,
     const typename T::cpp_type* data,
     const BitVector* bv,
     const uint32_t* popcount,

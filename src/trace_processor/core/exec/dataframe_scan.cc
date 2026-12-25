@@ -392,8 +392,9 @@ IndexScan::IndexScan(FlexVector<const dataframe::Column*> columns,
       pool_(pool),
       whole_key_(equalities_.size() == index.columns().size()) {
   PERFETTO_CHECK(equalities_.size() <= index.columns().size());
-  for (const Equality& eq : equalities_) {
-    PERFETTO_CHECK(!eq.column->storage.type().Is<Id>());
+  for (uint32_t i = 0; i < equalities_.size(); ++i) {
+    PERFETTO_CHECK(!equalities_[i].column->storage.type().Is<Id>());
+    PERFETTO_CHECK(!equalities_[i].in || i + 1 == equalities_.size());
   }
 }
 
@@ -437,7 +438,16 @@ base::Span<const uint32_t> IndexScan::Find(State& s,
       continue;
     }
     const filter::IndexColumn& column = s.columns[i];
-    if (column.type.Is<String>()) {
+    if (eq.in) {
+      s.in_list.resize(entries.size());
+      uint32_t* end = filter::SearchIndexIn(
+          column, cast.list(), entries,
+          static_cast<uint32_t>(permutation_->size()), s.in_list.data());
+      entries = base::Span<const uint32_t>(s.in_list.data(), end);
+      *rows_outlive_run = false;
+      // The rows are now in increasing order, as those of one key are.
+      one_key = true;
+    } else if (column.type.Is<String>()) {
       // String = values are cast to an interned id.
       entries =
           filter::SearchIndexEqual(column,
@@ -463,14 +473,10 @@ base::Span<const uint32_t> IndexScan::Find(State& s,
   auto rows = static_cast<uint32_t>(permutation_->size());
   Range range = searches_.Find(s.context(), {0, rows});
   *rows_outlive_run = false;
-  s.in_range.clear();
-  for (const uint32_t* it = entries.b; it != entries.e; ++it) {
-    if (*it >= range.b && *it < range.e) {
-      s.in_range.push_back(*it);
-    }
-  }
-  return base::Span<const uint32_t>(s.in_range.data(),
-                                    s.in_range.data() + s.in_range.size());
+  s.in_range.resize(entries.size());
+  uint32_t* end =
+      filter::CopySpanIntersectingRange(entries, range, s.in_range.data());
+  return base::Span<const uint32_t>(s.in_range.data(), end);
 }
 
 bool IndexScan::GetData(RowBatch& out, OperatorState& state) const {
