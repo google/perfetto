@@ -170,20 +170,23 @@ void ExtractArgFunction::Step(sqlite3_context* ctx, int, sqlite3_value** argv) {
 
   auto* user_data = GetUserData(ctx);
   auto* storage = user_data->storage;
-  uint32_t row = user_data->args_cursor.Get(arg_set_id, key);
-  if (row == std::numeric_limits<uint32_t>::max()) {
+  auto& cursor = user_data->args_cursor;
+  cursor.SetFilterValueUnchecked(0, arg_set_id);
+  cursor.SetFilterValueUnchecked(1, key);
+  cursor.Execute();
+  if (cursor.Eof()) {
     return;
   }
-  auto rr = storage->arg_table()[row];
-  switch (*storage->GetVariadicTypeForId(rr.value_type())) {
+  PERFETTO_DCHECK(cursor.scannable()->string_pool() == &storage->string_pool());
+  switch (*storage->GetVariadicTypeForId(cursor.value_type())) {
     case Variadic::Type::kBool:
     case Variadic::Type::kInt:
     case Variadic::Type::kUint:
     case Variadic::Type::kPointer:
-      return sqlite::result::Long(ctx, *rr.int_value());
+      return sqlite::result::Long(ctx, *cursor.int_value());
     case Variadic::Type::kJson:
     case Variadic::Type::kString: {
-      auto opt_string_id = rr.string_value();
+      auto opt_string_id = cursor.string_value();
       if (!opt_string_id.has_value() || opt_string_id->is_null()) {
         sqlite::result::Null(ctx);
         return;
@@ -192,7 +195,7 @@ void ExtractArgFunction::Step(sqlite3_context* ctx, int, sqlite3_value** argv) {
       return sqlite::result::StaticString(ctx, value.c_str());
     }
     case Variadic::Type::kReal:
-      return sqlite::result::Double(ctx, *rr.real_value());
+      return sqlite::result::Double(ctx, *cursor.real_value());
     case Variadic::Type::kNull:
       return;
   }
@@ -216,7 +219,8 @@ void ArgSetToJson::Step(sqlite3_context* ctx, int, sqlite3_value** argv) {
   auto& arg_set = user_data->arg_set;
   auto& json_serializer = user_data->json_serializer;
 
-  // Set filter value and execute cursor
+  PERFETTO_DCHECK(args_cursor.scannable()->string_pool() ==
+                  &storage->string_pool());
   args_cursor.SetFilterValueUnchecked(0, arg_set_id);
   args_cursor.Execute();
 
@@ -249,13 +253,13 @@ namespace {
 class ArgsPlugin : public Plugin<ArgsPlugin> {
  public:
   ~ArgsPlugin() override;
-  void RegisterFunctions(PerfettoSqlConnection*,
+  void RegisterFunctions(PerfettoSqlConnection* connection,
                          std::vector<FunctionRegistration>& out) override {
     auto* s = trace_context_->storage.get();
     out.push_back(MakeFunctionRegistration<ExtractArgFunction>(
-        std::make_unique<ExtractArgFunction::Context>(s)));
+        std::make_unique<ExtractArgFunction::Context>(connection, s)));
     out.push_back(MakeFunctionRegistration<ArgSetToJson>(
-        std::make_unique<ArgSetToJson::Context>(s)));
+        std::make_unique<ArgSetToJson::Context>(connection, s)));
   }
 };
 ArgsPlugin::~ArgsPlugin() = default;

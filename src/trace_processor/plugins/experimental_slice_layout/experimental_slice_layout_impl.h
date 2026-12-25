@@ -19,7 +19,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,39 +26,41 @@
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/plugins/experimental_slice_layout/tables_py.h"
-#include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 
 namespace perfetto::trace_processor {
 
+class PerfettoSqlConnection;
+
 class ExperimentalSliceLayout : public StaticTableFunction {
  public:
   struct CachedRow {
-    SliceId id;
+    tables::SliceTable::Id id;
     uint32_t layout_depth;
   };
   class Cursor : public StaticTableFunction::Cursor {
    public:
     explicit Cursor(
         StringPool* string_pool,
-        const tables::SliceTable* table,
+        const core::exec::Scannable& slice_table,
         std::unordered_map<StringPool::Id, std::vector<CachedRow>>* cache);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
-    std::vector<CachedRow> ComputeLayoutTable(
-        const std::vector<tables::SliceTable::RowNumber>& rows);
+    static std::vector<CachedRow> ComputeLayoutTable(
+        tables::SliceTable::ConstCursor* track_cursor);
 
     StringPool* string_pool_;
-    const tables::SliceTable* slice_table_;
+    const core::exec::Scannable& slice_table_;
     tables::ExperimentalSliceLayoutTable table_;
     std::unordered_map<StringPool::Id, std::vector<CachedRow>>* cache_;
   };
 
   explicit ExperimentalSliceLayout(StringPool* string_pool,
-                                   const tables::SliceTable* table);
+                                   const PerfettoSqlConnection* conn);
   ~ExperimentalSliceLayout() override;
 
   std::unique_ptr<StaticTableFunction::Cursor> MakeCursor() override;
@@ -69,7 +70,7 @@ class ExperimentalSliceLayout : public StaticTableFunction {
 
  private:
   StringPool* string_pool_;
-  const tables::SliceTable* slice_table_;
+  const PerfettoSqlConnection* conn_;
   std::unordered_map<StringPool::Id, std::vector<CachedRow>> cache_;
 };
 

@@ -498,6 +498,17 @@ void PerfettoSqlConnection::Initialize(Initializer init) {
   }
 }
 
+void PerfettoSqlConnection::RegisterStaticTables(
+    base::Span<const StaticTable> static_tables) {
+  if (static_tables.empty()) {
+    return;
+  }
+  Transaction txn(this);
+  for (const auto& info : static_tables) {
+    RegisterStaticTable(info.dataframe, info.name);
+  }
+}
+
 void PerfettoSqlConnection::RegisterStaticTable(dataframe::Dataframe* df,
                                                 const std::string& table_name) {
   PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
@@ -975,12 +986,6 @@ const core::exec::Scannable* PerfettoSqlConnection::GetScannableOrNull(
     std::string_view name) const {
   auto* state = dataframe_context_->GetStateByName(name);
   return state ? state->scannable : nullptr;
-}
-
-const dataframe::Dataframe* PerfettoSqlConnection::GetDataframeOrNull(
-    std::string_view name) const {
-  auto* state = dataframe_context_->GetStateByName(name);
-  return state ? state->dataframe : nullptr;
 }
 
 void PerfettoSqlConnection::Interrupt() {

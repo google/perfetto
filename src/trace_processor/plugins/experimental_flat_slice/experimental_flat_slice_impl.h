@@ -25,13 +25,14 @@
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/plugins/experimental_flat_slice/tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 
 namespace perfetto::trace_processor {
 
-class TraceProcessorContext;
+class PerfettoSqlConnection;
 
 // Dynamic table generator for "flat slice" table.
 //
@@ -63,30 +64,32 @@ class ExperimentalFlatSlice : public StaticTableFunction {
  public:
   class Cursor : public StaticTableFunction::Cursor {
    public:
-    explicit Cursor(TraceProcessorContext* context);
+    Cursor(StringPool* pool, const core::exec::Scannable& slice);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
-    TraceProcessorContext* context_ = nullptr;
+    StringPool* pool_ = nullptr;
+    const core::exec::Scannable& slice_;
     tables::ExperimentalFlatSliceTable table_;
   };
 
-  explicit ExperimentalFlatSlice(TraceProcessorContext* context);
+  ExperimentalFlatSlice(StringPool* pool, const PerfettoSqlConnection* conn);
 
   std::unique_ptr<StaticTableFunction::Cursor> MakeCursor() override;
   dataframe::DataframeSpec CreateSpec() override;
   std::string TableName() override;
   uint32_t GetArgumentCount() const override;
 
-  // Visibile for testing.
+  // Visible for testing.
   static std::unique_ptr<tables::ExperimentalFlatSliceTable>
-  ComputeFlatSliceTable(const tables::SliceTable&,
-                        StringPool*,
+  ComputeFlatSliceTable(const core::exec::Scannable& slice,
+                        StringPool* pool,
                         int64_t start_bound,
                         int64_t end_bound);
 
  private:
-  TraceProcessorContext* context_ = nullptr;
+  StringPool* pool_ = nullptr;
+  const PerfettoSqlConnection* conn_ = nullptr;
 };
 
 }  // namespace perfetto::trace_processor

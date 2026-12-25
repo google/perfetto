@@ -36,6 +36,7 @@
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/status.h"
 #include "protos/perfetto/trace_processor/stack.pbzero.h"
+#include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
@@ -114,10 +115,21 @@ struct StackFromStackProfileCallsiteFunction
   static constexpr char kName[] = "STACK_FROM_STACK_PROFILE_CALLSITE";
   static constexpr int kArgCount = -1;
 
-  using UserData = TraceStorage;
+  struct Context {
+    explicit Context(const PerfettoSqlConnection* conn)
+        : cursor(tables::StackProfileCallsiteTable::CreateCursor(
+              conn->GetScannable(tables::StackProfileCallsiteTable::Name()),
+              {dataframe::FilterSpec{
+                  tables::StackProfileCallsiteTable::ColumnIndex::id, 0,
+                  dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::StackProfileCallsiteTable::ColumnIndex::id})) {}
+    tables::StackProfileCallsiteTable::ConstCursor cursor;
+  };
+  using UserData = Context;
 
   static void Step(sqlite3_context* ctx, int argc, sqlite3_value** argv) {
-    TraceStorage* storage = GetUserData(ctx);
+    auto* user_data = GetUserData(ctx);
     PERFETTO_DCHECK(argc == 1 || argc == 2);
 
     int64_t callsite_id_long = 0;
@@ -135,14 +147,15 @@ struct StackFromStackProfileCallsiteFunction
             "STACK_FROM_STACK_PROFILE_CALLSITE: callsite_id must be integer");
     }
 
-    auto callsite_id =
-        storage->stack_profile_callsite_table().TryCastId(callsite_id_long);
-    if (!callsite_id) {
+    user_data->cursor.SetFilterValueUnchecked(0, callsite_id_long);
+    user_data->cursor.Execute();
+    if (user_data->cursor.Eof()) {
       return sqlite::utils::SetError(
           ctx, base::ErrStatus("STACK_FROM_STACK_PROFILE_CALLSITE: callsite_id "
                                "does not exist: %" PRId64,
                                callsite_id_long));
     }
+    CallsiteId callsite_id = user_data->cursor.id();
 
     bool annotate = false;
     if (argc == 2) {
@@ -164,9 +177,9 @@ struct StackFromStackProfileCallsiteFunction
 
     protozero::HeapBuffered<Stack> stack;
     if (annotate) {
-      stack->add_entries()->set_annotated_callsite_id(callsite_id->value);
+      stack->add_entries()->set_annotated_callsite_id(callsite_id.value);
     } else {
-      stack->add_entries()->set_callsite_id(callsite_id->value);
+      stack->add_entries()->set_callsite_id(callsite_id.value);
     }
     return SetBytesResult(ctx, stack.SerializeAsArray());
   }
@@ -180,10 +193,21 @@ struct StackFromStackProfileFrameFunction
   static constexpr char kName[] = "STACK_FROM_STACK_PROFILE_FRAME";
   static constexpr int kArgCount = 1;
 
-  using UserData = TraceStorage;
+  struct Context {
+    explicit Context(const PerfettoSqlConnection* conn)
+        : cursor(tables::StackProfileFrameTable::CreateCursor(
+              conn->GetScannable(tables::StackProfileFrameTable::Name()),
+              {dataframe::FilterSpec{
+                  tables::StackProfileFrameTable::ColumnIndex::id, 0,
+                  dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::StackProfileFrameTable::ColumnIndex::id})) {}
+    tables::StackProfileFrameTable::ConstCursor cursor;
+  };
+  using UserData = Context;
 
   static void Step(sqlite3_context* ctx, int argc, sqlite3_value** argv) {
-    TraceStorage* storage = GetUserData(ctx);
+    auto* user_data = GetUserData(ctx);
     PERFETTO_DCHECK(argc == 1);
 
     int64_t frame_id_long = 0;
@@ -200,9 +224,9 @@ struct StackFromStackProfileFrameFunction
             ctx, "STACK_FROM_STACK_PROFILE_FRAME: frame_id must be integer");
     }
 
-    auto frame_id =
-        storage->stack_profile_frame_table().TryCastId(frame_id_long);
-    if (!frame_id) {
+    user_data->cursor.SetFilterValueUnchecked(0, frame_id_long);
+    user_data->cursor.Execute();
+    if (user_data->cursor.Eof()) {
       return sqlite::utils::SetError(
           ctx, base::ErrStatus("STACK_FROM_STACK_PROFILE_FRAME: frame_id does "
                                "not exist: %" PRId64,
@@ -210,7 +234,7 @@ struct StackFromStackProfileFrameFunction
     }
 
     protozero::HeapBuffered<Stack> stack;
-    stack->add_entries()->set_frame_id(frame_id->value);
+    stack->add_entries()->set_frame_id(user_data->cursor.id().value);
     return SetBytesResult(ctx, stack.SerializeAsArray());
   }
 };
@@ -224,15 +248,16 @@ class StackFunctionsPlugin : public Plugin<StackFunctionsPlugin> {
  public:
   ~StackFunctionsPlugin() override;
 
-  void RegisterFunctions(PerfettoSqlConnection*,
+  void RegisterFunctions(PerfettoSqlConnection* connection,
                          std::vector<FunctionRegistration>& out) override {
-    TraceStorage* storage = trace_context_->storage.get();
     out.push_back(MakeFunctionRegistration<CatStacksFunction>(nullptr));
-    out.push_back(
-        MakeFunctionRegistration<StackFromStackProfileFrameFunction>(storage));
+    out.push_back(MakeFunctionRegistration<StackFromStackProfileFrameFunction>(
+        std::make_unique<StackFromStackProfileFrameFunction::Context>(
+            connection)));
     out.push_back(
         MakeFunctionRegistration<StackFromStackProfileCallsiteFunction>(
-            storage));
+            std::make_unique<StackFromStackProfileCallsiteFunction::Context>(
+                connection)));
   }
 };
 

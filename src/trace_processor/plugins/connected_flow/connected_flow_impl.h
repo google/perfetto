@@ -25,29 +25,43 @@
 
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/plugins/connected_flow/tables_py.h"
-#include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/plugins/descendant/descendant_impl.h"
 #include "src/trace_processor/tables/flow_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 
 namespace perfetto::trace_processor {
 
+class PerfettoSqlConnection;
+
 // Represents the flow graph with pre-computed adjacency lists.
 struct FlowGraph {
-  base::FlatHashMap<SliceId, std::vector<tables::FlowTable::RowNumber>>
+  struct Edge {
+    tables::SliceTable::Id slice_out;
+    tables::SliceTable::Id slice_in;
+    std::optional<int64_t> trace_id;
+    std::optional<uint32_t> arg_set_id;
+  };
+
+  std::vector<Edge> edges;
+  base::FlatHashMap<tables::SliceTable::Id, std::vector<uint32_t>>
       outgoing_flows;
-  base::FlatHashMap<SliceId, std::vector<tables::FlowTable::RowNumber>>
+  base::FlatHashMap<tables::SliceTable::Id, std::vector<uint32_t>>
       incoming_flows;
 
-  static FlowGraph Build(const tables::FlowTable& flow_table) {
+  static FlowGraph Build(tables::FlowTable::ConstCursor& cursor) {
     FlowGraph graph;
-    for (uint32_t i = 0; i < flow_table.row_count(); ++i) {
-      tables::FlowTable::RowNumber row(i);
-      auto ref = row.ToRowReference(flow_table);
-      graph.outgoing_flows[ref.slice_out()].push_back(row);
-      graph.incoming_flows[ref.slice_in()].push_back(row);
+    for (cursor.Execute(); !cursor.Eof(); cursor.Next()) {
+      auto idx = static_cast<uint32_t>(graph.edges.size());
+      tables::SliceTable::Id out = cursor.slice_out();
+      tables::SliceTable::Id in = cursor.slice_in();
+      graph.edges.push_back({out, in, cursor.trace_id(), cursor.arg_set_id()});
+      graph.outgoing_flows[out].push_back(idx);
+      graph.incoming_flows[in].push_back(idx);
     }
     return graph;
   }
@@ -60,31 +74,29 @@ struct FlowGraph {
 class ConnectedFlow : public StaticTableFunction {
  public:
   enum class Mode : uint8_t {
-    // Directly connected slices through the same flow ID given by the trace
-    // writer.
     kDirectlyConnectedFlow,
-    // Flow events which can be reached from the given slice by going over
-    // incoming flow events or to parent slices.
     kPrecedingFlow,
-    // Flow events which can be reached from the given slice by going over
-    // outgoing flow events or to child slices.
     kFollowingFlow,
   };
 
   class Cursor : public StaticTableFunction::Cursor {
    public:
-    Cursor(Mode mode, TraceStorage* storage);
+    Cursor(Mode mode,
+           StringPool* pool,
+           const core::exec::Scannable& slice_table,
+           const core::exec::Scannable& flow_table);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
     Mode mode_;
-    TraceStorage* storage_ = nullptr;
     tables::ConnectedFlowTable table_;
-    tables::SliceTable::ConstCursor descendant_cursor_;
+    tables::FlowTable::ConstCursor flow_cursor_;
+    tables::SliceTable::ConstCursor slice_parent_cursor_;
+    Descendant::SliceCursors descendant_cursors_;
     std::optional<FlowGraph> cached_flow_graph_;
   };
 
-  ConnectedFlow(Mode mode, TraceStorage*);
+  ConnectedFlow(Mode mode, StringPool* pool, const PerfettoSqlConnection* conn);
   ~ConnectedFlow() override;
 
   std::unique_ptr<StaticTableFunction::Cursor> MakeCursor() override;
@@ -94,7 +106,8 @@ class ConnectedFlow : public StaticTableFunction {
 
  private:
   Mode mode_;
-  TraceStorage* storage_ = nullptr;
+  StringPool* pool_ = nullptr;
+  const PerfettoSqlConnection* conn_ = nullptr;
 };
 
 }  // namespace perfetto::trace_processor

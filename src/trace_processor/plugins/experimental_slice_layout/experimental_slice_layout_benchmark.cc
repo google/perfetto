@@ -19,9 +19,12 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/plugins/experimental_slice_layout/experimental_slice_layout_impl.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/tables/track_tables_py.h"
@@ -33,7 +36,7 @@ tables::SliceTable::Id Insert(tables::SliceTable* table,
                               int64_t ts,
                               int64_t dur,
                               uint32_t track_id,
-                              StringId name,
+                              StringPool::Id name,
                               std::optional<tables::SliceTable::Id> parent_id) {
   tables::SliceTable::Row row;
   row.ts = ts;
@@ -65,14 +68,17 @@ void RunLayout(benchmark::State& state,
                StringPool* pool,
                const tables::SliceTable* table,
                const std::string& ids) {
+  core::exec::DataframeScannable scannable(&table->dataframe());
   for (auto _ : state) {
-    // Fresh gen each iteration so the per-track-id-set cache never short
+    // Fresh cache each iteration so the per-track-id-set cache never short
     // circuits the computation we are trying to measure.
-    ExperimentalSliceLayout gen(pool, table);
-    auto cursor = gen.MakeCursor();
-    bool ok = cursor->Run({SqlValue::String(ids.c_str())});
+    std::unordered_map<StringPool::Id,
+                       std::vector<ExperimentalSliceLayout::CachedRow>>
+        cache;
+    ExperimentalSliceLayout::Cursor cursor(pool, scannable, &cache);
+    bool ok = cursor.Run({SqlValue::String(ids.c_str())});
     benchmark::DoNotOptimize(ok);
-    benchmark::DoNotOptimize(cursor->dataframe());
+    benchmark::DoNotOptimize(cursor.dataframe());
   }
   state.SetItemsProcessed(static_cast<int64_t>(state.iterations()) *
                           table->row_count());
@@ -83,7 +89,7 @@ void BM_SequentialDisjoint(benchmark::State& state) {
   int64_t n = state.range(0);
   StringPool pool;
   tables::SliceTable table(&pool);
-  StringId name = pool.InternString("s");
+  StringPool::Id name = pool.InternString("s");
   for (int64_t i = 0; i < n; ++i) {
     Insert(&table, i * 10, 5, static_cast<uint32_t>(i + 1), name, std::nullopt);
   }
@@ -97,7 +103,7 @@ void BM_NestedSequential(benchmark::State& state) {
   int64_t n = state.range(0);
   StringPool pool;
   tables::SliceTable table(&pool);
-  StringId name = pool.InternString("s");
+  StringPool::Id name = pool.InternString("s");
   for (int64_t i = 0; i < n; ++i) {
     int64_t base = i * 100;
     auto a = Insert(&table, base, 50, 1, name, std::nullopt);
@@ -117,7 +123,7 @@ void BM_AllConcurrent(benchmark::State& state) {
   int64_t n = state.range(0);
   StringPool pool;
   tables::SliceTable table(&pool);
-  StringId name = pool.InternString("s");
+  StringPool::Id name = pool.InternString("s");
   for (int64_t i = 0; i < n; ++i) {
     Insert(&table, 0, 1000000, static_cast<uint32_t>(i + 1), name,
            std::nullopt);
@@ -133,7 +139,7 @@ void BM_StaggeredWindow(benchmark::State& state) {
   const int64_t window = 200;
   StringPool pool;
   tables::SliceTable table(&pool);
-  StringId name = pool.InternString("s");
+  StringPool::Id name = pool.InternString("s");
   for (int64_t i = 0; i < n; ++i) {
     Insert(&table, i, window, static_cast<uint32_t>(i + 1), name, std::nullopt);
   }

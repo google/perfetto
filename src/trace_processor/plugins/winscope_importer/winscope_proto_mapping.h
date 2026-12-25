@@ -17,7 +17,6 @@
 #ifndef SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_WINSCOPE_PROTO_MAPPING_H_
 #define SRC_TRACE_PROCESSOR_PLUGINS_WINSCOPE_IMPORTER_WINSCOPE_PROTO_MAPPING_H_
 
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -27,28 +26,12 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_view.h"
-#include "src/trace_processor/containers/null_term_string_view.h"
-#include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
-#include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/android_tables_py.h"
 #include "src/trace_processor/tables/winscope_tables_py.h"
 
 namespace perfetto::trace_processor::util::winscope_proto_mapping {
 
 namespace {
-constexpr std::string_view CONTAINER_TYPE_COL = "container_type";
-
-// Helper to extract string values via Cell() callback.
-struct StringCellExtractor : dataframe::CellCallback {
-  std::optional<base::StringView> result;
-  void OnCell(int64_t) {}
-  void OnCell(double) {}
-  void OnCell(NullTermStringView v) { result = v; }
-  void OnCell(std::nullptr_t) { result = std::nullopt; }
-  void OnCell(uint32_t) {}
-  void OnCell(int32_t) {}
-};
 constexpr std::string_view ROOT_WINDOW_CONTAINER = "RootWindowContainer";
 constexpr std::string_view DISPLAY_CONTENT = "DisplayContent";
 constexpr std::string_view DISPLAY_AREA = "DisplayArea";
@@ -58,19 +41,6 @@ constexpr std::string_view ACTIVITY = "Activity";
 constexpr std::string_view WINDOW_TOKEN = "WindowToken";
 constexpr std::string_view WINDOW_STATE = "WindowState";
 constexpr std::string_view WINDOW_CONTAINER = "WindowContainer";
-
-std::optional<const base::StringView> inline GetWindowContainerType(
-    const dataframe::Dataframe& static_table,
-    uint32_t row,
-    StringPool*) {
-  auto col_idx = static_table.IndexOfColumnLegacy(CONTAINER_TYPE_COL);
-  if (!col_idx.has_value()) {
-    return std::nullopt;
-  }
-  StringCellExtractor extractor;
-  static_table.GetCell(row, col_idx.value(), extractor);
-  return extractor.result;
-}
 }  // namespace
 
 inline base::StatusOr<const char*> GetProtoName(const std::string& table_name) {
@@ -139,15 +109,9 @@ inline std::optional<const std::vector<uint32_t>> GetAllowedFields(
 
 inline std::optional<const std::vector<uint32_t>> GetAllowedFieldsPerRow(
     const std::string& table_name,
-    const dataframe::Dataframe& static_table,
-    uint32_t row,
-    StringPool* string_pool) {
-  if (table_name != tables::WindowManagerWindowContainerTable::Name()) {
-    return std::nullopt;
-  }
-  auto maybe_container_type =
-      GetWindowContainerType(static_table, row, string_pool);
-  if (!maybe_container_type.has_value()) {
+    std::optional<base::StringView> maybe_container_type) {
+  if (table_name != tables::WindowManagerWindowContainerTable::Name() ||
+      !maybe_container_type.has_value()) {
     return std::nullopt;
   }
 
@@ -188,30 +152,22 @@ inline std::optional<const std::string> GetGroupIdColName(
   return std::nullopt;
 }
 
-inline const tables::ViewCaptureInternedDataTable* GetInternedDataTable(
-    const std::string& table_name,
-    TraceStorage* storage) {
+inline const char* GetInternedDataTableName(const std::string& table_name) {
   if (table_name == tables::ViewCaptureTable::Name() ||
       table_name == tables::ViewCaptureViewTable::Name()) {
-    return storage->mutable_viewcapture_interned_data_table();
+    return tables::ViewCaptureInternedDataTable::Name();
   }
   return nullptr;
 }
 
-inline bool ShouldSkipRow(const std::string& table_name,
-                          const dataframe::Dataframe& static_table,
-                          uint32_t row,
-                          StringPool* string_pool) {
-  if (table_name != tables::WindowManagerWindowContainerTable::Name()) {
+inline bool ShouldSkipRow(
+    const std::string& table_name,
+    std::optional<base::StringView> maybe_container_type) {
+  if (table_name != tables::WindowManagerWindowContainerTable::Name() ||
+      !maybe_container_type.has_value()) {
     return false;
   }
-  auto maybe_container_type =
-      GetWindowContainerType(static_table, row, string_pool);
-  if (!maybe_container_type.has_value()) {
-    return false;
-  }
-  const auto& container_type = maybe_container_type.value();
-  return container_type == ROOT_WINDOW_CONTAINER;
+  return *maybe_container_type == ROOT_WINDOW_CONTAINER;
 }
 
 }  // namespace perfetto::trace_processor::util::winscope_proto_mapping

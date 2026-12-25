@@ -40,35 +40,44 @@ namespace perfetto::trace_processor {
 // This avoids creating a new cursor for each lookup.
 class PerfCounterExtractor {
  public:
-  explicit PerfCounterExtractor(
-      const tables::ProfilerCounterSetTable& profiler_counter_set_table)
-      : cursor_(profiler_counter_set_table.CreateCursor({dataframe::FilterSpec{
-            tables::ProfilerCounterSetTable::ColumnIndex::counter_set_id, 0,
-            dataframe::Eq{}, std::nullopt}})) {}
+  explicit PerfCounterExtractor(PerfettoSqlConnection* conn)
+      : sample_cursor_(tables::ProfilerSampleTable::CreateCursor(
+            conn->GetScannable(tables::ProfilerSampleTable::Name()),
+            {dataframe::FilterSpec{tables::ProfilerSampleTable::ColumnIndex::id,
+                                   0, dataframe::Eq{}, std::nullopt}},
+            {},
+            {tables::ProfilerSampleTable::ColumnIndex::counter_set_id})),
+        counter_set_cursor_(tables::ProfilerCounterSetTable::CreateCursor(
+            conn->GetScannable(tables::ProfilerCounterSetTable::Name()),
+            {dataframe::FilterSpec{
+                tables::ProfilerCounterSetTable::ColumnIndex::counter_set_id, 0,
+                dataframe::Eq{}, std::nullopt}},
+            {},
+            {tables::ProfilerCounterSetTable::ColumnIndex::counter_id})),
+        counter_cursor_(tables::CounterTable::CreateCursor(
+            conn->GetScannable(tables::CounterTable::Name()),
+            {dataframe::FilterSpec{tables::CounterTable::ColumnIndex::id, 0,
+                                   dataframe::Eq{}, std::nullopt}},
+            {},
+            {tables::CounterTable::ColumnIndex::track_id,
+             tables::CounterTable::ColumnIndex::value})),
+        track_cursor_(tables::TrackTable::CreateCursor(
+            conn->GetScannable(tables::TrackTable::Name()),
+            {dataframe::FilterSpec{tables::TrackTable::ColumnIndex::id, 0,
+                                   dataframe::Eq{}, std::nullopt}},
+            {},
+            {tables::TrackTable::ColumnIndex::name})) {}
 
-  // Sets up the cursor for the given counter_set_id and executes the query.
-  void SetCounterSetId(uint32_t counter_set_id) {
-    cursor_.SetFilterValueUnchecked(0, counter_set_id);
-    cursor_.Execute();
-  }
-
-  bool Eof() const { return cursor_.Eof(); }
-  void Next() { cursor_.Next(); }
-
-  // Access to the underlying cursor for retrieving values.
-  const tables::ProfilerCounterSetTable::ConstCursor& cursor() const {
-    return cursor_;
-  }
-
- private:
-  tables::ProfilerCounterSetTable::ConstCursor cursor_;
+  tables::ProfilerSampleTable::ConstCursor sample_cursor_;
+  tables::ProfilerCounterSetTable::ConstCursor counter_set_cursor_;
+  tables::CounterTable::ConstCursor counter_cursor_;
+  tables::TrackTable::ConstCursor track_cursor_;
 };
 
 // Context constructor - defined here where PerfCounterExtractor is complete.
-PerfCounterForSampleFunction::Context::Context(TraceStorage* s)
-    : storage(s),
-      extractor(std::make_unique<PerfCounterExtractor>(
-          s->profiler_counter_set_table())) {}
+PerfCounterForSampleFunction::Context::Context(PerfettoSqlConnection* conn,
+                                               TraceStorage* s)
+    : storage(s), extractor(std::make_unique<PerfCounterExtractor>(conn)) {}
 
 // Context destructor - must be defined here where PerfCounterExtractor is
 // complete.
@@ -104,15 +113,17 @@ void PerfCounterForSampleFunction::Step(sqlite3_context* ctx,
 
   auto* user_data = GetUserData(ctx);
   auto* storage = user_data->storage;
+  auto* ext = user_data->extractor.get();
 
-  // Look up the sample to get counter_set_id.
-  const auto& profiler_sample_table = storage->profiler_sample_table();
-  if (sample_id >= profiler_sample_table.row_count()) {
+  auto& sample_cursor = ext->sample_cursor_;
+  sample_cursor.SetFilterValueUnchecked(0, sample_id);
+  sample_cursor.Execute();
+  if (sample_cursor.Eof()) {
     return sqlite::result::Error(
         ctx, "__intrinsic_perf_counter_for_sample: invalid sample id");
   }
 
-  auto counter_set_id = profiler_sample_table[sample_id].counter_set_id();
+  auto counter_set_id = sample_cursor.counter_set_id();
   if (!counter_set_id.has_value()) {
     // No counter set for this sample.
     return;
@@ -127,31 +138,32 @@ void PerfCounterForSampleFunction::Step(sqlite3_context* ctx,
     return;
   }
 
-  // Use the memoized cursor to iterate through the counter set.
-  const auto& counter_table = storage->counter_table();
-  const auto& track_table = storage->track_table();
+  auto& counter_set_cursor = ext->counter_set_cursor_;
+  auto& counter_cursor = ext->counter_cursor_;
+  auto& track_cursor = ext->track_cursor_;
+  PERFETTO_DCHECK(track_cursor.scannable()->string_pool() ==
+                  &storage->string_pool());
 
-  user_data->extractor->SetCounterSetId(*counter_set_id);
-  for (; !user_data->extractor->Eof(); user_data->extractor->Next()) {
-    const auto& cursor = user_data->extractor->cursor();
-
-    // Get the counter row.
-    CounterId counter_id = cursor.counter_id();
-    if (counter_id.value >= counter_table.row_count()) {
+  counter_set_cursor.SetFilterValueUnchecked(0, *counter_set_id);
+  counter_set_cursor.Execute();
+  for (; !counter_set_cursor.Eof(); counter_set_cursor.Next()) {
+    CounterId counter_id = counter_set_cursor.counter_id();
+    counter_cursor.SetFilterValueUnchecked(0, counter_id.value);
+    counter_cursor.Execute();
+    if (counter_cursor.Eof()) {
       continue;
     }
 
-    // Get the track for this counter.
-    TrackId track_id = counter_table[counter_id.value].track_id();
-    if (track_id.value >= track_table.row_count()) {
+    TrackId track_id = counter_cursor.track_id();
+    track_cursor.SetFilterValueUnchecked(0, track_id.value);
+    track_cursor.Execute();
+    if (track_cursor.Eof()) {
       continue;
     }
 
     // Compare string IDs directly (O(1) instead of string comparison).
-    if (track_table[track_id.value].name() == *counter_name_id) {
-      // Found matching counter, return its value.
-      double value = counter_table[counter_id.value].value();
-      return sqlite::result::Double(ctx, value);
+    if (track_cursor.name() == *counter_name_id) {
+      return sqlite::result::Double(ctx, counter_cursor.value());
     }
   }
 
@@ -165,11 +177,12 @@ namespace {
 class PerfCounterPlugin : public Plugin<PerfCounterPlugin> {
  public:
   ~PerfCounterPlugin() override;
-  void RegisterFunctions(PerfettoSqlConnection*,
+  void RegisterFunctions(PerfettoSqlConnection* connection,
                          std::vector<FunctionRegistration>& out) override {
     auto* s = trace_context_->storage.get();
     out.push_back(MakeFunctionRegistration<PerfCounterForSampleFunction>(
-        std::make_unique<PerfCounterForSampleFunction::Context>(s)));
+        std::make_unique<PerfCounterForSampleFunction::Context>(connection,
+                                                                s)));
   }
 };
 PerfCounterPlugin::~PerfCounterPlugin() = default;

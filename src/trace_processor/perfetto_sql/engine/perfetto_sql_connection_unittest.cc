@@ -1489,6 +1489,11 @@ TEST_F(PerfettoSqlConnectionPipelineTest,
     EXPECT_TRUE(cursor.Eof());
     EXPECT_EQ(groups_read, 1u);
   }
+
+  // Static/registered Scannable tables cannot be dropped via SQL.
+  EXPECT_FALSE(
+      connection_->Execute(SqlSource::FromExecuteQuery("DROP TABLE custom_rg"))
+          .ok());
 }
 
 }  // namespace

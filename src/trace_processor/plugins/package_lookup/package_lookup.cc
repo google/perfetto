@@ -170,6 +170,8 @@ void PackageLookup::Step(sqlite3_context* ctx, int, sqlite3_value** argv) {
 
   // Resolve using the package list for installed applications (>= 10000).
   if (pkgid >= 10000) {
+    PERFETTO_DCHECK(cursor.scannable()->string_pool() ==
+                    &storage->string_pool());
     cursor.SetFilterValueUnchecked(0, pkgid);
     cursor.Execute();
 
@@ -210,11 +212,11 @@ namespace {
 class PackageLookupPlugin : public Plugin<PackageLookupPlugin> {
  public:
   ~PackageLookupPlugin() override;
-  void RegisterFunctions(PerfettoSqlConnection*,
+  void RegisterFunctions(PerfettoSqlConnection* connection,
                          std::vector<FunctionRegistration>& out) override {
     auto* s = trace_context_->storage.get();
     out.push_back(MakeFunctionRegistration<PackageLookup>(
-        std::make_unique<PackageLookup::Context>(s)));
+        std::make_unique<PackageLookup::Context>(connection, s)));
   }
 };
 PackageLookupPlugin::~PackageLookupPlugin() = default;

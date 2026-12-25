@@ -180,6 +180,7 @@ class StorageTablesPlugin : public Plugin<StorageTablesPlugin> {
     AddDataframe(out, s->mutable_surfaceflinger_transaction_table());
     AddDataframe(out, s->mutable_viewcapture_table());
     AddDataframe(out, s->mutable_viewcapture_view_table());
+    AddDataframe(out, s->mutable_viewcapture_interned_data_table());
     AddDataframe(out, s->mutable_windowmanager_table());
     AddDataframe(out, s->mutable_windowmanager_windowcontainer_table());
     AddDataframe(out,

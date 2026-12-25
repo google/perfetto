@@ -27,6 +27,7 @@ source_set("to_ftrace") {
     "../../../../protos/perfetto/trace/ftrace:zero",
     "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../core/plugin",
     "../../importers/common",
     "../../importers/ftrace:ftrace_descriptors",

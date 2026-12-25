@@ -114,6 +114,10 @@ class PerfettoSqlConnection {
   // functions, virtual table modules and SQL functions in one shot.
   void Initialize(Initializer init);
 
+  // Registers static tables in a single transaction. Call before plugins
+  // construct cursors against them (or pass via Initialize).
+  void RegisterStaticTables(base::Span<const StaticTable> static_tables);
+
   // Executes all the statements in |sql| and returns a |ExecutionResult|
   // object. The metadata will reference all the statements executed and the
   // |ScopedStmt| be empty.
@@ -402,8 +406,12 @@ class PerfettoSqlConnection {
   // Find scannable table registered with this connection with provided name.
   const core::exec::Scannable* GetScannableOrNull(std::string_view name) const;
 
-  // Find dataframe registered with this connection with provided name.
-  const dataframe::Dataframe* GetDataframeOrNull(std::string_view name) const;
+  // Returns the scannable table registered under `name`; crashes if missing.
+  const core::exec::Scannable& GetScannable(std::string_view name) const {
+    const core::exec::Scannable* s = GetScannableOrNull(name);
+    PERFETTO_CHECK(s != nullptr);
+    return *s;
+  }
 
   // Registers a custom Scannable table under `table_name` (replacing any
   // existing table only if dropped first).

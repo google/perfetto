@@ -30,9 +30,12 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/plugins/ancestor/ancestor.h"
 #include "src/trace_processor/plugins/ancestor/ancestor_impl.h"
 #include "src/trace_processor/plugins/connected_flow/connected_flow_impl.h"
@@ -61,53 +64,35 @@ enum RelativesVisitMode : uint8_t {
   VISIT_ALL_RELATIVES = VISIT_ANCESTORS | VISIT_DESCENDANTS,
 };
 
-// Searches through the slice table recursively to find connected flows.
-// Usage:
-//  BFS bfs = BFS(context);
-//  bfs
-//    // Add list of slices to start with.
-//    .Start(start_id).Start(start_id2)
-//    // Additionally include relatives of |another_id| in search space.
-//    .GoToRelatives(another_id, VISIT_ANCESTORS)
-//    // Visit all connected slices to the above slices.
-//    .VisitAll(VISIT_INCOMING, VISIT_NO_RELATIVES);
-//
-//  bfs.TakeResultingFlows();
 class BFS {
  public:
-  explicit BFS(const TraceStorage* storage,
-               const FlowGraph& flow_graph,
-               tables::SliceTable::ConstCursor& descendant_cursor)
-      : storage_(storage),
-        flow_graph_(flow_graph),
-        descendant_cursor_(descendant_cursor) {}
+  BFS(const FlowGraph& flow_graph,
+      tables::SliceTable::ConstCursor& slice_parent_cursor,
+      Descendant::SliceCursors& descendant_cursors)
+      : flow_graph_(flow_graph),
+        slice_parent_cursor_(slice_parent_cursor),
+        descendant_cursors_(descendant_cursors) {}
 
-  std::vector<tables::FlowTable::RowNumber> TakeResultingFlows() && {
-    return std::move(flow_rows_);
+  std::vector<uint32_t> TakeResultingFlows() && {
+    return std::move(flow_indices_);
   }
 
-  // Includes a starting slice ID to search.
   BFS& Start(SliceId start_id) {
     slices_to_visit_.emplace(start_id, VisitType::START);
     known_slices_.insert(start_id);
     return *this;
   }
 
-  // Visits all slices that can be reached from the given starting slices.
   void VisitAll(FlowVisitMode visit_flow, RelativesVisitMode visit_relatives) {
     while (!slices_to_visit_.empty()) {
       SliceId slice_id = slices_to_visit_.front().first;
       VisitType visit_type = slices_to_visit_.front().second;
       slices_to_visit_.pop();
 
-      // If the given slice is being visited due to being ancestor or descendant
-      // of a previous one, do not compute ancestors or descendants again as the
-      // result is going to be the same.
       if (visit_type != VisitType::VIA_RELATIVE) {
         GoToRelatives(slice_id, visit_relatives);
       }
 
-      // If the slice was visited by a flow, do not try to go back.
       if ((visit_flow & VISIT_INCOMING) &&
           visit_type != VisitType::VIA_OUTGOING_FLOW) {
         GoByFlow(slice_id, FlowDirection::INCOMING);
@@ -119,27 +104,21 @@ class BFS {
     }
   }
 
-  // Includes the relatives of |slice_id| to the list of slices to visit.
   BFS& GoToRelatives(SliceId slice_id, RelativesVisitMode visit_relatives) {
-    const auto& slice_table = storage_->slice_table();
     if (visit_relatives & VISIT_ANCESTORS) {
-      slice_rows_.clear();
-      if (Ancestor::GetAncestorSlices(slice_table, slice_id, slice_rows_,
-                                      status_)) {
-        GoToRelativesImpl(slice_rows_);
-      }
+      relative_ids_.clear();
+      Ancestor::GetAncestorSliceIds(slice_parent_cursor_, slice_id,
+                                    &relative_ids_);
+      GoToRelativesImpl(relative_ids_);
     }
     if (visit_relatives & VISIT_DESCENDANTS) {
-      slice_rows_.clear();
-      if (Descendant::GetDescendantSlices(slice_table, descendant_cursor_,
-                                          slice_id, slice_rows_, status_)) {
-        GoToRelativesImpl(slice_rows_);
-      }
+      relative_ids_.clear();
+      Descendant::GetDescendantSliceIds(descendant_cursors_, slice_id,
+                                        &relative_ids_);
+      GoToRelativesImpl(relative_ids_);
     }
     return *this;
   }
-
-  const base::Status& status() const { return status_; }
 
  private:
   enum class FlowDirection : uint8_t {
@@ -164,14 +143,13 @@ class BFS {
       return;
     }
 
-    const auto& flow_table = storage_->flow_table();
-    for (tables::FlowTable::RowNumber row : *flows) {
-      flow_rows_.push_back(row);
+    for (uint32_t idx : *flows) {
+      flow_indices_.push_back(idx);
 
-      auto ref = row.ToRowReference(flow_table);
+      const FlowGraph::Edge& edge = flow_graph_.edges[idx];
       SliceId next_slice_id = flow_direction == FlowDirection::OUTGOING
-                                  ? ref.slice_in()
-                                  : ref.slice_out();
+                                  ? edge.slice_in
+                                  : edge.slice_out;
       if (known_slices_.count(next_slice_id)) {
         continue;
       }
@@ -184,66 +162,73 @@ class BFS {
     }
   }
 
-  void GoToRelativesImpl(
-      const std::vector<tables::SliceTable::RowNumber>& rows) {
-    const auto& slice = storage_->slice_table();
-    for (tables::SliceTable::RowNumber row : rows) {
-      auto relative_slice_id = row.ToRowReference(slice).id();
-      if (known_slices_.count(relative_slice_id))
+  void GoToRelativesImpl(const std::vector<SliceId>& ids) {
+    for (SliceId relative_slice_id : ids) {
+      if (known_slices_.count(relative_slice_id)) {
         continue;
+      }
       known_slices_.insert(relative_slice_id);
       slices_to_visit_.emplace(relative_slice_id, VisitType::VIA_RELATIVE);
     }
   }
 
-  const TraceStorage* storage_;
   const FlowGraph& flow_graph_;
-  tables::SliceTable::ConstCursor& descendant_cursor_;
+  tables::SliceTable::ConstCursor& slice_parent_cursor_;
+  Descendant::SliceCursors& descendant_cursors_;
 
   std::queue<std::pair<SliceId, VisitType>> slices_to_visit_;
   std::unordered_set<SliceId> known_slices_;
-  std::vector<tables::FlowTable::RowNumber> flow_rows_;
-  std::vector<tables::SliceTable::RowNumber> slice_rows_;
-  base::Status status_;
+  std::vector<uint32_t> flow_indices_;
+  std::vector<SliceId> relative_ids_;
 };
 
 }  // namespace
 
-ConnectedFlow::Cursor::Cursor(Mode mode, TraceStorage* storage)
+ConnectedFlow::Cursor::Cursor(Mode mode,
+                              StringPool* pool,
+                              const core::exec::Scannable& slice_table,
+                              const core::exec::Scannable& flow_table)
     : mode_(mode),
-      storage_(storage),
-      table_(storage->mutable_string_pool()),
-      descendant_cursor_(Descendant::MakeCursor(storage->slice_table())) {}
+      table_(pool),
+      flow_cursor_(tables::FlowTable::CreateCursor(
+          flow_table,
+          {},
+          {},
+          {tables::FlowTable::ColumnIndex::slice_out,
+           tables::FlowTable::ColumnIndex::slice_in,
+           tables::FlowTable::ColumnIndex::trace_id,
+           tables::FlowTable::ColumnIndex::arg_set_id})),
+      slice_parent_cursor_(Ancestor::MakeSliceParentCursor(slice_table)),
+      descendant_cursors_(slice_table) {}
 
 bool ConnectedFlow::Cursor::Run(const std::vector<SqlValue>& arguments) {
   PERFETTO_DCHECK(arguments.size() == 1);
 
-  // Clear all our temporary state.
   table_.Clear();
 
-  const auto& flow = storage_->flow_table();
-  const auto& slice = storage_->slice_table();
-
   if (arguments[0].type == SqlValue::Type::kNull) {
-    // Nothing matches a null id so return an empty table.
     return OnSuccess(&table_.dataframe());
   }
   if (arguments[0].type != SqlValue::Type::kLong) {
     return OnFailure(base::ErrStatus("start id should be an integer."));
   }
-  auto maybe_start_id = slice.TryCastId(arguments[0].AsLong());
-  if (!maybe_start_id) {
-    return OnFailure(
-        base::ErrStatus("invalid slice id %" PRId64, arguments[0].AsLong()));
-  }
-  SliceId start_id = *maybe_start_id;
 
-  // Use cached graph if available, otherwise build a new one.
+  int64_t start_val = arguments[0].AsLong();
+  if (start_val < 0) {
+    return OnFailure(base::ErrStatus("invalid slice id %" PRId64, start_val));
+  }
+  slice_parent_cursor_.SetFilterValueUnchecked(0, start_val);
+  slice_parent_cursor_.Execute();
+  if (slice_parent_cursor_.Eof()) {
+    return OnFailure(base::ErrStatus("invalid slice id %" PRId64, start_val));
+  }
+  SliceId start_id(static_cast<uint32_t>(start_val));
+
   FlowGraph graph = cached_flow_graph_.has_value()
                         ? std::move(cached_flow_graph_).value()
-                        : FlowGraph::Build(flow);
+                        : FlowGraph::Build(flow_cursor_);
 
-  BFS bfs(storage_, graph, descendant_cursor_);
+  BFS bfs(graph, slice_parent_cursor_, descendant_cursors_);
   switch (mode_) {
     case Mode::kDirectlyConnectedFlow:
       bfs.Start(start_id).VisitAll(VISIT_INCOMING_AND_OUTGOING,
@@ -256,36 +241,35 @@ bool ConnectedFlow::Cursor::Run(const std::vector<SqlValue>& arguments) {
       bfs.Start(start_id).VisitAll(VISIT_INCOMING, VISIT_ANCESTORS);
       break;
   }
-  if (!bfs.status().ok()) {
-    return OnFailure(bfs.status());
-  }
-  std::vector<tables::FlowTable::RowNumber> result_rows =
-      std::move(bfs).TakeResultingFlows();
-  for (auto row : result_rows) {
-    auto ref = row.ToRowReference(flow);
+  std::vector<uint32_t> result_indices = std::move(bfs).TakeResultingFlows();
+  for (uint32_t idx : result_indices) {
+    const FlowGraph::Edge& edge = graph.edges[idx];
     table_.Insert(tables::ConnectedFlowTable::Row{
-        ref.slice_out(),
-        ref.slice_in(),
-        ref.trace_id(),
-        ref.arg_set_id(),
+        edge.slice_out,
+        edge.slice_in,
+        edge.trace_id,
+        edge.arg_set_id,
     });
   }
 
-  // Cache the graph if the table is finalized.
-  if (flow.dataframe().finalized()) {
+  if (flow_cursor_.scannable()->is_immutable()) {
     cached_flow_graph_ = std::move(graph);
   }
 
   return OnSuccess(&table_.dataframe());
 }
 
-ConnectedFlow::ConnectedFlow(Mode mode, TraceStorage* storage)
-    : mode_(mode), storage_(storage) {}
+ConnectedFlow::ConnectedFlow(Mode mode,
+                             StringPool* pool,
+                             const PerfettoSqlConnection* conn)
+    : mode_(mode), pool_(pool), conn_(conn) {}
 
 ConnectedFlow::~ConnectedFlow() = default;
 
 std::unique_ptr<StaticTableFunction::Cursor> ConnectedFlow::MakeCursor() {
-  return std::make_unique<Cursor>(mode_, storage_);
+  return std::make_unique<Cursor>(
+      mode_, pool_, conn_->GetScannable(tables::SliceTable::Name()),
+      conn_->GetScannable(tables::FlowTable::Name()));
 }
 
 dataframe::DataframeSpec ConnectedFlow::CreateSpec() {
@@ -318,15 +302,15 @@ class ConnectedFlowPlugin : public Plugin<ConnectedFlowPlugin,
   ~ConnectedFlowPlugin() override;
 
   void RegisterStaticTableFunctions(
-      PerfettoSqlConnection*,
+      PerfettoSqlConnection* connection,
       std::vector<std::unique_ptr<StaticTableFunction>>& fns) override {
-    TraceStorage* storage = trace_context_->storage.get();
+    StringPool* pool = trace_context_->storage->mutable_string_pool();
     fns.emplace_back(std::make_unique<ConnectedFlow>(
-        ConnectedFlow::Mode::kDirectlyConnectedFlow, storage));
+        ConnectedFlow::Mode::kDirectlyConnectedFlow, pool, connection));
     fns.emplace_back(std::make_unique<ConnectedFlow>(
-        ConnectedFlow::Mode::kPrecedingFlow, storage));
+        ConnectedFlow::Mode::kPrecedingFlow, pool, connection));
     fns.emplace_back(std::make_unique<ConnectedFlow>(
-        ConnectedFlow::Mode::kFollowingFlow, storage));
+        ConnectedFlow::Mode::kFollowingFlow, pool, connection));
   }
 };
 

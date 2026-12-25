@@ -20,6 +20,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,146 +28,153 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/plugins/ancestor/ancestor_impl.h"
 #include "src/trace_processor/plugins/ancestor/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 namespace perfetto::trace_processor {
 
-namespace {
-
-template <typename T>
-bool GetAncestors(const T& table,
-                  typename T::Id starting_id,
-                  std::vector<typename T::RowNumber>& row_numbers_accumulator,
-                  base::Status&) {
-  auto start_ref = table[starting_id];
-
-  // It's important we insert directly into |row_numbers_accumulator| and not
-  // overwrite it because we expect the existing elements in
-  // |row_numbers_accumulator| to be preserved.
-  auto maybe_parent_id = start_ref.parent_id();
-  while (maybe_parent_id) {
-    auto ref = table[*maybe_parent_id];
-    row_numbers_accumulator.emplace_back(ref.ToRowNumber());
-    // Update the loop variable by looking up the next parent_id.
-    maybe_parent_id = ref.parent_id();
-  }
-  // We traverse the tree in reverse id order. To ensure we meet the
-  // requirements of the extension vectors being sorted, ensure that we reverse
-  // the row numbers to be in id order.
-  std::reverse(row_numbers_accumulator.begin(), row_numbers_accumulator.end());
-  return true;
+Ancestor::SliceCursor::SliceCursor(Type type,
+                                   StringPool* pool,
+                                   const core::exec::Scannable& slice_table)
+    : type_(type),
+      table_(pool),
+      slice_by_id_(tables::SliceTable::CreateCursor(
+          slice_table,
+          {dataframe::FilterSpec{tables::SliceTable::ColumnIndex::id, 0,
+                                 dataframe::Eq{}, std::nullopt}})) {
+  PERFETTO_DCHECK(slice_table.string_pool() == pool);
 }
-
-}  // namespace
-
-Ancestor::SliceCursor::SliceCursor(Type type, TraceStorage* storage)
-    : type_(type), storage_(storage), table_(storage->mutable_string_pool()) {}
 
 bool Ancestor::SliceCursor::Run(const std::vector<SqlValue>& arguments) {
   PERFETTO_DCHECK(arguments.size() == 1);
 
-  // Clear all our temporary state.
-  ancestors_.clear();
+  rows_.clear();
   table_.Clear();
 
   if (arguments[0].is_null()) {
-    // Nothing matches a null id so return an empty table.
     return OnSuccess(&table_.dataframe());
   }
   if (arguments[0].type != SqlValue::Type::kLong) {
     return OnFailure(base::ErrStatus("start id should be an integer."));
   }
-  const auto& slice_table = storage_->slice_table();
-  switch (type_) {
-    case Type::kSlice: {
-      auto id = slice_table.TryCastId(arguments[0].long_value);
-      if (!id) {
-        return OnFailure(base::ErrStatus("no row with id %" PRId64,
-                                         arguments[0].long_value));
-      }
-      if (!GetAncestors(slice_table, *id, ancestors_, status_)) {
-        return false;
-      }
-      break;
-    }
-    case Type::kStackProfileCallsite:
-      PERFETTO_FATAL("Unreachable");
+  PERFETTO_DCHECK(type_ == Type::kSlice);
+
+  int64_t start_val = arguments[0].long_value;
+  if (start_val < 0) {
+    return OnFailure(base::ErrStatus("no row with id %" PRId64, start_val));
   }
-  for (const auto& ancestor_row : ancestors_) {
-    auto ref = ancestor_row.ToRowReference(slice_table);
-    table_.Insert(tables::SliceSubsetTable::Row{
-        ref.id(),
-        ref.ts(),
-        ref.dur(),
-        ref.track_id(),
-        ref.category(),
-        ref.name(),
-        ref.depth(),
-        ref.parent_id(),
-        ref.arg_set_id(),
-        ref.thread_ts(),
-        ref.thread_dur(),
-        ref.thread_instruction_count(),
-        ref.thread_instruction_delta(),
+  slice_by_id_.SetFilterValueUnchecked(0, start_val);
+  slice_by_id_.Execute();
+  if (slice_by_id_.Eof()) {
+    return OnFailure(base::ErrStatus("no row with id %" PRId64, start_val));
+  }
+
+  auto maybe_parent_id = slice_by_id_.parent_id();
+  while (maybe_parent_id) {
+    slice_by_id_.SetFilterValueUnchecked(0, maybe_parent_id->value);
+    slice_by_id_.Execute();
+    PERFETTO_CHECK(!slice_by_id_.Eof());
+    rows_.push_back(tables::SliceSubsetTable::Row{
+        slice_by_id_.id(),
+        slice_by_id_.ts(),
+        slice_by_id_.dur(),
+        slice_by_id_.track_id(),
+        slice_by_id_.category(),
+        slice_by_id_.name(),
+        slice_by_id_.depth(),
+        slice_by_id_.parent_id(),
+        slice_by_id_.arg_set_id(),
+        slice_by_id_.thread_ts(),
+        slice_by_id_.thread_dur(),
+        slice_by_id_.thread_instruction_count(),
+        slice_by_id_.thread_instruction_delta(),
     });
+    maybe_parent_id = slice_by_id_.parent_id();
+  }
+  std::reverse(rows_.begin(), rows_.end());
+  for (const auto& row : rows_) {
+    table_.Insert(row);
   }
   return OnSuccess(&table_.dataframe());
 }
 
-Ancestor::StackProfileCursor::StackProfileCursor(TraceStorage* storage)
-    : storage_(storage), table_(storage->mutable_string_pool()) {}
+Ancestor::StackProfileCursor::StackProfileCursor(
+    StringPool* pool,
+    const core::exec::Scannable& callsite_table)
+    : table_(pool),
+      callsite_by_id_(tables::StackProfileCallsiteTable::CreateCursor(
+          callsite_table,
+          {dataframe::FilterSpec{
+              tables::StackProfileCallsiteTable::ColumnIndex::id, 0,
+              dataframe::Eq{}, std::nullopt}})) {}
 
 bool Ancestor::StackProfileCursor::Run(const std::vector<SqlValue>& arguments) {
   PERFETTO_DCHECK(arguments.size() == 1);
 
-  // Clear all our temporary state.
-  ancestors_.clear();
+  rows_.clear();
   table_.Clear();
 
   if (arguments[0].is_null()) {
-    // Nothing matches a null id so return an empty table.
     return OnSuccess(&table_.dataframe());
   }
   if (arguments[0].type != SqlValue::Type::kLong) {
     return OnFailure(base::ErrStatus("start id should be an integer."));
   }
-  const auto& callsite = storage_->stack_profile_callsite_table();
-  auto id = callsite.TryCastId(arguments[0].long_value);
-  if (!id) {
-    return OnFailure(
-        base::ErrStatus("no row with id %" PRId64, arguments[0].long_value));
+
+  int64_t start_val = arguments[0].long_value;
+  if (start_val < 0) {
+    return OnFailure(base::ErrStatus("no row with id %" PRId64, start_val));
   }
-  if (!GetAncestors(callsite, *id, ancestors_, status_)) {
-    return false;
+  callsite_by_id_.SetFilterValueUnchecked(0, start_val);
+  callsite_by_id_.Execute();
+  if (callsite_by_id_.Eof()) {
+    return OnFailure(base::ErrStatus("no row with id %" PRId64, start_val));
   }
-  for (const auto& ancestor_row : ancestors_) {
-    auto ref = ancestor_row.ToRowReference(callsite);
-    table_.Insert(tables::AncestorStackProfileCallsiteTable::Row{
-        ref.id(),
-        ref.depth(),
-        ref.parent_id(),
-        ref.frame_id(),
+
+  auto maybe_parent_id = callsite_by_id_.parent_id();
+  while (maybe_parent_id) {
+    callsite_by_id_.SetFilterValueUnchecked(0, maybe_parent_id->value);
+    callsite_by_id_.Execute();
+    PERFETTO_CHECK(!callsite_by_id_.Eof());
+    rows_.push_back(tables::AncestorStackProfileCallsiteTable::Row{
+        callsite_by_id_.id(),
+        callsite_by_id_.depth(),
+        callsite_by_id_.parent_id(),
+        callsite_by_id_.frame_id(),
     });
+    maybe_parent_id = callsite_by_id_.parent_id();
+  }
+  std::reverse(rows_.begin(), rows_.end());
+  for (const auto& row : rows_) {
+    table_.Insert(row);
   }
   return OnSuccess(&table_.dataframe());
 }
 
-Ancestor::Ancestor(Type type, TraceStorage* storage)
-    : type_(type), storage_(storage) {}
+Ancestor::Ancestor(Type type,
+                   StringPool* pool,
+                   const PerfettoSqlConnection* conn)
+    : type_(type), pool_(pool), conn_(conn) {}
 
 std::unique_ptr<StaticTableFunction::Cursor> Ancestor::MakeCursor() {
   switch (type_) {
     case Type::kSlice:
-      return std::make_unique<SliceCursor>(type_, storage_);
+      return std::make_unique<SliceCursor>(
+          type_, pool_, conn_->GetScannable(tables::SliceTable::Name()));
     case Type::kStackProfileCallsite:
-      return std::make_unique<StackProfileCursor>(storage_);
+      return std::make_unique<StackProfileCursor>(
+          pool_,
+          conn_->GetScannable(tables::StackProfileCallsiteTable::Name()));
   }
   PERFETTO_FATAL("For GCC");
 }
@@ -197,12 +205,35 @@ uint32_t Ancestor::GetArgumentCount() const {
 }
 
 // static
-bool Ancestor::GetAncestorSlices(
-    const tables::SliceTable& slices,
-    SliceId slice_id,
-    std::vector<tables::SliceTable::RowNumber>& ret,
-    base::Status& out_status) {
-  return GetAncestors(slices, slice_id, ret, out_status);
+tables::SliceTable::ConstCursor Ancestor::MakeSliceParentCursor(
+    const core::exec::Scannable& slice_table) {
+  return tables::SliceTable::CreateCursor(
+      slice_table,
+      {dataframe::FilterSpec{tables::SliceTable::ColumnIndex::id, 0,
+                             dataframe::Eq{}, std::nullopt}},
+      {}, {tables::SliceTable::ColumnIndex::parent_id});
+}
+
+// static
+void Ancestor::GetAncestorSliceIds(tables::SliceTable::ConstCursor& parent_cur,
+                                   SliceId slice_id,
+                                   std::vector<SliceId>* out) {
+  size_t start_size = out->size();
+  parent_cur.SetFilterValueUnchecked(0, slice_id.value);
+  parent_cur.Execute();
+  if (parent_cur.Eof()) {
+    return;
+  }
+  auto maybe_parent = parent_cur.parent_id();
+  while (maybe_parent) {
+    out->push_back(*maybe_parent);
+    parent_cur.SetFilterValueUnchecked(0, maybe_parent->value);
+    parent_cur.Execute();
+    PERFETTO_CHECK(!parent_cur.Eof());
+    maybe_parent = parent_cur.parent_id();
+  }
+  std::reverse(out->begin() + static_cast<std::ptrdiff_t>(start_size),
+               out->end());
 }
 
 namespace ancestor {
@@ -212,13 +243,13 @@ class AncestorPlugin : public Plugin<AncestorPlugin> {
   ~AncestorPlugin() override;
 
   void RegisterStaticTableFunctions(
-      PerfettoSqlConnection*,
+      PerfettoSqlConnection* connection,
       std::vector<std::unique_ptr<StaticTableFunction>>& fns) override {
-    TraceStorage* storage = trace_context_->storage.get();
+    StringPool* pool = trace_context_->storage->mutable_string_pool();
     fns.emplace_back(
-        std::make_unique<Ancestor>(Ancestor::Type::kSlice, storage));
+        std::make_unique<Ancestor>(Ancestor::Type::kSlice, pool, connection));
     fns.emplace_back(std::make_unique<Ancestor>(
-        Ancestor::Type::kStackProfileCallsite, storage));
+        Ancestor::Type::kStackProfileCallsite, pool, connection));
   }
 };
 

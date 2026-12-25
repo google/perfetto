@@ -18,6 +18,7 @@
 #include <optional>
 
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_value.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -32,20 +33,23 @@ struct PackageLookup : public sqlite::Function<PackageLookup> {
   static constexpr int kArgCount = 1;
 
   struct Context {
-    Context(TraceStorage* s)
+    Context(PerfettoSqlConnection* conn, TraceStorage* s)
         : storage(s),
           // TODO(rzuklie): the uid column is not indexed (since it is not
           // unique), consider finding a more efficient way to scan the table.
-          package_list_cursor(s->mutable_package_list_table()->CreateCursor(
+          package_list_cursor(tables::PackageListTable::CreateCursor(
+              conn->GetScannable(tables::PackageListTable::Name()),
               {dataframe::FilterSpec{
                   tables::PackageListTable::ColumnIndex::uid,
                   0,
                   dataframe::Eq{},
                   std::nullopt,
-              }})) {}
+              }},
+              {},
+              {tables::PackageListTable::ColumnIndex::package_name})) {}
 
     TraceStorage* storage;
-    tables::PackageListTable::Cursor package_list_cursor;
+    tables::PackageListTable::ConstCursor package_list_cursor;
   };
 
   using UserData = Context;
