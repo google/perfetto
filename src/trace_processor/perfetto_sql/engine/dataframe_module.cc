@@ -128,27 +128,32 @@ std::string ToSqliteCreateTableType(dataframe::StorageType type) {
   }
 }
 
-uint32_t FindIdColumnIndex(const std::vector<std::string>& names) {
-  for (uint32_t i = 0; i < names.size(); ++i) {
-    if (names[i] == "id" || names[i] == dataframe::kAutoIdColumnName) {
+uint32_t FindIdColumnIndex(const core::exec::Scannable& table) {
+  uint32_t count = table.column_count();
+  for (uint32_t i = 0; i < count; ++i) {
+    std::string_view name = table.column_name(i);
+    if (name == "id" || name == dataframe::kAutoIdColumnName) {
       return i;
     }
   }
   PERFETTO_FATAL("No id column found");
 }
 
-std::string CreateTableStmt(const dataframe::DataframeSpec& spec) {
-  uint32_t id_col_idx = FindIdColumnIndex(spec.column_names);
+std::string CreateTableStmt(const core::exec::Scannable& table) {
+  uint32_t id_col_idx = FindIdColumnIndex(table);
+  uint32_t count = table.column_count();
   std::string create_stmt = "CREATE TABLE x(";
-  for (uint32_t i = 0; i < spec.column_specs.size(); ++i) {
-    create_stmt += spec.column_names[i] + " " +
-                   ToSqliteCreateTableType(spec.column_specs[i].type);
-    if (dataframe::IsHiddenColumn(spec.column_names[i])) {
+  for (uint32_t i = 0; i < count; ++i) {
+    std::string_view name = table.column_name(i);
+    create_stmt += std::string(name) + " " +
+                   ToSqliteCreateTableType(table.column_info(i).type);
+    if (dataframe::IsHiddenColumn(name)) {
       create_stmt += " HIDDEN";
     }
     create_stmt += ", ";
   }
-  create_stmt += "PRIMARY KEY(" + spec.column_names[id_col_idx] + "))";
+  create_stmt +=
+      "PRIMARY KEY(" + std::string(table.column_name(id_col_idx)) + "))";
   return create_stmt;
 }
 
@@ -174,22 +179,24 @@ PERFETTO_NO_INLINE int PrepareFilter(DataframeModule::Cursor* c,
   PERFETTO_CHECK(bytes);
   pipeline::PreparedStatement stmt =
       pipeline::PreparedStatement::Deserialize(*bytes);
-  const std::vector<std::string>& col_names = s->dataframe->column_names();
-  std::vector<int32_t> col_to_output(col_names.size(),
+  uint32_t col_count = s->scannable->column_count();
+  std::vector<int32_t> col_to_output(col_count,
                                      DataframeModule::ExecQuery::kUnread);
-  // Outputs are emitted in ascending dataframe column index order.
-  uint32_t df_col = 0;
+  // Outputs are emitted in ascending table column index order.
+  uint32_t table_col = 0;
   for (uint32_t out = 0; out < stmt.column_count(); ++out) {
     const std::string& name = stmt.column_name(out);
-    while (col_names[df_col] != name) {
-      ++df_col;
-      PERFETTO_DCHECK(df_col < col_names.size());
+    while (s->scannable->column_name(table_col) != name) {
+      ++table_col;
+      PERFETTO_DCHECK(table_col < col_count);
     }
-    col_to_output[df_col++] = static_cast<int32_t>(out);
+    col_to_output[table_col++] = static_cast<int32_t>(out);
   }
-  const dataframe::Dataframe* df_ptr = s->dataframe;
-  pipeline::ExecutionContext ctx{
-      s->dataframe->string_pool(), nullptr, nullptr, {&df_ptr, &df_ptr + 1}};
+  const core::exec::Scannable* table_ptr = s->scannable;
+  pipeline::ExecutionContext ctx{s->scannable->string_pool(),
+                                 nullptr,
+                                 nullptr,
+                                 {&table_ptr, &table_ptr + 1}};
   auto rows = std::move(stmt).ExecuteRows(ctx);
   if (!rows.ok()) {
     return sqlite::utils::SetError(c->pVtab, rows.status());
@@ -204,7 +211,7 @@ PERFETTO_NO_INLINE int PrepareFilter(DataframeModule::Cursor* c,
   c->exec = std::make_unique<DataframeModule::ExecQuery>(
       std::move(*rows), std::move(col_to_output), id_batch_col);
   // Rebuild per Filter while rows are still being added to the table.
-  c->last_idx_str = s->dataframe->finalized() ? idx_str : nullptr;
+  c->last_idx_str = s->scannable->is_immutable() ? idx_str : nullptr;
   return SQLITE_OK;
 }
 
@@ -222,14 +229,15 @@ int DataframeModule::Create(sqlite3* db,
   auto state = std::move(ctx->temporary_create_state);
   PERFETTO_CHECK(state);
 
-  std::string create_stmt = CreateTableStmt(state->dataframe->CreateSpec());
+  std::string create_stmt = CreateTableStmt(*state->scannable);
   if (int r = sqlite3_declare_vtab(db, create_stmt.c_str()); r != SQLITE_OK) {
     *err = sqlite3_mprintf("failed to declare vtab %s", create_stmt.c_str());
     return r;
   }
   std::unique_ptr<Vtab> res = std::make_unique<Vtab>();
-  res->id_col_idx = FindIdColumnIndex(state->dataframe->column_names());
+  res->id_col_idx = FindIdColumnIndex(*state->scannable);
   res->state = ctx->OnCreate(argc, argv, std::move(state));
+  res->context = ctx;
   res->name = argv[2];
   *vtab = res.release();
   return SQLITE_OK;
@@ -249,7 +257,8 @@ int DataframeModule::Connect(sqlite3* db,
                              char** pzErr) {
   PERFETTO_CHECK(argc == 3);
 
-  auto* vtab_state = GetContext(raw_ctx)->OnConnect(argc, argv);
+  auto* ctx = GetContext(raw_ctx);
+  auto* vtab_state = ctx->OnConnect(argc, argv);
   if (!vtab_state) {
     *pzErr = sqlite3_mprintf(
         "table '%s' could not be connected to because it could not be found",
@@ -258,13 +267,14 @@ int DataframeModule::Connect(sqlite3* db,
   }
   auto* state =
       sqlite::ModuleStateManager<DataframeModule>::GetState(vtab_state);
-  std::string create_stmt = CreateTableStmt(state->dataframe->CreateSpec());
+  std::string create_stmt = CreateTableStmt(*state->scannable);
   if (int r = sqlite3_declare_vtab(db, create_stmt.c_str()); r != SQLITE_OK) {
     return r;
   }
   std::unique_ptr<Vtab> res = std::make_unique<Vtab>();
   res->state = vtab_state;
-  res->id_col_idx = FindIdColumnIndex(state->dataframe->column_names());
+  res->context = ctx;
+  res->id_col_idx = FindIdColumnIndex(*state->scannable);
   res->name = argv[2];
   *vtab = res.release();
   return SQLITE_OK;
@@ -358,7 +368,7 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
         // The contract lets us dedup over the colUsed columns. SQLite folds
         // columns >= 63 into bit 63, so only push down DISTINCT when colUsed
         // identifies the exact columns.
-        uint32_t col_count = s->dataframe->column_count();
+        uint32_t col_count = s->scannable->column_count();
         if (col_count <= 64 || ((info->colUsed >> 63) & 1u) == 0) {
           for (uint32_t i = 0; i < std::min(col_count, 64u); ++i) {
             if ((info->colUsed >> i) & 1u) {
@@ -401,7 +411,7 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
   for (dataframe::FilterSpec& f : filter_specs) {
     // GLOB and REGEXP on a column holding no strings are left to SQLite.
     if (f.op.IsAnyOf<core::OnlyStringOp>() &&
-        !s->dataframe->column_type(f.col).Is<core::String>()) {
+        !s->scannable->column_info(f.col).type.Is<core::String>()) {
       continue;
     }
     f.value_index = static_cast<uint32_t>(max_argv);
@@ -416,9 +426,9 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
     info->aConstraintUsage[*offset_constraint_idx].omit = true;
     info->aConstraintUsage[*offset_constraint_idx].argvIndex = ++max_argv;
   }
-  // Outputs are emitted in ascending dataframe column index order.
+  // Outputs are emitted in ascending table column index order.
   std::vector<uint32_t> outputs;
-  for (uint32_t i = 0; i < s->dataframe->column_count(); ++i) {
+  for (uint32_t i = 0; i < s->scannable->column_count(); ++i) {
     if (IsColumnUsed(info->colUsed, i) || i == v->id_col_idx) {
       outputs.push_back(i);
     }
@@ -426,11 +436,11 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
   dataframe::DataframeQuery query{filter_specs, constant,   distinct_specs,
                                   sort_specs,   limit_spec, outputs};
   pipeline::PreparedStatement stmt =
-      dataframe::BuildStatement(*s->dataframe, query);
+      dataframe::BuildStatement(*s->scannable, query);
   std::string serialized = stmt.Serialize();
-  const dataframe::Dataframe* df = s->dataframe;
+  const core::exec::Scannable* table = s->scannable;
   pipeline::ExecutionContext ctx{
-      df->string_pool(), nullptr, nullptr, {&df, &df + 1}};
+      table->string_pool(), nullptr, nullptr, {&table, &table + 1}};
   SQLITE_ASSIGN_OR_RETURN(tab, pipeline::StatementEstimate estimate,
                           std::move(stmt).Estimate(ctx));
   info->estimatedCost = estimate.cost;
@@ -464,7 +474,8 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
         for (uint64_t u = info->colUsed, i = 0, j = 0; u != 0; u >>= 1, ++i) {
           if (u & 1) {
             base::StackString<32> c("colUsed[%" PRIu64 "]", j++);
-            record->AddArg(c.string_view(), s->dataframe->column_names()[i]);
+            record->AddArg(c.string_view(),
+                           s->scannable->column_name(static_cast<uint32_t>(i)));
           }
         }
         for (int i = 0, j = 0; i < info->nConstraint; ++i) {
@@ -474,8 +485,7 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
           {
             base::StackString<32> c("constraint[%d].column", j);
             auto col_idx = static_cast<uint32_t>(info->aConstraint[i].iColumn);
-            record->AddArg(c.string_view(),
-                           s->dataframe->column_names()[col_idx]);
+            record->AddArg(c.string_view(), s->scannable->column_name(col_idx));
           }
           {
             base::StackString<32> c("constraint[%d].op", j);
@@ -503,8 +513,7 @@ int DataframeModule::BestIndex(sqlite3_vtab* tab, sqlite3_index_info* info) {
           {
             base::StackString<32> c("order_by[%d].column", i);
             auto col_idx = static_cast<uint32_t>(info->aOrderBy[i].iColumn);
-            record->AddArg(c.string_view(),
-                           s->dataframe->column_names()[col_idx]);
+            record->AddArg(c.string_view(), s->scannable->column_name(col_idx));
           }
           {
             base::StackString<32> c("order_by[%d].desc", i);

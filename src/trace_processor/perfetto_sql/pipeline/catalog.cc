@@ -22,18 +22,20 @@
 #include <string_view>
 #include <vector>
 
-#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 
 namespace perfetto::trace_processor::pipeline {
 
 Catalog::~Catalog() = default;
 
 std::optional<uint32_t> FindNonHiddenColumn(
-    const dataframe::Dataframe& dataframe,
+    const core::exec::Scannable& scannable,
     std::string_view name) {
-  const std::vector<std::string>& names = dataframe.column_names();
-  for (uint32_t i = 0; i < names.size(); ++i) {
-    if (names[i] == name && !dataframe::IsHiddenColumn(names[i])) {
+  uint32_t count = scannable.column_count();
+  for (uint32_t i = 0; i < count; ++i) {
+    std::string_view col = scannable.column_name(i);
+    if (col == name && !core::dataframe::IsHiddenColumn(col)) {
       return i;
     }
   }

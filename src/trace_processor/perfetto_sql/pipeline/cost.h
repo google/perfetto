@@ -24,7 +24,6 @@ namespace perfetto::trace_processor::pipeline::cost {
 
 inline constexpr double kFixed = 5.0;
 inline constexpr double kLimit = 10.0;
-inline constexpr double kSmallValueLookup = 10.0;
 inline constexpr double kIdOrSetIdLookup = 20.0;
 inline constexpr double kListSetup = 30.0;
 inline constexpr double kInSetup = 1000.0;

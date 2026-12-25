@@ -39,6 +39,8 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/runtime_dataframe_builder.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/engine/sqlite_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
@@ -78,7 +80,17 @@ class TestCatalog : public pipesql::Catalog {
     }
     auto df = std::move(builder).Build();
     PERFETTO_CHECK(df.ok());
-    dataframes_[name] = std::make_unique<dataframe::Dataframe>(std::move(*df));
+    auto owned = std::make_unique<dataframe::Dataframe>(std::move(*df));
+    auto wrapper =
+        std::make_unique<core::exec::DataframeScannable>(owned.get());
+    dataframes_[name] = std::move(owned);
+    scannables_[name] = std::move(wrapper);
+  }
+
+  // Adds a custom Scannable table to the catalog.
+  void AddScannable(const std::string& name,
+                    std::unique_ptr<core::exec::Scannable> table) {
+    scannables_[name] = std::move(table);
   }
 
   // Indexes `columns` of a table, as CREATE PERFETTO INDEX does.
@@ -93,21 +105,28 @@ class TestCatalog : public pipesql::Catalog {
     PERFETTO_CHECK(index.ok());
     *df = std::make_unique<dataframe::Dataframe>(
         (*df)->AddIndex(std::move(*index)));
+    auto* scannable = scannables_.Find(name);
+    PERFETTO_CHECK(scannable);
+    static_cast<core::exec::DataframeScannable*>(scannable->get())
+        ->SetDataframe(df->get());
   }
 
   // Drops a table, as if replaced.
-  void RemoveTable(const std::string& name) { dataframes_.Erase(name); }
+  void RemoveTable(const std::string& name) {
+    dataframes_.Erase(name);
+    scannables_.Erase(name);
+  }
 
-  const dataframe::Dataframe* FindDataframe(
+  const core::exec::Scannable* FindScannable(
       std::string_view name) const override {
-    auto* dataframe = dataframes_.Find(std::string(name));
-    return dataframe ? dataframe->get() : nullptr;
+    auto* scannable = scannables_.Find(std::string(name));
+    return scannable ? scannable->get() : nullptr;
   }
 
   std::optional<perfetto_sql::analysis::LeafRelation> FindLeafRelation(
       std::string_view name) const override {
-    const dataframe::Dataframe* dataframe = FindDataframe(name);
-    if (!dataframe) {
+    const core::exec::Scannable* table = FindScannable(name);
+    if (!table) {
       if (!connection_) {
         return std::nullopt;
       }
@@ -123,11 +142,13 @@ class TestCatalog : public pipesql::Catalog {
     }
     perfetto_sql::analysis::LeafRelation relation;
     relation.name = std::string(name);
-    const std::vector<std::string>& columns = dataframe->column_names();
-    for (uint32_t i = 0; i < columns.size(); ++i) {
+    uint32_t col_count = table->column_count();
+    for (uint32_t i = 0; i < col_count; ++i) {
+      std::string_view col_name = table->column_name(i);
       relation.columns.push_back(
-          {columns[i], sql_schema::ToAnalysisType(dataframe->column_type(i)),
-           dataframe::IsHiddenColumn(columns[i])});
+          {std::string(col_name),
+           sql_schema::ToAnalysisType(table->column_info(i).type),
+           dataframe::IsHiddenColumn(col_name)});
     }
     return relation;
   }
@@ -149,6 +170,8 @@ class TestCatalog : public pipesql::Catalog {
   SqliteConnection* connection_;
   base::FlatHashMap<std::string, std::unique_ptr<dataframe::Dataframe>>
       dataframes_;
+  base::FlatHashMap<std::string, std::unique_ptr<core::exec::Scannable>>
+      scannables_;
 };
 
 // A dataframe of each of `plan`'s SQL sources, built from `connection` as
@@ -189,14 +212,29 @@ TestCatalog::BuildSqlSources(SqliteConnection* connection,
   return std::move(out);
 }
 
-// `dataframes`, as the arguments to pass a plan.
-inline std::vector<const dataframe::Dataframe*> DataframeArgs(
+// Wraps owned dataframes as Scannable positional arguments for a plan.
+struct ScannableArgs {
+  std::vector<std::unique_ptr<core::exec::DataframeScannable>> wrappers;
+  std::vector<const core::exec::Scannable*> ptrs;
+
+  base::Span<const core::exec::Scannable* const> span() const { return ptrs; }
+};
+
+inline ScannableArgs DataframeArgs(
     const std::vector<std::unique_ptr<dataframe::Dataframe>>& dataframes) {
-  std::vector<const dataframe::Dataframe*> args;
+  ScannableArgs out;
+  out.wrappers.reserve(dataframes.size());
+  out.ptrs.reserve(dataframes.size());
   for (const auto& dataframe : dataframes) {
-    args.push_back(dataframe.get());
+    if (dataframe) {
+      out.wrappers.push_back(
+          std::make_unique<core::exec::DataframeScannable>(dataframe.get()));
+      out.ptrs.push_back(out.wrappers.back().get());
+    } else {
+      out.ptrs.push_back(nullptr);
+    }
   }
-  return args;
+  return out;
 }
 
 }  // namespace perfetto::trace_processor::pipeline

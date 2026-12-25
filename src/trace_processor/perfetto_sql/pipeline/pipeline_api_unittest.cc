@@ -32,7 +32,9 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/core/exec/join.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
@@ -154,8 +156,9 @@ class PipelineApiTest : public ::testing::Test {
 
 TEST_F(PipelineApiTest, BuilderExecuteBatchesAndRowsMatch) {
   dataframe::Dataframe df = MakeSampleDataframe();
+  core::exec::DataframeScannable scannable(&df);
   Builder b;
-  auto [rel, cols] = b.Scan(df);
+  auto [rel, cols] = b.Scan(scannable);
   rel =
       b.Where(rel, {MakePredicate(cols[0].id, core::Ge{}, {Literal::Int64(10)}),
                     MakePredicate(cols[3].id, core::IsNotNull{}, {})});
@@ -169,7 +172,7 @@ TEST_F(PipelineApiTest, BuilderExecuteBatchesAndRowsMatch) {
   EXPECT_EQ(stmt.column_name(1), "name");
   EXPECT_EQ(stmt.column_name(2), "opt");
 
-  const dataframe::Dataframe* arg = &df;
+  const core::exec::Scannable* arg = &scannable;
   ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
 
   auto batches_or = stmt.Execute(ctx);
@@ -201,9 +204,10 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   ASSERT_TRUE(idx_or.ok()) << idx_or.status().message();
   df = df.AddIndex(std::move(*idx_or));
 
+  core::exec::DataframeScannable scannable(&df);
   Builder b;
   std::vector<uint32_t> scan_cols = {0, 2, 3, 4};  // includes hidden _auto_id
-  auto [rel, cols] = b.Scan(df, scan_cols);
+  auto [rel, cols] = b.Scan(scannable, scan_cols);
   rel = b.Where(
       rel, {MakePredicate(cols[0].id, core::Eq{}, {Literal::Bound(0)}),
             MakePredicate(cols[1].id, core::Glob{}, {Literal::External(1)})});
@@ -213,7 +217,7 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   std::string bytes = original.Serialize();
   PreparedStatement restored = PreparedStatement::Deserialize(bytes);
 
-  const dataframe::Dataframe* arg = &df;
+  const core::exec::Scannable* arg = &scannable;
   ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
 
   auto rows_or = restored.ExecuteRows(ctx);
@@ -249,7 +253,7 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
 
   // Passing a null dataframe argument (empty relation) with hidden columns
   // succeeds and produces zero rows.
-  const dataframe::Dataframe* null_arg = nullptr;
+  const core::exec::Scannable* null_arg = nullptr;
   auto empty_rows = restored.ExecuteRows(
       ExecutionContext{&pool_, nullptr, nullptr, {&null_arg, &null_arg + 1}});
   ASSERT_TRUE(empty_rows.ok()) << empty_rows.status().message();
@@ -264,13 +268,14 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
 // returning every row.
 TEST_F(PipelineApiTest, EstimatePricesALookupBelowAScan) {
   dataframe::Dataframe df = MakeSampleDataframe();
-  const dataframe::Dataframe* arg = &df;
+  core::exec::DataframeScannable scannable(&df);
+  const core::exec::Scannable* arg = &scannable;
   ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
   // Column 4 is the hidden _auto_id.
   auto estimate = [&](std::optional<uint32_t> equal_col) {
     std::vector<uint32_t> scan_cols = {0, 4};
     Builder b;
-    auto [rel, cols] = b.Scan(df, scan_cols);
+    auto [rel, cols] = b.Scan(scannable, scan_cols);
     if (equal_col) {
       rel = b.Where(rel, {MakePredicate(cols[*equal_col].id, core::Eq{},
                                         {Literal::External(0)})});
@@ -295,8 +300,9 @@ TEST_F(PipelineApiTest, EstimatePricesALookupBelowAScan) {
 
 TEST_F(PipelineApiTest, StampedSerializationRequiresMatchingPlanKey) {
   dataframe::Dataframe df = MakeSampleDataframe();
+  core::exec::DataframeScannable scannable(&df);
   Builder b;
-  auto [rel, cols] = b.Scan(df);
+  auto [rel, cols] = b.Scan(scannable);
   std::vector<ColumnId> out_cols = {cols[0].id};
   PreparedStatement stmt = b.Finish(rel, out_cols);
 
@@ -307,7 +313,7 @@ TEST_F(PipelineApiTest, StampedSerializationRequiresMatchingPlanKey) {
   auto restored = PreparedStatement::Deserialize(stamped, key);
   ASSERT_TRUE(restored.ok()) << restored.status().message();
 
-  const dataframe::Dataframe* arg = &df;
+  const core::exec::Scannable* arg = &scannable;
   // Executing a stamped statement without passing plan_key must fail.
   EXPECT_FALSE(restored
                    ->Execute(ExecutionContext{
@@ -321,12 +327,13 @@ TEST_F(PipelineApiTest, StampedSerializationRequiresMatchingPlanKey) {
 
 TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
   dataframe::Dataframe df = MakeSampleDataframe();
-  const dataframe::Dataframe* arg = &df;
+  core::exec::DataframeScannable scannable(&df);
+  const core::exec::Scannable* arg = &scannable;
   ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
 
   {
     Builder b;
-    auto [rel, cols] = b.Scan(df);
+    auto [rel, cols] = b.Scan(scannable);
     std::vector<ColumnId> keys = {cols[0].id};
     auto distinct = b.Distinct(rel, keys);
     ASSERT_TRUE(distinct.ok());
@@ -344,7 +351,7 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
 
   {
     Builder b;
-    auto [rel, cols] = b.Scan(df);
+    auto [rel, cols] = b.Scan(scannable);
     std::vector<ColumnId> keys = {cols[0].id};
     std::vector<Builder::AggregateItem> aggs = {
         {b.InternName("cnt"),
@@ -376,10 +383,11 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     auto right_df = std::move(right_b).Build();
     ASSERT_TRUE(right_df.ok());
 
+    core::exec::DataframeScannable right_scannable(&*right_df);
     Builder b;
     std::vector<uint32_t> left_cols = {4, 2};  // _auto_id, name
-    auto [left, lcols] = b.Scan(df, left_cols);
-    auto [right, rcols] = b.Scan(*right_df);
+    auto [left, lcols] = b.Scan(scannable, left_cols);
+    auto [right, rcols] = b.Scan(right_scannable);
     std::vector<ColumnId> right_outs = {rcols[1].id};
     std::vector<ColumnId> probe_keys = {lcols[0].id};
     std::vector<ColumnId> build_keys = {rcols[0].id};
@@ -389,7 +397,7 @@ TEST_F(PipelineApiTest, DistinctAggregateAndJoinViaBuilder) {
     std::vector<ColumnId> out_cols = {lcols[0].id, lcols[1].id, rcols[1].id};
     PreparedStatement stmt = b.Finish(*joined, out_cols);
 
-    const dataframe::Dataframe* args[] = {&df, &*right_df};
+    const core::exec::Scannable* args[] = {&scannable, &right_scannable};
     auto it = std::move(stmt).ExecuteRows(
         ExecutionContext{&pool_, nullptr, nullptr, args});
     ASSERT_TRUE(it.ok()) << it.status().message();
@@ -421,12 +429,13 @@ TEST_F(PipelineApiTest, ScanSqlRoundTripsUnstampedSerialization) {
 
 TEST_F(PipelineApiTest, IteratorsAreSafelyMovableMidStream) {
   dataframe::Dataframe df = MakeSampleDataframe();
+  core::exec::DataframeScannable scannable(&df);
   Builder b;
-  auto [rel, cols] = b.Scan(df);
+  auto [rel, cols] = b.Scan(scannable);
   std::vector<ColumnId> out_cols = {cols[0].id};
   PreparedStatement stmt = b.Finish(rel, out_cols);
 
-  const dataframe::Dataframe* arg = &df;
+  const core::exec::Scannable* arg = &scannable;
   ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
 
   auto rows_a = stmt.ExecuteRows(ctx);

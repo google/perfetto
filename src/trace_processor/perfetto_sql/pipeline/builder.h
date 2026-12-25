@@ -37,9 +37,9 @@
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 
-namespace perfetto::trace_processor::core::dataframe {
-class Dataframe;
-}  // namespace perfetto::trace_processor::core::dataframe
+namespace perfetto::trace_processor::core::exec {
+class Scannable;
+}  // namespace perfetto::trace_processor::core::exec
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -135,13 +135,13 @@ class Builder {
 
   // Scans `column_indices` of the next positional input in
   // `ExecutionContext::args`. `schema` is inspected only during this call.
-  ScanResult Scan(const core::dataframe::Dataframe& schema,
+  ScanResult Scan(const core::exec::Scannable& schema,
                   base::Span<const uint32_t> column_indices);
   // Scans all non-hidden columns of `schema` as the next positional input.
-  ScanResult Scan(const core::dataframe::Dataframe& schema);
+  ScanResult Scan(const core::exec::Scannable& schema);
 
   // Scans `columns` of a table resolved from `ExecutionContext::catalog`.
-  ScanResult ScanTable(const core::dataframe::Dataframe& schema,
+  ScanResult ScanTable(const core::exec::Scannable& schema,
                        std::string_view table_name,
                        base::Span<const TableColumn> columns);
 

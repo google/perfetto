@@ -39,6 +39,7 @@
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/core/dataframe/types.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "test/gtest_and_gmock.h"
 
@@ -468,7 +469,8 @@ TEST(DataframeTest, TypedCursor) {
                      std::make_optional(pool.InternString("foo")));
   df.InsertUnchecked(kSpec, std::monostate(), 20u, std::nullopt, std::nullopt);
 
-  TypedCursor cursor(&df, {FilterSpec{0, 0, Eq{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{0, 0, Eq{}, {}}}, {});
   {
     cursor.SetFilterValueUnchecked(0, int64_t(0l));
     cursor.ExecuteUnchecked();
@@ -499,7 +501,8 @@ TEST(DataframeTest, TypedCursorCreatedBeforeDataframeReplacement) {
       CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  TypedCursor cursor(&df, {FilterSpec{1, 0, Eq{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, Eq{}, {}}}, {});
 
   Dataframe replacement = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   replacement.InsertUnchecked(kSpec, std::monostate(), int64_t{7});
@@ -523,8 +526,9 @@ TEST(DataframeTest, TypedCursorReplansAfterDataframeReplacement) {
   df.InsertUnchecked(kSpec, std::monostate(), int64_t{10});
   df.InsertUnchecked(kSpec, std::monostate(), int64_t{20});
   df.Finalize();
-  TypedCursor filtered(&df, {FilterSpec{1, 0, Eq{}, {}}}, {});
-  TypedCursor sorted(&df, {}, {{1, SortDirection::kAscending}});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor filtered(&scannable, {FilterSpec{1, 0, Eq{}, {}}}, {});
+  TypedCursor sorted(&scannable, {}, {{1, SortDirection::kAscending}});
   filtered.SetFilterValueUnchecked(0, int64_t{10});
   filtered.ExecuteUnchecked();
   ASSERT_FALSE(filtered.Eof());
@@ -565,8 +569,9 @@ TEST(DataframeTest, TypedCursorReplacementWithRepeatedFilterColumn) {
   df.InsertUnchecked(kSpec, std::monostate(), int64_t{10});
   df.SetCellUnchecked<1>(kSpec, 0, int64_t{20});
   ASSERT_EQ(df.mutations(), uint64_t{2});
+  core::exec::DataframeScannable scannable(&df);
   TypedCursor cursor(
-      &df, {FilterSpec{1, 0, Eq{}, {}}, FilterSpec{1, 1, Eq{}, {}}}, {});
+      &scannable, {FilterSpec{1, 0, Eq{}, {}}, FilterSpec{1, 1, Eq{}, {}}}, {});
   cursor.SetFilterValueUnchecked(0, int64_t{20});
   cursor.SetFilterValueUnchecked(1, int64_t{20});
   cursor.ExecuteUnchecked();
@@ -593,7 +598,8 @@ TEST(DataframeTest, TypedCursorFilterListAndResetAfterDataframeReplacement) {
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
   df.InsertUnchecked(kSpec, std::monostate(), int64_t{10});
   df.Finalize();
-  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
   TypedCursor::FilterValue value = int64_t{10};
   cursor.SetFilterValueListUnchecked(0, &value, 1);
   cursor.ExecuteUnchecked();
@@ -634,21 +640,24 @@ TEST(DataframeTest, TypedCursorSetMultipleTimes) {
   df.InsertUnchecked(kSpec, std::monostate(), 10u, std::make_optional(0l),
                      std::make_optional(pool.InternString("foo")));
   df.InsertUnchecked(kSpec, std::monostate(), 20u, std::nullopt, std::nullopt);
+  core::exec::DataframeScannable scannable(&df);
   {
-    TypedCursor cursor(&df, {}, {});
+    TypedCursor cursor(&scannable, {}, {});
     cursor.ExecuteUnchecked();
     ASSERT_FALSE(cursor.Eof());
     ASSERT_EQ(cursor.GetCellUnchecked<1>(kSpec), 10u);
-    cursor.SetCellUnchecked<1>(kSpec, 20u);
+    df.SetCellUnchecked<1>(kSpec, cursor.RowIndex(), 20u);
+    cursor.ExecuteUnchecked();
     ASSERT_EQ(cursor.GetCellUnchecked<1>(kSpec), 20u);
   }
   {
-    TypedCursor cursor(&df, {FilterSpec{1, 0, Eq{}, {}}}, {});
+    TypedCursor cursor(&scannable, {FilterSpec{1, 0, Eq{}, {}}}, {});
     cursor.SetFilterValueUnchecked(0, int64_t(20));
     cursor.ExecuteUnchecked();
     ASSERT_FALSE(cursor.Eof());
     ASSERT_EQ(cursor.GetCellUnchecked<1>(kSpec), 20u);
-    cursor.SetCellUnchecked<1>(kSpec, 20u);
+    df.SetCellUnchecked<1>(kSpec, cursor.RowIndex(), 20u);
+    cursor.ExecuteUnchecked();
     ASSERT_EQ(cursor.GetCellUnchecked<1>(kSpec), 20u);
   }
 }
@@ -667,7 +676,8 @@ TEST(DataframeTest, TypedCursorInFilter) {
 
   // Filter col2 IN (20, 40) using a pointer+size list.
   using FV = TypedCursor::FilterValue;
-  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
   FV values[] = {int64_t(20), int64_t(40)};
   cursor.SetFilterValueListUnchecked(0, values, 2);
   cursor.ExecuteUnchecked();
@@ -692,7 +702,8 @@ TEST(DataframeTest, TypedCursorInFilterEmpty) {
   df.InsertUnchecked(kSpec, std::monostate(), 10u);
 
   // Filter col2 IN () — empty list should return no rows.
-  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
   cursor.SetFilterValueListUnchecked(0, nullptr, 0);
   cursor.ExecuteUnchecked();
   ASSERT_TRUE(cursor.Eof());
@@ -708,7 +719,8 @@ TEST(DataframeTest, TypedCursorInFilterReexecute) {
   df.InsertUnchecked(kSpec, std::monostate(), 20u);
   df.InsertUnchecked(kSpec, std::monostate(), 30u);
 
-  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
 
   // First execution: IN (10, 30)
   using FV = TypedCursor::FilterValue;
@@ -755,7 +767,8 @@ TEST(DataframeTest, TypedCursorInFilterWithIndex) {
 
   // IN (1, 3) should return rows 0, 2, 5 (track_id=1) and 3 (track_id=3).
   using FV = TypedCursor::FilterValue;
-  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
   FV values[] = {int64_t(1), int64_t(3)};
   cursor.SetFilterValueListUnchecked(0, values, 2);
   cursor.ExecuteUnchecked();
@@ -790,7 +803,8 @@ TEST(DataframeTest, TypedCursorInFilterWithIndexReverseOrder) {
 
   // IN (3, 1) — reverse order relative to index sort.
   using FV = TypedCursor::FilterValue;
-  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+  core::exec::DataframeScannable scannable(&df);
+  TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
   FV values[] = {int64_t(3), int64_t(1)};
   cursor.SetFilterValueListUnchecked(0, values, 2);
   cursor.ExecuteUnchecked();
@@ -827,7 +841,8 @@ TEST(DataframeTest, TypedCursorInFilterWithIndexDoesNotCorruptIndex) {
   // First: execute an IN filter that uses the index.
   {
     using FV = TypedCursor::FilterValue;
-    TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
+    core::exec::DataframeScannable scannable(&df);
+    TypedCursor cursor(&scannable, {FilterSpec{1, 0, In{}, {}}}, {});
     FV values[] = {int64_t(1), int64_t(3)};
     cursor.SetFilterValueListUnchecked(0, values, 2);
     cursor.ExecuteUnchecked();
@@ -843,7 +858,8 @@ TEST(DataframeTest, TypedCursorInFilterWithIndexDoesNotCorruptIndex) {
   // Second: execute an Eq filter on the same indexed column. If the IN filter
   // corrupted the index permutation vector, this will return wrong results.
   {
-    TypedCursor cursor(&df, {FilterSpec{1, 0, Eq{}, {}}}, {});
+    core::exec::DataframeScannable scannable(&df);
+    TypedCursor cursor(&scannable, {FilterSpec{1, 0, Eq{}, {}}}, {});
     cursor.SetFilterValueUnchecked(0, int64_t(2));
     cursor.ExecuteUnchecked();
 
@@ -888,8 +904,10 @@ TEST(DataframeTest, TypedCursorEqThenInFilterOnMultiColumnIndex) {
     for (uint32_t v = 0; v < list_size; ++v) {
       values.emplace_back(int64_t{v * 2});
     }
-    TypedCursor cursor(
-        &df, {FilterSpec{1, 0, Eq{}, {}}, FilterSpec{2, 1, In{}, {}}}, {});
+    core::exec::DataframeScannable scannable(&df);
+    TypedCursor cursor(&scannable,
+                       {FilterSpec{1, 0, Eq{}, {}}, FilterSpec{2, 1, In{}, {}}},
+                       {});
     cursor.SetFilterValueUnchecked(0, int64_t{3});
     cursor.SetFilterValueListUnchecked(1, values.data(),
                                        static_cast<uint32_t>(values.size()));
@@ -932,9 +950,11 @@ TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
   ASSERT_OK(idx_or.status());
   df = df.AddIndex(std::move(*idx_or));
 
+  core::exec::DataframeScannable scannable(&df);
+
   // An unfiltered scan reads more than one batch.
   {
-    TypedCursor cursor(&df, {}, {});
+    TypedCursor cursor(&scannable, {}, {});
     cursor.ExecuteUnchecked();
     uint32_t expected = 0;
     for (; !cursor.Eof(); cursor.Next()) {
@@ -945,7 +965,7 @@ TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
 
   // IsNull / IsNotNull across multiple batches.
   {
-    TypedCursor is_null(&df, {FilterSpec{2, 0, IsNull{}, {}}}, {});
+    TypedCursor is_null(&scannable, {FilterSpec{2, 0, IsNull{}, {}}}, {});
     is_null.ExecuteUnchecked();
     uint32_t count = 0;
     for (; !is_null.Eof(); is_null.Next()) {
@@ -954,7 +974,8 @@ TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
     }
     EXPECT_EQ(count, (kRows + 2) / 3);
 
-    TypedCursor is_not_null(&df, {FilterSpec{2, 0, IsNotNull{}, {}}}, {});
+    TypedCursor is_not_null(&scannable, {FilterSpec{2, 0, IsNotNull{}, {}}},
+                            {});
     is_not_null.ExecuteUnchecked();
     uint32_t non_null_count = 0;
     for (; !is_not_null.Eof(); is_not_null.Next()) {
@@ -966,7 +987,7 @@ TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
 
   // Index lookup combined with descending sort on the sorted id column.
   {
-    TypedCursor cursor(&df, {FilterSpec{1, 0, Eq{}, {}}},
+    TypedCursor cursor(&scannable, {FilterSpec{1, 0, Eq{}, {}}},
                        {SortSpec{0, SortDirection::kDescending}});
     cursor.SetFilterValueUnchecked(0, uint32_t{3});
     cursor.ExecuteUnchecked();

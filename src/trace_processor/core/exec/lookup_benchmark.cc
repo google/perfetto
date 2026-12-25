@@ -40,6 +40,7 @@
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -233,9 +234,11 @@ FlexVector<const dataframe::Column*> Columns(
 
 void BM_ExtractArg_TypedCursor(benchmark::State& state) {
   const Args a;
+  DataframeScannable scannable(a.df.get());
   dataframe::TypedCursor cursor(
-      a.df.get(),
-      {{kArgSetId, 0, Eq{}, std::nullopt}, {kKey, 1, Eq{}, std::nullopt}}, {});
+      &scannable,
+      {{kArgSetId, 0, Eq{}, std::nullopt}, {kKey, 1, Eq{}, std::nullopt}}, {},
+      {kArgId});
   uint32_t i = 0;
   uint32_t found = 0;
   for (auto _ : state) {
@@ -334,8 +337,9 @@ struct SumCells : dataframe::CellCallback {
 void BM_IdEq_TypedCursor(benchmark::State& state) {
   const Wide w;
   auto k = static_cast<uint32_t>(state.range(0));
-  dataframe::TypedCursor cursor(w.df.get(),
-                                {{kWideCols, 0, Eq{}, std::nullopt}}, {});
+  DataframeScannable scannable(w.df.get());
+  dataframe::TypedCursor cursor(
+      &scannable, {{kWideCols, 0, Eq{}, std::nullopt}}, {}, {kWideCols});
   uint32_t i = 0;
   SumCells cells;
   for (auto _ : state) {
@@ -387,8 +391,9 @@ BENCHMARK(BM_IdEq_SortedScan)->Arg(1)->Arg(16);
 
 void BM_IndexEq_TypedCursor(benchmark::State& state) {
   const Slices s;
-  dataframe::TypedCursor cursor(s.df.get(), {{kTrack, 0, Eq{}, std::nullopt}},
-                                {});
+  DataframeScannable scannable(s.df.get());
+  dataframe::TypedCursor cursor(&scannable, {{kTrack, 0, Eq{}, std::nullopt}},
+                                {}, {kSliceId});
   uint32_t i = 0;
   uint32_t rows = 0;
   for (auto _ : state) {
@@ -428,9 +433,10 @@ BENCHMARK(BM_IndexEq_IndexScan);
 void BM_TsRange_TypedCursor(benchmark::State& state) {
   const Slices s;
   auto span = static_cast<uint32_t>(state.range(0));
+  DataframeScannable scannable(s.df.get());
   dataframe::TypedCursor cursor(
-      s.df.get(), {{kTs, 0, Ge{}, std::nullopt}, {kTs, 1, Lt{}, std::nullopt}},
-      {});
+      &scannable, {{kTs, 0, Ge{}, std::nullopt}, {kTs, 1, Lt{}, std::nullopt}},
+      {}, {kSliceId});
   uint32_t i = 0;
   int64_t sum = 0;
   int64_t rows = 0;

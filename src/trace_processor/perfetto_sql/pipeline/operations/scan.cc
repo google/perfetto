@@ -17,7 +17,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -31,23 +30,14 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
-#include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/variant.h"
 #include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/common/filter_value_cast.h"
 #include "src/trace_processor/core/common/null_types.h"
-#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
+#include "src/trace_processor/core/common/sort_types.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
-#include "src/trace_processor/core/dataframe/specs.h"
-#include "src/trace_processor/core/dataframe/types.h"
-#include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/filter.h"
-#include "src/trace_processor/core/exec/pipeline.h"
-#include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/pipeline/cost.h"
@@ -63,70 +53,26 @@ using core::StorageType;
 
 namespace {
 
-// Returns the sorted search kind if `op` can narrow `column` by its sort order.
-std::optional<ex::SortedScan::Search::Kind> SortedSearchKind(
-    const dataframe::Column& column,
-    core::Op op) {
-  auto non_null_op = op.TryDowncast<core::NonNullOp>();
-  if (!non_null_op || !non_null_op->TryDowncast<core::RangeOp>()) {
-    return std::nullopt;
+double SearchStepCost(ex::SearchStepKind kind, double rows) {
+  switch (kind) {
+    case ex::SearchStepKind::kDirect:
+      return cost::kFixed + cost::kIdOrSetIdLookup;
+    case ex::SearchStepKind::kBinarySearch:
+      return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
+    case ex::SearchStepKind::kZoneMap:
+      return cost::kFixed;
   }
-  if (!column.null_storage.nullability().Is<core::NonNull>() ||
-      column.sort_state.Is<core::Unsorted>()) {
-    return std::nullopt;
-  }
-  if (column.storage.type().Is<core::Uint32>() &&
-      column.sort_state.Is<core::SetIdSorted>() &&
-      non_null_op->Is<core::Eq>()) {
-    return ex::SortedScan::Search::SetIdEq{};
-  }
-  if (column.specialized_storage
-          .Is<dataframe::SpecializedStorage::SmallValueEq>() &&
-      non_null_op->Is<core::Eq>()) {
-    return ex::SortedScan::Search::SmallValueEq{};
-  }
-  return ex::SortedScan::Search::BinarySearch{};
+  PERFETTO_FATAL("Unreachable");
 }
 
-// The cost of searching `rows` rows for `op` on `column`: by its sort order if
-// `sorted`, else by an index.
-double SearchCost(const dataframe::Column& column,
-                  core::Op op,
-                  bool sorted,
-                  double rows) {
-  if (!sorted) {
-    return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
-  }
-  std::optional<ex::SortedScan::Search::Kind> kind =
-      SortedSearchKind(column, op);
-  if (kind && kind->Is<ex::SortedScan::Search::SetIdEq>()) {
-    return cost::kFixed + cost::kIdOrSetIdLookup;
-  }
-  if (kind && kind->Is<ex::SortedScan::Search::SmallValueEq>()) {
-    return cost::kFixed + cost::kSmallValueLookup;
-  }
-  if (column.storage.type().Is<core::Id>()) {
-    return cost::kFixed + cost::kIdOrSetIdLookup;
-  }
-  return cost::kFixed + cost::Log(rows, cost::kBinarySearchLogFactor);
-}
-
-bool HoldsNoValues(const dataframe::Column& column, uint32_t rows) {
-  if (rows == 0) {
-    return true;
-  }
-  const auto* present = column.null_storage.MaybeGetNullBitVector();
-  return present && !present->AnyBitSet();
-}
-
-// The type a pipeline reads a dataframe column as.
+// The type a pipeline reads a table column as.
 // Id is a storage type only for searching: a column read is Uint32.
-PlanType ColumnType(const dataframe::Dataframe& dataframe, uint32_t i) {
-  if (HoldsNoValues(dataframe.column(i), dataframe.row_count())) {
+PlanType ColumnType(const ex::ScannableColumn& col) {
+  if (col.all_null) {
     return PlanType::Null();
   }
-  StorageType type = dataframe.column_type(i);
-  return PlanType(type.Is<core::Id>() ? StorageType{core::Uint32{}} : type);
+  return PlanType(col.type.Is<core::Id>() ? StorageType{core::Uint32{}}
+                                          : col.type);
 }
 
 // The stamp of a table's name and of the index, name and type of each column
@@ -166,49 +112,43 @@ class TableStamp {
 
 constexpr OperationRegistration Scan::kRegistration{0, &MakeOperation<Scan>};
 
-Bindings::Dataframe Scan::BindingFor(const dataframe::Dataframe& dataframe,
-                                     const ScanDataframe& data) {
-  Bindings::Dataframe bound;
+Bindings::Table Scan::BindingFor(const ex::Scannable& table,
+                                 const ScanDataframe& data) {
+  Bindings::Table bound;
+  bound.table = &table;
+  bound.column_indices.reserve(data.read.size());
   PERFETTO_NO_VECTORIZE_LOOP
   for (const ScanDataframeColumn& column : data.read) {
-    bound.columns.push_back(dataframe.shared_column(column.index));
     bound.column_indices.push_back(column.index);
-  }
-  bound.row_count = dataframe.row_count();
-  for (const dataframe::Index& index : dataframe.indexes()) {
-    bound.indexes.push_back(index.Copy());
   }
   return bound;
 }
 
-PlanType Scan::ColumnTypeFor(const dataframe::Dataframe& dataframe,
-                             uint32_t index) {
-  return ColumnType(dataframe, index);
+PlanType Scan::ColumnTypeFor(const ex::Scannable& table, uint32_t index) {
+  return ColumnType(table.column_info(index));
 }
 
 PlanNodeId Scan::AddToPlan(LogicalPlan* plan,
-                           const dataframe::Dataframe& dataframe,
+                           const ex::Scannable& table,
                            std::string name,
                            const std::vector<uint32_t>& columns) {
   Scan scan;
   Scan::Dataframe source;
   source.name = std::move(name);
   for (uint32_t i : columns) {
-    NameId column_name = plan->names().Intern(dataframe.column_names()[i]);
+    NameId column_name = plan->names().Intern(table.column_name(i));
     scan.columns_.push_back(
-        {column_name, plan->AddColumn(column_name, ColumnType(dataframe, i))});
+        {column_name, plan->AddColumn(column_name, ColumnTypeFor(table, i))});
     source.read.push_back({i, column_name});
   }
   scan.source_ = std::move(source);
   return plan->AddNode(std::move(scan));
 }
 
-void Scan::Bind(BoundPlan* bound,
-                PlanNodeId node,
-                const dataframe::Dataframe& dataframe) {
+void Scan::Bind(BoundPlan* bound, PlanNodeId node, const ex::Scannable& table) {
   const auto& scan = bound->plan.nodes()[node].Cast<Scan>();
-  bound->bindings.dataframes[node] =
-      BindingFor(dataframe, std::get<Scan::Dataframe>(scan.source_));
+  bound->bindings.tables[node] =
+      BindingFor(table, std::get<Scan::Dataframe>(scan.source_));
 }
 
 std::optional<uint32_t> Scan::Prune(std::vector<bool>* needed) {
@@ -245,61 +185,62 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
   for (const NamedColumn& column : columns_) {
     out.columns.push_back(c.ColumnOf(column.id));
   }
-  const std::optional<Bindings::Dataframe>& data =
-      c.bound().bindings.dataframes[c.self()];
-  for (uint32_t i = 0; data && i < columns_.size(); ++i) {
-    const dataframe::Column& column = *data->columns[i];
+  const std::optional<Bindings::Table>& binding =
+      c.bound().bindings.tables[c.self()];
+  const ex::Scannable* table = binding ? binding->table : nullptr;
+  for (uint32_t i = 0; table && i < columns_.size(); ++i) {
+    ex::ScannableColumn column = table->column_info(binding->column_indices[i]);
     bool unique = column.duplicate_state.Is<core::NoDuplicates>();
     if (unique) {
       out.unique.push_back(columns_[i].id);
     }
-    auto rows = static_cast<double>(data->row_count);
+    auto rows = static_cast<double>(table->row_count());
     out.stats.push_back(
         {columns_[i].id,
          unique ? rows : static_cast<double>(column.estimated_distinct),
-         !search_ && column.storage.type().Is<core::Id>(),
-         column.null_storage.nullability().Is<core::NonNull>()});
+         !search_ && column.type.Is<core::Id>(),
+         column.nullability.Is<core::NonNull>()});
   }
-  if (data) {
-    out.estimate = core::RowModel(static_cast<double>(data->row_count));
+  if (binding) {
+    out.estimate =
+        core::RowModel(static_cast<double>(table ? table->row_count() : 0));
   }
   out.cost = cost::kFixed;
-  if (search_ && search_->kind.Is<ScanSearch::EmptySearch>()) {
+  if (search_ && search_->empty) {
     if (out.estimate) {
       out.estimate->ApplyZeroRows();
     }
   } else if (search_) {
     const std::vector<PlannedParam>& values = c.params();
-    auto size = static_cast<uint32_t>(search_->predicates.size());
-    uint32_t sorted =
-        search_->kind.Is<ScanSearch::IndexSearch>() ? search_->sorted : size;
-    for (uint32_t i = 0; i < size; ++i) {
+    for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
+      const ex::SearchPlan::Step& step = search_->plan.steps[i];
       const WherePredicate& p = search_->predicates[i];
-      if (data && out.estimate) {
-        out.cost += SearchCost(*data->columns[Position(p.column)], p.op,
-                               i < sorted, out.estimate->estimated());
+      if (table && out.estimate) {
+        out.cost += SearchStepCost(step.kind, out.estimate->estimated());
       }
-      out.EstimateCondition(p.column, p.op,
-                            i < values.size()
-                                ? base::Span<const Literal>(values[i].literals)
-                                : base::Span<const Literal>());
+      // Pruning-only predicates remain in Where above the scan, which applies
+      // their selectivity estimate once.
+      if (!step.pruning_only) {
+        out.EstimateCondition(
+            p.column, p.op,
+            i < values.size() ? base::Span<const Literal>(values[i].literals)
+                              : base::Span<const Literal>());
+      }
     }
   }
-  // An index is read in its own order, not the table's, and its rows are
-  // copied.
-  if (search_ && search_->kind.Is<ScanSearch::IndexSearch>()) {
+  if (search_ && !search_->plan.preserves_order) {
     out.cost += cost::Linear(out.estimate ? out.estimate->estimated() : 0,
                              cost::kOutputPerRow);
     out.rows_listed = true;
     return out;
   }
-  // A dataframe is read in order, so a column it keeps sorted ascends.
-  for (uint32_t i = 0; data && i < columns_.size(); ++i) {
-    if (!data->columns[i]->sort_state.Is<core::Unsorted>()) {
+  for (uint32_t i = 0; table && i < columns_.size(); ++i) {
+    ex::ScannableColumn column = table->column_info(binding->column_indices[i]);
+    if (!column.sort_state.Is<core::Unsorted>()) {
       out.arrangements.push_back({{}, {{columns_[i].id, false}}});
     }
   }
-  if (data) {
+  if (table) {
     out.reversible_scan = c.self();
   }
   return out;
@@ -307,69 +248,28 @@ OutputProperties Scan::Derive(DeriveContext& c) const {
 
 void Scan::Lower(Lowering* c, const PlanNode& node) const {
   PERFETTO_DCHECK(!c->has_source());
-  // SQL is moved out into dataframe arguments, and every scan is bound to a
-  // dataframe, before a plan is run.
-  const Bindings::Dataframe& data = c->QueryDataframe(node);
-  if (search_) {
-    LowerSearch(c, node, data);
-    return;
-  }
-  c->SetSource(c->New<ex::DataframeScan>(c->KeepColumns(data.columns),
-                                         data.row_count,
-                                         c->QueryScanDirection(node)));
-}
-
-void Scan::LowerSearch(Lowering* c,
-                       const PlanNode& node,
-                       const Bindings::Dataframe& data) const {
-  if (search_->kind.Is<ScanSearch::EmptySearch>()) {
+  const Bindings::Table& binding = c->QueryTable(node);
+  if (!binding.table || (search_ && search_->empty)) {
     c->SetSource(c->New<ex::EmptySource>());
     return;
   }
-  const StringPool* pool = c->context().pool;
-  // The column each searched condition is on, and its value for this run.
-  core::FlexVector<const dataframe::Column*> kept =
-      c->KeepColumns(data.columns);
-  std::vector<const dataframe::Column*> columns;
-  std::vector<uint32_t> values;
-  for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
-    columns.push_back(kept[Position(search_->predicates[i].column)]);
-    values.push_back(*c->TakeParam(node, i));
-  }
-  // The searches of sorted columns come first: all of them for SortedSearch.
-  uint32_t sorted = search_->kind.Is<ScanSearch::IndexSearch>()
-                        ? search_->sorted
-                        : static_cast<uint32_t>(columns.size());
-  core::FlexVector<ex::SortedScan::Search> searches;
-  for (uint32_t i = 0; i < sorted; ++i) {
-    ex::SortedScan::Search search;
-    search.column = columns[i];
-    search.op = search_->predicates[i].op;
-    std::optional<ex::SortedScan::Search::Kind> kind =
-        SortedSearchKind(*columns[i], search.op);
-    PERFETTO_CHECK(kind);
-    search.kind = *kind;
-    search.param = values[i];
-    searches.push_back(std::move(search));
-  }
-  if (search_->kind.Is<ScanSearch::IndexSearch>()) {
-    // Rows are read in index order, so the table's order is lost.
-    PERFETTO_DCHECK(c->QueryScanDirection(node).Is<ex::Forwards>());
-    core::FlexVector<ex::IndexScan::Equality> equalities;
-    for (uint32_t i = sorted; i < columns.size(); ++i) {
-      equalities.push_back(
-          {columns[i], values[i], search_->predicates[i].op.Is<core::In>()});
+  core::FlexVector<ex::BoundSearchCondition> bound_conditions;
+  if (search_) {
+    bound_conditions.reserve(search_->predicates.size());
+    for (uint32_t i = 0; i < search_->predicates.size(); ++i) {
+      const WherePredicate& p = search_->predicates[i];
+      uint32_t table_col = binding.column_indices[Position(p.column)];
+      bound_conditions.push_back(ex::BoundSearchCondition{
+          table_col,
+          p.op,
+          *c->TakeParam(node, i),
+          search_->plan.steps[i].pruning_only,
+      });
     }
-    const dataframe::Index& index = data.indexes[search_->index];
-    c->Keep(index.permutation_vector());
-    c->SetSource(c->New<ex::IndexScan>(std::move(kept), index,
-                                       std::move(equalities),
-                                       std::move(searches), pool));
-    return;
   }
-  c->SetSource(c->New<ex::SortedScan>(std::move(kept), data.row_count,
-                                      std::move(searches), pool,
-                                      c->QueryScanDirection(node)));
+  c->SetSource(binding.table->MakeSource(
+      c->arena(), ex::ScanSpec{binding.column_indices,
+                               c->QueryScanDirection(node), bound_conditions}));
 }
 
 uint32_t Scan::Position(ColumnId column) const {
@@ -380,108 +280,32 @@ uint32_t Scan::Position(ColumnId column) const {
   return static_cast<uint32_t>(it - columns_.begin());
 }
 
-std::optional<Scan::SearchPlan> Scan::PlanSearch(
+std::optional<ex::SearchPlan> Scan::PlanSearch(
     base::Span<const Condition> conditions,
-    const Bindings::Dataframe& data) const {
-  if (conditions.empty()) {
+    const Bindings::Table& table) const {
+  if (conditions.empty() || !table.table) {
     return std::nullopt;
   }
-  SearchPlan plan;
-  // A condition no row can match leaves nothing to read.
-  for (const Condition& condition : conditions) {
-    if (condition.value &&
-        condition.value->validity ==
-            core::filter::CastFilterValueResult::kNoneMatch) {
-      plan.kind = ScanSearch::EmptySearch{};
-      for (uint32_t i = 0; i < conditions.size(); ++i) {
-        plan.answered.push_back(i);
-      }
-      return plan;
-    }
+  core::FlexVector<ex::SearchCondition> table_conditions;
+  table_conditions.reserve(conditions.size());
+  for (const Condition& cond : conditions) {
+    table_conditions.push_back(ex::SearchCondition{
+        table.column_indices[Position(cond.column)],
+        cond.op,
+    });
   }
-
-  // Each sorted column narrows the rows to a range, which stays in order. As
-  // in the dataframe's planner, an equality on a column with no duplicates
-  // leaves at most one row, which no index is worth searching for.
-  std::vector<uint8_t> unsearchable(conditions.size(), false);
-  core::RowModel rows(data.row_count);
-  for (uint32_t i = 0; i < conditions.size(); ++i) {
-    const dataframe::Column& column =
-        *data.columns[Position(conditions[i].column)];
-    if (!SortedSearchKind(column, conditions[i].op)) {
-      continue;
-    }
-    plan.answered.push_back(i);
-    unsearchable[i] = true;
-    if (conditions[i].op.Is<core::Eq>()) {
-      rows.ApplyEqualityFilter(column.duplicate_state,
-                               column.estimated_distinct);
-    }
-  }
-  auto sorted = static_cast<uint32_t>(plan.answered.size());
-
-  // An index then finds equalities on its leading columns, in index order
-  // rather than the dataframe's.
-  if (!data.indexes.empty() && rows.rows().max > 1) {
-    uint32_t best_index = std::numeric_limits<uint32_t>::max();
-    std::vector<uint32_t> best_specs;
-    for (uint32_t idx = 0; idx < data.indexes.size(); ++idx) {
-      std::vector<uint32_t> matched;
-      for (uint32_t col : data.indexes[idx].columns()) {
-        bool found = false;
-        for (uint32_t i = 0; i < conditions.size(); ++i) {
-          if (unsearchable[i]) {
-            continue;
-          }
-          uint32_t pos = Position(conditions[i].column);
-          if (data.column_indices[pos] != col ||
-              data.columns[pos]->storage.type().Is<core::Id>()) {
-            continue;
-          }
-          // An IN is only taken on the leading column and stops matching
-          // further index columns because its output is non-contiguous.
-          bool usable = conditions[i].op.Is<core::Eq>() ||
-                        (conditions[i].op.Is<core::In>() && matched.empty());
-          if (usable) {
-            matched.push_back(i);
-            found = true;
-            break;
-          }
-        }
-        if (!found || conditions[matched.back()].op.Is<core::In>()) {
-          break;
-        }
-      }
-      if (matched.size() > best_specs.size()) {
-        best_index = idx;
-        best_specs = std::move(matched);
-      }
-    }
-    if (best_index != std::numeric_limits<uint32_t>::max()) {
-      plan.kind = ScanSearch::IndexSearch{};
-      plan.index = best_index;
-      plan.sorted = sorted;
-      plan.answered.insert(plan.answered.end(), best_specs.begin(),
-                           best_specs.end());
-      return plan;
-    }
-  }
-  if (sorted == 0) {
-    return std::nullopt;
-  }
-  plan.kind = ScanSearch::SortedSearch{};
-  return plan;
+  return table.table->PlanSearch(table_conditions);
 }
 
 const OperationRegistration& Scan::registration() const {
   return kRegistration;
 }
 
-base::Status Scan::ResolveDataframes(const LogicalPlan&,
-                                     PlanNodeId self,
-                                     const Catalog* catalog,
-                                     const PlanKey* key,
-                                     Bindings* bindings) const {
+base::Status Scan::ResolveTables(const LogicalPlan&,
+                                 PlanNodeId self,
+                                 const Catalog* catalog,
+                                 const PlanKey* key,
+                                 Bindings* bindings) const {
   auto* data = std::get_if<Scan::Dataframe>(&source_);
   if (!data) {
     return base::OkStatus();
@@ -491,23 +315,23 @@ base::Status Scan::ResolveDataframes(const LogicalPlan&,
         "Pipeline: cannot resolve table '%s' without a catalog",
         data->name.c_str());
   }
-  const dataframe::Dataframe* dataframe = catalog->FindDataframe(data->name);
-  if (!dataframe) {
+  const ex::Scannable* table = catalog->FindScannable(data->name);
+  if (!table) {
     return base::ErrStatus("Pipeline: table '%.*s' no longer exists",
                            static_cast<int>(data->name.size()),
                            data->name.data());
   }
   // A plan written into SQL may be read after the table changed.
   if (key) {
-    const std::vector<std::string>& names = dataframe->column_names();
+    uint32_t col_count = table->column_count();
     TableStamp stamp(data->name);
     bool in_range = true;
     PERFETTO_NO_VECTORIZE_LOOP
     for (const ScanDataframeColumn& column : data->read) {
       uint32_t i = column.index;
-      in_range = in_range && i < names.size();
+      in_range = in_range && i < col_count;
       if (in_range) {
-        stamp.AddColumn(i, names[i], ColumnType(*dataframe, i));
+        stamp.AddColumn(i, table->column_name(i), ColumnTypeFor(*table, i));
       }
     }
     if (!in_range || stamp.Stamp(*key) != data->stamp) {
@@ -516,16 +340,15 @@ base::Status Scan::ResolveDataframes(const LogicalPlan&,
           static_cast<int>(data->name.size()), data->name.data());
     }
   }
-  bindings->dataframes[self] = BindingFor(*dataframe, *data);
+  bindings->tables[self] = BindingFor(*table, *data);
   return base::OkStatus();
 }
 
-base::Status Scan::BindDataframeArgs(
-    const LogicalPlan& plan,
-    PlanNodeId self,
-    base::Span<const dataframe::Dataframe* const> args,
-    StringPool* pool,
-    Bindings* bindings) const {
+base::Status Scan::BindTableArgs(const LogicalPlan& plan,
+                                 PlanNodeId self,
+                                 base::Span<const ex::Scannable* const> args,
+                                 StringPool*,
+                                 Bindings* bindings) const {
   const auto& scan = *this;
   const auto* arg = std::get_if<Scan::DataframeArg>(&scan.source_);
   if (!arg) {
@@ -534,65 +357,52 @@ base::Status Scan::BindDataframeArgs(
   if (arg->index >= args.size()) {
     return base::ErrStatus("Pipeline: no dataframe argument %u", arg->index);
   }
-  // A relation with no rows is passed as null: read it as empty columns.
-  std::optional<dataframe::Dataframe> empty;
-  const dataframe::Dataframe* dataframe = args[arg->index];
-  bool synthesized_empty = dataframe == nullptr;
-  bool by_index = !synthesized_empty && !arg->read.empty();
-  if (synthesized_empty) {
-    std::vector<std::string> names;
-    for (const NamedColumn& column : scan.columns_) {
-      names.push_back(plan.names().text(column.name));
+  const ex::Scannable* table = args[arg->index];
+  if (!table) {
+    // A relation with no rows is passed as null: read it as empty columns.
+    Bindings::Table data;
+    auto col_count = static_cast<uint32_t>(scan.columns_.size());
+    data.column_indices.reserve(col_count);
+    for (uint32_t pos = 0; pos < col_count; ++pos) {
+      bindings->types[scan.columns_[pos].id] = PlanType::Null();
+      data.column_indices.push_back(pos);
     }
-    dataframe::AdhocDataframeBuilder::Options options;
-    options.emit_auto_id = false;
-    ASSIGN_OR_RETURN(
-        empty, dataframe::AdhocDataframeBuilder(std::move(names), pool, options)
-                   .Build());
-    dataframe = &*empty;
+    bindings->tables[self] = std::move(data);
+    return base::OkStatus();
   }
+  bool by_index = !arg->read.empty();
   if (by_index && arg->read.size() != scan.columns_.size()) {
     return base::ErrStatus(
         "Pipeline: invalid column mapping for dataframe argument %u",
         arg->index);
   }
-  Bindings::Dataframe data;
-  data.columns.reserve(scan.columns_.size());
+  Bindings::Table data;
   data.column_indices.reserve(scan.columns_.size());
   for (uint32_t pos = 0; pos < scan.columns_.size(); ++pos) {
     const NamedColumn& column = scan.columns_[pos];
-    uint32_t df_col = 0;
-    if (synthesized_empty) {
-      df_col = pos;
-    } else if (by_index) {
-      df_col = arg->read[pos];
-      if (df_col >= dataframe->column_count()) {
+    uint32_t table_col = 0;
+    if (by_index) {
+      table_col = arg->read[pos];
+      if (table_col >= table->column_count()) {
         return base::ErrStatus(
             "Pipeline: dataframe argument %u column index %u out of range",
-            arg->index, df_col);
+            arg->index, table_col);
       }
     } else {
       const std::string& name = plan.names().text(column.name);
-      std::optional<uint32_t> i = FindNonHiddenColumn(*dataframe, name);
+      std::optional<uint32_t> i = FindNonHiddenColumn(*table, name);
       if (!i) {
         return base::ErrStatus(
             "Pipeline: dataframe argument %u has no column '%s'", arg->index,
             name.c_str());
       }
-      df_col = *i;
+      table_col = *i;
     }
-    // The dataframe may have been built or mutated after the plan was written,
-    // so it decides what each column holds.
-    bindings->types[column.id] = ColumnType(*dataframe, df_col);
-    data.columns.push_back(dataframe->shared_column(df_col));
-    data.column_indices.push_back(df_col);
+    bindings->types[column.id] = ColumnTypeFor(*table, table_col);
+    data.column_indices.push_back(table_col);
   }
-  data.row_count = dataframe->row_count();
-  for (const dataframe::Index& index : dataframe->indexes()) {
-    data.indexes.push_back(index.Copy());
-  }
-  bindings->dataframes[self] = std::move(data);
-
+  data.table = table;
+  bindings->tables[self] = std::move(data);
   return base::OkStatus();
 }
 

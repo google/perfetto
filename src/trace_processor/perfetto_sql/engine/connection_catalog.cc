@@ -25,7 +25,8 @@
 #include <sqlite3.h>
 
 #include "src/perfetto_sql/analysis/relation.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/perfetto_sql/schema/type_mapping.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_column.h"
@@ -61,8 +62,8 @@ ConnectionCatalog::ConnectionCatalog(PerfettoSqlConnection* connection)
 
 std::optional<analysis::LeafRelation> ConnectionCatalog::FindLeafRelation(
     std::string_view name) const {
-  const dataframe::Dataframe* dataframe = connection_->GetDataframeOrNull(name);
-  if (!dataframe) {
+  const core::exec::Scannable* table = connection_->GetScannableOrNull(name);
+  if (!table) {
     // A view is expanded instead, so its columns are traced through it.
     if (FindViewSql(name)) {
       return std::nullopt;
@@ -79,12 +80,14 @@ std::optional<analysis::LeafRelation> ConnectionCatalog::FindLeafRelation(
   }
   analysis::LeafRelation relation;
   relation.name = name;
-  const std::vector<std::string>& columns = dataframe->column_names();
-  relation.columns.reserve(columns.size());
-  for (uint32_t i = 0; i < columns.size(); ++i) {
+  uint32_t col_count = table->column_count();
+  relation.columns.reserve(col_count);
+  for (uint32_t i = 0; i < col_count; ++i) {
+    std::string_view col_name = table->column_name(i);
     relation.columns.push_back(
-        {columns[i], sql_schema::ToAnalysisType(dataframe->column_type(i)),
-         dataframe::IsHiddenColumn(columns[i])});
+        {std::string(col_name),
+         sql_schema::ToAnalysisType(table->column_info(i).type),
+         core::dataframe::IsHiddenColumn(col_name)});
   }
   return relation;
 }
@@ -106,9 +109,9 @@ std::optional<std::string> ConnectionCatalog::FindViewSql(
   return sql ? std::make_optional(std::string(sql)) : std::nullopt;
 }
 
-const dataframe::Dataframe* ConnectionCatalog::FindDataframe(
+const core::exec::Scannable* ConnectionCatalog::FindScannable(
     std::string_view name) const {
-  return connection_->GetDataframeOrNull(name);
+  return connection_->GetScannableOrNull(name);
 }
 
 }  // namespace perfetto::trace_processor

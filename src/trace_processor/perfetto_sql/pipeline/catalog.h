@@ -21,24 +21,24 @@
 #include <optional>
 #include <string_view>
 
-#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/scannable.h"
 
 namespace perfetto::trace_processor::pipeline {
 
-// Lookup interface for named dataframes referenced by Builder::ScanTable.
+// Lookup interface for named tables referenced by Builder::ScanTable.
 class Catalog {
  public:
   virtual ~Catalog();
 
-  // Dataframe registered as `name`, or null.
-  virtual const dataframe::Dataframe* FindDataframe(
+  // Table registered as `name`, or null.
+  virtual const core::exec::Scannable* FindScannable(
       std::string_view name) const = 0;
 };
 
-// Returns the index of the non-hidden column named `name` in `dataframe`, or
+// Returns the index of the non-hidden column named `name` in `scannable`, or
 // nullopt if none matches.
 std::optional<uint32_t> FindNonHiddenColumn(
-    const dataframe::Dataframe& dataframe,
+    const core::exec::Scannable& scannable,
     std::string_view name);
 
 }  // namespace perfetto::trace_processor::pipeline

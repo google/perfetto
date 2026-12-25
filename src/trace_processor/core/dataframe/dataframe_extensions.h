@@ -23,6 +23,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 
 // Operations on a Dataframe which run as pipeline queries.
@@ -48,9 +49,9 @@ struct DataframeQuery {
   base::Span<const uint32_t> outputs;
 };
 
-// Builds the statement answering `query` on `dataframe`, which it reads as
+// Builds the statement answering `query` on `table`, which it reads as
 // `ExecutionContext::args[0]`.
-pipeline::PreparedStatement BuildStatement(const Dataframe& dataframe,
+pipeline::PreparedStatement BuildStatement(const core::exec::Scannable& table,
                                            const DataframeQuery& query);
 
 // Makes an index which can speed up operations on `dataframe`. Note that this

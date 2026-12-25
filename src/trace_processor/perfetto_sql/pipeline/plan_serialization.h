@@ -33,7 +33,7 @@
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
@@ -81,24 +81,21 @@ base::StatusOr<BoundPlan> DeserializePlan(std::string_view,
 // wrote, to those in `catalog`.
 base::StatusOr<BoundPlan> ResolveCompiledPlan(LogicalPlan, const Catalog&);
 
-// Binds each scan of a dataframe argument to `args[i]`, the dataframe the
+// Binds each scan of a positional table argument to `args[i]`, the table the
 // plan is passed as its i-th argument when it runs, and types the scan's
-// columns as the dataframe does. A null argument is a relation with no rows.
-// Anyone can pass dataframes to a plan in SQL, so each must have the columns
-// the plan reads from it.
-base::Status BindDataframeArgs(
-    BoundPlan* bound,
-    base::Span<const dataframe::Dataframe* const> args,
-    StringPool* pool);
+// columns as the table does. A null argument is a relation with no rows.
+base::Status BindTableArgs(BoundPlan* bound,
+                           base::Span<const core::exec::Scannable* const> args,
+                           StringPool* pool);
 
 // Unified internal binding entry point: resolves any catalog-named scans
 // against `catalog` (checking table stamps against `key` when non-null) and
-// attaches any positional dataframe arguments from `args`.
+// attaches any positional table arguments from `args`.
 base::StatusOr<BoundPlan> BindPlan(
     LogicalPlan plan,
     const Catalog* catalog,
     const PlanKey* key,
-    base::Span<const dataframe::Dataframe* const> args,
+    base::Span<const core::exec::Scannable* const> args,
     StringPool* pool);
 
 // -----------------------------------------------------------------------------

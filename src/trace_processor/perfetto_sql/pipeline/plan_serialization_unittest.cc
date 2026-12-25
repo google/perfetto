@@ -139,7 +139,7 @@ TEST_F(PlanSerializationTest, PlansRoundTrip) {
     auto read = Deserialize(Serialize(sql));
     ASSERT_TRUE(read.ok()) << sql << ": " << read.status().message();
     auto args = DataframeArgs(dataframes_);
-    ASSERT_TRUE(BindDataframeArgs(&*read, args, &pool_).ok()) << sql;
+    ASSERT_TRUE(BindTableArgs(&*read, args.span(), &pool_).ok()) << sql;
     ASSERT_TRUE(RunBoundPasses(&*read, {&pool_}).ok());
     EXPECT_TRUE(Lower(&*read, {&pool_})) << sql;
   }
@@ -188,7 +188,7 @@ TEST_F(PlanSerializationTest, UnstampedPlansAreRefused) {
 }
 
 TEST_F(PlanSerializationTest, PlansWithTooManyOutputsAreNotWritten) {
-  const dataframe::Dataframe* df = catalog_.FindDataframe("df");
+  const core::exec::Scannable* df = catalog_.FindScannable("df");
   ASSERT_NE(df, nullptr);
   auto make_stmt = [&](uint32_t output_count) {
     Builder b;

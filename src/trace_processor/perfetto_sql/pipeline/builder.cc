@@ -137,7 +137,7 @@ Expr Builder::MakeExpr(base::Span<const core::exec::ExprStep> nodes,
   return expr;
 }
 
-Builder::ScanResult Builder::Scan(const core::dataframe::Dataframe& schema,
+Builder::ScanResult Builder::Scan(const core::exec::Scannable& schema,
                                   base::Span<const uint32_t> column_indices) {
   PERFETTO_CHECK(plan_ != nullptr);
   PERFETTO_CHECK(!has_sql_scan_);
@@ -150,10 +150,9 @@ Builder::ScanResult Builder::Scan(const core::dataframe::Dataframe& schema,
   std::vector<NamedColumn> out_cols;
   out_cols.reserve(count);
   for (uint32_t i = 0; i < count; ++i) {
-    uint32_t df_col = column_indices[i];
-    NameId name = plan_->names().Intern(schema.column_names()[df_col]);
-    ColumnId col_id =
-        plan_->AddColumn(name, Scan::ColumnTypeFor(schema, df_col));
+    uint32_t col = column_indices[i];
+    NameId name = plan_->names().Intern(schema.column_name(col));
+    ColumnId col_id = plan_->AddColumn(name, Scan::ColumnTypeFor(schema, col));
     NamedColumn named{name, col_id};
     scan.columns_[i] = named;
     out_cols.push_back(named);
@@ -163,19 +162,19 @@ Builder::ScanResult Builder::Scan(const core::dataframe::Dataframe& schema,
   return {Relation{node}, std::move(out_cols)};
 }
 
-Builder::ScanResult Builder::Scan(const core::dataframe::Dataframe& schema) {
+Builder::ScanResult Builder::Scan(const core::exec::Scannable& schema) {
   std::vector<uint32_t> indices;
-  const std::vector<std::string>& names = schema.column_names();
-  indices.reserve(names.size());
-  for (uint32_t i = 0; i < names.size(); ++i) {
-    if (!core::dataframe::IsHiddenColumn(names[i])) {
+  uint32_t count = schema.column_count();
+  indices.reserve(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!core::dataframe::IsHiddenColumn(schema.column_name(i))) {
       indices.push_back(i);
     }
   }
   return Scan(schema, indices);
 }
 
-Builder::ScanResult Builder::ScanTable(const core::dataframe::Dataframe& schema,
+Builder::ScanResult Builder::ScanTable(const core::exec::Scannable& schema,
                                        std::string_view table_name,
                                        base::Span<const TableColumn> columns) {
   PERFETTO_CHECK(plan_ != nullptr);
@@ -189,12 +188,12 @@ Builder::ScanResult Builder::ScanTable(const core::dataframe::Dataframe& schema,
   out_cols.reserve(count);
   for (uint32_t i = 0; i < count; ++i) {
     const TableColumn& col = columns[i];
-    NameId df_name = plan_->names().Intern(schema.column_names()[col.index]);
+    NameId col_name = plan_->names().Intern(schema.column_name(col.index));
     ColumnId col_id =
         plan_->AddColumn(col.name, Scan::ColumnTypeFor(schema, col.index));
     NamedColumn named{col.name, col_id};
     scan.columns_[i] = named;
-    source.read[i] = {col.index, df_name};
+    source.read[i] = {col.index, col_name};
     out_cols.push_back(named);
   }
   scan.source_ = source;

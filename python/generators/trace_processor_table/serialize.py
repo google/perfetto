@@ -68,7 +68,7 @@ class ColumnSerializer:
       return ''
 
     if self.col.cpp_access_duration == CppAccessDuration.PRE_FINALIZATION_ONLY:
-      dcheck = 'PERFETTO_DCHECK(!dataframe_->finalized());'
+      dcheck = 'PERFETTO_DCHECK(!cursor_.is_immutable());'
     else:
       dcheck = ''
 
@@ -104,120 +104,96 @@ class ColumnSerializer:
       return cursor_.GetCellUnchecked<ColumnIndex::{self.name}>(kSpec);
     }}'''
 
-  def cursor_setter(self) -> Optional[str]:
-    if self.col.cpp_access == CppAccess.NONE or self.col.cpp_access == CppAccess.READ:
-      return ''
-    if self.col.cpp_access_duration == CppAccessDuration.PRE_FINALIZATION_ONLY:
-      dcheck = 'PERFETTO_DCHECK(!dataframe_->finalized());'
-    else:
-      dcheck = ''
-    if self.is_optional and self.is_id_type and not self.is_no_transform_id:
-      return f'''
-      void set_{self.name}({self.cpp_type_with_optionality} res) {{
-        {dcheck}
-        auto res_value = res ? std::make_optional(res->value) : std::nullopt;
-        cursor_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, res_value);
-      }}'''
-    if self.is_optional and self.is_string:
-      return f'''
-      void set_{self.name}({self.cpp_type_with_optionality} res) {{
-        {dcheck}
-        cursor_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, res);
-    }}'''
-    if self.is_string:
-      return f'''
-      void set_{self.name}({self.cpp_type_with_optionality} res) {{
-        {dcheck}
-        cursor_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, std::make_optional(res));
-    }}'''
-    if self.is_id_type and not self.is_no_transform_id:
-      return f'''
-      void set_{self.name}({self.cpp_type_with_optionality} res) {{
-        {dcheck}
-        cursor_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, res.value);
-      }}'''
-    return f'''
-    void set_{self.name}({self.cpp_type_with_optionality} res) {{
-        {dcheck}
-      cursor_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, res);
-    }}'''
-
-  def row_reference_getter(self) -> str:
+  def _dataframe_getter(self, df_expr: str, row_expr: str) -> str:
     if self.col.cpp_access == CppAccess.NONE:
       return ''
     if self.col.cpp_access_duration == CppAccessDuration.PRE_FINALIZATION_ONLY:
-      dcheck = 'PERFETTO_DCHECK(!table_->dataframe_.finalized());'
+      dcheck = f'PERFETTO_DCHECK(!{df_expr}.finalized());'
     else:
       dcheck = ''
+    get_expr = f'{df_expr}.template GetCellUnchecked<ColumnIndex::{self.name}>(kSpec, {row_expr})'
     if self.is_optional and self.is_id_type:
       return f'''
       {self.cpp_type_with_optionality} {self.name}() const {{
         {dcheck}
-        auto res = table_->dataframe_.template GetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_);
+        auto res = {get_expr};
         return res ? std::make_optional({self.cpp_type_non_optional}{{*res}}) : std::nullopt;
       }}'''
     if self.is_optional and self.is_string:
       return f'''
       {self.cpp_type_with_optionality} {self.name}() const {{
         {dcheck}
-        return table_->dataframe_.template GetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_);
+        return {get_expr};
       }}'''
     if self.is_string:
       return f'''
       {self.cpp_type_with_optionality} {self.name}() const {{
         {dcheck}
-        auto res = table_->dataframe_.template GetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_);
+        auto res = {get_expr};
         return res ? *res : StringPool::Id::Null();
       }}'''
     if self.is_id_type:
       return f'''
       {self.cpp_type_with_optionality} {self.name}() const {{
         {dcheck}
-        return {self.cpp_type_non_optional}{{table_->dataframe_.template GetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_)}};
+        return {self.cpp_type_non_optional}{{{get_expr}}};
       }}'''
     return f'''
     {self.cpp_type_with_optionality} {self.name}() const {{
       {dcheck}
-      return table_->dataframe_.template GetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_);
+      return {get_expr};
     }}'''
 
-  def row_reference_setter(self) -> Optional[str]:
+  def _dataframe_setter(self, df_expr: str, row_expr: str) -> str:
     if self.col.cpp_access == CppAccess.NONE or self.col.cpp_access == CppAccess.READ:
       return ''
     if self.col.cpp_access_duration == CppAccessDuration.PRE_FINALIZATION_ONLY:
-      dcheck = 'PERFETTO_DCHECK(!table_->dataframe_.finalized());'
+      dcheck = f'PERFETTO_DCHECK(!{df_expr}.finalized());'
     else:
       dcheck = ''
+    set_prefix = f'{df_expr}.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, {row_expr}, '
     if self.is_optional and self.is_id_type and not self.is_no_transform_id:
       return f'''
       void set_{self.name}({self.cpp_type_with_optionality} res) {{
         {dcheck}
         auto res_value = res ? std::make_optional(res->value) : std::nullopt;
-        table_->dataframe_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_, res_value);
+        {set_prefix}res_value);
       }}'''
     if self.is_optional and self.is_string:
       return f'''
       void set_{self.name}({self.cpp_type_with_optionality} res) {{
         {dcheck}
-        table_->dataframe_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_, res);
-    }}'''
+        {set_prefix}res);
+      }}'''
     if self.is_string:
       return f'''
       void set_{self.name}({self.cpp_type_with_optionality} res) {{
         {dcheck}
-        table_->dataframe_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_, std::make_optional(res));
-    }}'''
+        {set_prefix}std::make_optional(res));
+      }}'''
     if self.is_id_type and not self.is_no_transform_id:
       return f'''
       void set_{self.name}({self.cpp_type_with_optionality} res) {{
         {dcheck}
-        table_->dataframe_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_, res.value);
+        {set_prefix}res.value);
       }}'''
     return f'''
     void set_{self.name}({self.cpp_type_with_optionality} res) {{
       {dcheck}
-      table_->dataframe_.SetCellUnchecked<ColumnIndex::{self.name}>(kSpec, row_, res);
+      {set_prefix}res);
     }}'''
+
+  def mutable_cursor_getter(self) -> str:
+    return self._dataframe_getter('(*dataframe_)', 'cursor_.RowIndex()')
+
+  def cursor_setter(self) -> str:
+    return self._dataframe_setter('(*dataframe_)', 'cursor_.RowIndex()')
+
+  def row_reference_getter(self) -> str:
+    return self._dataframe_getter('table_->dataframe_', 'row_')
+
+  def row_reference_setter(self) -> str:
+    return self._dataframe_setter('table_->dataframe_', 'row_')
 
   def colindex_member(self) -> str:
     return f'static constexpr uint32_t {self.name} = {self.col_index}'
@@ -377,6 +353,8 @@ inline constexpr uint32_t k{self.table_name}ColumnCount = {col_count};
         ColumnSerializer.row_reference_setter, delimiter='\n    ')
     cursor_getter = self.foreach_col(
         ColumnSerializer.cursor_getter, delimiter='\n')
+    mutable_cursor_getter = self.foreach_col(
+        ColumnSerializer.mutable_cursor_getter, delimiter='\n')
     cursor_setter = self.foreach_col(
         ColumnSerializer.cursor_setter, delimiter='\n')
     insert_argvalue = self.foreach_col(
@@ -450,12 +428,20 @@ class {self.table_name} {{
   }};
   class ConstCursor {{
    public:
+    explicit ConstCursor(const core::exec::Scannable& scannable,
+                         std::vector<dataframe::FilterSpec> filters = {{}},
+                         std::vector<dataframe::SortSpec> sorts = {{}},
+                         std::vector<uint32_t> output_columns = {{}})
+      : cursor_(&scannable,
+                std::move(filters),
+                std::move(sorts),
+                std::move(output_columns)) {{}}
+
     explicit ConstCursor(const dataframe::Dataframe& df,
                          std::vector<dataframe::FilterSpec> filters,
                          std::vector<dataframe::SortSpec> sorts)
-      : dataframe_(&df), cursor_(&df, std::move(filters), std::move(sorts)) {{
-      base::ignore_result(dataframe_);
-    }}
+      : owned_scannable_(std::in_place, &df),
+        cursor_(&*owned_scannable_, std::move(filters), std::move(sorts)) {{}}
 
     PERFETTO_ALWAYS_INLINE void Execute() {{ cursor_.ExecuteUnchecked(); }}
     PERFETTO_ALWAYS_INLINE bool Eof() const {{ return cursor_.Eof(); }}
@@ -477,7 +463,7 @@ class {self.table_name} {{
     {cursor_getter}
 
    private:
-    const dataframe::Dataframe* dataframe_;
+    std::optional<core::exec::DataframeScannable> owned_scannable_;
     dataframe::TypedCursor cursor_;
   }};
   class Cursor {{
@@ -485,7 +471,12 @@ class {self.table_name} {{
     explicit Cursor(dataframe::Dataframe& df,
                     std::vector<dataframe::FilterSpec> filters,
                     std::vector<dataframe::SortSpec> sorts)
-      : dataframe_(&df), cursor_(&df, std::move(filters), std::move(sorts)) {{
+      : dataframe_(&df),
+        scannable_(&df),
+        cursor_(&scannable_,
+                std::move(filters),
+                std::move(sorts),
+                {{ColumnIndex::id}}) {{
       base::ignore_result(dataframe_);
     }}
 
@@ -507,11 +498,12 @@ class {self.table_name} {{
     }}
     void Reset() {{ cursor_.Reset(); }}
 
-    {cursor_getter}
+    {mutable_cursor_getter}
     {cursor_setter}
 
    private:
     dataframe::Dataframe* dataframe_;
+    core::exec::DataframeScannable scannable_;
     dataframe::TypedCursor cursor_;
   }};
   class Iterator {{
@@ -675,6 +667,7 @@ def serialize_header(ifdef_guard: str, tables: list[ParsedTable],
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "{fwd_header_str}"
 
 {include_paths_str}

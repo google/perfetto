@@ -296,36 +296,53 @@ void Where::Rewrite(BoundPlan* bound,
       continue;
     }
     values[i] = PlanValue(*p, conjunct, *type, *context.pool);
+    // A constant predicate that can never match yields 0 rows regardless of
+    // the underlying Scannable implementation.
+    if (values[i].state.Is<PlannedParam::ConstantParam>() &&
+        values[i].value.validity ==
+            core::filter::CastFilterValueResult::kNoneMatch) {
+      ScanSearch search;
+      search.empty = true;
+      scan.SetSearch(std::move(search));
+      PlanNodeInputs(bound, scan_id, context);
+      plan.Bypass(self);
+      return;
+    }
     predicates.push_back(*p);
     predicate_indices.push_back(i);
-    conditions.push_back({p->column, p->op,
-                          values[i].state.Is<PlannedParam::ConstantParam>()
-                              ? &values[i].value
-                              : nullptr});
+    conditions.push_back({p->column, p->op});
   }
   if (conditions.empty()) {
     return;
   }
-  std::optional<Scan::SearchPlan> searched =
-      scan.PlanSearch(conditions, *bound->bindings.dataframes[scan_id]);
+  std::optional<ex::SearchPlan> searched =
+      scan.PlanSearch(conditions, *bound->bindings.tables[scan_id]);
   if (!searched) {
     bound->planned[self].params = std::move(values);
     return;
   }
 
-  // The answered predicates move into the scan with their values.
+  // Answered predicates move into the scan; pruning-only predicates are also
+  // passed to the scan while remaining in post-scan Filter.
   ScanSearch search;
-  search.kind = searched->kind;
-  search.index = searched->index;
-  search.sorted = searched->sorted;
   std::vector<PlannedParam>& scan_values = bound->planned[scan_id].params;
   std::vector<bool> moved(where.conjuncts_.size(), false);
-  for (uint32_t j : searched->answered) {
+  for (const ex::SearchPlan::Step& step : searched->steps) {
+    uint32_t j = step.condition_index;
     uint32_t i = predicate_indices[j];
-    moved[i] = true;
     search.predicates.push_back(predicates[j]);
-    scan_values.push_back(std::move(values[i]));
+    if (step.pruning_only) {
+      std::optional<core::StorageType> type =
+          bound->planned[scan_id].output.TypeOf(predicates[j].column).storage();
+      PERFETTO_DCHECK(type);
+      scan_values.push_back(
+          PlanValue(predicates[j], where.conjuncts_[i], *type, *context.pool));
+    } else {
+      moved[i] = true;
+      scan_values.push_back(std::move(values[i]));
+    }
   }
+  search.plan = std::move(*searched);
   scan.SetSearch(std::move(search));
   PlanNodeInputs(bound, scan_id, context);
   std::vector<Expr> kept;

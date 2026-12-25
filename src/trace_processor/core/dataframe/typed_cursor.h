@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -30,20 +32,23 @@
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/variant.h"
 #include "perfetto/public/compiler.h"
+#include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/null_types.h"
+#include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/util/slab.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 
-class Dataframe;
-
-// A typed cursor which allows typed access and mutation of dataframe cells
-// while iterating over the rows of the dataframe.
+// A read-only typed cursor over any core::exec::Scannable.
 class TypedCursor {
  public:
+  static constexpr uint32_t kInvalidCol = std::numeric_limits<uint32_t>::max();
+
   using FilterValue =
       std::variant<std::nullptr_t, int64_t, double, const char*>;
 
@@ -96,21 +101,18 @@ class TypedCursor {
     FilterValueListState* filter_value_list_states_;
   };
 
-  TypedCursor(const Dataframe* dataframe,
+  // Read-only cursor over any Scannable. If `output_columns` is empty, all
+  // columns of the table are projected.
+  TypedCursor(const core::exec::Scannable* scannable,
               std::vector<FilterSpec> filter_specs,
-              std::vector<SortSpec> sort_specs)
-      : TypedCursor(dataframe,
-                    std::move(filter_specs),
-                    std::move(sort_specs),
-                    false) {}
-
-  TypedCursor(Dataframe* dataframe,
-              std::vector<FilterSpec> filter_specs,
-              std::vector<SortSpec> sort_specs)
-      : TypedCursor(dataframe,
-                    std::move(filter_specs),
-                    std::move(sort_specs),
-                    true) {}
+              std::vector<SortSpec> sort_specs,
+              std::vector<uint32_t> output_columns = {})
+      : scannable_(scannable),
+        output_columns_(std::move(output_columns)),
+        filter_specs_(std::move(filter_specs)),
+        sort_specs_(std::move(sort_specs)) {
+    InitFilterState();
+  }
 
   ~TypedCursor();
 
@@ -123,6 +125,10 @@ class TypedCursor {
   // Sets the filter value at the given index for the current query plan.
   PERFETTO_ALWAYS_INLINE void SetFilterValueUnchecked(uint32_t index,
                                                       uint32_t value) {
+    SetFilterValueInternal(index, int64_t(value));
+  }
+  PERFETTO_ALWAYS_INLINE void SetFilterValueUnchecked(uint32_t index,
+                                                      int32_t value) {
     SetFilterValueInternal(index, int64_t(value));
   }
   PERFETTO_ALWAYS_INLINE void SetFilterValueUnchecked(uint32_t index,
@@ -150,13 +156,11 @@ class TypedCursor {
 
   // Executes the current query plan against the specified filter values and
   // populates the cursor with the results.
-  //
-  // See `SetFilterValueUnchecked` for details on how to set the filter
-  // values.
   void ExecuteUnchecked();
 
-  // Returns the current row index.
+  // Returns the current row index (requires an Id column to be projected).
   PERFETTO_ALWAYS_INLINE uint32_t RowIndex() const {
+    PERFETTO_DCHECK(id_batch_col_ != kInvalidCol);
     uint32_t row = kept_ ? kept_[index_] : index_;
     return ids_ ? ids_[row] : first_id_ + row;
   }
@@ -171,53 +175,100 @@ class TypedCursor {
   // Returns true if the cursor has reached the end of the result set.
   PERFETTO_ALWAYS_INLINE bool Eof() const { return index_ == size_; }
 
-  // Resets the cursor to the initial state. This frees any resources the
-  // cursor may have allocated and prepares it for a new query execution.
+  // Resets the cursor to the initial state, freeing any cached plan state.
   void Reset();
 
-  // Calls `Dataframe:GetCellUnchecked` for the current row and specified
-  // column.
-  template <size_t C, typename D>
-  PERFETTO_ALWAYS_INLINE auto GetCellUnchecked(const D& spec) const {
-    return dataframe_->GetCellUnchecked<C>(spec, RowIndex());
-  }
+  const core::exec::Scannable* scannable() const { return scannable_; }
+  bool is_immutable() const { return scannable_->is_immutable(); }
 
-  // Calls `Dataframe:SetCellUnchecked` for the current row, specified column
-  // and the given `value`.
+  // Reads the cell for the current row and specified column.
   template <size_t C, typename D>
-  PERFETTO_ALWAYS_INLINE void SetCellUnchecked(
-      const D& spec,
-      const typename D::template column_spec<C>::mutate_type& value) {
-    PERFETTO_DCHECK(mutable_);
-    const_cast<Dataframe*>(dataframe_)
-        ->SetCellUnchecked<C>(spec, RowIndex(), value);
+  PERFETTO_ALWAYS_INLINE auto GetCellUnchecked(const D&) const {
+    using ColumnSpec = std::tuple_element_t<C, typename D::columns>;
+    using T = typename ColumnSpec::type;
+    using N = typename ColumnSpec::null_storage_type;
+    uint32_t batch_col = col_to_batch_[C];
+    PERFETTO_DCHECK(batch_col != kInvalidCol);
+    uint32_t row = kept_ ? kept_[index_] : index_;
+    return GetCellFromView<T, N>(batch_->column(batch_col), row);
   }
 
  private:
-  TypedCursor(const Dataframe* dataframe,
-              std::vector<FilterSpec> filter_specs,
-              std::vector<SortSpec> sort_specs,
-              bool mut)
-      : dataframe_(dataframe),
-        filter_specs_(std::move(filter_specs)),
-        sort_specs_(std::move(sort_specs)),
-        mutable_(mut),
-        mutation_columns_(core::Slab<uint32_t>::Alloc(filter_specs_.size() +
-                                                      sort_specs_.size())) {
+  template <typename T>
+  static PERFETTO_ALWAYS_INLINE auto ReadViewValue(
+      const core::exec::ColumnView& view,
+      uint32_t row) {
+    if constexpr (std::is_same_v<T, Id>) {
+      return view.At<uint32_t>(row);
+    } else if constexpr (std::is_same_v<T, Uint32>) {
+      if (PERFETTO_LIKELY(view.type().Is<Uint32>() || view.type().Is<Id>())) {
+        return view.At<uint32_t>(row);
+      }
+      PERFETTO_DCHECK(view.type().Is<Int64>());
+      return static_cast<uint32_t>(view.At<int64_t>(row));
+    } else if constexpr (std::is_same_v<T, Int32>) {
+      if (PERFETTO_LIKELY(view.type().Is<Int32>())) {
+        return view.At<int32_t>(row);
+      }
+      PERFETTO_DCHECK(view.type().Is<Int64>());
+      return static_cast<int32_t>(view.At<int64_t>(row));
+    } else if constexpr (std::is_same_v<T, Int64>) {
+      if (PERFETTO_LIKELY(view.type().Is<Int64>())) {
+        return view.At<int64_t>(row);
+      }
+      if (view.type().Is<Uint32>() || view.type().Is<Id>()) {
+        return static_cast<int64_t>(view.At<uint32_t>(row));
+      }
+      PERFETTO_DCHECK(view.type().Is<Int32>());
+      return static_cast<int64_t>(view.At<int32_t>(row));
+    } else if constexpr (std::is_same_v<T, Double>) {
+      PERFETTO_DCHECK(view.type().Is<Double>());
+      return view.At<double>(row);
+    } else if constexpr (std::is_same_v<T, String>) {
+      PERFETTO_DCHECK(view.type().Is<String>());
+      return view.At<StringPool::Id>(row);
+    } else {
+      static_assert(std::is_same_v<T, Id>, "Unsupported column storage type");
+    }
+  }
+
+  template <typename T, typename N>
+  static PERFETTO_ALWAYS_INLINE auto GetCellFromView(
+      const core::exec::ColumnView& view,
+      uint32_t row) {
+    if constexpr (std::is_same_v<N, NonNull>) {
+      auto result = ReadViewValue<T>(view, row);
+      if constexpr (std::is_same_v<T, String>) {
+        PERFETTO_DCHECK(!result.is_null());
+      }
+      return result;
+    } else if constexpr (std::is_same_v<N, Nullable>) {
+      using Ret = decltype(ReadViewValue<T>(view, row));
+      if (!view.IsValid(row)) {
+        return static_cast<std::optional<Ret>>(std::nullopt);
+      }
+      auto result = ReadViewValue<T>(view, row);
+      if constexpr (std::is_same_v<T, String>) {
+        if (result.is_null()) {
+          return static_cast<std::optional<Ret>>(std::nullopt);
+        }
+      }
+      return std::make_optional(result);
+    } else {
+      static_assert(std::is_same_v<N, NonNull>,
+                    "Unsupported null storage type");
+    }
+  }
+
+  void InitFilterState() {
     filter_values_ = core::Slab<FilterValue>::Alloc(filter_specs_.size());
     filter_value_list_states_ =
         core::Slab<FilterValueListState>::Alloc(filter_specs_.size());
     std::fill(filter_values_.begin(), filter_values_.end(), FilterValue{});
     std::fill(filter_value_list_states_.begin(),
               filter_value_list_states_.end(), FilterValueListState{});
-    uint32_t i = 0;
     for (auto& spec : filter_specs_) {
-      // Each filter compares with the value set at its `source_index`.
       spec.value_index = spec.source_index;
-      mutation_columns_[i++] = spec.col;
-    }
-    for (const auto& spec : sort_specs_) {
-      mutation_columns_[i++] = spec.col;
     }
   }
 
@@ -229,46 +280,33 @@ class TypedCursor {
   PERFETTO_NO_INLINE void PrepareCursorInternal();
   PERFETTO_NO_INLINE void NextBatch();
 
-  bool NeedsPrepareCursor() const {
-    if (PERFETTO_UNLIKELY(last_execution_generation_ !=
-                          dataframe_->replacement_generation())) {
-      return true;
-    }
-    return PERFETTO_UNLIKELY(!prepared_finalized_ &&
-                             last_execution_mutation_count_ != GetMutations());
+  PERFETTO_ALWAYS_INLINE bool NeedsPrepareCursor() const {
+    return PERFETTO_UNLIKELY(!batches_.has_value() ||
+                             last_version_ != scannable_->version());
   }
 
-  uint64_t GetMutations() const {
-    uint64_t mutations = dataframe_->non_column_mutations();
-    for (uint32_t col : mutation_columns_) {
-      mutations += dataframe_->column(col).mutations;
-    }
-    return mutations;
-  }
+  const core::exec::Scannable* scannable_ = nullptr;
+  std::vector<uint32_t> output_columns_;
 
-  const Dataframe* dataframe_;
   core::Slab<FilterValue> filter_values_;
   core::Slab<FilterValueListState> filter_value_list_states_;
   std::vector<FilterSpec> filter_specs_;
   std::vector<SortSpec> sort_specs_;
-  bool mutable_;
-  bool prepared_finalized_ = false;
   std::optional<pipeline::BatchIterator> batches_;
   pipeline::ParamBindings<Fetcher> params_;
+
   // The batch of results being read and the position in it. Row `i` of the
   // batch is row `kept_[i]` of its columns, or row `i` if `kept_` is null.
   // Its id is `ids_[row]`, or `first_id_ + row` if `ids_` is null.
   std::optional<pipeline::Batch> batch_;
+  core::Slab<uint32_t> col_to_batch_;
+  uint32_t id_batch_col_ = kInvalidCol;
   const uint16_t* kept_ = nullptr;
   const uint32_t* ids_ = nullptr;
   uint32_t first_id_ = 0;
   uint32_t index_ = 0;
   uint32_t size_ = 0;
-
-  core::Slab<uint32_t> mutation_columns_;
-  uint64_t last_execution_generation_ = std::numeric_limits<uint64_t>::max();
-  uint64_t last_execution_mutation_count_ =
-      std::numeric_limits<uint64_t>::max();
+  uint64_t last_version_ = std::numeric_limits<uint64_t>::max();
 };
 
 }  // namespace perfetto::trace_processor::core::dataframe

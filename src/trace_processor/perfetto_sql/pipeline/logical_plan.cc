@@ -181,25 +181,25 @@ std::vector<std::vector<InputColumn>> PlanOperation::CommonTypes() const {
   return {};
 }
 
-base::Status PlanOperation::ResolveDataframes(const LogicalPlan&,
-                                              PlanNodeId,
-                                              const Catalog*,
-                                              const PlanKey*,
-                                              Bindings*) const {
+base::Status PlanOperation::ResolveTables(const LogicalPlan&,
+                                          PlanNodeId,
+                                          const Catalog*,
+                                          const PlanKey*,
+                                          Bindings*) const {
   return base::OkStatus();
 }
 
-base::Status PlanOperation::BindDataframeArgs(
+base::Status PlanOperation::BindTableArgs(
     const LogicalPlan&,
     PlanNodeId,
-    base::Span<const core::dataframe::Dataframe* const>,
+    base::Span<const core::exec::Scannable* const>,
     StringPool*,
     Bindings*) const {
   return base::OkStatus();
 }
 
 BoundPlan::BoundPlan(LogicalPlan p) : plan(std::move(p)) {
-  bindings.dataframes.resize(plan.nodes().size());
+  bindings.tables.resize(plan.nodes().size());
   bindings.types.reserve(plan.columns().size());
   for (const PlanColumn& column : plan.columns()) {
     bindings.types.push_back(column.type);

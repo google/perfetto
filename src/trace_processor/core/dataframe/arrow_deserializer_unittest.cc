@@ -34,6 +34,7 @@
 #include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/util/decompressor.h"
 #include "src/trace_processor/util/flatbuffer_reader.h"
 #include "src/trace_processor/util/trace_blob_view_reader.h"
@@ -773,8 +774,9 @@ TEST(ArrowDeserializerTest, ReturnedDataframeSupportsIndexesAndCursors) {
   auto index = BuildIndex(dst, &indexed_column, &indexed_column + 1);
   ASSERT_OK(index);
   Dataframe indexed = dst.AddIndex(std::move(*index));
+  core::exec::DataframeScannable scannable(&indexed);
   TypedCursor cursor(
-      &indexed, std::vector<FilterSpec>{},
+      &scannable, std::vector<FilterSpec>{},
       std::vector<SortSpec>{{indexed_column, SortDirection::kAscending}});
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());

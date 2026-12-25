@@ -149,14 +149,14 @@ class PhysicalPlanTest : public ::testing::Test {
 
   // Binds `plan` as LowerReadingSql does, and runs the bound passes.
   base::StatusOr<BoundPlan> BindReadingSql(LogicalPlan plan) {
-    ASSIGN_OR_RETURN(auto dataframes, TestCatalog::BuildSqlSources(
-                                          connection_.get(), &pool_, plan));
+    ASSIGN_OR_RETURN(sql_sources_, TestCatalog::BuildSqlSources(
+                                       connection_.get(), &pool_, plan));
     ASSIGN_OR_RETURN(
         BoundPlan bound,
         ResolveCompiledPlan(MoveSqlSourcesToDataframeArgs(std::move(plan)).plan,
                             catalog_));
-    auto args = DataframeArgs(dataframes);
-    RETURN_IF_ERROR(BindDataframeArgs(&bound, args, &pool_));
+    sql_source_args_ = DataframeArgs(sql_sources_);
+    RETURN_IF_ERROR(BindTableArgs(&bound, sql_source_args_.span(), &pool_));
     RETURN_IF_ERROR(RunBoundPasses(&bound, {&pool_}));
     return std::move(bound);
   }
@@ -232,6 +232,8 @@ class PhysicalPlanTest : public ::testing::Test {
   std::unique_ptr<SqliteConnection> connection_;
   TestCatalog catalog_;
   base::FlatHashMap<std::string, PerfettoSqlParser::Macro> macros_;
+  std::vector<std::unique_ptr<dataframe::Dataframe>> sql_sources_;
+  ScannableArgs sql_source_args_;
 };
 
 TEST_F(PhysicalPlanTest, ConsecutiveFoldsReuseTreeColumns) {
@@ -885,7 +887,7 @@ TEST_F(PhysicalPlanTest, WhereComparesWithParametersEachRunBinds) {
   catalog_.AddTable("ix", {"id", "k", "v"},
                     {{0, 7, 1}, {1, 5, 9}, {2, 7, 9}, {3, 5, 4}, {4, 7, 9}});
   catalog_.AddIndex("ix", {1});
-  const dataframe::Dataframe& df = *catalog_.FindDataframe("ix");
+  const core::exec::Scannable& df = *catalog_.FindScannable("ix");
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
@@ -931,7 +933,7 @@ TEST_F(PhysicalPlanTest, WhereSearchesThenTestsItsConjuncts) {
                      {4, 7, 9, 9},
                      {5, 7, 1, 0}});
   catalog_.AddIndex("ix", {1});
-  const dataframe::Dataframe& df = *catalog_.FindDataframe("ix");
+  const core::exec::Scannable& df = *catalog_.FindScannable("ix");
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2, 3});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
@@ -981,7 +983,7 @@ TEST_F(PhysicalPlanTest, WhereSearchesThenTestsItsConjuncts) {
 // strings. A bound comparison has no value yet to give a type.
 TEST_F(PhysicalPlanTest, WhereReadsStringsForABoundGlob) {
   catalog_.AddTable("g", {"id", "k"}, {{0, 1}});
-  const dataframe::Dataframe& df = *catalog_.FindDataframe("g");
+  const core::exec::Scannable& df = *catalog_.FindScannable("g");
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "g", {0, 1});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
@@ -1001,7 +1003,7 @@ TEST_F(PhysicalPlanTest, WhereReadsStringsForABoundGlob) {
 TEST_F(PhysicalPlanTest, WhereComparesWithExternalLiteralsSetOnce) {
   catalog_.AddTable("ix", {"id", "k", "v"},
                     {{0, 7, 1}, {1, 5, 9}, {2, 7, 9}, {3, 5, 4}, {4, 7, 9}});
-  const dataframe::Dataframe& df = *catalog_.FindDataframe("ix");
+  const core::exec::Scannable& df = *catalog_.FindScannable("ix");
   LogicalPlan plan;
   PlanNodeId scan = Scan::AddToPlan(&plan, df, "ix", {0, 1, 2});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
@@ -1065,8 +1067,9 @@ TEST_F(PhysicalPlanTest, WhereMatchesAGlobLiteralOncePerExecution) {
   }
   auto built = std::move(builder).Build();
   ASSERT_TRUE(built.ok()) << built.status().c_message();
+  core::exec::DataframeScannable scannable(&*built);
   LogicalPlan plan;
-  PlanNodeId scan = Scan::AddToPlan(&plan, *built, "s", {0, 1});
+  PlanNodeId scan = Scan::AddToPlan(&plan, scannable, "s", {0, 1});
   std::vector<NamedColumn> columns = plan.nodes()[scan].Cast<Scan>().columns();
   Where::AddToPlan(
       &plan,
@@ -1074,7 +1077,7 @@ TEST_F(PhysicalPlanTest, WhereMatchesAGlobLiteralOncePerExecution) {
        MakePredicate(columns[1].id, core::Glob{}, {Literal::Bound(1)})});
   plan.output() = columns;
   BoundPlan bound_plan(std::move(plan));
-  Scan::Bind(&bound_plan, scan, *built);
+  Scan::Bind(&bound_plan, scan, scannable);
   ASSERT_TRUE(RunBoundPasses(&bound_plan, {&pool_}).ok());
   std::unique_ptr<PhysicalPlan> physical = Lower(&bound_plan, {&pool_});
   ASSERT_TRUE(bound_plan.status.ok()) << bound_plan.status.message();

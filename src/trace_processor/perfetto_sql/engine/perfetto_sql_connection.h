@@ -188,10 +188,10 @@ class PerfettoSqlConnection {
       SqlSource sql);
 
   // Loads a serialized pipeline statement and executes it into a RowIterator,
-  // binding `args` as its positional dataframe arguments.
+  // binding `args` as its positional table arguments.
   base::StatusOr<pipeline::RowIterator> LoadPipeline(
       std::string_view serialized,
-      base::Span<const dataframe::Dataframe* const> args);
+      base::Span<const core::exec::Scannable* const> args);
 
   // Registers a virtual table module with the given name.
   //
@@ -399,8 +399,16 @@ class PerfettoSqlConnection {
            aggregate_function_count_ + database_->macro_count();
   }
 
+  // Find scannable table registered with this connection with provided name.
+  const core::exec::Scannable* GetScannableOrNull(std::string_view name) const;
+
   // Find dataframe registered with this connection with provided name.
   const dataframe::Dataframe* GetDataframeOrNull(std::string_view name) const;
+
+  // Registers a custom Scannable table under `table_name` (replacing any
+  // existing table only if dropped first).
+  void RegisterScannable(std::unique_ptr<core::exec::Scannable> table,
+                         const std::string& table_name);
 
   // Registers a function with the prototype |prototype| implemented by
   // executing the SQL statement |sql|.

@@ -34,6 +34,13 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/exec/filter.h"
+#include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/pipeline.h"
+#include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_column.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
@@ -1247,6 +1254,241 @@ TEST_F(PerfettoSqlConnectionPipelineTest, ColumnReadersRefreshAcrossBatches) {
                   .status()
                   .message(),
               testing::HasSubstr("column 'value' was inferred to be"));
+}
+
+// A non-Dataframe Scannable split into row groups that supports both exact
+// `id = ?` lookup and coarse `ts >= ?` zone-map pruning (pruning_only = true).
+class RowGroupScannable final : public core::exec::Scannable {
+ public:
+  struct RowGroup {
+    std::vector<uint32_t> ids;
+    std::vector<int64_t> ts;
+    int64_t max_ts = 0;
+  };
+
+  RowGroupScannable(StringPool* pool,
+                    std::vector<RowGroup> groups,
+                    uint32_t* groups_read)
+      : pool_(pool), groups_(std::move(groups)), groups_read_(groups_read) {
+    for (const auto& g : groups_) {
+      row_count_ += static_cast<uint32_t>(g.ids.size());
+    }
+  }
+
+  uint32_t column_count() const override { return 2; }
+  std::string_view column_name(uint32_t col) const override {
+    return col == 0 ? "id" : "ts";
+  }
+  core::exec::ScannableColumn column_info(uint32_t col) const override {
+    if (col == 0) {
+      return {core::Id{},           core::NonNull{}, core::IdSorted{},
+              core::NoDuplicates{}, row_count_,      row_count_ == 0};
+    }
+    return {core::Int64{},         core::NonNull{}, core::Unsorted{},
+            core::HasDuplicates{}, row_count_,      row_count_ == 0};
+  }
+  uint32_t row_count() const override { return row_count_; }
+  StringPool* string_pool() const override { return pool_; }
+
+  std::optional<core::exec::SearchPlan> PlanSearch(
+      base::Span<const core::exec::SearchCondition> conditions) const override {
+    core::exec::SearchPlan plan;
+    for (uint32_t i = 0; i < conditions.size(); ++i) {
+      const auto& c = conditions[i];
+      if (c.table_col == 0 && c.op.Is<core::Eq>()) {
+        plan.steps.push_back(core::exec::SearchPlan::Step{
+            i, core::exec::SearchStepKind::kDirect, /*pruning_only=*/false});
+      } else if (c.table_col == 1 && c.op.Is<core::Ge>()) {
+        plan.steps.push_back(core::exec::SearchPlan::Step{
+            i, core::exec::SearchStepKind::kZoneMap, /*pruning_only=*/true});
+      }
+    }
+    if (plan.steps.empty()) {
+      return std::nullopt;
+    }
+    return plan;
+  }
+
+  core::exec::Source* MakeSource(
+      core::ObjectArena* arena,
+      const core::exec::ScanSpec& spec) const override {
+    std::optional<uint32_t> id_eq_param;
+    std::optional<uint32_t> ts_ge_param;
+    for (const auto& c : spec.conditions) {
+      if (c.table_col == 0 && !c.pruning_only) {
+        id_eq_param = c.param;
+      } else if (c.table_col == 1 && c.pruning_only) {
+        ts_ge_param = c.param;
+      }
+    }
+    std::vector<uint32_t> cols(spec.columns.b, spec.columns.e);
+    return arena->New<RowGroupSource>(&groups_, std::move(cols), id_eq_param,
+                                      ts_ge_param, groups_read_);
+  }
+
+ private:
+  class RowGroupSource final : public core::exec::Source {
+   public:
+    static constexpr char kType = 0;
+    const void* type() const override { return &kType; }
+
+    RowGroupSource(const std::vector<RowGroup>* groups,
+                   std::vector<uint32_t> table_cols,
+                   std::optional<uint32_t> id_eq_param,
+                   std::optional<uint32_t> ts_ge_param,
+                   uint32_t* groups_read)
+        : groups_(groups),
+          table_cols_(std::move(table_cols)),
+          id_eq_param_(id_eq_param),
+          ts_ge_param_(ts_ge_param),
+          groups_read_(groups_read) {}
+
+    core::exec::OperatorState* MakeState(
+        core::exec::Context& context) const override {
+      return context.NewState<State>();
+    }
+
+    bool GetData(core::exec::RowBatch& out,
+                 core::exec::OperatorState& raw_state) const override {
+      auto& s = raw_state.Cast<State>();
+      const core::exec::Context& ctx = s.context();
+      std::optional<int64_t> target_id;
+      if (id_eq_param_) {
+        const core::exec::ParamValue& p = ctx.params()[*id_eq_param_];
+        if (p.validity != core::filter::CastFilterValueResult::kValid) {
+          return false;
+        }
+        target_id = base::unchecked_get<uint32_t>(p.value);
+      }
+      std::optional<int64_t> min_ts;
+      if (ts_ge_param_) {
+        const core::exec::ParamValue& p = ctx.params()[*ts_ge_param_];
+        if (p.validity == core::filter::CastFilterValueResult::kNoneMatch) {
+          return false;
+        }
+        if (p.validity == core::filter::CastFilterValueResult::kValid) {
+          min_ts = base::unchecked_get<int64_t>(p.value);
+        }
+      }
+      while (s.group_idx < groups_->size()) {
+        const RowGroup& g = (*groups_)[s.group_idx++];
+        if (min_ts && g.max_ts < *min_ts) {
+          continue;
+        }
+        if (target_id) {
+          if (g.ids.empty() || *target_id < g.ids.front() ||
+              *target_id > g.ids.back()) {
+            continue;
+          }
+          ++(*groups_read_);
+          uint32_t offset = static_cast<uint32_t>(*target_id - g.ids.front());
+          EmitSlice(g, offset, 1, out);
+          return true;
+        }
+        ++(*groups_read_);
+        EmitSlice(g, 0, static_cast<uint32_t>(g.ids.size()), out);
+        return true;
+      }
+      return false;
+    }
+
+    void Rewind(core::exec::OperatorState& raw_state) const override {
+      raw_state.Cast<State>().group_idx = 0;
+    }
+
+   private:
+    struct State : core::exec::OperatorState {
+      explicit State(core::exec::Context& ctx) : OperatorState(ctx) {}
+      uint32_t group_idx = 0;
+    };
+
+    void EmitSlice(const RowGroup& g,
+                   uint32_t offset,
+                   uint32_t count,
+                   core::exec::RowBatch& out) const {
+      out.Reset();
+      out.SetRowCount(count);
+      for (uint32_t col : table_cols_) {
+        if (col == 0) {
+          out.AddBorrowedColumn(core::exec::ColumnView::Reference(
+              core::Uint32{}, g.ids.data(), nullptr, offset));
+        } else {
+          out.AddBorrowedColumn(core::exec::ColumnView::Reference(
+              core::Int64{}, g.ts.data(), nullptr, offset));
+        }
+      }
+    }
+
+    const std::vector<RowGroup>* groups_;
+    std::vector<uint32_t> table_cols_;
+    std::optional<uint32_t> id_eq_param_;
+    std::optional<uint32_t> ts_ge_param_;
+    uint32_t* groups_read_;
+  };
+
+  StringPool* pool_;
+  std::vector<RowGroup> groups_;
+  uint32_t row_count_ = 0;
+  uint32_t* groups_read_;
+};
+
+TEST_F(PerfettoSqlConnectionPipelineTest,
+       CustomScannableExactLookupAndZoneMapPruning) {
+  uint32_t groups_read = 0;
+  std::vector<RowGroupScannable::RowGroup> groups = {
+      {{0, 1, 2}, {10, 30, 20}, 30},
+      {{3, 4, 5}, {100, 150, 120}, 150},
+      {{6, 7, 8}, {500, 600, 550}, 600},
+  };
+  connection_->RegisterScannable(std::make_unique<RowGroupScannable>(
+                                     &pool_, std::move(groups), &groups_read),
+                                 "custom_rg");
+
+  // Coarse zone-map pruning skips row groups 0 and 1, while post-scan Filter
+  // still filters rows inside row group 2 (ts = 500 is excluded).
+  groups_read = 0;
+  auto pruned = Rows("SELECT id, ts FROM custom_rg WHERE ts >= 550");
+  ASSERT_TRUE(pruned.ok()) << pruned.status().message();
+  EXPECT_THAT(*pruned, testing::ElementsAre("7,600", "8,550"));
+  EXPECT_EQ(groups_read, 1u);
+
+  // Exact id = ? lookup reads only the matching row group.
+  groups_read = 0;
+  auto exact = Rows("SELECT id, ts FROM custom_rg WHERE id = 4");
+  ASSERT_TRUE(exact.ok()) << exact.status().message();
+  EXPECT_THAT(*exact, testing::ElementsAre("4,150"));
+  EXPECT_EQ(groups_read, 1u);
+
+  // PipeSQL queries work directly against the custom Scannable.
+  groups_read = 0;
+  auto piped = Rows("FROM custom_rg |> WHERE ts >= 550 |> SELECT id, ts");
+  ASSERT_TRUE(piped.ok()) << piped.status().message();
+  EXPECT_THAT(*piped, testing::ElementsAre("7,600", "8,550"));
+  EXPECT_EQ(groups_read, 1u);
+
+  // TypedCursor over the custom Scannable via Catalog with column projection.
+  static constexpr auto kRowGroupSpec = dataframe::CreateTypedDataframeSpec(
+      {"id", "ts"},
+      dataframe::CreateTypedColumnSpec(dataframe::Id(), dataframe::NonNull(),
+                                       dataframe::IdSorted()),
+      dataframe::CreateTypedColumnSpec(dataframe::Int64(), dataframe::NonNull(),
+                                       dataframe::Unsorted()));
+  groups_read = 0;
+  {
+    const core::exec::Scannable* scannable =
+        connection_->GetScannableOrNull("custom_rg");
+    ASSERT_NE(scannable, nullptr);
+    dataframe::TypedCursor cursor(
+        scannable, {dataframe::FilterSpec{0, 0, dataframe::Eq{}, std::nullopt}},
+        {}, {1});
+    cursor.SetFilterValueUnchecked(0, int64_t(4));
+    cursor.ExecuteUnchecked();
+    ASSERT_FALSE(cursor.Eof());
+    EXPECT_EQ(cursor.GetCellUnchecked<1>(kRowGroupSpec), 150);
+    cursor.Next();
+    EXPECT_TRUE(cursor.Eof());
+    EXPECT_EQ(groups_read, 1u);
+  }
 }
 
 }  // namespace

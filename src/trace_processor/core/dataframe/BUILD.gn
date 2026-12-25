@@ -57,7 +57,9 @@ source_set("dataframe") {
   ]
   public_deps = [
     ":storage",
+    "../../containers",
     "../../perfetto_sql/pipeline:plan",
+    "../common",
     "../exec",
   ]
   deps = [
