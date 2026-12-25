@@ -409,6 +409,9 @@ class PerfettoSqlConnection {
   // Find dataframe registered with this connection with provided name.
   const dataframe::Dataframe* GetDataframeOrNull(std::string_view name) const;
 
+  // The text of the pipeline the view `name` is, if it is one.
+  std::optional<std::string> FindPipelineView(std::string_view name) const;
+
   // Registers a function with the prototype |prototype| implemented by
   // executing the SQL statement |sql|.
   //
@@ -709,6 +712,8 @@ class PerfettoSqlConnection {
   // By text and the tags of the relations passed.
   base::FlatHashMap<std::string, std::unique_ptr<CompiledPipeline>>
       compiled_pipelines_;
+  // The text of each view which is a pipeline, by its name in lower case.
+  base::FlatHashMap<std::string, std::string> pipeline_views_;
 
   // Reused across Execute() calls via Reset() to avoid the syntaqlite
   // create/destroy round-trip. Re-entrant Execute() and include frames

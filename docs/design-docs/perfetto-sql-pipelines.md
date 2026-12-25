@@ -227,7 +227,13 @@ When `FROM` names a finalized dataframe, such as `slice`, `sched` or any
 
 ### Views and subqueries
 
-A view, virtual table or `SELECT` subquery has its column names and types
+A view whose body is a pipeline is registered twice: with SQLite, as SQL
+reading the pipeline, and with the connection, as the pipeline's text. A
+pipeline reading such a view compiles that text in as a subpipeline, so the
+two run as one plan with no SQLite between them. `DROP VIEW` and
+`CREATE OR REPLACE PERFETTO VIEW` update both.
+
+Any other view, virtual table or `SELECT` subquery has its column names and types
 worked out by `RelationAnalyzer` when the pipeline compiles. If it only picks
 and renames columns of a finalized table, the table is read directly as above.
 
