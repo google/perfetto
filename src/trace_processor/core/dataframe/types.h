@@ -426,6 +426,7 @@ struct Column {
   bool HasSparseChunks() const;
 
   uint32_t ElementSize() const;
+  bool IsBudgeted() const { return spill != nullptr; }
   bool HasSpilledChunks() const;
   bool AnyNonNull() const;
 

@@ -41,7 +41,9 @@ namespace internal {
 // use `= default` moves. Destroyed in reverse order: scratch -> context -> plan
 // (op_state is arena-owned by context).
 struct BatchState {
-  explicit BatchState(std::unique_ptr<PhysicalPlan> p) : plan(std::move(p)) {
+  BatchState(std::unique_ptr<PhysicalPlan> p, core::MemoryBudget* budget)
+      : plan(std::move(p)) {
+    context.SetMemoryBudget(budget);
     context.SetPipelines(&plan->pipelines());
     op_state = plan->source().MakeState(context);
   }
@@ -55,8 +57,8 @@ struct BatchState {
 // Owns row execution objects behind one heap allocation so RowIterator can use
 // `= default` moves. Destroyed in reverse order: cursor -> plan.
 struct RowState {
-  explicit RowState(std::unique_ptr<PhysicalPlan> p)
-      : plan(std::move(p)), cursor(plan->source(), plan->pipelines()) {}
+  RowState(std::unique_ptr<PhysicalPlan> p, core::MemoryBudget* budget)
+      : plan(std::move(p)), cursor(plan->source(), plan->pipelines(), budget) {}
 
   std::unique_ptr<PhysicalPlan> plan;
   core::exec::RowCursor cursor;
@@ -113,8 +115,10 @@ std::vector<uint32_t> OutputColumnIndices(const PhysicalPlan& plan) {
 // BatchIterator
 // -----------------------------------------------------------------------------
 
-BatchIterator::BatchIterator(std::unique_ptr<PhysicalPlan> plan)
-    : owned_(std::make_unique<internal::BatchState>(std::move(plan))),
+BatchIterator::BatchIterator(std::unique_ptr<PhysicalPlan> plan,
+                             core::MemoryBudget* memory_budget)
+    : owned_(std::make_unique<internal::BatchState>(std::move(plan),
+                                                    memory_budget)),
       source_(&owned_->plan->source()),
       context_(&owned_->context),
       pool_(owned_->plan->pool()),
@@ -166,8 +170,10 @@ const std::string& BatchIterator::column_name(uint32_t output_col) const {
 // RowIterator
 // -----------------------------------------------------------------------------
 
-RowIterator::RowIterator(std::unique_ptr<PhysicalPlan> plan)
-    : owned_(std::make_unique<internal::RowState>(std::move(plan))),
+RowIterator::RowIterator(std::unique_ptr<PhysicalPlan> plan,
+                         core::MemoryBudget* memory_budget)
+    : owned_(
+          std::make_unique<internal::RowState>(std::move(plan), memory_budget)),
       cursor_(&owned_->cursor),
       pool_(owned_->plan->pool()),
       column_indices_(OutputColumnIndices(*owned_->plan)) {}

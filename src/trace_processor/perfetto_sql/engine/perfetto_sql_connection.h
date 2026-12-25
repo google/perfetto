@@ -343,6 +343,14 @@ class PerfettoSqlConnection {
   PerfettoSqlDatabase* database_for_testing() { return database_.get(); }
 
   // Test-only accessor for SetInterruptIncludes().
+  void SetMemoryBudget(core::MemoryBudget* budget) {
+    memory_budget_ = budget;
+    if (dataframe_context_) {
+      dataframe_context_->memory_budget = budget;
+    }
+  }
+  core::MemoryBudget* memory_budget() const { return memory_budget_; }
+
   bool interrupt_includes_for_testing() const { return interrupt_includes_; }
 
   // Makes new SQL package available to include. Fails if any module key in
@@ -636,6 +644,7 @@ class PerfettoSqlConnection {
 
   std::shared_ptr<PerfettoSqlDatabase> database_;
   StringPool* pool_ = nullptr;
+  core::MemoryBudget* memory_budget_ = nullptr;
 
   // If true, this connection will perform additional consistency checks when
   // e.g. creating tables and views.

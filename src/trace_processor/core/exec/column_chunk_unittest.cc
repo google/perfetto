@@ -20,6 +20,8 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
+#include "src/trace_processor/core/memory/memory_budget.h"
+#include "src/trace_processor/local_file_system.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -154,6 +156,58 @@ TEST(BufferPoolTest, ValueWidthMatchesTheValuesStored) {
   EXPECT_EQ(ValueWidth(StorageType{Int64{}}), 8u);
   EXPECT_EQ(ValueWidth(StorageType{Double{}}), 8u);
   EXPECT_EQ(ValueWidth(ColumnView::Variants(nullptr)), sizeof(Variant));
+}
+
+TEST(BufferPoolTest, ChargesSharedMemoryBudgetAndTriggersEviction) {
+  class FakeOwner final : public Spillable {
+   public:
+    explicit FakeOwner(MemoryBudget* budget)
+        : budget_(budget), owner_id_(budget->AllocateOwnerId()) {}
+    ~FakeOwner() override {
+      if (resident_) {
+        budget_->RemoveBytes(bytes_);
+      }
+      budget_->UnregisterOwner(this, owner_id_);
+    }
+    void Track(uint64_t bytes) {
+      bytes_ = bytes;
+      resident_ = true;
+      budget_->TrackSpillable(this, 0, bytes,
+                              MemoryBudget::EvictMode::kDeferred);
+    }
+    bool Evict(uint32_t) override {
+      if (!resident_) {
+        return false;
+      }
+      resident_ = false;
+      budget_->RemoveBytes(bytes_);
+      return true;
+    }
+    bool resident() const { return resident_; }
+
+   private:
+    MemoryBudget* budget_;
+    uint32_t owner_id_;
+    uint64_t bytes_ = 0;
+    bool resident_ = false;
+  };
+
+  MemoryBudget budget(kMaxBatchRows * 8u, io::CreateLocalFileSystem());
+  FakeOwner table_chunk(&budget);
+  table_chunk.Track(kMaxBatchRows * 8u);
+  ASSERT_TRUE(table_chunk.resident());
+  EXPECT_EQ(budget.resident_bytes(), kMaxBatchRows * 8u);
+
+  {
+    BufferPool pool;
+    pool.SetMemoryBudget(&budget);
+    ColumnBuffer buf = pool.Take(8);
+    EXPECT_EQ(pool.allocated_bytes(), kMaxBatchRows * 8u);
+    EXPECT_FALSE(table_chunk.resident());
+    EXPECT_EQ(budget.evicted_count(), 1u);
+    EXPECT_EQ(budget.resident_bytes(), kMaxBatchRows * 8u);
+  }
+  EXPECT_EQ(budget.resident_bytes(), 0u);
 }
 
 }  // namespace

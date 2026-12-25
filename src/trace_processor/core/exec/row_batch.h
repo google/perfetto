@@ -83,6 +83,12 @@ class Context {
   // The bytes of value storage taken for buffers so far, held or free.
   uint64_t allocated_buffer_bytes() const { return buffers_.allocated_bytes(); }
 
+  // Attaches a shared soft memory budget for buffer allocations.
+  void SetMemoryBudget(MemoryBudget* budget) {
+    buffers_.SetMemoryBudget(budget);
+  }
+  MemoryBudget* memory_budget() const { return buffers_.memory_budget(); }
+
   // A shared buffer for columns with no values: every row is null and every
   // value is zero.
   const ColumnBuffer& NullBuffer();

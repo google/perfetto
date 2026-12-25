@@ -137,31 +137,33 @@ void DataframeWindows::FillChunk(uint32_t chunk,
     const dataframe::Column& col = *columns_[i];
     const GatherSource& src = col.sources[chunk];
     StorageType type = col.storage.type();
-    if (PERFETTO_UNLIKELY(src.spilled)) {
-      GatherSource spilled = col.LoadSpilledChunk(chunk);
+    if (PERFETTO_UNLIKELY(src.spilled || col.IsBudgeted())) {
       StorageType out_type = type.Is<Id>() ? StorageType{Uint32{}} : type;
       uint32_t width = ValueWidth(out_type);
       ColumnBuffer& buffer = buffers_[i];
       if (!buffer.unshared()) {
         buffer = context.TakeBuffer(width);
       }
+      // Resolve after TakeBuffer: allocating a new buffer under a shared
+      // MemoryBudget may evict this chunk before we copy from it.
+      GatherSource resolved = col.ResolveChunk(chunk);
       uint8_t* dst = buffer.chunk().Values<uint8_t>();
       const ChunkBits* validity = nullptr;
-      if (spilled.validity) {
-        buffer.chunk().validity = *spilled.validity;
+      if (resolved.validity) {
+        buffer.chunk().validity = *resolved.validity;
         validity = &buffer.chunk().validity;
       }
-      if (spilled.sparse) {
+      if (resolved.sparse) {
         if (width == sizeof(uint32_t)) {
-          ExpandSparseSlice<sizeof(uint32_t)>(spilled.data, *spilled.validity,
+          ExpandSparseSlice<sizeof(uint32_t)>(resolved.data, *resolved.validity,
                                               offset, count, dst);
         } else {
-          ExpandSparseSlice<sizeof(uint64_t)>(spilled.data, *spilled.validity,
+          ExpandSparseSlice<sizeof(uint64_t)>(resolved.data, *resolved.validity,
                                               offset, count, dst);
         }
       } else {
         memcpy(dst + static_cast<size_t>(offset) * width,
-               static_cast<const uint8_t*>(spilled.data) +
+               static_cast<const uint8_t*>(resolved.data) +
                    static_cast<size_t>(offset) * width,
                static_cast<size_t>(count) * width);
       }

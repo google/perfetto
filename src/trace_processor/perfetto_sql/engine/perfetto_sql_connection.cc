@@ -338,6 +338,7 @@ std::unique_ptr<PerfettoSqlConnection> PerfettoSqlConnection::Fork() {
   // A fork carries on with the settings of the connection it came from.
   fork->pipelines_enabled_ = pipelines_enabled_;
   fork->interrupt_includes_ = interrupt_includes_;
+  fork->SetMemoryBudget(memory_budget_);
   fork->connection_->SetAttachReadEnabled(connection_->attach_read_enabled());
   return fork;
 }
@@ -1164,8 +1165,8 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
   ASSIGN_OR_RETURN(
       pipeline::PreparedStatement stmt,
       pipeline::PreparedStatement::Deserialize(serialized, plan_key_));
-  return std::move(stmt).ExecuteRows(
-      pipeline::ExecutionContext{pool_, catalog_.get(), &plan_key_, args});
+  return std::move(stmt).ExecuteRows(pipeline::ExecutionContext{
+      pool_, catalog_.get(), &plan_key_, args, memory_budget_});
 }
 
 base::Status PerfettoSqlConnection::ExecuteCreateView(

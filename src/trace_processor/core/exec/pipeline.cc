@@ -445,7 +445,13 @@ RowCursor::RowCursor(const Source& source)
       may_be_in_place_(source.HasInPlace()) {}
 
 RowCursor::RowCursor(const Source& source, const Pipelines& pipelines)
+    : RowCursor(source, pipelines, nullptr) {}
+
+RowCursor::RowCursor(const Source& source,
+                     const Pipelines& pipelines,
+                     MemoryBudget* memory_budget)
     : source_(source), may_be_in_place_(source.HasInPlace()) {
+  context_.SetMemoryBudget(memory_budget);
   context_.SetPipelines(&pipelines);
   state_ = source.MakeState(context_);
 }

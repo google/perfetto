@@ -34,6 +34,10 @@
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/slab.h"
 
+namespace perfetto::trace_processor::core {
+class MemoryBudget;
+}  // namespace perfetto::trace_processor::core
+
 namespace perfetto::trace_processor::core::exec {
 
 // One value of a column whose type is per row rather than per column.
@@ -536,6 +540,13 @@ class BufferPool {
   // The bytes of value storage the pool has allocated, held or free.
   uint64_t allocated_bytes() const { return allocated_bytes_; }
 
+  // Attaches a shared soft memory budget. Must be called before taking blocks.
+  void SetMemoryBudget(MemoryBudget* budget) {
+    PERFETTO_DCHECK(allocated_bytes_ == 0);
+    budget_ = budget;
+  }
+  MemoryBudget* memory_budget() const { return budget_; }
+
  private:
   friend class ColumnBuffer;
 
@@ -557,6 +568,7 @@ class BufferPool {
   std::vector<std::unique_ptr<ColumnBuffer::Block>> blocks_;
   std::array<ColumnBuffer::Block*, kWidthClasses> free_{};
   uint64_t allocated_bytes_ = 0;
+  MemoryBudget* budget_ = nullptr;
 };
 
 inline void ColumnBuffer::Release() {

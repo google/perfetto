@@ -80,6 +80,7 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
     explicit Context(sqlite::CommittedStateManager& store)
         : sqlite::ModuleStateManager<DataframeModule>(store) {}
     std::unique_ptr<State> temporary_create_state;
+    core::MemoryBudget* memory_budget = nullptr;
   };
   struct SqliteValueFetcher : core::ValueFetcher {
     // Reads `args` until the next Reset().

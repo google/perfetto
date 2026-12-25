@@ -28,6 +28,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/row_batch.h"
+#include "src/trace_processor/core/memory/memory_budget.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/slab.h"
 
@@ -447,6 +448,9 @@ BufferPool::~BufferPool() {
     PERFETTO_DCHECK(block->references == 0);
   }
 #endif
+  if (budget_ && allocated_bytes_ > 0) {
+    budget_->RemoveBytes(allocated_bytes_);
+  }
 }
 
 ColumnBuffer::Block* BufferPool::NewBlock(uint32_t width_class) {
@@ -459,6 +463,9 @@ ColumnBuffer::Block* BufferPool::NewBlock(uint32_t width_class) {
   // A null's slot is compared before it is dropped, so it must hold a value.
   memset(block->chunk.storage.data(), 0, bytes);
   allocated_bytes_ += bytes;
+  if (budget_) {
+    budget_->AddBytes(bytes);
+  }
   return block;
 }
 
