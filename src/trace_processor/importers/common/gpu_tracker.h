@@ -97,6 +97,9 @@ class GpuTracker {
   void MarkProcessGpuActive(UniquePid upid, tables::GpuTable::Id ugpu);
   void MarkGpuDomainActive(tables::GpuTable::Id ugpu, uint32_t gpu_domain_id);
   void MarkGpuHwQueueActive(tables::GpuTable::Id ugpu, uint64_t hw_queue_id);
+  void MarkGpuLogicalQueueActive(UniquePid upid,
+                                 tables::GpuTable::Id ugpu,
+                                 uint64_t logical_queue_id);
 
   bool IsGpuActive(tables::GpuTable::Id ugpu) const;
   bool IsProcessGpuActive(UniquePid upid, tables::GpuTable::Id ugpu) const;
@@ -104,6 +107,9 @@ class GpuTracker {
                          uint32_t gpu_domain_id) const;
   bool IsGpuHwQueueActive(tables::GpuTable::Id ugpu,
                           uint64_t hw_queue_id) const;
+  bool IsGpuLogicalQueueActive(UniquePid upid,
+                               std::optional<tables::GpuTable::Id> ugpu,
+                               uint64_t logical_queue_id) const;
 
  private:
   struct HwQueueKey {
@@ -174,6 +180,22 @@ class GpuTracker {
     }
   };
 
+  struct LogicalQueueKey {
+    UniquePid upid;
+    std::optional<tables::GpuTable::Id> ugpu;
+    uint64_t logical_queue_id;
+
+    bool operator==(const LogicalQueueKey& other) const {
+      return upid == other.upid && ugpu == other.ugpu &&
+             logical_queue_id == other.logical_queue_id;
+    }
+
+    template <typename H>
+    friend H PerfettoHashValue(H h, const LogicalQueueKey& k) {
+      return H::Combine(std::move(h), k.upid, k.ugpu, k.logical_queue_id);
+    }
+  };
+
   // Maps event_id to slice IDs that are waiting on it (via event_wait_ids).
   base::FlatHashMap<uint64_t, std::vector<SliceId>> event_id_to_waiting_slices_;
 
@@ -181,6 +203,7 @@ class GpuTracker {
   base::FlatHashMap<ProcessGpuKey, bool> active_process_ugpus_;
   base::FlatHashMap<DomainKey, bool> active_domains_;
   base::FlatHashMap<HwQueueKey, bool> active_hw_queues_;
+  base::FlatHashMap<LogicalQueueKey, bool> active_logical_queues_;
 };
 
 }  // namespace perfetto::trace_processor

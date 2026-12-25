@@ -147,6 +147,7 @@ class GpuEventParser {
   const StringId frame_id_id_;
   const StringId submission_id_id_;
   const StringId hw_queue_id_id_;
+  const StringId logical_queue_id_id_;
   const StringId upid_id_;
   const StringId pid_id_;
   const StringId tid_id_;

@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "perfetto/base/compiler.h"
 #include "protos/perfetto/trace/gpu/gpu_track_event.pbzero.h"
@@ -48,8 +49,11 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
         gpu_dim_(RegisterWellKnownDimension(context->storage.get(), "gpu")),
         gpu_domain_dim_(
             RegisterWellKnownDimension(context->storage.get(), "gpu_domain")),
-        gpu_hw_queue_dim_(RegisterWellKnownDimension(context->storage.get(),
-                                                     "gpu_hw_queue")) {
+        gpu_hw_queue_dim_(
+            RegisterWellKnownDimension(context->storage.get(), "gpu_hw_queue")),
+        gpu_logical_queue_dim_(
+            RegisterWellKnownDimension(context->storage.get(),
+                                       "gpu_logical_queue")) {
     RegisterTrackDescriptorExtension(
         GpuTrackDescriptorExtension::kGpuTrackFieldNumber);
   }
@@ -78,6 +82,10 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
     if (gpu.has_hw_queue_id()) {
       descriptor->dimensions.push_back(
           {gpu_hw_queue_dim_, static_cast<int64_t>(gpu.hw_queue_id())});
+    } else if (gpu.has_logical_queue_id()) {
+      descriptor->dimensions.push_back(
+          {gpu_logical_queue_dim_,
+           static_cast<int64_t>(gpu.logical_queue_id())});
     }
   }
 
@@ -86,27 +94,36 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
     if (desc.utid()) {
       return false;
     }
-    auto ugpu_val = desc.GetDimension(ugpu_dim_);
-    if (!ugpu_val) {
+    const auto& gpu_tracker = *trace_context_->gpu_tracker;
+    std::optional<tables::GpuTable::Id> ugpu;
+    if (auto ugpu_val = desc.GetDimension(ugpu_dim_)) {
+      ugpu = tables::GpuTable::Id(static_cast<uint32_t>(*ugpu_val));
+    }
+    if (auto lq = desc.GetDimension(gpu_logical_queue_dim_)) {
+      auto upid = desc.upid();
+      return upid && !desc.GetDimension(gpu_hw_queue_dim_) &&
+             !desc.GetDimension(gpu_domain_dim_) &&
+             gpu_tracker.IsGpuLogicalQueueActive(*upid, ugpu,
+                                                 static_cast<uint64_t>(*lq));
+    }
+    if (!ugpu) {
       return false;
     }
-    tables::GpuTable::Id ugpu(static_cast<uint32_t>(*ugpu_val));
-    const auto& gpu_tracker = *trace_context_->gpu_tracker;
     if (auto upid = desc.upid()) {
       return !desc.GetDimension(gpu_hw_queue_dim_) &&
              !desc.GetDimension(gpu_domain_dim_) &&
-             gpu_tracker.IsProcessGpuActive(*upid, ugpu);
+             gpu_tracker.IsProcessGpuActive(*upid, *ugpu);
     }
     if (auto hw_queue = desc.GetDimension(gpu_hw_queue_dim_)) {
       return !desc.GetDimension(gpu_domain_dim_) &&
-             gpu_tracker.IsGpuHwQueueActive(ugpu,
+             gpu_tracker.IsGpuHwQueueActive(*ugpu,
                                             static_cast<uint64_t>(*hw_queue));
     }
     if (auto domain = desc.GetDimension(gpu_domain_dim_)) {
-      return gpu_tracker.IsGpuDomainActive(ugpu,
+      return gpu_tracker.IsGpuDomainActive(*ugpu,
                                            static_cast<uint32_t>(*domain));
     }
-    return gpu_tracker.IsGpuActive(ugpu);
+    return gpu_tracker.IsGpuActive(*ugpu);
   }
 
  private:
@@ -115,6 +132,7 @@ class GpuTrackDescriptorParser : public TrackEventExtensionParser {
   const WellKnownDimensionId gpu_dim_;
   const WellKnownDimensionId gpu_domain_dim_;
   const WellKnownDimensionId gpu_hw_queue_dim_;
+  const WellKnownDimensionId gpu_logical_queue_dim_;
 };
 
 class GpuTrackDescriptorPlugin : public Plugin<GpuTrackDescriptorPlugin> {

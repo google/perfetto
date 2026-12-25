@@ -2482,3 +2482,60 @@ class GraphicsGpuTrace(TestSuite):
           "graphs","nodes","edges","slice_node"
           1,2,1,"n2"
         '''))
+
+  def test_gpu_render_stage_logical_queue_id(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              graphics_contexts { iid: 1 pid: 42 api: CUDA }
+              gpu_specifications { iid: 1 hw_queue_id: 0 name: "Channel #0" }
+              gpu_specifications { iid: 2 name: "gemm" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 10
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 15
+              gpu_id: 0
+              hw_queue_iid: 1
+              stage_iid: 2
+              context: 1
+              logical_queue_id: 4294967303
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 30
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 10
+              gpu_id: 0
+              hw_queue_iid: 1
+              stage_iid: 2
+              context: 1
+            }
+          }
+        """),
+        query="""
+          SELECT
+            s.ts,
+            s.name,
+            p.pid,
+            s.hw_queue_id,
+            s.logical_queue_id,
+            (SELECT count(*) FROM gpu_slice) AS gpu_slice_count
+          FROM gpu_slice s
+          LEFT JOIN process p USING (upid)
+          ORDER BY s.ts;
+        """,
+        out=Csv("""
+          "ts","name","pid","hw_queue_id","logical_queue_id","gpu_slice_count"
+          10,"gemm",42,0,4294967303,2
+          30,"gemm",42,0,"[NULL]",2
+        """))

@@ -172,6 +172,9 @@ CREATE PERFETTO VIEW gpu_slice(
   submission_id LONG,
   -- The hardware queue id.
   hw_queue_id LONG,
+  -- Producer-defined logical queue id (for example, a CUDA stream), scoped to
+  -- `upid`. NULL if unset.
+  logical_queue_id LONG,
   -- The id of the process.
   upid JOINID(process.id),
   -- Render subpasses.
@@ -218,6 +221,7 @@ SELECT
   extract_arg(s.arg_set_id, 'frame_id') AS frame_id,
   extract_arg(s.arg_set_id, 'submission_id') AS submission_id,
   extract_arg(s.arg_set_id, 'hw_queue_id') AS hw_queue_id,
+  extract_arg(s.arg_set_id, 'logical_queue_id') AS logical_queue_id,
   extract_arg(s.arg_set_id, 'upid') AS upid,
   extract_arg(s.arg_set_id, 'render_subpasses') AS render_subpasses,
   extract_arg(s.arg_set_id, 'render_stage_category') AS render_stage_category,
