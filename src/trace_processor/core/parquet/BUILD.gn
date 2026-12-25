@@ -19,6 +19,8 @@ source_set("parquet") {
   sources = [
     "parquet_codec.cc",
     "parquet_codec.h",
+    "parquet_scannable.cc",
+    "parquet_scannable.h",
     "parquet_serializer.cc",
     "parquet_serializer.h",
   ]
@@ -38,7 +40,10 @@ source_set("parquet") {
 
 perfetto_unittest_source_set("unittests") {
   testonly = true
-  sources = [ "parquet_codec_unittest.cc" ]
+  sources = [
+    "parquet_codec_unittest.cc",
+    "parquet_scannable_unittest.cc",
+  ]
   deps = [
     ":parquet",
     "../../../../gn:default_deps",
