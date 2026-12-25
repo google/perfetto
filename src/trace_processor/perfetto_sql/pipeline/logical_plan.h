@@ -121,6 +121,10 @@ class PlanOperation {
   // order.
   virtual bool IsRowWise() const { return false; }
 
+  // Whether it outputs every row of its one input, unchanged and in order,
+  // given what is known of them. The plan then drops it.
+  virtual bool PassesEveryRow(const OutputProperties&) const { return false; }
+
   // Columns of its inputs which must end up with one type.
   virtual std::vector<std::vector<InputColumn>> CommonTypes() const;
 

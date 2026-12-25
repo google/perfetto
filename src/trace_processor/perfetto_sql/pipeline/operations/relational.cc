@@ -17,6 +17,7 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -29,12 +30,14 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/hash_aggregate.h"
 #include "src/trace_processor/core/exec/limit.h"
 #include "src/trace_processor/core/util/flex_vector.h"
+#include "src/trace_processor/perfetto_sql/pipeline/cost.h"
 #include "src/trace_processor/perfetto_sql/pipeline/expression.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
@@ -189,6 +192,11 @@ OutputProperties Where::Derive(DeriveContext& c) const {
       continue;
     }
     bool match_pool = out.ShouldMatchPool(*c.context().pool);
+    out.ListRows();
+    out.cost += out.ConditionCost(p->column, p->op);
+    if (!p->op.IsAnyOf<core::NullOp>()) {
+      out.DropNulls(p->column);
+    }
     out.EstimateCondition(p->column, p->op, LiteralsOf(*p, conjunct));
     // A rewrite may have planned it already.
     if (!values[i].state.Is<PlannedParam::UnplannedParam>()) {
@@ -232,6 +240,9 @@ OutputProperties Where::Derive(DeriveContext& c) const {
       return out;
     }
     programs.push_back(std::move(*program));
+    out.ListRows();
+    out.cost += cost::Linear(out.estimate ? out.estimate->estimated() : 0,
+                             cost::kLinearFilterPerRow);
     if (out.estimate) {
       out.estimate->ApplyNonEqualityFilter();
     }
@@ -250,6 +261,15 @@ void Where::Rewrite(BoundPlan* bound,
   PlanNodeId scan_id = node.children()[0];
   PlanNode& below = plan.nodes()[scan_id];
   auto& where = node.Cast<Where>();
+  const OutputProperties& input = bound->planned[scan_id].output;
+  where.Take([&input](const Expr& conjunct) {
+    std::optional<WherePredicate> p = MatchPredicate(conjunct);
+    return p && input.KeepsEveryRow(p->column, p->op);
+  });
+  if (where.conjuncts_.empty()) {
+    plan.Bypass(self);
+    return;
+  }
   if (!below.Is<Scan>() || below.Cast<Scan>().has_search()) {
     return;
   }
@@ -489,6 +509,7 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
     }
   }
   out.DropRows();
+  out.cost += cost::kLimit;
   if (out.estimate) {
     out.estimate->ApplyLimitOffset(
         count_ >= 0 ? static_cast<double>(count_)
@@ -496,6 +517,11 @@ OutputProperties Limit::Derive(DeriveContext& c) const {
         static_cast<double>(std::max<int64_t>(offset_, 0)));
   }
   return out;
+}
+
+bool Limit::PassesEveryRow(const OutputProperties& input) const {
+  return count_ >= 0 && offset_ <= 0 && input.estimate &&
+         input.estimate->max() <= static_cast<double>(count_);
 }
 
 void Limit::Lower(Lowering* c, const PlanNode& node) const {
@@ -609,6 +635,10 @@ OutputProperties Distinct::Derive(DeriveContext& c) const {
   if (columns_.size() == 1 && !out.IsUnique(columns_[0])) {
     out.unique.push_back(columns_[0]);
   }
+  out.ListRows();
+  out.cost += cost::Linear(out.estimate ? out.estimate->estimated() : 0,
+                           cost::kInOrDistinctPerRow) *
+              static_cast<double>(std::max<size_t>(1, columns_.size()));
   out.estimate = c.input(0).EstimateGroups(columns_);
   return out;
 }

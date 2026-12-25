@@ -4104,6 +4104,7 @@ perfetto_filegroup(
         "src/trace_processor/perfetto_sql/pipeline/aggregate.h",
         "src/trace_processor/perfetto_sql/pipeline/catalog.cc",
         "src/trace_processor/perfetto_sql/pipeline/catalog.h",
+        "src/trace_processor/perfetto_sql/pipeline/cost.h",
         "src/trace_processor/perfetto_sql/pipeline/expression.cc",
         "src/trace_processor/perfetto_sql/pipeline/expression.h",
         "src/trace_processor/perfetto_sql/pipeline/iterator.cc",
