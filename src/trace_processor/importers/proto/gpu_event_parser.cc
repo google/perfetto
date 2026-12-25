@@ -145,6 +145,7 @@ GpuEventParser::GpuEventParser(TraceProcessorContext* context)
       frame_id_id_(context->storage->InternString("frame_id")),
       submission_id_id_(context->storage->InternString("submission_id")),
       hw_queue_id_id_(context->storage->InternString("hw_queue_id")),
+      logical_queue_id_id_(context->storage->InternString("logical_queue_id")),
       upid_id_(context->storage->InternString("upid")),
       pid_id_(context_->storage->InternString("pid")),
       tid_id_(context_->storage->InternString("tid")),
@@ -1042,6 +1043,14 @@ void GpuEventParser::ParseGpuRenderStageEvent(
     } else {
       name_id = GetFullStageName(sequence_state, event);
     }
+    std::optional<UniquePid> upid;
+    auto get_upid = [&]() {
+      if (!upid) {
+        upid = context_->process_tracker->GetOrCreateProcess(
+            static_cast<uint32_t>(pid));
+      }
+      return *upid;
+    };
     const bool has_parent = event.has_parent_event_id() &&
                             event.parent_event_id() != event.event_id();
     std::optional<SliceId> parent_slice_id;
@@ -1159,10 +1168,11 @@ void GpuEventParser::ParseGpuRenderStageEvent(
       inserter.AddArg(submission_id_id_,
                       Variadic::Integer(event.submission_id()));
       inserter.AddArg(hw_queue_id_id_, Variadic::UnsignedInteger(hw_queue_id));
-      inserter.AddArg(
-          upid_id_,
-          Variadic::Integer(context_->process_tracker->GetOrCreateProcess(
-              static_cast<uint32_t>(pid))));
+      if (event.has_logical_queue_id()) {
+        inserter.AddArg(logical_queue_id_id_,
+                        Variadic::UnsignedInteger(event.logical_queue_id()));
+      }
+      inserter.AddArg(upid_id_, Variadic::Integer(get_upid()));
       if (parent_slice_id) {
         inserter.AddArg(parent_stage_id_id_,
                         Variadic::Integer(parent_slice_id->value));
@@ -1201,6 +1211,10 @@ void GpuEventParser::ParseGpuRenderStageEvent(
         context_->gpu_tracker->MarkGpuHwQueueActive(ugpu, hw_queue_id);
       } else {
         context_->gpu_tracker->MarkGpuActive(ugpu);
+      }
+      if (event.has_logical_queue_id() && pid != 0) {
+        context_->gpu_tracker->MarkGpuLogicalQueueActive(
+            get_upid(), ugpu, event.logical_queue_id());
       }
 
       if (event.has_event_id()) {

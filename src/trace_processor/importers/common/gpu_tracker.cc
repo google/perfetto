@@ -241,6 +241,16 @@ void GpuTracker::MarkGpuHwQueueActive(tables::GpuTable::Id ugpu,
   active_hw_queues_.Insert(HwQueueKey{ugpu, hw_queue_id}, true);
 }
 
+void GpuTracker::MarkGpuLogicalQueueActive(UniquePid upid,
+                                           tables::GpuTable::Id ugpu,
+                                           uint64_t logical_queue_id) {
+  MarkGpuActive(ugpu);
+  active_logical_queues_.Insert(LogicalQueueKey{upid, ugpu, logical_queue_id},
+                                true);
+  active_logical_queues_.Insert(
+      LogicalQueueKey{upid, std::nullopt, logical_queue_id}, true);
+}
+
 bool GpuTracker::IsGpuActive(tables::GpuTable::Id ugpu) const {
   return ugpu.value < active_ugpus_.size() && active_ugpus_[ugpu.value];
 }
@@ -258,6 +268,14 @@ bool GpuTracker::IsGpuDomainActive(tables::GpuTable::Id ugpu,
 bool GpuTracker::IsGpuHwQueueActive(tables::GpuTable::Id ugpu,
                                     uint64_t hw_queue_id) const {
   return active_hw_queues_.Find(HwQueueKey{ugpu, hw_queue_id}) != nullptr;
+}
+
+bool GpuTracker::IsGpuLogicalQueueActive(
+    UniquePid upid,
+    std::optional<tables::GpuTable::Id> ugpu,
+    uint64_t logical_queue_id) const {
+  return active_logical_queues_.Find(
+             LogicalQueueKey{upid, ugpu, logical_queue_id}) != nullptr;
 }
 
 }  // namespace perfetto::trace_processor
