@@ -122,6 +122,27 @@ TEST(LocalFileSystemTest, NoopFileSystemRejectsAllOperations) {
   bool exists = false;
   EXPECT_THAT(file_system->FileExists("path", &exists),
               base::gtest_matchers::IsError());
+  EXPECT_THAT(file_system->CreateTempFile(&file),
+              base::gtest_matchers::IsError());
+}
+
+TEST(LocalFileSystemTest, CreateTempFileReadWrite) {
+  auto file_system = CreateLocalFileSystem();
+  std::unique_ptr<File> file;
+  ASSERT_OK(file_system->CreateTempFile(&file));
+  ASSERT_NE(file, nullptr);
+
+  const char kPayload[] = "spill-payload";
+  ASSERT_OK(file->WriteAt(0, kPayload, sizeof(kPayload)));
+  uint64_t size = 0;
+  ASSERT_OK(file->GetSize(&size));
+  EXPECT_EQ(size, sizeof(kPayload));
+
+  char out[sizeof(kPayload)] = {};
+  size_t bytes_read = 0;
+  ASSERT_OK(file->ReadAt(0, out, sizeof(out), &bytes_read));
+  EXPECT_EQ(bytes_read, sizeof(kPayload));
+  EXPECT_STREQ(out, kPayload);
 }
 
 TEST(FileSystemConfigTest, DisabledByDefault) {

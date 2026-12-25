@@ -133,6 +133,10 @@ class PERFETTO_EXPORT_COMPONENT FileSystem {
 
   virtual base::Status DeleteFile(const std::string& path) = 0;
   virtual base::Status FileExists(const std::string& path, bool* exists) = 0;
+
+  // Creates an anonymous temporary read/write file (unlinked on close where
+  // supported). Optional; default returns an error.
+  virtual base::Status CreateTempFile(std::unique_ptr<File>* file);
 };
 
 }  // namespace perfetto::trace_processor::io

@@ -17,6 +17,7 @@
 #include <emscripten/emscripten.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -65,6 +66,39 @@ EM_JS(int,
         const h = globalThis['__perfettoHost'];
         return h ? h['blobRead'](path, path_len, offset, dst, len) : -1;
       });
+
+EM_JS(int, perfetto_opfs_available, (), {
+  const h = globalThis['__perfettoHost'];
+  return (h && h['opfsAvailable']()) ? 1 : 0;
+});
+
+EM_JS(int, perfetto_opfs_read, (double offset, void* dst, uint32_t len), {
+  const h = globalThis['__perfettoHost'];
+  return h ? h['opfsRead'](offset, dst, len) : -1;
+});
+
+EM_JS(int,
+      perfetto_opfs_write,
+      (double offset, const void* src, uint32_t len),
+      {
+        const h = globalThis['__perfettoHost'];
+        return h ? h['opfsWrite'](offset, src, len) : -1;
+      });
+
+EM_JS(int, perfetto_opfs_truncate, (double size), {
+  const h = globalThis['__perfettoHost'];
+  return h ? h['opfsTruncate'](size) : -1;
+});
+
+EM_JS(double, perfetto_opfs_get_size, (), {
+  const h = globalThis['__perfettoHost'];
+  return h ? h['opfsGetSize']() : -1;
+});
+
+EM_JS(int, perfetto_opfs_flush, (), {
+  const h = globalThis['__perfettoHost'];
+  return h ? h['opfsFlush']() : -1;
+});
 
 struct HttpAllocCtx {
   io::HttpResponse* response = nullptr;
@@ -146,6 +180,86 @@ class WasmBlobFile final : public io::File {
   uint64_t size_;
 };
 
+class WasmOpfsFile final : public io::File {
+ public:
+  explicit WasmOpfsFile(bool* in_use) : in_use_(in_use) {
+    *in_use_ = true;
+    perfetto_opfs_truncate(0);
+  }
+
+  ~WasmOpfsFile() override {
+    perfetto_opfs_truncate(0);
+    *in_use_ = false;
+  }
+
+  base::Status ReadAt(uint64_t offset,
+                      void* data,
+                      size_t size,
+                      size_t* bytes_read) override {
+    auto* dst = static_cast<uint8_t*>(data);
+    size_t total = 0;
+    while (total < size) {
+      uint32_t chunk =
+          static_cast<uint32_t>(std::min<size_t>(size - total, 16u << 20));
+      int n = perfetto_opfs_read(static_cast<double>(offset + total),
+                                 dst + total, chunk);
+      if (n < 0) {
+        return base::ErrStatus("OPFS ReadAt failed");
+      }
+      total += static_cast<size_t>(n);
+      if (static_cast<uint32_t>(n) < chunk) {
+        break;
+      }
+    }
+    *bytes_read = total;
+    return base::OkStatus();
+  }
+
+  base::Status WriteAt(uint64_t offset,
+                       const void* data,
+                       size_t size) override {
+    const auto* src = static_cast<const uint8_t*>(data);
+    size_t total = 0;
+    while (total < size) {
+      uint32_t chunk =
+          static_cast<uint32_t>(std::min<size_t>(size - total, 16u << 20));
+      int n = perfetto_opfs_write(static_cast<double>(offset + total),
+                                  src + total, chunk);
+      if (n < 0 || static_cast<uint32_t>(n) != chunk) {
+        return base::ErrStatus("OPFS WriteAt failed");
+      }
+      total += static_cast<size_t>(n);
+    }
+    return base::OkStatus();
+  }
+
+  base::Status Truncate(uint64_t size) override {
+    if (perfetto_opfs_truncate(static_cast<double>(size)) != 0) {
+      return base::ErrStatus("OPFS Truncate failed");
+    }
+    return base::OkStatus();
+  }
+
+  base::Status GetSize(uint64_t* size) override {
+    double sz = perfetto_opfs_get_size();
+    if (sz < 0) {
+      return base::ErrStatus("OPFS GetSize failed");
+    }
+    *size = static_cast<uint64_t>(sz);
+    return base::OkStatus();
+  }
+
+  base::Status Flush() override {
+    if (perfetto_opfs_flush() != 0) {
+      return base::ErrStatus("OPFS Flush failed");
+    }
+    return base::OkStatus();
+  }
+
+ private:
+  bool* in_use_;
+};
+
 class WasmFileSystem final : public io::FileSystem {
  public:
   base::Status OpenFile(const std::string& path,
@@ -169,6 +283,20 @@ class WasmFileSystem final : public io::FileSystem {
   base::Status FileExists(const std::string&, bool*) override {
     return base::ErrStatus("Named file I/O is not supported on WASM");
   }
+
+  base::Status CreateTempFile(std::unique_ptr<io::File>* file) override {
+    if (!perfetto_opfs_available()) {
+      return base::ErrStatus("OPFS temporary file is not available");
+    }
+    if (temp_in_use_) {
+      return base::ErrStatus("OPFS temporary file is already in use");
+    }
+    file->reset(new WasmOpfsFile(&temp_in_use_));
+    return base::OkStatus();
+  }
+
+ private:
+  bool temp_in_use_ = false;
 };
 
 class WasmPlatform final : public TraceProcessor::PlatformInterface {
