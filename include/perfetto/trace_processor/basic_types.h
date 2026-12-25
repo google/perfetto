@@ -221,6 +221,12 @@ struct PERFETTO_EXPORT_COMPONENT Config {
   // executing untrusted SQL.
   bool enable_sql_file_access = false;
 
+  // Soft limit on memory used by Trace Processor tables and query execution,
+  // in bytes. When non-zero and a temporary file is available from the
+  // platform filesystem, cold table data is spilled to disk to stay near this
+  // limit. 0 disables spilling (unlimited).
+  uint64_t memory_limit_bytes = 0;
+
   // DO NOT SET: for internal use only, by trace_processor_shell and BigTrace.
   //
   // If true, InterruptQuery() also stops a running INCLUDE PERFETTO MODULE,

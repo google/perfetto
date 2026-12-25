@@ -15,6 +15,7 @@
  */
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,7 +23,11 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/iterator.h"
+#include "perfetto/trace_processor/trace_blob.h"
+#include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/core/memory/memory_budget.h"
+#include "src/trace_processor/local_file_system.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_db.h"
 #include "src/trace_processor/trace_processor_impl.h"
@@ -215,6 +220,75 @@ TEST(TraceProcessorImplTest, InterruptIncludesFollowsConfig) {
   Config option;
   option.interrupt_includes = true;
   EXPECT_TRUE(interrupts_includes(option));
+}
+
+TEST(TraceProcessorImplTest, MemoryLimitSpillsAndQueriesCorrectly) {
+  std::string json = "[";
+  constexpr int kSlices = 5000;
+  for (int i = 0; i < kSlices; ++i) {
+    if (i > 0)
+      json += ",";
+    json += "{\"name\":\"s" + std::to_string(i % 17) +
+            "\",\"cat\":\"c\",\"ph\":\"X\",\"ts\":" + std::to_string(i * 100) +
+            ",\"dur\":" + std::to_string((i % 50) + 1) +
+            ",\"pid\":1,\"tid\":" + std::to_string((i % 4) + 1) +
+            ",\"args\":{\"k\":" + std::to_string(i * 3) + "}}";
+  }
+  json += "]";
+
+  class LocalPlatform final : public TraceProcessor::PlatformInterface {
+   public:
+    io::FileSystem* GetFileSystem() override {
+      return io::CreateLocalFileSystem();
+    }
+  };
+  LocalPlatform platform;
+
+  auto load = [&](uint64_t limit_bytes) {
+    Config cfg;
+    cfg.memory_limit_bytes = limit_bytes;
+    auto tp = TraceProcessor::CreateInstance(cfg, &platform);
+    TraceBlob blob = TraceBlob::CopyFrom(json.data(), json.size());
+    PERFETTO_CHECK(tp->Parse(TraceBlobView(std::move(blob))).ok());
+    PERFETTO_CHECK(tp->NotifyEndOfFile().ok());
+    return tp;
+  };
+
+  auto tp_unlimited = load(0);
+  auto tp_spilled = load(64u * 1024u);
+
+  auto* impl_spilled = static_cast<TraceProcessorImpl*>(tp_spilled.get());
+  ASSERT_NE(impl_spilled->context()->memory_budget.get(), nullptr);
+  EXPECT_GT(impl_spilled->context()->memory_budget->evicted_count(), 0u);
+
+  const char* kQueries[] = {
+      "SELECT count(*), sum(dur), min(ts), max(ts) FROM slice",
+      "SELECT count(*), sum(dur) FROM slice WHERE ts >= 100000000 AND ts <= "
+      "300000000",
+      "SELECT s.name, a.int_value FROM slice s JOIN args a USING (arg_set_id) "
+      "ORDER BY s.ts DESC LIMIT 20",
+  };
+  for (const char* sql : kQueries) {
+    auto it1 = tp_unlimited->ExecuteQuery(sql);
+    auto it2 = tp_spilled->ExecuteQuery(sql);
+    while (it1.Next()) {
+      ASSERT_TRUE(it2.Next()) << sql;
+      ASSERT_EQ(it1.ColumnCount(), it2.ColumnCount());
+      for (uint32_t c = 0; c < it1.ColumnCount(); ++c) {
+        SqlValue v1 = it1.Get(c);
+        SqlValue v2 = it2.Get(c);
+        ASSERT_EQ(v1.type, v2.type);
+        if (v1.type == SqlValue::kLong) {
+          EXPECT_EQ(v1.AsLong(), v2.AsLong());
+        } else if (v1.type == SqlValue::kString) {
+          EXPECT_STREQ(v1.AsString(), v2.AsString());
+        }
+      }
+    }
+    EXPECT_FALSE(it2.Next());
+    ASSERT_TRUE(it1.Status().ok()) << it1.Status().message();
+    ASSERT_TRUE(it2.Status().ok()) << it2.Status().message();
+  }
 }
 
 }  // namespace

@@ -24,6 +24,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/core/memory/memory_budget.h"
 #include "src/trace_processor/forwarding_trace_parser.h"
 #include "src/trace_processor/importers/common/args_translation_table.h"
 #include "src/trace_processor/importers/common/clock_converter.h"
@@ -173,7 +174,12 @@ void InitGlobalState(TraceProcessorContext* context,
   context->config = config;
   context->platform = platform;
   context->file_system = platform ? platform->GetFileSystem() : nullptr;
-  context->storage = Ptr<TraceStorage>::MakeRoot(config);
+  if (config.memory_limit_bytes > 0) {
+    context->memory_budget = Ptr<core::MemoryBudget>::MakeRoot(
+        config.memory_limit_bytes, context->file_system);
+  }
+  context->storage =
+      Ptr<TraceStorage>::MakeRoot(config, context->memory_budget.get());
   context->global_stats_tracker =
       Ptr<GlobalStatsTracker>::MakeRoot(context->storage.get());
   context->sorter = CreateSorter(context, config);
@@ -216,6 +222,7 @@ void CopyGlobalState(const TraceProcessorContext* source,
   dest->config = source->config;
   dest->platform = source->platform;
   dest->file_system = source->file_system;
+  dest->memory_budget = source->memory_budget.Fork();
   dest->storage = source->storage.Fork();
   dest->sorter = source->sorter.Fork();
   dest->reader_registry = source->reader_registry.Fork();
@@ -315,6 +322,7 @@ void TraceProcessorContext::DestroyParsingState() {
   Config _config = std::move(config);
   TraceProcessor_PlatformInterface* _platform = platform;
   io::FileSystem* _file_system = file_system;
+  auto _memory_budget = std::move(memory_budget);
   auto _storage = std::move(storage);
 
   // TODO(b/309623584): Decouple from storage and remove from here. This
@@ -336,6 +344,7 @@ void TraceProcessorContext::DestroyParsingState() {
   config = std::move(_config);
   platform = _platform;
   file_system = _file_system;
+  memory_budget = std::move(_memory_budget);
   storage = std::move(_storage);
   heap_graph_tracker = std::move(_heap_graph_tracker);
   clock_converter = std::move(_clock_converter);

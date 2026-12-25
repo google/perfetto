@@ -178,8 +178,13 @@ class BufferedOutput {
   size_t used_ = 0;
 };
 
-int64_t CountNulls(uint32_t rows, const internal::ChunkedBits& validity) {
-  return rows - static_cast<int64_t>(validity.CountSetBits());
+int64_t CountNulls(uint32_t rows, const Column& column) {
+  uint64_t non_null = 0;
+  for (uint32_t c = 0; c < column.sources.size(); ++c) {
+    GatherSource s = column.ResolveChunk(c);
+    non_null += s.validity->CountSetBits();
+  }
+  return rows - static_cast<int64_t>(non_null);
 }
 
 // Small subset of the Arrow flatbuffer schema used by this file.
@@ -329,29 +334,29 @@ W::Offset BuildFooter(W& w,
 // multiple of 64-bit words), chunk bitmaps concatenate directly with no
 // bit-shifting.
 base::Status WriteValidityBuffer(uint32_t rows,
-                                 const internal::ChunkedBits& validity,
+                                 const Column& column,
                                  FlexVector<uint8_t>* scratch,
                                  const ArrowSerializer::WriteFn& write) {
   size_t bytes = static_cast<size_t>(ValidityBufferSize(rows));
   size_t padding = static_cast<size_t>(AlignToArrow(bytes)) - bytes;
   if constexpr (PERFETTO_IS_LITTLE_ENDIAN()) {
-    for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
-      const ChunkBits& chunk = validity.chunk(c);
+    for (uint32_t c = 0; c < column.sources.size(); ++c) {
+      GatherSource s = column.ResolveChunk(c);
       uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
       size_t chunk_bytes = static_cast<size_t>(ValidityBufferSize(c_rows));
-      RETURN_IF_ERROR(Emit(write, chunk.data(), chunk_bytes));
+      RETURN_IF_ERROR(Emit(write, s.validity->data(), chunk_bytes));
     }
     const uint8_t zeros[kArrowAlignment] = {};
     return Emit(write, zeros, padding);
   }
   BufferedOutput output(scratch, write);
   using Word = BitVector::Word;
-  for (uint32_t c = 0; c < validity.chunk_count(); ++c) {
-    const ChunkBits& chunk = validity.chunk(c);
+  for (uint32_t c = 0; c < column.sources.size(); ++c) {
+    GatherSource s = column.ResolveChunk(c);
     uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
     size_t chunk_bytes = static_cast<size_t>(ValidityBufferSize(c_rows));
     for (size_t i = 0; i < chunk_bytes; i += sizeof(Word)) {
-      Word word = chunk.GetLEWord(i / sizeof(Word));
+      Word word = s.validity->GetLEWord(i / sizeof(Word));
       RETURN_IF_ERROR(
           output.Append(&word, std::min(sizeof(word), chunk_bytes - i)));
     }
@@ -424,7 +429,7 @@ base::Status WriteNumericBuffer(uint32_t rows,
   BufferedOutput output(scratch, write);
   const uint8_t zeros[sizeof(uint64_t)] = {};
   for (uint32_t c = 0; c < column.sources.size(); ++c) {
-    const GatherSource& s = column.sources[c];
+    GatherSource s = column.ResolveChunk(c);
     uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
     const auto* src = static_cast<const uint8_t*>(s.data);
     if (!s.sparse) {
@@ -595,7 +600,7 @@ base::Status ArrowSerializer::PlanDictionary(uint32_t rows,
 
   DictionaryPlan dictionary;
   for (uint32_t c = 0; c < column.sources.size(); ++c) {
-    const GatherSource& s = column.sources[c];
+    GatherSource s = column.ResolveChunk(c);
     uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
     const auto* ids = static_cast<const StringPool::Id*>(s.data);
     uint32_t slot = 0;
@@ -658,8 +663,7 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
     PreparedColumn prepared{i, dataframe.column_names()[i], nullable, type, 0};
     int64_t null_count = 0;
     if (nullable) {
-      null_count =
-          CountNulls(plan->rows, column.null_storage.GetNullBitVector());
+      null_count = CountNulls(plan->rows, column);
     }
     if (plan->rows && null_count == plan->rows) {
       prepared.all_null = true;
@@ -849,7 +853,7 @@ base::Status ArrowSerializer::WriteDictionaryIndices(
     const WriteFn& write) {
   BufferedOutput output(&scratch_, write);
   for (uint32_t c = 0; c < column.sources.size(); ++c) {
-    const GatherSource& s = column.sources[c];
+    GatherSource s = column.ResolveChunk(c);
     uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
     const auto* ids = static_cast<const StringPool::Id*>(s.data);
     uint32_t slot = 0;
@@ -882,8 +886,7 @@ base::Status ArrowSerializer::WriteBody(const Dataframe& dataframe,
       continue;
     }
     if (prepared.nullable) {
-      RETURN_IF_ERROR(WriteValidityBuffer(
-          rows, column.null_storage.GetNullBitVector(), &scratch_, write));
+      RETURN_IF_ERROR(WriteValidityBuffer(rows, column, &scratch_, write));
     }
     if (prepared.storage_type.Is<core::Id>()) {
       RETURN_IF_ERROR(WriteIdBuffer(rows, &scratch_, write));

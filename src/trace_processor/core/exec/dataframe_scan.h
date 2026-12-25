@@ -254,9 +254,8 @@ class SortedSearches {
   bool empty() const { return searches_.empty(); }
 
  private:
-  // Arguments to filter::SearchSorted, built once.
+  // Arguments to Column::SearchSorted, built once.
   struct Sorted {
-    filter::SortedColumn column;
     RangeOp op{Eq{}};
     // String = values arrive as interned ids.
     bool string_eq = false;
@@ -350,9 +349,6 @@ class IndexScan final : public Source {
   struct State : OperatorState {
     explicit State(Context& context) : OperatorState(context) {}
     RowListReader reader;
-    // By equality: the column as filter::SearchIndexEqual takes it.
-    FlexVector<filter::IndexColumn>& columns =
-        NewForState<FlexVector<filter::IndexColumn>>();
     // The entries in the sorted searches' range, when they can't be cut.
     FlexVector<uint32_t>& in_range = NewForRun<FlexVector<uint32_t>>();
     // The rows an IN keeps, in increasing order.

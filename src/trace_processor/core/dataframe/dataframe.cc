@@ -43,7 +43,7 @@ namespace {
 uint32_t EstimateDistinct(base::FlatHashMapV2<int64_t, uint32_t>& counts,
                           const Column& c,
                           uint32_t row_count) {
-  if (!c.duplicate_state.Is<HasDuplicates>()) {
+  if (!c.duplicate_state.Is<HasDuplicates>() || c.HasSpilledChunks()) {
     return 0;
   }
   base::Span<const GatherSource> sources(c.sources.data(),
@@ -89,11 +89,12 @@ Dataframe Dataframe::FromColumns(std::vector<std::string> column_names,
 Dataframe::Dataframe(StringPool* string_pool,
                      uint32_t column_count,
                      const char* const* column_names,
-                     const ColumnSpec* column_specs)
+                     const ColumnSpec* column_specs,
+                     core::MemoryBudget* memory_budget)
     : Dataframe(
           false,
           std::vector<std::string>(column_names, column_names + column_count),
-          CreateColumnVector(column_specs, column_count),
+          CreateColumnVector(column_specs, column_count, memory_budget),
           0,
           string_pool) {}
 
@@ -150,6 +151,7 @@ Dataframe& Dataframe::operator=(const Dataframe& other) {
 void Dataframe::Clear() {
   PERFETTO_DCHECK(!finalized_);
   for (const auto& c : columns_) {
+    c->ClearSpillState();
     if (c->storage.type().Is<Id>()) {
       c->storage.unchecked_get<Id>().size = 0;
     } else {
@@ -190,6 +192,7 @@ void Dataframe::GrowRowCapacity() {
     uint32_t prev_chunk = (row_count_ >> kChunkBits) - 1;
     for (const auto& c : columns_) {
       c->CompactChunkIfSparse(prev_chunk, kChunkSize);
+      c->TrackCompletedChunk(prev_chunk, kChunkSize);
     }
   }
   uint32_t new_chunk = row_count_ >> kChunkBits;
@@ -240,6 +243,7 @@ void Dataframe::FinalizeColumns(bool estimate_distinct) {
     } else if (!c->sources.empty()) {
       auto last = static_cast<uint32_t>(c->sources.size()) - 1;
       c->sources[last].data = c->storage.chunk_data(last);
+      c->TrackCompletedChunk(last, tail_len);
     }
     if (estimate_distinct) {
       c->estimated_distinct = EstimateDistinct(distinct_counts, *c, row_count_);
@@ -269,7 +273,8 @@ DataframeSpec Dataframe::CreateSpec() const {
 
 std::vector<std::shared_ptr<Column>> Dataframe::CreateColumnVector(
     const ColumnSpec* column_specs,
-    uint32_t column_count) {
+    uint32_t column_count,
+    core::MemoryBudget* memory_budget) {
   auto make_storage = [](const ColumnSpec& spec) {
     switch (spec.type.index()) {
       case StorageType::GetTypeIndex<Id>():
@@ -296,12 +301,11 @@ std::vector<std::shared_ptr<Column>> Dataframe::CreateColumnVector(
   std::vector<std::shared_ptr<Column>> columns;
   columns.reserve(column_count);
   for (uint32_t i = 0; i < column_count; ++i) {
-    columns.emplace_back(std::make_shared<Column>(Column{
-        make_storage(column_specs[i]),
-        make_null_storage(column_specs[i]),
-        column_specs[i].sort_state,
-        column_specs[i].duplicate_state,
-    }));
+    auto col = std::make_shared<Column>(
+        make_storage(column_specs[i]), make_null_storage(column_specs[i]),
+        column_specs[i].sort_state, column_specs[i].duplicate_state);
+    col->AttachMemoryBudget(memory_budget);
+    columns.emplace_back(std::move(col));
   }
   return columns;
 }

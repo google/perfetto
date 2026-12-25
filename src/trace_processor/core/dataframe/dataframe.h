@@ -72,17 +72,21 @@ class Dataframe {
   Dataframe(StringPool* string_pool,
             uint32_t column_count,
             const char* const* column_names,
-            const ColumnSpec* column_specs);
+            const ColumnSpec* column_specs,
+            core::MemoryBudget* memory_budget = nullptr);
 
   // Creates a dataframe from a typed spec object.
   //
   // The spec specifies the column names and types of the dataframe.
   template <typename S>
-  static Dataframe CreateFromTypedSpec(const S& spec, StringPool* pool) {
+  static Dataframe CreateFromTypedSpec(
+      const S& spec,
+      StringPool* pool,
+      core::MemoryBudget* memory_budget = nullptr) {
     static_assert(S::kColumnCount > 0,
                   "Dataframe must have at least one column type");
     return Dataframe(pool, S::kColumnCount, spec.column_names.data(),
-                     spec.column_specs.data());
+                     spec.column_specs.data(), memory_budget);
   }
 
   // Creates empty columns matching `specs`, for builders/deserializers.
@@ -266,23 +270,22 @@ class Dataframe {
     const Nullability nullability = column.null_storage.nullability();
     uint32_t chunk = row >> kChunkBits;
     uint32_t offset = row & kChunkMask;
+    GatherSource src = column.ResolveChunk(chunk);
 
     // Handle nullability and compute storage index within `chunk`.
     uint32_t storage_idx;
     if (nullability.Is<NonNull>()) {
       storage_idx = offset;
     } else {
-      const auto& nulls = column.null_storage.unchecked_get<Nullable>();
-      if (!nulls.bit_vector.chunk(chunk).is_set(offset)) {
+      if (!src.validity->is_set(offset)) {
         callback.OnCell(nullptr);
         return;
       }
-      storage_idx =
-          PERFETTO_UNLIKELY(column.sources[chunk].sparse)
-              ? nulls.bit_vector.CountSetBitsBeforeInChunk(chunk, offset)
-              : offset;
+      storage_idx = PERFETTO_UNLIKELY(src.sparse)
+                        ? src.validity->CountSetBitsBefore(offset)
+                        : offset;
     }
-    const void* chunk_ptr = column.storage.chunk_data(chunk);
+    const void* chunk_ptr = src.data;
     // Dispatch based on storage type.
     switch (column.storage.type().index()) {
       case StorageType::GetTypeIndex<Id>():
@@ -478,22 +481,44 @@ class Dataframe {
     const auto& nulls = col.null_storage.unchecked_get<N>();
     // See kStringNullLegacy above.
     if constexpr (std::is_same_v<N, NonNull>) {
-      auto result = GetCellUncheckedFromStorage(storage, row);
-      if constexpr (std::is_same_v<T, String>) {
-        PERFETTO_DCHECK(!result.is_null());
+      if constexpr (std::is_same_v<T, Id>) {
+        return row;
+      } else {
+        uint32_t chunk = row >> kChunkBits;
+        uint32_t offset = row & kChunkMask;
+        const auto* ptr = storage.chunk_data(chunk);
+        auto result =
+            PERFETTO_UNLIKELY(!ptr)
+                ? col.GetSpilledCellNonNull<typename T::cpp_type>(chunk, offset)
+                : ptr[offset];
+        if constexpr (std::is_same_v<T, String>) {
+          PERFETTO_DCHECK(!result.is_null());
+        }
+        return result;
       }
-      return result;
     } else if constexpr (std::is_same_v<N, Nullable>) {
       using Ret = decltype(GetCellUncheckedFromStorage(storage, {}));
       uint32_t chunk = row >> kChunkBits;
       uint32_t offset = row & kChunkMask;
-      if (!nulls.bit_vector.chunk(chunk).is_set(offset)) {
+      const ChunkBits* bv = nulls.bit_vector.chunk_or_null(chunk);
+      if (PERFETTO_UNLIKELY(!bv)) {
+        if constexpr (std::is_same_v<T, Id>) {
+          PERFETTO_FATAL("Id columns are never spilled");
+        } else {
+          auto res =
+              col.GetSpilledCellNullable<typename T::cpp_type>(chunk, offset);
+          if constexpr (std::is_same_v<T, String>) {
+            PERFETTO_DCHECK(!res.has_value() || !res->is_null());
+          }
+          return res;
+        }
+      }
+      if (!bv->is_set(offset)) {
         return static_cast<std::optional<Ret>>(std::nullopt);
       }
-      uint32_t index =
-          PERFETTO_UNLIKELY(col.sources[chunk].sparse)
-              ? nulls.bit_vector.CountSetBitsBeforeInChunk(chunk, offset)
-              : offset;
+      uint32_t index = PERFETTO_UNLIKELY(col.sources[chunk].sparse)
+                           ? bv->CountSetBitsBefore(offset)
+                           : offset;
       auto result = GetCellUncheckedFromChunk(storage, chunk, index);
       if constexpr (std::is_same_v<T, String>) {
         PERFETTO_DCHECK(!result.is_null());
@@ -516,6 +541,7 @@ class Dataframe {
     storage.ExpandChunk(chunk, nulls.bit_vector.chunk(chunk), len);
     col.sources[chunk].data = storage.chunk_data(chunk);
     col.sources[chunk].sparse = false;
+    col.OnSparseExpandedForWrite(chunk, len);
   }
 
   template <typename T, typename N, typename M>
@@ -535,13 +561,23 @@ class Dataframe {
       if constexpr (std::is_same_v<T, String>) {
         PERFETTO_DCHECK(!value.is_null());
       }
-      storage[row] = value;
+      uint32_t chunk = row >> kChunkBits;
+      uint32_t offset = row & kChunkMask;
+      auto* ptr = storage.chunk_data(chunk);
+      if (PERFETTO_UNLIKELY(!ptr)) {
+        col.ReloadChunkInPlace(chunk);
+        ptr = storage.chunk_data(chunk);
+      }
+      ptr[offset] = value;
     } else if constexpr (std::is_same_v<N, Nullable>) {
       uint32_t chunk = row >> kChunkBits;
       uint32_t offset = row & kChunkMask;
       bool has_value = value.has_value();
       if constexpr (std::is_same_v<T, String>) {
         has_value = has_value && !value->is_null();
+      }
+      if (PERFETTO_UNLIKELY(!nulls.bit_vector.chunk_or_null(chunk))) {
+        col.ReloadChunkInPlace(chunk);
       }
       if (PERFETTO_UNLIKELY(col.sources[chunk].sparse)) {
         uint32_t len = std::min(kChunkSize, row_count_ - (chunk << kChunkBits));
@@ -582,7 +618,8 @@ class Dataframe {
 
   static std::vector<std::shared_ptr<Column>> CreateColumnVector(
       const ColumnSpec*,
-      uint32_t);
+      uint32_t,
+      core::MemoryBudget* = nullptr);
 
   // Private copy constructor for special methods.
   Dataframe(const Dataframe&) = default;
