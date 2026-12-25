@@ -29,6 +29,7 @@
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/filter.h"
@@ -214,7 +215,7 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   auto built = std::move(builder).Build();
   ASSERT_TRUE(built.ok()) << built.status().c_message();
   uint32_t k = 0;
-  auto index = built->BuildIndex(&k, &k + 1);
+  auto index = dataframe::BuildIndex(*built, &k, &k + 1);
   ASSERT_TRUE(index.ok());
   dataframe::Dataframe df = built->AddIndex(std::move(*index));
   ASSERT_TRUE(df.column(1).null_storage.nullability().Is<SparseNull>() ||

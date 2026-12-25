@@ -37,6 +37,7 @@
 #include "src/trace_processor/core/dataframe/cursor.h"
 #include "src/trace_processor/core/dataframe/cursor_impl.h"  // IWYU pragma: keep
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
@@ -147,7 +148,8 @@ class SearchScansDiffTest : public ::testing::Test {
     // integer, and a string, the last two with a second column.
     for (std::vector<uint32_t> cols : std::vector<std::vector<uint32_t>>{
              {kDur}, {kMaybe, kDur}, {kTag, kDur}}) {
-      auto index = df->BuildIndex(cols.data(), cols.data() + cols.size());
+      auto index =
+          dataframe::BuildIndex(*df, cols.data(), cols.data() + cols.size());
       PERFETTO_CHECK(index.ok());
       *df = df->AddIndex(std::move(*index));
     }
