@@ -16,7 +16,36 @@
 
 #include "perfetto/trace_processor/io.h"
 
+#include <cstddef>
+#include <cstdint>
+
+#include "perfetto/base/status.h"
+
 namespace perfetto::trace_processor::io {
+
+RandomAccessReader::RandomAccessReader() = default;
+RandomAccessReader::~RandomAccessReader() = default;
+
+base::Status RandomAccessReader::ReadExact(uint64_t offset,
+                                           void* data,
+                                           size_t size) {
+  auto* dst = static_cast<uint8_t*>(data);
+  size_t done = 0;
+  while (done < size) {
+    size_t n = 0;
+    base::Status st = ReadAt(offset + done, dst + done, size - done, &n);
+    if (!st.ok()) {
+      return st;
+    }
+    if (n == 0) {
+      return base::ErrStatus(
+          "io::RandomAccessReader: unexpected EOF at offset %llu",
+          static_cast<unsigned long long>(offset + done));
+    }
+    done += n;
+  }
+  return base::OkStatus();
+}
 
 File::File() = default;
 File::~File() = default;

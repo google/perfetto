@@ -27,15 +27,15 @@
 
 namespace perfetto::trace_processor::io {
 
-// A synchronous random-access file. Each instance is used from a single thread
-// and implementations do not need to support concurrent calls.
-class PERFETTO_EXPORT_COMPONENT File {
+// A synchronous random-access byte reader. Each instance is used from a single
+// thread and implementations do not need to support concurrent calls.
+class PERFETTO_EXPORT_COMPONENT RandomAccessReader {
  public:
-  File();
-  virtual ~File();
+  RandomAccessReader();
+  virtual ~RandomAccessReader();
 
-  File(const File&) = delete;
-  File& operator=(const File&) = delete;
+  RandomAccessReader(const RandomAccessReader&) = delete;
+  RandomAccessReader& operator=(const RandomAccessReader&) = delete;
 
   // Reads up to |size| bytes starting at |offset|. A short read indicates EOF.
   virtual base::Status ReadAt(uint64_t offset,
@@ -43,13 +43,29 @@ class PERFETTO_EXPORT_COMPONENT File {
                               size_t size,
                               size_t* bytes_read) = 0;
 
+  // Reads exactly |size| bytes starting at |offset|, looping over short reads
+  // and returning an error on premature EOF.
+  base::Status ReadExact(uint64_t offset, void* data, size_t size);
+
+  virtual base::Status GetSize(uint64_t* size) = 0;
+};
+
+// A synchronous random-access file. Each instance is used from a single thread
+// and implementations do not need to support concurrent calls.
+class PERFETTO_EXPORT_COMPONENT File : public RandomAccessReader {
+ public:
+  File();
+  ~File() override;
+
+  File(const File&) = delete;
+  File& operator=(const File&) = delete;
+
   // Writes all |size| bytes starting at |offset|.
   virtual base::Status WriteAt(uint64_t offset,
                                const void* data,
                                size_t size) = 0;
 
   virtual base::Status Truncate(uint64_t size) = 0;
-  virtual base::Status GetSize(uint64_t* size) = 0;
   virtual base::Status Flush() = 0;
 };
 
