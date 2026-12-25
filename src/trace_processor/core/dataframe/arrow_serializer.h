@@ -38,13 +38,6 @@ class ZstdStreamCompressor;
 
 namespace perfetto::trace_processor::core::dataframe {
 
-enum class ArrowSparseColumns : uint8_t {
-  kExpand,
-  // A "<name>.__validity" Boolean column, then "<name>.__values" holding the
-  // stored values followed by nulls. Only DeserializeFromArrow reads it back.
-  kSplit,
-};
-
 enum class ArrowCompression : uint8_t {
   kNone,
   // Requires a build with zstd support.
@@ -55,11 +48,10 @@ enum class ArrowCompression : uint8_t {
 // The output can be read by full Arrow implementations such as PyArrow.
 //
 // Columns whose every row is null are written with Arrow's Null type, which
-// has no buffers. Other sparse columns are laid out as ArrowSparseColumns
-// says. String columns are dictionary encoded, with the values written as a
-// dictionary batch ahead of the record batch. Input dataframes must be
-// finalized so their column storage remains stable across the Prepare() and
-// Write() passes.
+// has no buffers. String columns are dictionary encoded, with the values
+// written as a dictionary batch ahead of the record batch. Input dataframes
+// must be finalized so their column storage remains stable across the Prepare()
+// and Write() passes.
 class ArrowSerializer {
  public:
   enum class IdColumnMode {
@@ -73,7 +65,6 @@ class ArrowSerializer {
   using WriteFn = std::function<base::Status(const uint8_t*, size_t)>;
 
   explicit ArrowSerializer(IdColumnMode = IdColumnMode::kOmit,
-                           ArrowSparseColumns = ArrowSparseColumns::kExpand,
                            ArrowCompression = ArrowCompression::kNone);
   ~ArrowSerializer();
 
@@ -92,19 +83,13 @@ class ArrowSerializer {
  private:
   struct BodyPlan;
   struct DictionaryPlan;
-  enum class Layout : uint8_t {
-    kValues,
-    kAllNull,
-    kSparseValidity,
-    kSparseValues,
-  };
   struct PreparedColumn {
     uint32_t dataframe_column;
     std::string name;
     bool nullable;
     StorageType storage_type;
     uint32_t dictionary = 0;
-    Layout layout = Layout::kValues;
+    bool all_null = false;
   };
 
   void Reset();
@@ -118,10 +103,6 @@ class ArrowSerializer {
                                       const Column&,
                                       const DictionaryPlan&,
                                       const WriteFn&);
-  base::Status WritePackedValues(uint32_t rows,
-                                 const Column&,
-                                 const PreparedColumn&,
-                                 const WriteFn&);
   base::Status WriteBody(const Dataframe&, const WriteFn&);
   base::Status CompressBodies(const Dataframe&, const StringPool&, BodyPlan*);
 
@@ -136,7 +117,6 @@ class ArrowSerializer {
   const StringPool* prepared_string_pool_ = nullptr;
   uint64_t prepared_mutations_ = 0;
   IdColumnMode id_column_mode_;
-  ArrowSparseColumns sparse_columns_;
   bool compress_;
   std::vector<uint8_t> compressed_body_;
   std::unique_ptr<util::ZstdStreamCompressor> zstd_;

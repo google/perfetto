@@ -20,10 +20,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "perfetto/base/export.h"
 #include "perfetto/base/status.h"
+#include "perfetto/trace_processor/trace_blob.h"
 
 namespace perfetto::trace_processor::io {
 
@@ -48,6 +50,10 @@ class PERFETTO_EXPORT_COMPONENT RandomAccessReader {
   base::Status ReadExact(uint64_t offset, void* data, size_t size);
 
   virtual base::Status GetSize(uint64_t* size) = 0;
+
+  // Optionally returns a zero-copy TraceBlob covering the full contents, or
+  // std::nullopt if unsupported.
+  virtual std::optional<TraceBlob> TryMapWholeFile();
 };
 
 // A synchronous random-access file. Each instance is used from a single thread

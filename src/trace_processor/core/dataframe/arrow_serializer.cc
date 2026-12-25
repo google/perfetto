@@ -50,8 +50,6 @@ struct ArrowSerializer::BodyPlan {
   uint64_t size = 0;
   FlexVector<arrow_internal::FieldNode> nodes;
   FlexVector<arrow_internal::ArrowBuffer> buffers;
-  // Where the values of a padded __values buffer end, by buffer index.
-  base::FlatHashMapV2<uint32_t, uint64_t> frame_splits;
 };
 
 struct ArrowSerializer::DictionaryPlan {
@@ -203,11 +201,6 @@ W::Offset BuildUtf8(W& w) {
   return w.EndTable();
 }
 
-W::Offset BuildBool(W& w) {
-  w.StartTable();
-  return w.EndTable();
-}
-
 W::Offset BuildNull(W& w) {
   w.StartTable();
   return w.EndTable();
@@ -226,18 +219,14 @@ W::Offset BuildField(W& w,
                      StorageType type,
                      bool nullable,
                      bool all_null,
-                     bool presence,
                      int64_t dictionary_id) {
   uint8_t arrow_type;
   W::Offset type_table;
   W::Offset dictionary;
-  bool has_dictionary = !all_null && !presence && type.Is<core::String>();
+  bool has_dictionary = !all_null && type.Is<core::String>();
   if (all_null) {
     arrow_type = kTypeNull;
     type_table = BuildNull(w);
-  } else if (presence) {
-    arrow_type = kTypeBool;
-    type_table = BuildBool(w);
   } else if (type.Is<core::String>()) {
     arrow_type = kTypeUtf8;
     type_table = BuildUtf8(w);
@@ -456,17 +445,6 @@ base::Status WriteNumericBuffer(uint32_t rows,
   return output.Finish();
 }
 
-base::Status AppendZeros(uint64_t size, BufferedOutput* output) {
-  const uint8_t zeros[kArrowAlignment] = {};
-  while (size) {
-    auto chunk = static_cast<size_t>(
-        std::min<uint64_t>(size, static_cast<uint64_t>(sizeof(zeros))));
-    RETURN_IF_ERROR(output->Append(zeros, chunk));
-    size -= chunk;
-  }
-  return base::OkStatus();
-}
-
 constexpr int kZstdLevel = 3;
 
 // Buffers up to this size are kept, to be stored raw if compressing them does
@@ -474,15 +452,13 @@ constexpr int kZstdLevel = 3;
 constexpr size_t kMaxRawBufferSize = 4096;
 
 // Streams each buffer of the body PlanBody() laid out into its own zstd frame
-// as it is written, dropping the padding between buffers. A padded __values
-// buffer gets a second frame for its padding, which readers can then skip.
+// as it is written, dropping the padding between buffers.
 class BufferCompressor {
  public:
   BufferCompressor(base::Span<const ArrowBuffer> buffers,
-                   const base::FlatHashMapV2<uint32_t, uint64_t>* splits,
                    util::ZstdStreamCompressor* zstd,
                    std::vector<uint8_t>* body)
-      : buffers_(buffers), splits_(splits), zstd_(zstd), body_(body) {}
+      : buffers_(buffers), zstd_(zstd), body_(body) {}
 
   base::Status Write(const uint8_t* data, size_t size) {
     while (size) {
@@ -542,29 +518,19 @@ class BufferCompressor {
   base::Status BeginBuffer() {
     const ArrowBuffer& buffer = buffers_[next_];
     auto length = static_cast<uint64_t>(buffer.length);
-    buffer_end_ = static_cast<uint64_t>(buffer.offset) + length;
-    const uint64_t* split =
-        splits_ ? splits_->Find(static_cast<uint32_t>(next_)) : nullptr;
-    uint64_t first = split && *split && *split < length ? *split : length;
-    frame_end_ = static_cast<uint64_t>(buffer.offset) + first;
+    frame_end_ = static_cast<uint64_t>(buffer.offset) + length;
     buffer_start_ = body_->size();
     auto prefix = base::HostToLE(static_cast<int64_t>(length));
     Append(body_, &prefix, sizeof(prefix));
     keep_raw_ = length <= kMaxRawBufferSize;
     raw_.clear();
     in_buffer_ = true;
-    return zstd_->BeginFrame(first) ? base::OkStatus() : CompressionFailed();
+    return zstd_->BeginFrame(length) ? base::OkStatus() : CompressionFailed();
   }
 
   base::Status EndFrame() {
     if (!zstd_->EndFrame(body_)) {
       return CompressionFailed();
-    }
-    if (frame_end_ < buffer_end_) {
-      uint64_t padding = buffer_end_ - frame_end_;
-      frame_end_ = buffer_end_;
-      return zstd_->BeginFrame(padding) ? base::OkStatus()
-                                        : CompressionFailed();
     }
     if (keep_raw_ &&
         body_->size() - buffer_start_ - sizeof(int64_t) >= raw_.size()) {
@@ -583,7 +549,6 @@ class BufferCompressor {
   }
 
   base::Span<const ArrowBuffer> buffers_;
-  const base::FlatHashMapV2<uint32_t, uint64_t>* splits_;
   util::ZstdStreamCompressor* zstd_;
   std::vector<uint8_t>* body_;
   FlexVector<ArrowBuffer> compressed_;
@@ -591,7 +556,6 @@ class BufferCompressor {
   size_t next_ = 0;
   uint64_t position_ = 0;
   uint64_t frame_end_ = 0;
-  uint64_t buffer_end_ = 0;
   size_t buffer_start_ = 0;
   bool in_buffer_ = false;
   bool keep_raw_ = false;
@@ -600,10 +564,8 @@ class BufferCompressor {
 }  // namespace
 
 ArrowSerializer::ArrowSerializer(IdColumnMode id_column_mode,
-                                 ArrowSparseColumns sparse_columns,
                                  ArrowCompression compression)
     : id_column_mode_(id_column_mode),
-      sparse_columns_(sparse_columns),
       compress_(compression == ArrowCompression::kZstd) {
   PERFETTO_CHECK(!compress_ || util::IsZstdSupported());
 }
@@ -700,25 +662,10 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
           CountNulls(plan->rows, column.null_storage.GetNullBitVector());
     }
     if (plan->rows && null_count == plan->rows) {
-      prepared.layout = Layout::kAllNull;
+      prepared.all_null = true;
       plan->nodes.push_back({plan->rows, null_count});
       prepared_columns_.push_back(std::move(prepared));
       continue;
-    }
-    if (nullable && sparse_columns_ == ArrowSparseColumns::kSplit) {
-      PreparedColumn validity_column = prepared;
-      validity_column.name += ".__validity";
-      validity_column.nullable = false;
-      validity_column.layout = Layout::kSparseValidity;
-      plan->buffers.push_back({static_cast<int64_t>(body_cursor), 0});
-      ASSIGN_OR_RETURN(auto bitmap_buffer,
-                       AddBuffer(ValidityBufferSize(plan->rows), &body_cursor));
-      plan->buffers.push_back(bitmap_buffer);
-      plan->nodes.push_back({plan->rows, 0});
-      prepared_columns_.push_back(std::move(validity_column));
-
-      prepared.name += ".__values";
-      prepared.layout = Layout::kSparseValues;
     }
     if (nullable) {
       ASSIGN_OR_RETURN(auto validity_buffer,
@@ -743,13 +690,6 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
                     &body_cursor));
       plan->buffers.push_back(data_buffer);
     }
-    if (prepared.layout == Layout::kSparseValues) {
-      uint64_t width =
-          type.Is<core::String>() ? sizeof(DictionaryIndex) : NumericSize(type);
-      plan->frame_splits.Insert(
-          static_cast<uint32_t>(plan->buffers.size() - 1),
-          static_cast<uint64_t>(plan->rows - null_count) * width);
-    }
     plan->nodes.push_back({plan->rows, null_count});
     prepared_columns_.push_back(std::move(prepared));
   }
@@ -766,9 +706,7 @@ base::Status ArrowSerializer::BuildFileFraming(const BodyPlan& plan) {
     fields.reserve(prepared_columns_.size());
     for (const auto& column : prepared_columns_) {
       fields.push_back(BuildField(w, column.name, column.storage_type,
-                                  column.nullable,
-                                  column.layout == Layout::kAllNull,
-                                  column.layout == Layout::kSparseValidity,
+                                  column.nullable, column.all_null,
                                   static_cast<int64_t>(column.dictionary)));
     }
     auto field_vector =
@@ -932,70 +870,6 @@ base::Status ArrowSerializer::WriteDictionaryIndices(
   return output.Finish();
 }
 
-base::Status ArrowSerializer::WritePackedValues(uint32_t rows,
-                                                const Column& column,
-                                                const PreparedColumn& prepared,
-                                                const WriteFn& write) {
-  const internal::ChunkedBits& validity =
-      column.null_storage.GetNullBitVector();
-  uint32_t valid = static_cast<uint32_t>(validity.CountSetBits());
-  BufferedOutput output(&scratch_, write);
-  uint8_t ones[kArrowAlignment];
-  memset(ones, 0xFF, sizeof(ones));
-  for (uint32_t left = valid / kBitsPerByte; left;) {
-    uint32_t count = std::min<uint32_t>(left, sizeof(ones));
-    RETURN_IF_ERROR(output.Append(ones, count));
-    left -= count;
-  }
-  if (valid % kBitsPerByte) {
-    auto partial = static_cast<uint8_t>((1u << (valid % kBitsPerByte)) - 1);
-    RETURN_IF_ERROR(output.Append(&partial, sizeof(partial)));
-  }
-  uint64_t validity_bytes = ValidityBufferSize(rows);
-  RETURN_IF_ERROR(AppendZeros(
-      AlignToArrow(validity_bytes) - ValidityBufferSize(valid), &output));
-  uint64_t width;
-  if (prepared.storage_type.Is<core::String>()) {
-    const DictionaryPlan& dictionary = dictionaries_[prepared.dictionary];
-    for (uint32_t c = 0; c < column.sources.size(); ++c) {
-      const GatherSource& s = column.sources[c];
-      const auto* ids = static_cast<const StringPool::Id*>(s.data);
-      uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
-      uint32_t c_size = s.sparse ? s.validity->CountSetBits() : c_rows;
-      for (uint32_t i = 0; i < c_size; ++i) {
-        if (!s.sparse && !s.validity->is_set(i)) {
-          continue;
-        }
-        const uint32_t* found = dictionary.index_by_id.Find(ids[i].raw_id());
-        PERFETTO_CHECK(found);
-        RETURN_IF_ERROR(output.AppendLE(static_cast<DictionaryIndex>(*found)));
-      }
-    }
-    width = sizeof(DictionaryIndex);
-  } else {
-    width = NumericSize(prepared.storage_type);
-    for (uint32_t c = 0; c < column.sources.size(); ++c) {
-      const GatherSource& s = column.sources[c];
-      const auto* src = static_cast<const uint8_t*>(s.data);
-      if (s.sparse) {
-        uint32_t c_valid = s.validity->CountSetBits();
-        RETURN_IF_ERROR(AppendNumericSlice(src, c_valid, width, &output));
-      } else {
-        uint32_t c_rows = std::min(kChunkSize, rows - (c << kChunkBits));
-        for (uint32_t i = 0; i < c_rows; ++i) {
-          if (s.validity->is_set(i)) {
-            RETURN_IF_ERROR(AppendNumericSlice(
-                src + static_cast<size_t>(i) * width, 1, width, &output));
-          }
-        }
-      }
-    }
-  }
-  uint64_t bytes = rows * width;
-  RETURN_IF_ERROR(AppendZeros(AlignToArrow(bytes) - valid * width, &output));
-  return output.Finish();
-}
-
 // Phase 4: materialize the buffers planned by PlanBody(). Each logical column
 // is encoded as validity followed by one fixed-width buffer holding either the
 // numeric values or the dictionary indices.
@@ -1004,16 +878,7 @@ base::Status ArrowSerializer::WriteBody(const Dataframe& dataframe,
   uint32_t rows = dataframe.row_count();
   for (const auto& prepared : prepared_columns_) {
     const auto& column = dataframe.column(prepared.dataframe_column);
-    if (prepared.layout == Layout::kAllNull) {
-      continue;
-    }
-    if (prepared.layout == Layout::kSparseValidity) {
-      RETURN_IF_ERROR(WriteValidityBuffer(
-          rows, column.null_storage.GetNullBitVector(), &scratch_, write));
-      continue;
-    }
-    if (prepared.layout == Layout::kSparseValues) {
-      RETURN_IF_ERROR(WritePackedValues(rows, column, prepared, write));
+    if (prepared.all_null) {
       continue;
     }
     if (prepared.nullable) {
@@ -1069,7 +934,7 @@ base::Status ArrowSerializer::CompressBodies(const Dataframe& dataframe,
     zstd_ = std::make_unique<util::ZstdStreamCompressor>(kZstdLevel);
   }
   for (DictionaryPlan& dictionary : dictionaries_) {
-    BufferCompressor compressor(dictionary.buffers, nullptr, zstd_.get(),
+    BufferCompressor compressor(dictionary.buffers, zstd_.get(),
                                 &dictionary.compressed_body);
     RETURN_IF_ERROR(WriteDictionary(dictionary, pool,
                                     [&](const uint8_t* data, size_t size) {
@@ -1078,8 +943,7 @@ base::Status ArrowSerializer::CompressBodies(const Dataframe& dataframe,
     ASSIGN_OR_RETURN(dictionary.buffers, compressor.Finish());
     dictionary.body_size = dictionary.compressed_body.size();
   }
-  BufferCompressor compressor(plan->buffers, &plan->frame_splits, zstd_.get(),
-                              &compressed_body_);
+  BufferCompressor compressor(plan->buffers, zstd_.get(), &compressed_body_);
   RETURN_IF_ERROR(WriteBody(dataframe, [&](const uint8_t* data, size_t size) {
     return compressor.Write(data, size);
   }));

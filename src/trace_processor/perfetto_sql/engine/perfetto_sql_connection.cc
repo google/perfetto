@@ -505,7 +505,23 @@ void PerfettoSqlConnection::RegisterStaticTables(
   }
   Transaction txn(this);
   for (const auto& info : static_tables) {
-    RegisterStaticTable(info.dataframe, info.name);
+    if (info.scannable) {
+      PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
+      dataframe_context_->temporary_create_state =
+          std::make_unique<DataframeModule::State>(info.scannable);
+      base::StackString<1024> sql(
+          "CREATE VIRTUAL TABLE %s USING __intrinsic_dataframe;"
+          "INSERT INTO perfetto_tables(name) VALUES('%s');",
+          info.name.c_str(), info.name.c_str());
+      auto s = Execute(
+          SqlSource::FromTraceProcessorImplementation(sql.ToStdString()));
+      if (!s.ok()) {
+        PERFETTO_FATAL("%s", s.status().c_message());
+      }
+      PERFETTO_CHECK(!dataframe_context_->temporary_create_state);
+    } else {
+      RegisterStaticTable(info.dataframe, info.name);
+    }
   }
 }
 

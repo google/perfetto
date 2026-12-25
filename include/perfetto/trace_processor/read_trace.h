@@ -19,9 +19,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "perfetto/base/export.h"
+#include "perfetto/trace_processor/basic_types.h"
 #include "perfetto/trace_processor/status.h"
 
 namespace perfetto {
@@ -67,6 +69,16 @@ struct ReadTraceArgs {
 base::Status PERFETTO_EXPORT_COMPONENT ReadTrace(
     TraceProcessor* tp,
     const char* filename,
+    const std::function<void(uint64_t parsed_size)>& progress_callback =
+        [](uint64_t) {},
+    bool call_notify_end_of_file = true,
+    const ReadTraceArgs& args = {});
+
+// Creates a TraceProcessor and loads the trace at |filename|.
+base::Status PERFETTO_EXPORT_COMPONENT OpenTrace(
+    const Config& config,
+    const char* filename,
+    std::unique_ptr<TraceProcessor>* out,
     const std::function<void(uint64_t parsed_size)>& progress_callback =
         [](uint64_t) {},
     bool call_notify_end_of_file = true,

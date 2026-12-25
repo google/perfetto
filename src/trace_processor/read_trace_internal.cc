@@ -38,12 +38,13 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
-#include "perfetto/ext/base/scoped_mmap.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/local_file_system.h"
 
 // URL fetching shells out to `curl` via base::Subprocess. Keep in sync with
 // `_subprocess_supported` in src/base/BUILD.gn; elsewhere we error out cleanly.
@@ -569,6 +570,60 @@ std::vector<std::string> BuildCurlArgs(
   return args;
 }
 
+base::Status ReadFromRandomAccessReader(
+    TraceProcessor* tp,
+    io::RandomAccessReader* reader,
+    const std::function<void(uint64_t parsed_size)>& progress_callback) {
+  if (!reader) {
+    return base::ErrStatus("ReadFromRandomAccessReader: reader is null");
+  }
+  if (std::optional<TraceBlob> mapped = reader->TryMapWholeFile();
+      mapped.has_value()) {
+    size_t length = mapped->size();
+    TraceBlobView whole_mmap(std::move(*mapped));
+    static constexpr size_t kMmapChunkSize = 128ul * 1024 * 1024;
+    uint64_t bytes_read = 0;
+    while (bytes_read < length) {
+      if (progress_callback) {
+        progress_callback(bytes_read);
+      }
+      auto bytes_read_z = static_cast<size_t>(bytes_read);
+      size_t slice_size = std::min(length - bytes_read_z, kMmapChunkSize);
+      RETURN_IF_ERROR(
+          tp->Parse(whole_mmap.slice_off(bytes_read_z, slice_size)));
+      bytes_read += slice_size;
+    }
+    if (progress_callback) {
+      progress_callback(bytes_read);
+    }
+    return base::OkStatus();
+  }
+
+  uint64_t total_size = 0;
+  RETURN_IF_ERROR(reader->GetSize(&total_size));
+  uint64_t offset = 0;
+  while (offset < total_size) {
+    if (progress_callback) {
+      progress_callback(offset);
+    }
+    size_t to_read = static_cast<size_t>(
+        std::min<uint64_t>(kChunkSize, total_size - offset));
+    TraceBlob blob = TraceBlob::Allocate(to_read);
+    size_t bytes_read = 0;
+    RETURN_IF_ERROR(
+        reader->ReadAt(offset, blob.mutable_data(), to_read, &bytes_read));
+    if (bytes_read == 0) {
+      break;
+    }
+    RETURN_IF_ERROR(tp->Parse(TraceBlobView(std::move(blob), 0, bytes_read)));
+    offset += bytes_read;
+  }
+  if (progress_callback) {
+    progress_callback(offset);
+  }
+  return base::OkStatus();
+}
+
 base::Status ReadTraceUnfinalized(
     TraceProcessor* tp,
     const char* filename,
@@ -598,41 +653,31 @@ base::Status ReadTraceUnfinalized(
                             progress_callback);
   }
 
-  uint64_t bytes_read = 0;
-
-#if PERFETTO_HAS_MMAP()
-  char* no_mmap = getenv("TRACE_PROCESSOR_NO_MMAP");
-  bool use_mmap = !no_mmap || *no_mmap != '1';
-
-  if (use_mmap) {
-    base::ScopedMmap mapped = base::ReadMmapWholeFile(filename);
-    if (mapped.IsValid()) {
-      size_t length = mapped.length();
-      TraceBlobView whole_mmap(TraceBlob::FromMmap(std::move(mapped)));
-      // Parse the file in chunks so we get some status update on stdio.
-      static constexpr size_t kMmapChunkSize = 128ul * 1024 * 1024;
-      while (bytes_read < length) {
-        progress_callback(bytes_read);
-        const size_t bytes_read_z = static_cast<size_t>(bytes_read);
-        size_t slice_size = std::min(length - bytes_read_z, kMmapChunkSize);
-        TraceBlobView slice = whole_mmap.slice_off(bytes_read_z, slice_size);
-        RETURN_IF_ERROR(tp->Parse(std::move(slice)));
-        bytes_read += slice_size;
-      }  // while (slices)
-    }  // if (mapped.IsValid())
-  }  // if (use_mmap)
-  if (bytes_read == 0)
-    PERFETTO_LOG("Cannot use mmap on this system. Falling back on read()");
-#endif  // PERFETTO_HAS_MMAP()
-  if (bytes_read == 0) {
-    base::ScopedFile fd(base::OpenFile(filename, O_RDONLY));
-    if (!fd) {
-      return base::ErrStatus("could not open trace file %s (errno: %d, %s)",
-                             filename, errno, strerror(errno));
+  // Regular seekable local files stream through ReadFromRandomAccessReader,
+  // which uses zero-copy mmap via LocalFile::TryMapWholeFile() when available.
+  {
+    io::FileOpenOptions opts;
+    opts.access = io::FileAccess::kReadOnly;
+    std::unique_ptr<io::File> file;
+    uint64_t file_size = 0;
+    if (io::CreateLocalFileSystem()->OpenFile(filename, opts, &file).ok() &&
+        file && file->GetSize(&file_size).ok()) {
+      RETURN_IF_ERROR(
+          ReadFromRandomAccessReader(tp, file.get(), progress_callback));
+      tp->SetCurrentTraceName(filename);
+      return base::OkStatus();
     }
-    RETURN_IF_ERROR(
-        ReadTraceUsingRead(tp, *fd, &bytes_read, progress_callback));
   }
+
+  // Fallback for non-seekable inputs (pipes, FIFOs, /dev/stdin) and standard
+  // errno reporting when opening the file fails.
+  uint64_t bytes_read = 0;
+  base::ScopedFile fd(base::OpenFile(filename, O_RDONLY));
+  if (!fd) {
+    return base::ErrStatus("could not open trace file %s (errno: %d, %s)",
+                           filename, errno, strerror(errno));
+  }
+  RETURN_IF_ERROR(ReadTraceUsingRead(tp, *fd, &bytes_read, progress_callback));
   tp->SetCurrentTraceName(filename);
 
   if (progress_callback)

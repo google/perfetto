@@ -18,8 +18,6 @@ source_set("storage") {
   sources = [
     "adhoc_dataframe_builder.cc",
     "adhoc_dataframe_builder.h",
-    "arrow_deserializer.cc",
-    "arrow_deserializer.h",
     "arrow_internal.h",
     "arrow_serializer.cc",
     "arrow_serializer.h",
@@ -75,7 +73,6 @@ perfetto_unittest_source_set("unittests") {
   testonly = true
   sources = [
     "adhoc_dataframe_builder_unittest.cc",
-    "arrow_deserializer_unittest.cc",
     "arrow_serializer_unittest.cc",
     "arrow_test_utils.h",
     "dataframe_concurrency_unittest.cc",

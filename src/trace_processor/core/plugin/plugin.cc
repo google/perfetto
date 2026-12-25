@@ -152,6 +152,8 @@ uint64_t PluginBase::GetBoundsMutationCount() {
 std::pair<int64_t, int64_t> PluginBase::GetTimestampBounds() {
   return {std::numeric_limits<int64_t>::max(), 0};
 }
+void PluginBase::CollectScannableOverrides(
+    std::vector<std::pair<std::string, core::exec::Scannable*>>*) {}
 
 const PluginSet& GetPluginSet() {
   static base::NoDestructor<PluginSet> set(BuildPluginSet());

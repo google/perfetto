@@ -46,6 +46,26 @@ std::unique_ptr<TraceProcessor> TraceProcessor::CreateInstance(
       new TraceProcessorImpl(config, platform));
 }
 
+// static
+base::Status TraceProcessor::OpenFile(
+    const Config& config,
+    std::unique_ptr<io::RandomAccessReader> reader,
+    std::unique_ptr<TraceProcessor>* out,
+    const OpenFileOptions& options) {
+  return OpenFile(config, nullptr, std::move(reader), out, options);
+}
+
+// static
+base::Status TraceProcessor::OpenFile(
+    const Config& config,
+    PlatformInterface* platform,
+    std::unique_ptr<io::RandomAccessReader> reader,
+    std::unique_ptr<TraceProcessor>* out,
+    const OpenFileOptions& options) {
+  return TraceProcessorImpl::CreateFromFile(config, platform, std::move(reader),
+                                            out, options);
+}
+
 TraceProcessor::~TraceProcessor() = default;
 
 TraceProcessor::ExportOutput::ExportOutput() = default;

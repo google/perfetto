@@ -143,6 +143,7 @@
 #include "src/trace_processor/plugins/table_pointer_module/table_pointer_module.h"
 #include "src/trace_processor/plugins/time_functions/time_functions.h"
 #include "src/trace_processor/plugins/to_ftrace/to_ftrace.h"
+#include "src/trace_processor/plugins/trace_export/perfetto_export_reader.h"
 #include "src/trace_processor/plugins/trace_export/trace_export.h"
 #include "src/trace_processor/plugins/tree_functions/tree_functions.h"
 #include "src/trace_processor/plugins/type_builder_functions/type_builder_functions.h"
@@ -150,6 +151,7 @@
 #include "src/trace_processor/plugins/video_frame_importer/video_frame_importer.h"
 #include "src/trace_processor/plugins/wattson/wattson.h"
 #include "src/trace_processor/plugins/window_operator/window_operator.h"
+#include "src/trace_processor/read_trace_internal.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_aggregate_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_result.h"
@@ -334,6 +336,12 @@ std::string NormalizeExecuteQuerySql(const std::string& sql) {
 TraceProcessorImpl::TraceProcessorImpl(
     const Config& cfg,
     TraceProcessor::PlatformInterface* platform)
+    : TraceProcessorImpl(cfg, platform, /*init_engine=*/true) {}
+
+TraceProcessorImpl::TraceProcessorImpl(
+    const Config& cfg,
+    TraceProcessor::PlatformInterface* platform,
+    bool init_engine)
     : TraceProcessorStorageImpl(cfg, platform), config_(cfg) {
   // TODO(lalitm): plugins should self-register via PERFETTO_TP_REGISTER_PLUGIN
   // (a global static initializer). That's currently disabled due to build-time
@@ -516,6 +524,12 @@ TraceProcessorImpl::TraceProcessorImpl(
   // Compute initial trace bounds before any tables are finalized.
   cached_trace_bounds_ = AggregatePluginTimestampBounds(plugins_);
 
+  if (init_engine) {
+    InitEngine();
+  }
+}
+
+void TraceProcessorImpl::InitEngine() {
   engine_ = InitPerfettoSqlConnection({
       context(),
       context()->storage.get(),
@@ -529,10 +543,13 @@ TraceProcessorImpl::TraceProcessorImpl(
       cached_trace_bounds_,
       plugins_,
       plugin_dataframes_,
+      scannable_override_ptrs_,
   });
 
   sqlite_objects_post_prelude_ = engine_->SqliteRegisteredObjectCount();
 
+  const std::vector<std::string> sanitized_extension_paths =
+      SanitizeMetricMountPaths(config_.skip_builtin_metric_paths);
   bool skip_all_sql = std::find(config_.skip_builtin_metric_paths.begin(),
                                 config_.skip_builtin_metric_paths.end(),
                                 "") != config_.skip_builtin_metric_paths.end();
@@ -548,6 +565,58 @@ TraceProcessorImpl::TraceProcessorImpl(
       RegisterMetricImpl(file_to_sql.path, std::string(file_to_sql.sql_view()));
     }
   }
+}
+
+// static
+base::Status TraceProcessorImpl::CreateFromFile(
+    const Config& config,
+    TraceProcessor::PlatformInterface* platform,
+    std::unique_ptr<io::RandomAccessReader> reader,
+    std::unique_ptr<TraceProcessor>* out,
+    const TraceProcessor::OpenFileOptions& options) {
+  if (!reader) {
+    return base::ErrStatus("OpenFile: reader is null");
+  }
+  auto tp = std::unique_ptr<TraceProcessorImpl>(
+      new TraceProcessorImpl(config, platform, /*init_engine=*/false));
+  auto parse_manifest = [raw = tp.get()](TraceBlobView blob) -> base::Status {
+    RETURN_IF_ERROR(raw->TraceProcessorStorageImpl::Parse(std::move(blob)));
+    RETURN_IF_ERROR(raw->TraceProcessorStorageImpl::OnPushDataToSorter());
+    raw->parser_.reset();
+    return base::OkStatus();
+  };
+
+  ASSIGN_OR_RETURN(auto lazy_res, trace_export::TryOpenRemotePerfettoArchive(
+                                      tp->context(), tp->plugin_dataframes_,
+                                      reader.get(), std::move(parse_manifest)));
+  if (lazy_res.opened) {
+    tp->lazy_archive_opened_ = true;
+    uint64_t total_size = 0;
+    base::ignore_result(reader->GetSize(&total_size));
+    tp->bytes_parsed_ += total_size;
+    if (lazy_res.trace_bounds) {
+      tp->cached_trace_bounds_ = *lazy_res.trace_bounds;
+      tp->has_lazy_trace_bounds_ = true;
+    }
+    tp->opened_readers_.push_back(std::move(reader));
+    for (auto& [name, scannable] : lazy_res.scannables) {
+      tp->scannable_override_ptrs_.Insert(std::move(name), scannable.get());
+      tp->owned_scannable_overrides_.push_back(std::move(scannable));
+    }
+    tp->InitEngine();
+    if (options.progress_callback) {
+      options.progress_callback(total_size);
+    }
+  } else {
+    tp->InitEngine();
+    RETURN_IF_ERROR(ReadFromRandomAccessReader(tp.get(), reader.get(),
+                                               options.progress_callback));
+  }
+  if (options.call_notify_end_of_file) {
+    RETURN_IF_ERROR(tp->NotifyEndOfFile());
+  }
+  *out = std::move(tp);
+  return base::OkStatus();
 }
 
 TraceProcessorImpl::~TraceProcessorImpl() = default;
@@ -608,12 +677,25 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
     }
   }
 
+  // Collect any Scannable overrides produced during streaming Parse() (e.g.
+  // Parquet members loaded by trace_export).
+  std::vector<std::pair<std::string, core::exec::Scannable*>> plugin_overrides;
+  for (const auto& p : plugins_) {
+    p->CollectScannableOverrides(&plugin_overrides);
+  }
+  for (auto& [name, scannable] : plugin_overrides) {
+    scannable_override_ptrs_.Insert(std::move(name), scannable);
+  }
+
   // Stage 3: reduce memory usage by both destroying parser context *and*
   // finalizing dataframes; once finalized, attach any indexes that were
   // declared at registration time.
   TraceProcessorStorageImpl::DestroyContext();
   for (const auto& df : plugin_dataframes_) {
     df.dataframe->Finalize();
+    if (lazy_archive_opened_ || scannable_override_ptrs_.Find(df.name)) {
+      continue;
+    }
     for (const auto& idx_col_names : df.indexes) {
       std::vector<uint32_t> col_idxs;
       col_idxs.reserve(idx_col_names.size());
@@ -632,6 +714,27 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
   }
 
   // Stage 4: prepare the connection for queries.
+  // If streaming Parse() produced Scannable overrides, rebuild the connection
+  // so SQLite, PipeSQL, and all plugins bind to the new Scannables.
+  if (!plugin_overrides.empty()) {
+    engine_ = InitPerfettoSqlConnection({
+        context(),
+        context()->storage.get(),
+        config_,
+        registered_sql_packages_,
+        sql_metrics_,
+        &metrics_descriptor_pool_,
+        &proto_fn_name_to_path_,
+        this,
+        notify_eof_called_,
+        cached_trace_bounds_,
+        plugins_,
+        plugin_dataframes_,
+        scannable_override_ptrs_,
+    });
+    sqlite_objects_post_prelude_ = engine_->SqliteRegisteredObjectCount();
+    return base::OkStatus();
+  }
   // An interrupt which arrived while the trace was loading must not stop the
   // prelude, whose failure is fatal.
   engine_->ClearInterrupt();
@@ -642,6 +745,10 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
 }
 
 void TraceProcessorImpl::CacheBoundsAndBuildTable() {
+  if (has_lazy_trace_bounds_) {
+    BuildBoundsTable(engine_.get(), cached_trace_bounds_);
+    return;
+  }
   uint64_t mutations = AggregatePluginBoundsMutationCount(plugins_);
   if (mutations == bounds_tables_mutations_) {
     return;
@@ -935,6 +1042,7 @@ size_t TraceProcessorImpl::RestoreInitialTables() {
       cached_trace_bounds_,
       plugins_,
       plugin_dataframes_,
+      scannable_override_ptrs_,
   });
 
   // The registered count should now be the same as it was in the constructor.
@@ -1096,7 +1204,10 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
     std::vector<PerfettoSqlConnection::StaticTable> static_tables;
     static_tables.reserve(plugin_dataframes.size());
     for (const auto& df : plugin_dataframes) {
-      static_tables.push_back({df.dataframe, df.name});
+      auto* override_scannable = args.scannable_overrides.Find(df.name);
+      static_tables.push_back(
+          {df.dataframe, df.name,
+           override_scannable ? *override_scannable : nullptr});
     }
     connection->RegisterStaticTables(static_tables);
   }
@@ -1283,8 +1394,9 @@ base::Status TraceProcessorImpl::Export(ExportFormat format,
         base::OnScopeExit([conn] { conn->SetAttachCreateWriteEnabled(false); });
     return ExportSqliteDatabase(this, file_system, *path);
   }
-  return trace_export::WriteExport(
-      plugin_dataframes_, context()->storage->string_pool(), format, output);
+  return trace_export::WriteExport(plugin_dataframes_,
+                                   context()->storage->string_pool(), format,
+                                   output, cached_trace_bounds_);
 }
 
 }  // namespace perfetto::trace_processor

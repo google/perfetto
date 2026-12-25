@@ -29,7 +29,10 @@ source_set("trace_processor") {
 
 source_set("io") {
   sources = [ "io.h" ]
-  public_deps = [ "../base" ]
+  public_deps = [
+    ":util",
+    "../base",
+  ]
 }
 
 source_set("storage") {
