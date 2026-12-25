@@ -106,11 +106,15 @@ message MemcgConfig {
   // see which event happened, include the event counters in |field| (e.g.
   // MEMCG_EVENTS_LOCAL_ALL).
   //
+  // A new cgroup is found as soon as it's created (by watching the directories
+  // of the hierarchy), and recorded once at that point. So this option can be
+  // used without |poll_period_ms|, for a purely event-driven recording.
+  //
   // Caveats:
-  // * The cgroups to watch are found by the polling: a cgroup that's created
-  //   between two polls isn't watched until the second one. If
-  //   |poll_period_ms| is unset, only the cgroups that exist when the data
-  //   source starts are watched.
+  // * Scopes with |target_cmdline| don't find a new process right away: its
+  //   cgroup is created before it has its final command line. It's found by
+  //   the next poll, or when another cgroup of the same uid is created or
+  //   removed.
   // * Rate limited: the cgroups with events are recorded at most once every
   //   100 ms (at the time of writing). The timestamp is that of the recording,
   //   which can be later than the kernel's event by up to that much.
