@@ -135,62 +135,87 @@ std::optional<MemcgReader::Config> MemcgReader::Config::Create(
     uint32_t ttl_polls = config_pb.cache_ttl_ms() / config.poll_period_ms;
     config.cache_ttl_polls = ttl_polls > 1 ? ttl_polls : 0;
   }
+
+  // Event-driven recording.
+  using MemcgConfig = protos::pbzero::MemcgConfig;
+  int32_t event_file_pb = config_pb.record_on_events();
+  if (event_file_pb == MemcgConfig::EVENT_FILE_MEMORY_EVENTS_LOCAL) {
+    config.event_file = MemcgFile::kEventsLocal;
+  } else if (event_file_pb == MemcgConfig::EVENT_FILE_MEMORY_EVENTS) {
+    config.event_file = MemcgFile::kEvents;
+  } else if (event_file_pb != MemcgConfig::EVENT_FILE_UNSPECIFIED) {
+    PERFETTO_ELOG("linux.cgroup: ignoring unknown record_on_events %d",
+                  event_file_pb);
+  }
   return config;
 }
 
 MemcgReader::MemcgReader(Config config, std::string cgroup_root)
-    : config_(std::move(config)), cgroup_root_(std::move(cgroup_root)) {}
+    : config_(std::move(config)), cgroup_root_(std::move(cgroup_root)) {
+  if (config_.event_file.has_value())
+    event_watcher_.emplace(CgroupWatcher::Mode::kFileModified);
+}
 
-void MemcgReader::Read(
-    const std::function<protos::pbzero::MemcgStats*()>& lazy_out) {
-  bool caching = config_.cache_ttl_polls > 0;
+void MemcgReader::Read(const LazyOut& lazy_out) {
   // Every |cache_ttl_polls| reads, start without recorded values, so that
   // all values get recorded.
-  if (caching && read_count_ % config_.cache_ttl_polls == 0)
+  if (config_.cache_ttl_polls > 0 &&
+      read_count_ % config_.cache_ttl_polls == 0) {
     cache_.clear();
+  }
   read_count_++;
 
   auto read_cmdline = [](uint32_t pid, std::string* cmdline) {
     return profiling::glob_aware::ReadProcCmdlineForPID(static_cast<pid_t>(pid),
                                                         cmdline);
   };
-  // Reused across the cgroups of this read, to avoid allocations.
-  std::string path_buf;
-  std::string file_buf;
   protos::pbzero::MemcgStats* out = nullptr;
   VisitSelectedCgroups(
       cgroup_root_, config_.scopes, read_cmdline,
       [&](const AndroidCgroup& cgroup, const std::string& path) {
-        MemcgValues values = ReadCgroup(path, &path_buf, &file_buf);
-        if (caching)
-          values = CacheAndDropUnchanged(cgroup, values);
-        if (values.present().none())
-          return;
-        if (!out)
-          out = lazy_out();
-        auto* cgroup_pb = out->add_cgroup();
-        cgroup_pb->set_android_group(ToProtoGroup(cgroup.group));
-        if (cgroup.level != AndroidCgroup::Level::LEVEL_TOP)
-          cgroup_pb->set_uid(cgroup.uid);
-        if (cgroup.level == AndroidCgroup::Level::LEVEL_PID)
-          cgroup_pb->set_pid(cgroup.pid);
-        SerializeMemcgValues(values, cgroup_pb);
+        // Watch before reading, to not miss an event in between.
+        if (event_watcher_) {
+          path_buf_.assign(path).append("/").append(
+              MemcgFileName(*config_.event_file));
+          event_watcher_->Watch(cgroup, path, path_buf_);
+        }
+        RecordCgroup(cgroup, path, lazy_out, &out);
       });
+  if (event_watcher_)
+    event_watcher_->Prune(cgroup_root_);
 }
 
-MemcgValues MemcgReader::ReadCgroup(const std::string& path,
-                                    std::string* path_buf,
-                                    std::string* file_buf) {
+void MemcgReader::RecordCgroup(const AndroidCgroup& cgroup,
+                               const std::string& path,
+                               const LazyOut& lazy_out,
+                               protos::pbzero::MemcgStats** out) {
+  MemcgValues values = ReadCgroup(path);
+  if (config_.cache_ttl_polls > 0)
+    values = CacheAndDropUnchanged(cgroup, values);
+  if (values.present().none())
+    return;
+  if (!*out)
+    *out = lazy_out();
+  auto* cgroup_pb = (*out)->add_cgroup();
+  cgroup_pb->set_android_group(ToProtoGroup(cgroup.group));
+  if (cgroup.level != AndroidCgroup::Level::LEVEL_TOP)
+    cgroup_pb->set_uid(cgroup.uid);
+  if (cgroup.level == AndroidCgroup::Level::LEVEL_PID)
+    cgroup_pb->set_pid(cgroup.pid);
+  SerializeMemcgValues(values, cgroup_pb);
+}
+
+MemcgValues MemcgReader::ReadCgroup(const std::string& path) {
   MemcgValues values;
   for (size_t i = 0; i < kMemcgFileCount; i++) {
     if (!config_.files.test(i))
       continue;
     auto file = static_cast<MemcgFile>(i);
-    path_buf->assign(path).append("/").append(MemcgFileName(file));
-    file_buf->clear();
-    if (!base::ReadFile(*path_buf, file_buf))
+    path_buf_.assign(path).append("/").append(MemcgFileName(file));
+    file_buf_.clear();
+    if (!base::ReadFile(path_buf_, &file_buf_))
       continue;
-    ParseMemcgFile(file, *file_buf, config_.fields, &values);
+    ParseMemcgFile(file, file_buf_, config_.fields, &values);
   }
   return values;
 }
@@ -221,6 +246,16 @@ MemcgValues MemcgReader::CacheAndDropUnchanged(const AndroidCgroup& cgroup,
     last = value;
   }
   return changed;
+}
+
+bool MemcgReader::ReadEvents(const LazyOut& lazy_out) {
+  if (!event_watcher_)
+    return false;
+  protos::pbzero::MemcgStats* out = nullptr;
+  auto result = event_watcher_->ReadEvents(
+      [&](const AndroidCgroup& cgroup, const std::string& path,
+          const std::string&) { RecordCgroup(cgroup, path, lazy_out, &out); });
+  return result != CgroupWatcher::Result::kNoEvents;
 }
 
 }  // namespace perfetto

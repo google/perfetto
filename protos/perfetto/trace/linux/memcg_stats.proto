@@ -28,6 +28,9 @@ package perfetto.protos;
 // If the config sets MemcgConfig.cache_ttl_ms, most polls only record the
 // values that changed since they were last recorded for the same cgroup, so a
 // missing value means it's unchanged.
+//
+// If the config sets MemcgConfig.record_on_events, there are also packets in
+// between the polls, with only the cgroups that had a memcg event.
 message MemcgStats {
   // The top-level groups of the hierarchy created by Android's
   // libprocessgroup.

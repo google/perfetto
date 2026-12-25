@@ -28,6 +28,7 @@
 #include "perfetto/ext/base/murmur_hash.h"
 #include "perfetto/protozero/field.h"
 #include "src/traced/probes/cgroup/android_cgroups.h"
+#include "src/traced/probes/cgroup/cgroup_watcher.h"
 #include "src/traced/probes/cgroup/memcg_fields.h"
 
 namespace perfetto {
@@ -58,16 +59,34 @@ class MemcgReader {
     // If caching to avoid emitting unchanged values, emit absolute snapshots
     // after this many read calls. Zero if not caching.
     uint32_t cache_ttl_polls = 0;
+    // If set, a cgroup is also recorded when this file of it changes: either
+    // memory.events or memory.events.local.
+    std::optional<MemcgFile> event_file;
   };
+
+  // Returns the message to serialise into. It's called at most once per read,
+  // and only if there are values to record, so it can create the message.
+  using LazyOut = std::function<protos::pbzero::MemcgStats*()>;
 
   explicit MemcgReader(Config config,
                        std::string cgroup_root = "/sys/fs/cgroup");
 
   // Finds the cgroups in scope, reads the values, and serialises
   // MemcgStats.Cgroup messages into the message returned by |lazy_out|.
-  // |lazy_out| is called at most once, and only if there are values to
-  // record, so it can create the message.
-  void Read(const std::function<protos::pbzero::MemcgStats*()>& lazy_out);
+  void Read(const LazyOut& lazy_out);
+
+  // Event-driven recording, if the config has an |event_file|: Read() watches
+  // the event file of each cgroup that it finds, and stops watching the
+  // cgroups that it no longer finds.
+  //
+  // An fd to poll for ReadEvents(), or -1 if not recording on events. It
+  // becomes readable when a watched cgroup has an event, but also when a watch
+  // is removed.
+  int events_fd() const { return event_watcher_ ? event_watcher_->fd() : -1; }
+
+  // Records the watched cgroups whose event file changed since the last call,
+  // in the same way as Read(). Returns whether there were any such cgroups.
+  bool ReadEvents(const LazyOut& lazy_out);
 
   const Config& config() const { return config_; }
 
@@ -76,11 +95,15 @@ class MemcgReader {
   // |config_.fields|, in field order, or nullopt if not recorded yet.
   using CachedValues = std::vector<std::optional<uint64_t>>;
 
-  // Reads the files of the cgroup at |path|, using |path_buf| and |file_buf|
-  // as scratch space.
-  MemcgValues ReadCgroup(const std::string& path,
-                         std::string* path_buf,
-                         std::string* file_buf);
+  // Reads the files of the cgroup at |path|.
+  MemcgValues ReadCgroup(const std::string& path);
+
+  // Reads the cgroup at |path|, and serialises the values to record into
+  // |*out|, which is set from |lazy_out| when first needed.
+  void RecordCgroup(const AndroidCgroup& cgroup,
+                    const std::string& path,
+                    const LazyOut& lazy_out,
+                    protos::pbzero::MemcgStats** out);
 
   // Records |values| as the last values of |cgroup|, and returns the ones that
   // changed.
@@ -98,6 +121,11 @@ class MemcgReader {
       cache_;
   // Number of times Read() was called.
   uint64_t read_count_ = 0;
+  // Watches the event files. Unset if not recording on events.
+  std::optional<CgroupWatcher> event_watcher_;
+  // Scratch space for reading files, to avoid allocations.
+  std::string path_buf_;
+  std::string file_buf_;
 };
 
 }  // namespace perfetto

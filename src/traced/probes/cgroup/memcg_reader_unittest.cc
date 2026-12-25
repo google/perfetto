@@ -17,14 +17,17 @@
 #include "src/traced/probes/cgroup/memcg_reader.h"
 
 #include <fcntl.h>
+#include <unistd.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "perfetto/base/build_config.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
@@ -81,20 +84,36 @@ class MemcgReaderTest : public ::testing::Test {
     return MemcgReader(std::move(config), tree_.path());
   }
 
-  // Reads once, and returns the decoded message.
-  MemcgStats Read(MemcgReader* reader) {
+  // Reads once (either all cgroups, or those with events), and returns the
+  // decoded message. |had_events| is what ReadEvents() returned.
+  MemcgStats Read(MemcgReader* reader,
+                  bool events_only = false,
+                  bool* had_events = nullptr) {
     protozero::HeapBuffered<protos::pbzero::MemcgStats> msg;
     bool asked_for_out = false;
-    reader->Read([&] {
+    auto lazy_out = [&] {
       EXPECT_FALSE(asked_for_out);
       asked_for_out = true;
       return msg.get();
-    });
+    };
+    if (events_only) {
+      bool res = reader->ReadEvents(lazy_out);
+      // Nothing is recorded without events.
+      EXPECT_TRUE(res || !asked_for_out);
+      if (had_events)
+        *had_events = res;
+    } else {
+      reader->Read(lazy_out);
+    }
     MemcgStats stats;
     EXPECT_TRUE(stats.ParseFromString(msg.SerializeAsString()));
     // The message is asked for once, and only if there's a cgroup to record.
     EXPECT_EQ(asked_for_out, !stats.cgroup().empty());
     return stats;
+  }
+
+  MemcgStats ReadEvents(MemcgReader* reader, bool* had_events = nullptr) {
+    return Read(reader, /*events_only=*/true, had_events);
   }
 
   base::TmpDirTree tree_;
@@ -338,6 +357,192 @@ TEST_F(MemcgReaderTest, CacheTtlPidCgroups) {
   EXPECT_EQ(stats.cgroup()[0].current(), 7u);
   EXPECT_EQ(stats.cgroup()[1].current(), 7u);
 }
+
+TEST_F(MemcgReaderTest, RecordOnEventsConfig) {
+  MC config_pb;
+  EXPECT_FALSE(CreateConfig(config_pb)->event_file.has_value());
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  EXPECT_EQ(CreateConfig(config_pb)->event_file, MemcgFile::kEventsLocal);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS);
+  EXPECT_EQ(CreateConfig(config_pb)->event_file, MemcgFile::kEvents);
+  // Unknown to this build: ignored.
+  config_pb.set_record_on_events(static_cast<MC::EventFile>(42));
+  EXPECT_FALSE(CreateConfig(config_pb)->event_file.has_value());
+
+  // Not recording on events: no fd, and nothing to read.
+  MemcgReader reader = CreateReader(*CreateConfig(MC()));
+  EXPECT_LT(reader.events_fd(), 0);
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+}
+
+// Recording on events is implemented with inotify, which the other platforms
+// that build these tests don't have (see memcg_reader.cc).
+#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX_BUT_NOT_QNX) || \
+    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
+
+TEST_F(MemcgReaderTest, RecordOnEvents) {
+  const std::string events_path =
+      tree_.AbsolutePath("apps/uid_10001/memory.events.local");
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.add_field(MC::MEMCG_EVENTS_LOCAL_HIGH);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  ASSERT_GE(reader.events_fd(), 0);
+
+  // The cgroups are only watched once they've been read.
+  WriteFile(events_path, "high 4\n");
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+
+  // Only the cgroup with the event is recorded, with all of its values.
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.current"), "124\n");
+  WriteFile(tree_.AbsolutePath("system/uid_1000/memory.current"), "457\n");
+  WriteFile(events_path, "high 5\n");
+  bool had_events = false;
+  MemcgStats stats = ReadEvents(&reader, &had_events);
+  EXPECT_TRUE(had_events);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 10001u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 124u);
+  EXPECT_EQ(stats.cgroup()[0].events_local().high(), 5u);
+
+  // The event is consumed, and changes to the other files aren't events.
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.current"), "125\n");
+  EXPECT_TRUE(ReadEvents(&reader, &had_events).cgroup().empty());
+  EXPECT_FALSE(had_events);
+}
+
+TEST_F(MemcgReaderTest, RecordOnEventsSeveralCgroups) {
+  tree_.AddFile("system/uid_1000/memory.events.local", "high 0\n");
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+
+  // Several events of a cgroup are recorded once, as are the events of
+  // several cgroups.
+  for (const char* events : {"high 4\n", "high 5\n", "high 6\n"}) {
+    WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.events.local"), events);
+    WriteFile(tree_.AbsolutePath("system/uid_1000/memory.events.local"),
+              events);
+  }
+  MemcgStats stats = ReadEvents(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 2u);
+  EXPECT_THAT(
+      (std::vector<uint32_t>{stats.cgroup()[0].uid(), stats.cgroup()[1].uid()}),
+      UnorderedElementsAre(1000u, 10001u));
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+}
+
+TEST_F(MemcgReaderTest, RecordOnEventsOfDescendants) {
+  tree_.AddFile("system/uid_1000/memory.events", "oom_kill 0\n");
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+
+  // The other file isn't watched.
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.events.local"),
+            "high 4\n");
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+
+  WriteFile(tree_.AbsolutePath("system/uid_1000/memory.events"),
+            "oom_kill 1\n");
+  MemcgStats stats = ReadEvents(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 1000u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 456u);
+}
+
+TEST_F(MemcgReaderTest, RecordOnEventsWithCacheTtl) {
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.add_field(MC::MEMCG_HIGH);
+  config_pb.set_poll_period_ms(1000);
+  config_pb.set_cache_ttl_ms(4000);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+
+  // Only the value that changed.
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.current"), "124\n");
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.events.local"),
+            "high 4\n");
+  MemcgStats stats = ReadEvents(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 124u);
+  EXPECT_FALSE(stats.cgroup()[0].has_high());
+
+  // Which the next poll doesn't record again.
+  EXPECT_TRUE(Read(&reader).cgroup().empty());
+
+  // An event without changed values records nothing.
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.events.local"),
+            "high 5\n");
+  bool had_events = false;
+  EXPECT_TRUE(ReadEvents(&reader, &had_events).cgroup().empty());
+  EXPECT_TRUE(had_events);
+}
+
+TEST_F(MemcgReaderTest, RecordOnEventsNewAndRemovedCgroups) {
+  MC config_pb;
+  config_pb.add_field(MC::MEMCG_CURRENT);
+  config_pb.set_record_on_events(MC::EVENT_FILE_MEMORY_EVENTS_LOCAL);
+  MemcgReader reader = CreateReader(*CreateConfig(config_pb));
+  EXPECT_EQ(Read(&reader).cgroup().size(), 2u);
+
+  // A new cgroup is watched from the next read. Not tracked by |tree_|, since
+  // this test removes it.
+  const std::string dir = tree_.AbsolutePath("system/uid_1001");
+  const std::string current_path = dir + "/memory.current";
+  const std::string events_path = dir + "/memory.events.local";
+  ASSERT_TRUE(base::Mkdir(dir));
+  WriteFile(current_path, "7\n");
+  WriteFile(events_path, "high 0\n");
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+  EXPECT_EQ(Read(&reader).cgroup().size(), 3u);
+
+  WriteFile(events_path, "high 1\n");
+  MemcgStats stats = ReadEvents(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 1001u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 7u);
+
+  // A cgroup that's removed with an unread event.
+  auto remove_cgroup = [&] {
+    ASSERT_EQ(unlink(current_path.c_str()), 0);
+    ASSERT_EQ(unlink(events_path.c_str()), 0);
+    ASSERT_TRUE(base::Rmdir(dir));
+  };
+  WriteFile(events_path, "high 2\n");
+  remove_cgroup();
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+
+  // The other cgroups are still watched.
+  WriteFile(tree_.AbsolutePath("apps/uid_10001/memory.events.local"),
+            "high 4\n");
+  EXPECT_EQ(ReadEvents(&reader).cgroup().size(), 1u);
+
+  // A cgroup that's created again at the same path (e.g. a reused pid) is a
+  // new cgroup: watched from the next read.
+  ASSERT_TRUE(base::Mkdir(dir));
+  WriteFile(current_path, "8\n");
+  WriteFile(events_path, "high 0\n");
+  EXPECT_TRUE(ReadEvents(&reader).cgroup().empty());
+  EXPECT_EQ(Read(&reader).cgroup().size(), 3u);
+  WriteFile(events_path, "high 1\n");
+  stats = ReadEvents(&reader);
+  ASSERT_EQ(stats.cgroup().size(), 1u);
+  EXPECT_EQ(stats.cgroup()[0].uid(), 1001u);
+  EXPECT_EQ(stats.cgroup()[0].current(), 8u);
+  remove_cgroup();
+}
+
+#endif  // PERFETTO_OS_LINUX_BUT_NOT_QNX || PERFETTO_OS_ANDROID
 
 TEST_F(MemcgReaderTest, PackageScope) {
   tree_.AddFile("packages.list",
