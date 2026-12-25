@@ -139,13 +139,16 @@ class Builder {
                   base::Span<const uint32_t> column_indices);
   // Scans all non-hidden columns of `schema` as the next positional input.
   ScanResult Scan(const core::dataframe::Dataframe& schema);
+  // Scans the columns `names` of the positional input `index`, matched by name
+  // and typed when it is bound.
+  ScanResult ScanArg(uint32_t index, base::Span<const NameId> names);
 
   // Scans `columns` of a table resolved from `ExecutionContext::catalog`.
   ScanResult ScanTable(const core::dataframe::Dataframe& schema,
                        std::string_view table_name,
                        base::Span<const TableColumn> columns);
 
-  // Scans a SQL relation hoisted into an argument by `ToSqliteSql()`.
+  // Scans a SQL relation hoisted into an argument by `MoveSqlSourcesToArgs()`.
   ScanResult ScanSql(std::string_view sql, base::Span<const SqlColumn> columns);
 
   // Keeps the rows where each of `conjuncts` is true (see MakePredicate).

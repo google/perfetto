@@ -29,16 +29,17 @@ Code: `/src/trace_processor/perfetto_sql/pipeline/`
    [Filter placement](#filter-placement)).
 3. **Prune.** `PruneColumns` drops what nothing reads (see
    [Column pruning](#column-pruning)).
-4. **Serialize.** `SelectPipelineSql` writes the plan to bytes and wraps it in
-   a SQL statement calling the `__intrinsic_pipeline` table function. Each SQL
-   source becomes an argument built by `__intrinsic_dataframe_agg` (see
-   [`FROM`](#from)).
-5. **Lower.** When SQLite runs that statement, the plan is read back
-   (`DeserializePlan`), the SQL sources are bound as dataframes
-   (`BindDataframeArgs`), the bound passes rewrite it (see
-   [Bound passes](#bound-passes)), and `Lower` turns it into a
-   `PhysicalPlan` of executor operators. A table read directly is checked to be the one the plan
-   was compiled against.
+4. **Expand.** Every pipeline becomes SQL reading it (see
+   [Pipelines in SQL](#pipelines-in-sql)): a call of the `__intrinsic_pipeline`
+   table function with the pipeline's text, which is compiled again when it
+   is read.
+5. **Lower.** When SQLite runs that statement, the connection compiles the
+   text, or takes the plan it compiled before from a cache, binds the
+   relations passed in and the views read as dataframes (`BindDataframeArgs`),
+   the bound passes rewrite it (see [Bound passes](#bound-passes)), and
+   `Lower` turns it into a `PhysicalPlan` of executor operators. A table read
+   directly must still have each column the plan reads, with the same type;
+   if not, the text is compiled again.
 6. **Run.** A `RowCursor` pulls batches through the operators and SQLite reads
    them row by row.
 
@@ -57,6 +58,39 @@ last, which also types its expressions. Anything wrong with the plan is found
 here. Lowering an input runs its steps, so lowering makes no decisions and
 cannot fail. A sort nothing read is removed from the plan when a later one
 replaces it.
+
+### Pipelines in SQL
+
+SQLite runs SQL, so a pipeline reaches it as SQL. The grammar marks each
+pipeline used as SQL, and each source which may be read from SQL, for
+syntaqlite's node expander, which replaces them with text once the statement
+is parsed, innermost first:
+
+```sql
+WITH q AS (SELECT * FROM slice)
+SELECT * FROM (FROM q |> SELECT id);
+
+-- becomes
+WITH q AS (SELECT * FROM slice)
+SELECT * FROM (
+  SELECT c0 AS "id"
+  FROM __intrinsic_pipeline(
+    'FROM &12("id", "ts", "dur", ...) AS "q" |> SELECT id', 'id',
+    (SELECT __intrinsic_dataframes(
+      12, (SELECT __intrinsic_dataframe_agg('id', "id") FROM "q")))));
+```
+
+- The text is all that is kept, in a view say. It is compiled when it is read,
+  so it reads the tables as they are then, and checked to output what it did.
+- A source which reads a CTE defined around the pipeline can only be read by
+  the statement it is in. It becomes `&N(<columns>)` in the text, N being its
+  node, and the SQL around the pipeline builds it as a dataframe with only the
+  columns the pipeline reads and passes it in. `&N` cannot be written by hand:
+  it is only read when a relation tagged N is passed.
+- Any other source keeps its text: a table is read directly, and a view or
+  subquery is read through SQLite when the pipeline runs.
+- A pipeline which is another's source is compiled with it, so is not
+  expanded.
 
 ### Pipelines and sinks
 

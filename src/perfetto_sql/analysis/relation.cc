@@ -272,8 +272,12 @@ bool ContainsName(const std::vector<std::string_view>& names,
 
 class RelationLineage::Storage {
  public:
-  Storage(std::vector<ColumnLineage> columns, bool preserves_rows)
-      : strings_(StringBytes(columns)), columns_(std::move(columns)) {
+  Storage(std::vector<ColumnLineage> columns,
+          bool preserves_rows,
+          std::vector<std::string> enclosing_ctes)
+      : strings_(StringBytes(columns)),
+        columns_(std::move(columns)),
+        enclosing_ctes_(std::move(enclosing_ctes)) {
     for (ColumnLineage& column : columns_) {
       column.output_name = strings_.Append(column.output_name);
       for (ColumnOrigin& origin : column.origins) {
@@ -288,6 +292,9 @@ class RelationLineage::Storage {
 
   const std::vector<ColumnLineage>& columns() const { return columns_; }
   std::optional<std::string_view> row_origin() const { return row_origin_; }
+  const std::vector<std::string>& enclosing_ctes() const {
+    return enclosing_ctes_;
+  }
 
  private:
   static size_t StringBytes(const std::vector<ColumnLineage>& columns) {
@@ -305,6 +312,7 @@ class RelationLineage::Storage {
   internal::StringArena strings_;
   std::vector<ColumnLineage> columns_;
   std::optional<std::string_view> row_origin_;
+  std::vector<std::string> enclosing_ctes_;
 };
 
 class RelationAnalyzer::Impl {
@@ -313,8 +321,10 @@ class RelationAnalyzer::Impl {
 
   void Begin() {
     preserves_rows_ = true;
+    enclosing_ctes_read_.clear();
     views_.clear();
     leaves_.clear();
+    pipelines_.clear();
     ctes_.clear();
   }
 
@@ -340,10 +350,14 @@ class RelationAnalyzer::Impl {
     }
     // Defining the CTEs says nothing about the rows of what is read at `at`.
     preserves_rows_ = true;
+    enclosing_ctes_ = ctes_.size();
     return base::OkStatus();
   }
 
   bool preserves_rows() const { return preserves_rows_; }
+  std::vector<std::string> enclosing_ctes_read() const {
+    return enclosing_ctes_read_;
+  }
 
  private:
   struct ScopeRelation {
@@ -397,6 +411,13 @@ class RelationAnalyzer::Impl {
                   uint32_t at);
   // The innermost CTE in scope named `name`, if any.
   const Cte* FindCte(std::string_view name) const;
+  // Notes that `cte` is read, which matters if it is defined around what is
+  // being analyzed.
+  void ReadCte(const Cte* cte) {
+    if (static_cast<size_t>(cte - ctes_.data()) < enclosing_ctes_) {
+      enclosing_ctes_read_.emplace_back(cte->name);
+    }
+  }
   // Renames `columns` to the names listed at `names`, if there is a list, as
   // `CREATE VIEW v(a, b)` and `WITH t(a, b)` do.
   static base::Status NameColumns(SyntaqliteParser* p,
@@ -409,12 +430,17 @@ class RelationAnalyzer::Impl {
   // every OwnedView needs a stable address: growing a std::vector<OwnedView>
   // would move the elements and moving `sql` can relocate its bytes (SSO).
   std::vector<std::unique_ptr<OwnedView>> views_;
-  // Lineage string_views point into each leaf relation's strings, so they are
-  // kept at stable addresses for the same reason.
+  // Lineage string_views point into each leaf relation's and pipeline's
+  // strings, so they are kept at stable addresses for the same reason.
   std::vector<std::unique_ptr<LeafRelation>> leaves_;
+  std::vector<std::unique_ptr<PipelineShape>> pipelines_;
   // The CTEs in scope of what is being analyzed, innermost last.
   std::vector<Cte> ctes_;
+  // How many of `ctes_` are defined around what is being analyzed.
+  size_t enclosing_ctes_ = 0;
   bool preserves_rows_ = true;
+  // The CTEs of `ctes_` defined around what is being analyzed which it reads.
+  std::vector<std::string> enclosing_ctes_read_;
 };
 
 size_t RelationAnalyzer::Impl::DeclareCtes(SyntaqliteParser* p, uint32_t ctes) {
@@ -519,6 +545,7 @@ base::StatusOr<std::vector<ColumnLineage>> RelationAnalyzer::Impl::Read(
   }
   // A CTE can filter or reorder its rows.
   preserves_rows_ = false;
+  ReadCte(cte);
   if (!cte->columns) {
     return base::ErrStatus("relation analysis: CTE '%.*s' has unknown shape",
                            static_cast<int>(name.size()), name.data());
@@ -798,6 +825,25 @@ RelationAnalyzer::Impl::Select(SyntaqliteParser* p, uint32_t id, int depth) {
       ctes_.resize(outer);
       return columns;
     }
+    case SYNTAQLITE_NODE_PERFETTO_PIPELINE: {
+      std::optional<PipelineShape> shape = catalog_.FindPipeline({p, id});
+      if (!shape) {
+        return base::ErrStatus(
+            "relation analysis: a pipeline whose columns are not known");
+      }
+      preserves_rows_ = false;
+      for (const std::string& name : shape->enclosing_ctes) {
+        if (const Cte* cte = FindCte(name)) {
+          ReadCte(cte);
+        }
+      }
+      pipelines_.push_back(std::make_unique<PipelineShape>(std::move(*shape)));
+      std::vector<ColumnLineage> columns;
+      for (const std::string& name : pipelines_.back()->columns) {
+        columns.push_back({name, {}});
+      }
+      return columns;
+    }
     case SYNTAQLITE_NODE_COMPOUND_SELECT: {
       preserves_rows_ = false;
       base::StatusOr<std::vector<ColumnLineage>> left =
@@ -898,6 +944,10 @@ base::StatusOr<std::vector<ColumnLineage>> RelationAnalyzer::Impl::Relation(
 
 Catalog::~Catalog() = default;
 
+std::optional<PipelineShape> Catalog::FindPipeline(SqlNode) const {
+  return std::nullopt;
+}
+
 std::optional<ColumnType> ColumnLineage::type() const {
   std::optional<ColumnType> result;
   for (const ColumnOrigin& origin : origins) {
@@ -925,6 +975,10 @@ std::optional<std::string_view> RelationLineage::row_origin() const {
   return storage_->row_origin();
 }
 
+const std::vector<std::string>& RelationLineage::enclosing_ctes() const {
+  return storage_->enclosing_ctes();
+}
+
 RelationAnalyzer::RelationAnalyzer(const Catalog& catalog)
     : impl_(std::make_unique<Impl>(catalog)) {}
 
@@ -935,7 +989,8 @@ base::StatusOr<RelationLineage> RelationAnalyzer::AnalyzeQuery(SqlNode query) {
   RETURN_IF_ERROR(impl_->EnterScope(query));
   ASSIGN_OR_RETURN(auto columns, impl_->Select(query.parser, query.id, 0));
   return RelationLineage(std::make_unique<RelationLineage::Storage>(
-      std::move(columns), impl_->preserves_rows()));
+      std::move(columns), impl_->preserves_rows(),
+      impl_->enclosing_ctes_read()));
 }
 
 base::StatusOr<RelationLineage> RelationAnalyzer::AnalyzeRelation(
@@ -947,7 +1002,8 @@ base::StatusOr<RelationLineage> RelationAnalyzer::AnalyzeRelation(
   std::vector<std::string_view> hidden;
   ASSIGN_OR_RETURN(auto columns, impl_->Read(name, 0, hidden));
   return RelationLineage(std::make_unique<RelationLineage::Storage>(
-      std::move(columns), impl_->preserves_rows()));
+      std::move(columns), impl_->preserves_rows(),
+      impl_->enclosing_ctes_read()));
 }
 
 }  // namespace perfetto::perfetto_sql::analysis
