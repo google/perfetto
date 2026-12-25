@@ -30,6 +30,7 @@ import {
   STR,
 } from '../trace_processor/query_result';
 import {WasmEngineProxy} from '../trace_processor/wasm_engine_proxy';
+import {refreshRemoteTraceUrl} from './remote_url_refresh';
 import {
   TraceBufferStream,
   TraceFileStream,
@@ -240,10 +241,15 @@ async function loadTraceIntoEngine(
   } else if (traceSource.type === 'ARRAY_BUFFER') {
     traceStream = new TraceBufferStream(traceSource.buffer);
   } else if (traceSource.type === 'URL') {
-    if (!(
+    if (
       engine instanceof WasmEngineProxy &&
       (await tryOpenLazyArchive(engine, traceSource.url))
-    )) {
+    ) {
+      const refreshUrl = traceSource.refreshUrl;
+      if (refreshUrl !== undefined) {
+        engine.onAuthExpired = () => refreshRemoteTraceUrl(refreshUrl);
+      }
+    } else {
       traceStream = new TraceHttpStream(traceSource.url);
     }
   } else if (traceSource.type === 'STREAM') {

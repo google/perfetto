@@ -243,15 +243,19 @@ describe('parsePostedTrace', () => {
   });
 
   describe('remote_url', () => {
-    test('http(s) remoteUrl is accepted', () => {
+    test('http(s) remoteUrl with optional refreshUrl is accepted', () => {
       const result = parseRemoteUrlTrace({
         perfetto: {
           title: 'CI trace',
           remoteUrl: 'https://storage.example.com/parsed.tar?sig=abc',
+          refreshUrl: 'https://dashboard.example.com/refresh?id=42',
         },
       });
       expect(result.remoteUrl).toBe(
         'https://storage.example.com/parsed.tar?sig=abc',
+      );
+      expect(result.refreshUrl).toBe(
+        'https://dashboard.example.com/refresh?id=42',
       );
     });
 

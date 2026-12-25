@@ -280,8 +280,15 @@ export class AppImpl implements App {
     url: string,
     serializedAppState?: SerializedAppState,
     title?: string,
+    refreshUrl?: string,
   ) {
-    return this.openTrace({type: 'URL', url, title, serializedAppState});
+    return this.openTrace({
+      type: 'URL',
+      url,
+      title,
+      refreshUrl,
+      serializedAppState,
+    });
   }
 
   openTraceFromStream(

@@ -74,6 +74,7 @@ export interface PostedStreamTrace extends PostedTraceBase {
 export interface PostedRemoteUrlTrace extends PostedTraceBase {
   kind: 'remote_url';
   remoteUrl: string;
+  refreshUrl?: string;
 }
 
 export type PostedTrace =
@@ -92,6 +93,7 @@ interface RawPostedTrace {
   buffer?: ArrayBuffer | ArrayBufferView;
   stream?: ReadableStream<unknown>;
   remoteUrl?: string;
+  refreshUrl?: string;
   bytesTotal?: number;
 
   fileName?: string;
@@ -343,6 +345,7 @@ export function postMessageHandler(messageEvent: MessageEvent) {
           postedTrace.remoteUrl,
           appState,
           postedTrace.title,
+          postedTrace.refreshUrl,
         );
         break;
     }
@@ -419,6 +422,7 @@ function sanitizePostedTrace(
       ...base,
       kind: 'remote_url',
       remoteUrl: validRemoteUrl,
+      refreshUrl: sanitizeHttpUrl(postedTrace.refreshUrl),
     };
   }
 

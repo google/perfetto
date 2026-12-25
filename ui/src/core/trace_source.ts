@@ -43,6 +43,7 @@ export interface TraceUrlSource {
   readonly type: 'URL';
   readonly url: string;
   readonly title?: string;
+  readonly refreshUrl?: string;
 }
 
 export interface TraceStreamSource {
