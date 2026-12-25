@@ -28,12 +28,6 @@ struct NonNull {};
 // choose dense or sparse physical storage locally based on null density.
 struct Nullable {};
 
-// Legacy aliases kept temporarily for callers migrating to Nullable.
-using SparseNull = Nullable;
-using DenseNull = Nullable;
-using SparseNullWithPopcountAlways = Nullable;
-using SparseNullWithPopcountUntilFinalization = Nullable;
-
 // TypeSet of all possible column nullability states.
 using Nullability = base::TypeSet<NonNull, Nullable>;
 

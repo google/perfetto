@@ -83,8 +83,7 @@ struct Symbolize : public sqlite::Function<Symbolize> {
     };
     dataframe::AdhocDataframeBuilder builder(
         col_names, user_data->pool,
-        dataframe::AdhocDataframeBuilder::Options{
-            col_types, dataframe::NullabilityType::kSparseNullWithPopcount});
+        dataframe::AdhocDataframeBuilder::Options{col_types});
 
     profiling::LlvmSymbolizer* symbolizer = &user_data->symbolizer;
 

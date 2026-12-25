@@ -87,14 +87,6 @@ namespace perfetto::trace_processor::core::dataframe {
 //   method will also propagate this error.
 // - The builder is movable but not copyable.
 
-// Legacy nullability hint kept temporarily for callers migrating to per-chunk
-// Nullable storage. Ignored by AdhocDataframeBuilder.
-enum class NullabilityType : uint8_t {
-  kSparseNull,
-  kSparseNullWithPopcount,
-  kDenseNull,
-};
-
 // Column types for AdhocDataframeBuilder.
 enum class AdhocColumnType : uint8_t {
   kInt64,
@@ -108,9 +100,6 @@ struct AdhocDataframeBuilderOptions {
   // columns. If empty, types are inferred from the first non-null value added
   // to each column. If provided, must match the size of `names`.
   std::vector<AdhocColumnType> types;
-
-  // Legacy hint; ignored (chunks choose dense/sparse locally).
-  NullabilityType nullability_type = NullabilityType::kSparseNull;
 
   // If true, `Build()` appends a synthetic `_auto_id` Id column that holds the
   // row index and acts as an implicit primary key. Set to false when the
