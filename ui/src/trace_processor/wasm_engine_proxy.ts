@@ -112,6 +112,13 @@ export class WasmEngineProxy extends EngineBase implements Disposable {
     assertTrue(false, 'Unexpected message from WASM worker');
   }
 
+  // Registers a local File/Blob in the WASM worker's io::FileSystem so a
+  // subsequent parseFile(path) RPC can read it lazily via FileReaderSync.
+  registerLocalFile(path: string, file: Blob): void {
+    if (this.disposed || this.failed !== undefined) return;
+    this.port.postMessage({type: 'registerFile', path, file});
+  }
+
   rpcSendRequestBytes(data: Uint8Array): void {
     if (this.disposed || this.failed !== undefined) return;
     // We deliberately don't use a transfer list because protobufjs reuses the

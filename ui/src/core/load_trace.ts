@@ -201,6 +201,19 @@ async function createEngine(
   return engine;
 }
 
+async function tryOpenLazyArchive(
+  engine: EngineBase,
+  path: string,
+): Promise<boolean> {
+  try {
+    await engine.parseFile(path, /* lazyOnly= */ true);
+    await engine.notifyEof();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function loadTraceIntoEngine(
   app: AppImpl,
   traceSource: TraceSource,
@@ -210,13 +223,29 @@ async function loadTraceIntoEngine(
 ): Promise<TraceImpl> {
   app.analytics.traceLoadStageChanged(traceLoadId, 'loading_trace');
   let traceStream: TraceStream | undefined;
+  let streamBytesRead: number | undefined;
   const serializedAppState = traceSource.serializedAppState;
   if (traceSource.type === 'FILE') {
-    traceStream = new TraceFileStream(traceSource.file);
+    if (engine instanceof WasmEngineProxy) {
+      const virtualPath = `file://${traceSource.file.name || 'trace.tar'}`;
+      engine.registerLocalFile(virtualPath, traceSource.file);
+      if (await tryOpenLazyArchive(engine, virtualPath)) {
+        streamBytesRead = traceSource.file.size;
+      } else {
+        traceStream = new TraceFileStream(traceSource.file);
+      }
+    } else {
+      traceStream = new TraceFileStream(traceSource.file);
+    }
   } else if (traceSource.type === 'ARRAY_BUFFER') {
     traceStream = new TraceBufferStream(traceSource.buffer);
   } else if (traceSource.type === 'URL') {
-    traceStream = new TraceHttpStream(traceSource.url);
+    if (!(
+      engine instanceof WasmEngineProxy &&
+      (await tryOpenLazyArchive(engine, traceSource.url))
+    )) {
+      traceStream = new TraceHttpStream(traceSource.url);
+    }
   } else if (traceSource.type === 'STREAM') {
     traceStream = traceSource.stream;
   } else if (traceSource.type === 'HTTP_RPC') {
@@ -230,9 +259,7 @@ async function loadTraceIntoEngine(
   // |traceStream| can be undefined in the case when we are using the external
   // HTTP+RPC endpoint and the trace processor instance has already loaded
   // a trace (because it was passed as a cmdline argument to
-  // trace_processor_shell). In this case we don't want the UI to load any
-  // file/stream and we just want to jump to the loading phase.
-  let streamBytesRead: number | undefined;
+  // trace_processor_shell), or when a kPerfetto archive was opened lazily.
   let streamReadMs = 0;
   if (traceStream !== undefined) {
     const tStart = performance.now();
@@ -255,7 +282,7 @@ async function loadTraceIntoEngine(
       if (res.eof) break;
     }
     await engine.notifyEof();
-  } else {
+  } else if (traceSource.type === 'HTTP_RPC') {
     assertTrue(engine instanceof HttpRpcEngine);
     await engine.restoreInitialTables();
   }

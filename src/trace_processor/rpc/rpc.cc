@@ -48,9 +48,11 @@
 #include "perfetto/protozero/scattered_heap_buffer.h"
 #include "perfetto/public/compiler.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/http_range_reader.h"
 #include "src/trace_processor/tp_metatrace.h"
 
 #include "protos/perfetto/trace_processor/metatrace_categories.pbzero.h"
@@ -914,6 +916,69 @@ void Rpc::ParseRpcRequest(Outbox& outbox,
       // reports CANCEL_SUPPORT_NONE, so clients don't send this.
       // TODO(vibhuagarwal): stop the named request once requests run on a
       // thread of their own, and report CANCEL_SUPPORT_QUEUED_AND_RUNNING then.
+      break;
+    }
+    case RpcProto::TPM_PARSE_FILE: {
+      Response resp(tx_seq_id_++, reply_ctx);
+      auto* result = resp->set_append_result();
+      if (!req.has_parse_file_args()) {
+        result->set_error(kErrFieldNotSet);
+      } else {
+        protos::pbzero::ParseFileArgs::Decoder args(req.parse_file_args());
+        std::string path = args.path().ToStdString();
+        bool is_url = base::StartsWith(path, "http://") ||
+                      base::StartsWith(path, "https://");
+        std::unique_ptr<io::RandomAccessReader> reader;
+        base::Status open_status;
+        if (is_url) {
+          if (!platform_ || !platform_->GetHttpClient()) {
+            open_status = base::ErrStatus(
+                "HTTP client is not available on this platform");
+          } else {
+            auto reader_or =
+                HttpRangeReader::Create(platform_->GetHttpClient(), path);
+            if (reader_or.ok()) {
+              reader = std::move(*reader_or);
+            } else {
+              open_status = reader_or.status();
+            }
+          }
+        } else if (!platform_ || !platform_->GetFileSystem()) {
+          open_status =
+              base::ErrStatus("FileSystem is not available on this platform");
+        } else {
+          io::FileOpenOptions opts;
+          opts.access = io::FileAccess::kReadOnly;
+          std::unique_ptr<io::File> file;
+          open_status = platform_->GetFileSystem()->OpenFile(path, opts, &file);
+          if (open_status.ok()) {
+            reader = std::move(file);
+          }
+        }
+        if (!open_status.ok()) {
+          result->set_error(open_status.message());
+        } else {
+          TraceProcessor::OpenFileOptions open_opts;
+          open_opts.call_notify_end_of_file = false;
+          open_opts.on_demand_only = args.lazy_only();
+          std::unique_ptr<TraceProcessor> new_tp;
+          base::Status res =
+              TraceProcessor::OpenFile(current_config_, platform_,
+                                       std::move(reader), &new_tp, open_opts);
+          if (!res.ok()) {
+            result->set_error(res.message());
+          } else {
+            summarizers_.Clear();
+            trace_processor_ = std::move(new_tp);
+            if (on_trace_processor_created_) {
+              on_trace_processor_created_(trace_processor_.get());
+            }
+            trace_processor_->SetCurrentTraceName(path);
+            eof_ = false;
+          }
+        }
+      }
+      resp.Send(outbox);
       break;
     }
     default: {

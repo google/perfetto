@@ -25,6 +25,36 @@ import {
 // lands in one write; if that stops holding, writes are simply split.
 const MAX_WRITE_SIZE = 33 * 1024 * 1024;
 
+interface WorkerFileReaderSync {
+  readAsArrayBuffer(blob: Blob): ArrayBuffer;
+}
+
+interface PerfettoWasmHost {
+  httpSend(
+    urlPtr: number | bigint,
+    urlLen: number,
+    rangePtr: number | bigint,
+    rangeLen: number,
+    respCtx: number | bigint,
+  ): number;
+  blobSize(pathPtr: number | bigint, pathLen: number): number;
+  blobRead(
+    pathPtr: number | bigint,
+    pathLen: number,
+    offset: number,
+    dstPtr: number | bigint,
+    len: number,
+  ): number;
+}
+
+declare global {
+  var __perfettoHost: PerfettoWasmHost | undefined;
+}
+
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+const emptyBytes = new Uint8Array(0);
+
 // The end-to-end interaction between JS and Wasm is as follows:
 // - [JS] Inbound data received by the worker (onmessage() in engine/index.ts).
 //   - [JS] onRpcDataReceived() (this file) writes the bytes straight into the
@@ -40,11 +70,19 @@ export class WasmBridge {
   private connection?: TraceProcessor64.Module;
   // cwrap() resolves the export once; ccall() would redo it on every call.
   private onRpcRequest?: (size: number) => number;
+  private httpAllocBody?: (
+    respCtx: number,
+    statusCode: number,
+    bodyLen: number,
+    crLen: number,
+  ) => number;
   // Where the next request goes; each call hands back the one after it.
   private wrAddr = 0;
   private lastStderr: string[] = [];
   private messagePort?: MessagePort;
   private useMemory64 = false;
+  private localFiles = new Map<string, Blob>();
+  private fileReaderSync?: WorkerFileReaderSync;
 
   // |precompiledModule| is compiled once on the main thread and shared with
   // every worker so V8 reuses the same tiered-up wasm code. The port's
@@ -71,6 +109,17 @@ export class WasmBridge {
       },
     });
     const fn = connection.addFunction(this.onReply.bind(this), 'vpi');
+    this.connection = connection;
+    this.httpAllocBody = connection.cwrap(
+      'trace_processor_wasm_http_alloc_body',
+      /* return=*/ 'pointer',
+      /* args=*/ ['pointer', 'number', 'number', 'number'],
+    );
+    globalThis.__perfettoHost = {
+      httpSend: this.onHttpSend.bind(this),
+      blobSize: this.onBlobSize.bind(this),
+      blobRead: this.onBlobRead.bind(this),
+    };
     const init = connection.cwrap(
       'trace_processor_rpc_init',
       /* return=*/ 'pointer',
@@ -82,20 +131,106 @@ export class WasmBridge {
       /* return=*/ 'pointer',
       /* args=*/ ['number'],
     );
-    this.connection = connection;
 
     // Setting .onmessage implicitly calls port.start() and flushes queued
     // messages. addEventListener('message') doesn't.
     port.onmessage = this.onMessage.bind(this);
   }
 
+  private readWasmString(ptrArg: bigint | number, len: number): string {
+    const ptr = this.wasmPtrCast(ptrArg);
+    const bytes = ensureExists(this.connection).HEAPU8.subarray(ptr, ptr + len);
+    return textDecoder.decode(bytes);
+  }
+
+  private onHttpSend(
+    urlPtr: bigint | number,
+    urlLen: number,
+    rangePtr: bigint | number,
+    rangeLen: number,
+    respCtx: bigint | number,
+  ): number {
+    const url = this.readWasmString(urlPtr, urlLen);
+    const rangeHdr =
+      rangeLen > 0 ? this.readWasmString(rangePtr, rangeLen) : undefined;
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url, /* async= */ false);
+      if (rangeHdr !== undefined) {
+        xhr.setRequestHeader('Range', rangeHdr);
+      }
+      xhr.responseType = 'arraybuffer';
+      xhr.send();
+
+      const crHeader = xhr.getResponseHeader('Content-Range');
+      const crBytes = crHeader ? textEncoder.encode(crHeader) : emptyBytes;
+      const body =
+        xhr.response instanceof ArrayBuffer
+          ? new Uint8Array(xhr.response)
+          : emptyBytes;
+      const dstPtrArg = ensureExists(this.httpAllocBody)(
+        this.wasmPtrCast(respCtx),
+        xhr.status,
+        body.byteLength,
+        crBytes.byteLength,
+      );
+      if (body.byteLength + crBytes.byteLength > 0) {
+        const dstPtr = this.wasmPtrCast(dstPtrArg);
+        const heap = ensureExists(this.connection).HEAPU8;
+        if (body.byteLength > 0) heap.set(body, dstPtr);
+        if (crBytes.byteLength > 0) heap.set(crBytes, dstPtr + body.byteLength);
+      }
+      return 1;
+    } catch {
+      return 0;
+    }
+  }
+
+  private onBlobSize(pathPtr: bigint | number, pathLen: number): number {
+    const blob = this.localFiles.get(this.readWasmString(pathPtr, pathLen));
+    return blob ? blob.size : -1;
+  }
+
+  private onBlobRead(
+    pathPtr: bigint | number,
+    pathLen: number,
+    offset: number,
+    dstPtrArg: bigint | number,
+    length: number,
+  ): number {
+    const blob = this.localFiles.get(this.readWasmString(pathPtr, pathLen));
+    if (!blob) return -1;
+    try {
+      this.fileReaderSync ??= new (
+        self as unknown as {FileReaderSync: new () => WorkerFileReaderSync}
+      ).FileReaderSync();
+      const bytes = new Uint8Array(
+        this.fileReaderSync.readAsArrayBuffer(
+          blob.slice(offset, offset + length),
+        ),
+      );
+      ensureExists(this.connection).HEAPU8.set(
+        bytes,
+        this.wasmPtrCast(dstPtrArg),
+      );
+      return bytes.byteLength;
+    } catch {
+      return -1;
+    }
+  }
+
   onMessage(msg: MessageEvent) {
     if (this.aborted) {
       throw new Error('Wasm module crashed');
     }
+    if (!(msg.data instanceof Uint8Array)) {
+      const m = msg.data as {type?: unknown; path?: string; file?: Blob};
+      assertTrue(m?.type === 'registerFile' && m.file instanceof Blob);
+      this.localFiles.set(ensureExists(m.path), m.file);
+      return;
+    }
     const connection = ensureExists(this.connection);
-    assertTrue(msg.data instanceof Uint8Array);
-    const data = msg.data as Uint8Array;
+    const data = msg.data;
     let wrSize = 0;
     // If the request data is larger than MAX_WRITE_SIZE, split it into multiple
     // writes. The RPC channel is byte-oriented and is designed to deal with

@@ -16,6 +16,7 @@ import {
   isTrustedOrigin,
   parsePostedTrace,
   type PostedBufferTrace,
+  type PostedRemoteUrlTrace,
   type PostedStreamTrace,
 } from './post_message_handler';
 
@@ -75,6 +76,14 @@ function parseStreamTrace(data: unknown): PostedStreamTrace {
   const result = parsePostedTrace(data);
   if (result?.kind !== 'stream') {
     throw new Error(`Expected a stream trace, got ${result?.kind}`);
+  }
+  return result;
+}
+
+function parseRemoteUrlTrace(data: unknown): PostedRemoteUrlTrace {
+  const result = parsePostedTrace(data);
+  if (result?.kind !== 'remote_url') {
+    throw new Error(`Expected a remote_url trace, got ${result?.kind}`);
   }
   return result;
 }
@@ -230,6 +239,37 @@ describe('parsePostedTrace', () => {
       expect(new Uint8Array(result.buffer)).toEqual(
         new Uint8Array([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
       );
+    });
+  });
+
+  describe('remote_url', () => {
+    test('http(s) remoteUrl is accepted', () => {
+      const result = parseRemoteUrlTrace({
+        perfetto: {
+          title: 'CI trace',
+          remoteUrl: 'https://storage.example.com/parsed.tar?sig=abc',
+        },
+      });
+      expect(result.remoteUrl).toBe(
+        'https://storage.example.com/parsed.tar?sig=abc',
+      );
+    });
+
+    test('non-http remoteUrl or mixed payloads are rejected', () => {
+      expect(
+        parsePostedTrace({
+          perfetto: {title: 'bad', remoteUrl: 'javascript:alert(1)'},
+        }),
+      ).toBeUndefined();
+      expect(
+        parsePostedTrace({
+          perfetto: {
+            title: 'mixed',
+            remoteUrl: 'https://storage.example.com/parsed.tar',
+            buffer: new ArrayBuffer(4),
+          },
+        }),
+      ).toBeUndefined();
     });
   });
 });
