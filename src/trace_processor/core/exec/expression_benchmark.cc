@@ -60,8 +60,8 @@ struct Columns {
   int64_t ints_b[kMaxBatchRows];
   double doubles_a[kMaxBatchRows];
   double doubles_b[kMaxBatchRows];
-  BitVector valid_a = BitVector::CreateWithSize(kMaxBatchRows);
-  BitVector valid_b = BitVector::CreateWithSize(kMaxBatchRows);
+  ChunkBits valid_a = ChunkBits::CreateWithSize(kMaxBatchRows);
+  ChunkBits valid_b = ChunkBits::CreateWithSize(kMaxBatchRows);
 };
 
 // Runs `op` over the two columns of `type`, with nulls if `nulls`, for
@@ -177,8 +177,8 @@ struct Strings {
 void RunProgram(benchmark::State& state, ExprProgram program, bool nulls) {
   auto columns = std::make_unique<Columns>();
   auto strings = std::make_unique<Strings>();
-  const BitVector* a = nulls ? &columns->valid_a : nullptr;
-  const BitVector* b = nulls ? &columns->valid_b : nullptr;
+  const ChunkBits* a = nulls ? &columns->valid_a : nullptr;
+  const ChunkBits* b = nulls ? &columns->valid_b : nullptr;
   RowBatch batch;
   batch.AddBorrowedColumn(
       ColumnView::Reference(StorageType{Int64{}}, columns->ints_a, a));

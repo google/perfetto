@@ -54,7 +54,7 @@ struct Numbered {
         ids_(std::move(ids)),
         parents_(std::move(parents)) {
     auto count = static_cast<uint32_t>(ids_.size());
-    validity_ = BitVector::CreateWithSize(count);
+    validity_ = ChunkBits::CreateWithSize(count);
     for (uint32_t i = 0; i < count; ++i) {
       if (has_parent[i]) {
         validity_.set(i);
@@ -73,7 +73,7 @@ struct Numbered {
   OperatorState* state;
   std::vector<T> ids_;
   std::vector<T> parents_;
-  BitVector validity_;
+  ChunkBits validity_;
   RowBatch in;
   RowBatch out;
 };
@@ -135,7 +135,7 @@ struct Scanned {
         state(op.MakeState(context)),
         parents_(std::move(parents)) {
     validity_ =
-        BitVector::CreateWithSize(static_cast<uint32_t>(parents_.size()));
+        ChunkBits::CreateWithSize(static_cast<uint32_t>(parents_.size()));
     for (uint32_t i = 0; i < parents_.size(); ++i) {
       if (has_parent[i]) {
         validity_.set(i);
@@ -156,7 +156,7 @@ struct Scanned {
   TreeNumberNodes op;
   OperatorState* state;
   std::vector<uint32_t> parents_;
-  BitVector validity_;
+  ChunkBits validity_;
   RowBatch out;
 };
 
@@ -216,7 +216,7 @@ inline constexpr auto kCallsiteShaped = dataframe::CreateTypedDataframeSpec(
                                      IdSorted{},
                                      NoDuplicates{}),
     dataframe::CreateTypedColumnSpec(Uint32{},
-                                     SparseNullWithPopcountAlways{},
+                                     DenseNull{},
                                      Unsorted{},
                                      HasDuplicates{}));
 
@@ -305,7 +305,7 @@ class RowSource final : public Source {
     s.ids.resize(count);
     s.parents.resize(count);
     s.payloads.resize(count);
-    s.validity = BitVector::CreateWithSize(count);
+    s.validity = ChunkBits::CreateWithSize(count);
     for (uint32_t i = 0; i < count; ++i) {
       const Row& row = rows_[s.offset + i];
       s.ids[i] = row.id;
@@ -331,7 +331,7 @@ class RowSource final : public Source {
     std::vector<int64_t>& ids = NewForState<std::vector<int64_t>>();
     std::vector<int64_t>& parents = NewForState<std::vector<int64_t>>();
     std::vector<int64_t>& payloads = NewForState<std::vector<int64_t>>();
-    BitVector& validity = NewForState<BitVector>();
+    ChunkBits& validity = NewForState<ChunkBits>();
   };
 
   std::vector<Row> rows_;

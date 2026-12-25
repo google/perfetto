@@ -81,7 +81,7 @@ class ExpressionTest : public ::testing::Test {
   StringPool pool_;
   int64_t numbers_[5] = {10, 20, 0, 40, 50};
   uint32_t unsigned_[5] = {1, 0, 3, 0, 5};
-  BitVector validity_ = BitVector::CreateWithSize(5);
+  ChunkBits validity_ = ChunkBits::CreateWithSize(5);
   RowBatch batch_;
 };
 

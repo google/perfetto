@@ -152,7 +152,7 @@ TEST(SortTest, StringsSortByTheirContents) {
   std::vector<StringPool::Id> strings = {
       pool.InternString("b"), pool.InternString("c"), pool.InternString("a"),
       StringPool::Id::Null(), pool.InternString("b")};
-  auto valid = BitVector::CreateWithSize(5, true);
+  auto valid = ChunkBits::CreateWithSize(5, true);
   valid.clear(3);
   RowBatch in;
   in.AddBorrowedColumn(ColumnView::Sequence(nullptr, 0));
@@ -222,11 +222,10 @@ class SparseSource final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  SparseSource()
-      : valid_(BitVector::CreateWithSize(6, true)),
-        popcount_((valid_.clear(1),
-                   valid_.clear(4),
-                   valid_.PrefixPopcountFlexVector())) {}
+  SparseSource() : valid_(ChunkBits::CreateWithSize(6, true)) {
+    valid_.clear(1);
+    valid_.clear(4);
+  }
 
   OperatorState* MakeState(Context& context) const override {
     return context.NewState<State>();
@@ -240,8 +239,7 @@ class SparseSource final : public Source {
       return false;
     }
     ColumnView sparse = ColumnView::Sparse(StorageType{Int64{}}, values_.data(),
-                                           &valid_, popcount_.data());
-    sparse.set_start(s.emitted);
+                                           &valid_, s.emitted);
     out.Reset();
     out.AddBorrowedColumn(ColumnView::Sequence(nullptr, s.emitted));
     out.AddBorrowedColumn(sparse);
@@ -253,11 +251,11 @@ class SparseSource final : public Source {
   // The value of a row read in place, or nullopt for a null.
   static std::optional<int64_t> Read(const RowCursor& cursor) {
     const ColumnView& view = cursor.batch().column(1);
-    uint32_t slot = filter::IndexToStorageIndex<SparseNull>(
-        view.Index(cursor.batch_row()), view.validity(), view.popcount());
-    if (slot == std::numeric_limits<uint32_t>::max()) {
+    uint32_t idx = view.Index(cursor.batch_row());
+    if (!view.validity()->is_set(idx)) {
       return std::nullopt;
     }
+    uint32_t slot = view.validity()->CountSetBitsBefore(idx);
     return static_cast<const int64_t*>(view.sparse_data())[slot];
   }
 
@@ -268,8 +266,7 @@ class SparseSource final : public Source {
   };
 
   std::vector<int64_t> values_ = {30, 10, 20, 5};
-  BitVector valid_;
-  FlexVector<uint32_t> popcount_;
+  ChunkBits valid_;
 };
 
 // A sparse key sorts as its values, nulls first, and a sort serving in place

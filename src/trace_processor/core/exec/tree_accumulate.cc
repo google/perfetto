@@ -200,7 +200,6 @@ bool TreeKeyPaths::Process(RowBatch& batch, OperatorState& state) const {
   ColumnBuffer parent_buffer = s.context().TakeBuffer(sizeof(int64_t));
   ColumnChunk& parent_chunk = parent_buffer.chunk();
   int64_t* parent_values = parent_chunk.Values<int64_t>();
-  parent_chunk.SizeValidity();
 
   FlatColumnReader<uint32_t> nodes(batch, spec_.node_column);
   FlatColumnReader<uint32_t> parents(batch, spec_.parent_column);
@@ -503,7 +502,6 @@ bool GraphTree::GetData(RowBatch& out, OperatorState& state) const {
   ColumnBuffer parent_numbers = s.context().TakeBuffer(sizeof(uint32_t));
   ColumnChunk& parent_id_chunk = parent_ids.chunk();
   auto* parent_id = parent_id_chunk.Values<int64_t>();
-  parent_id_chunk.validity.resize(kMaxBatchRows);
   auto* number = numbers.chunk().Values<uint32_t>();
   auto* parent_number = parent_numbers.chunk().Values<uint32_t>();
   s.gather_rows.resize(count);

@@ -21,8 +21,14 @@
 
 #include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/util/bit_vector.h"
 
 namespace perfetto::trace_processor::core {
+
+// Columnar storage chunk size, matching core::exec::kMaxBatchRows (2048).
+inline constexpr uint32_t kChunkBits = 11;
+inline constexpr uint32_t kChunkSize = 1u << kChunkBits;
+inline constexpr uint32_t kChunkMask = kChunkSize - 1;
 
 // Represents values where the index of the value in the table is the same as
 // the value. This allows for zero memory overhead as values don't need to be

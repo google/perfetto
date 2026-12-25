@@ -57,7 +57,7 @@ uint32_t GroupFromSlot(uint64_t slot) {
 // Calls `fn(row)` for each row in [0, count) that is null in `validity`,
 // reading the bits from `start` 64 at a time.
 template <typename Fn>
-PERFETTO_ALWAYS_INLINE inline void ForEachNull(const BitVector& validity,
+PERFETTO_ALWAYS_INLINE inline void ForEachNull(const ChunkBits& validity,
                                                uint32_t start,
                                                uint32_t count,
                                                Fn fn) {
@@ -152,7 +152,7 @@ std::optional<ValueType> GroupTable::Load(const ColumnView& column,
   } else {
     return std::nullopt;
   }
-  if (const BitVector* validity = column.validity()) {
+  if (const ChunkBits* validity = column.validity()) {
     if (selection.prefix()) {
       uint64_t null_bit = uint64_t{1} << k;
       uint64_t* nulls = nulls_.data();
@@ -476,7 +476,6 @@ ColumnView WriteKeys(const GroupTable& groups,
   if (!nulls) {
     return ColumnView::Reference(type, data);
   }
-  chunk.SizeValidity();
   for (uint32_t i = 0; i < count; ++i) {
     chunk.validity.change(i, !groups.IsNull(first + i, k));
   }

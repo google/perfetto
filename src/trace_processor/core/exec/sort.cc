@@ -55,8 +55,11 @@ void AppendStrings(const ColumnView& column,
   bool sparse = column.kind().Is<ColumnView::SparseColumn>();
   const auto* data = static_cast<const StringPool::Id*>(
       sparse ? column.sparse_data() : column.data());
-  const BitVector* validity = column.validity();
-  const uint32_t* popcount = sparse ? column.popcount() : nullptr;
+  const ChunkBits* validity = column.validity();
+  uint32_t popcount[kChunkSize / 64];
+  if (sparse) {
+    validity->PrefixPopcountInto(popcount);
+  }
   uint32_t start = column.start();
   uint32_t count = selection.size();
   Selection::Local rows = selection.local();
@@ -64,8 +67,7 @@ void AppendStrings(const ColumnView& column,
     uint32_t index = start + rows[row];
     bool valid = !validity || validity->is_set(index);
     if (valid && sparse) {
-      index =
-          filter::IndexToStorageIndex<SparseNull>(index, validity, popcount);
+      index = filter::SparseStorageIndex(index, validity, popcount);
     }
     ids->push_back(valid ? data[index] : StringPool::Id::Null());
     present->push_back(valid);

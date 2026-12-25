@@ -290,14 +290,13 @@ class AggregateFunction {
                         const uint32_t* groups,
                         uint32_t count,
                         int64_t* values,
-                        BitVector* valid) const = 0;
+                        ChunkBits* valid) const = 0;
 
  protected:
-  AggregateFunction(
-      std::string_view name,
-      std::initializer_list<StorageType> columns,
-      StorageType output,
-      std::optional<FunctionArguments> arguments = std::nullopt)
+  AggregateFunction(std::string_view name,
+                    std::initializer_list<StorageType> columns,
+                    StorageType output,
+                    std::optional<FunctionArguments> arguments = std::nullopt)
       : name_(name),
         columns_{Int64{}, Int64{}},
         column_count_(static_cast<uint32_t>(columns.size())),
@@ -428,7 +427,7 @@ class AggregateStates {
   AggregateInputLoader& input_;
   // The rows kept's results, before they are written at the batch's rows.
   FlexVector<int64_t>& values_;
-  BitVector& valid_;
+  ChunkBits& valid_;
 };
 
 // Writes `function`'s result for each of `groups` into a buffer from

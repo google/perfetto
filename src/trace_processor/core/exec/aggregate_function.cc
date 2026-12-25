@@ -83,7 +83,7 @@ AggregateInput::Column AggregateInputLoader::LoadColumn(
   };
   FlexVector<int64_t>& values = copy->values;
   FlexVector<uint64_t>& valid = copy->valid;
-  const BitVector* validity = column.validity();
+  const ChunkBits* validity = column.validity();
   AggregateInput::Column out;
   if (validity) {
     valid.resize((count + 63) / 64);
@@ -277,7 +277,7 @@ int64_t DoubleKey(int64_t bits) {
 void FinalizeSeen(GroupStates states,
                   const uint32_t* groups,
                   uint32_t count,
-                  BitVector* valid) {
+                  ChunkBits* valid) {
   if (!states.seen) {
     valid->FillBits(0, count, true);
     return;
@@ -348,7 +348,7 @@ class Count final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     for (uint32_t i = 0; i < count; ++i) {
       values[i] = states.words[groups[i] * states.stride];
     }
@@ -466,7 +466,7 @@ class Sum final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     for (uint32_t i = 0; i < count; ++i) {
       values[i] = states.words[groups[i] * states.stride];
     }
@@ -540,7 +540,7 @@ class Extreme final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     uint64_t mask = mask_;
     for (uint32_t i = 0; i < count; ++i) {
       auto value = static_cast<int64_t>(
@@ -606,7 +606,7 @@ class DoubleSum final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     for (uint32_t i = 0; i < count; ++i) {
       const int64_t* state = &states.words[groups[i] * states.stride];
       values[i] = state[0];
@@ -664,7 +664,7 @@ class StringExtreme final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     for (uint32_t i = 0; i < count; ++i) {
       values[i] = states.words[groups[i] * states.stride];
       valid->change(i, values[i] != 0);
@@ -744,7 +744,7 @@ class ArgMax final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     for (uint32_t i = 0; i < count; ++i) {
       const int64_t* state = states.words + groups[i] * states.stride;
       values[i] = state[kArg];
@@ -834,7 +834,7 @@ class PercentileDisc final : public AggregateFunction {
                 const uint32_t* groups,
                 uint32_t count,
                 int64_t* values,
-                BitVector* valid) const override {
+                ChunkBits* valid) const override {
     for (uint32_t i = 0; i < count; ++i) {
       int64_t* state = states.words + groups[i] * states.stride;
       if (state[kRead] != state[kList]) {
@@ -1024,7 +1024,7 @@ AggregateStates::AggregateStates(OperatorState& state, const AggregateSet& set)
       storage_(state.NewForState<FlexVector<AggregateStorage*>>()),
       input_(state.NewScratch<AggregateInputLoader>()),
       values_(state.NewScratch<FlexVector<int64_t>>()),
-      valid_(state.NewScratch<BitVector>()) {
+      valid_(state.NewScratch<ChunkBits>()) {
   for (uint32_t a = 0; a < set.size(); ++a) {
     storage_.push_back(&state.NewForRun<AggregateStorage>());
   }
@@ -1118,10 +1118,9 @@ void AggregateStates::AddResults(const uint32_t* groups,
     // Written at the batch's rows, as every column of it is.
     ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
     ColumnChunk& chunk = buffer.chunk();
-    chunk.SizeValidity();
     chunk.validity.ClearAllBits();
     values_.resize(count);
-    valid_.resize(count);
+    valid_.ClearAllBits();
     function.Finalize(states, groups, count, values_.data(), &valid_);
     StoreResults(function, values_.data(), count);
     const uint16_t* indices = selection.indices();
@@ -1149,7 +1148,6 @@ ColumnBuffer FinalizeToBuffer(Context& context,
                               uint32_t count) {
   ColumnBuffer buffer = context.TakeBuffer(sizeof(int64_t));
   ColumnChunk& chunk = buffer.chunk();
-  chunk.SizeValidity();
   function.Finalize(states, groups, count, chunk.Values<int64_t>(),
                     &chunk.validity);
   StoreResults(function, chunk.Values<int64_t>(), count);

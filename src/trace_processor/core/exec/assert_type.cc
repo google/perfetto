@@ -110,7 +110,7 @@ bool WidenAs(const ColumnView& column,
              const Selection& selection,
              Convert convert,
              To* out,
-             BitVector* out_validity) {
+             ChunkBits* out_validity) {
   out_validity->ClearAllBits();
   // Writes scatter to each row, which vector instructions do not speed up.
   PERFETTO_NO_VECTORIZE_LOOP
@@ -147,7 +147,7 @@ bool Fill(const ColumnView& column,
           const Selection& selection,
           Convert convert,
           To* out,
-          BitVector* out_validity) {
+          ChunkBits* out_validity) {
   out_validity->ClearAllBits();
   // Locals: the values written could otherwise alias them.
   const Variant* cells = column.Values<Variant>();
@@ -230,7 +230,6 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
   }
   ColumnBuffer buffer = state.context().TakeBuffer(ValueWidth(type_));
   ColumnChunk& chunk = buffer.chunk();
-  chunk.SizeValidity();
   if (!column.kind().Is<ColumnView::VariantColumn>()) {
     bool widen = column.type().IsAnyOf<IntegerType>() &&
                  (type_.Is<Int64>() || type_.Is<Double>());
@@ -241,7 +240,7 @@ bool AssertType::Process(RowBatch& batch, OperatorState& state) const {
       return false;
     }
     // A column without validity has no nulls to remap, so stays non-null.
-    const BitVector* validity = column.validity() ? &chunk.validity : nullptr;
+    const ChunkBits* validity = column.validity() ? &chunk.validity : nullptr;
     batch.SetColumn(
         column_, ColumnView::Reference(type_, chunk.storage.data(), validity),
         std::move(buffer));

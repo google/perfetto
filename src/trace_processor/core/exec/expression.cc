@@ -57,7 +57,7 @@ using Op = ExprStep::Op;
 // clear. A register read straight from a batch column shares its storage.
 struct Register {
   const void* data = nullptr;
-  const BitVector* validity = nullptr;
+  const ChunkBits* validity = nullptr;
   uint32_t start = 0;
   // The storage the register is in, null if it borrows storage which
   // outlives the run.
@@ -297,7 +297,7 @@ void CompareNumbers(Op op, const T* x, const T* y, int64_t* o, uint32_t rows) {
 }
 
 // Writes the `rows` bits of `bits` from `start` as 0 or 1 each.
-PERFETTO_NO_INLINE void BitsToBools(const BitVector& bits,
+PERFETTO_NO_INLINE void BitsToBools(const ChunkBits& bits,
                                     uint32_t start,
                                     int64_t* o,
                                     uint32_t rows) {
@@ -483,9 +483,8 @@ class ExprEvaluator {
   }
 
   // The register's own validity, sized for any batch. Call after Alloc.
-  static BitVector* AllocValidity(Register& out) {
+  static ChunkBits* AllocValidity(Register& out) {
     ColumnChunk& chunk = out.buffer.chunk();
-    chunk.SizeValidity();
     out.validity = &chunk.validity;
     return &chunk.validity;
   }
@@ -501,7 +500,7 @@ class ExprEvaluator {
     if (!division && !a.validity && !(b && b->validity)) {
       return;
     }
-    BitVector* v = AllocValidity(out);
+    ChunkBits* v = AllocValidity(out);
     const Register* first = a.validity ? &a : b;
     const Register* second = a.validity && b && b->validity ? b : nullptr;
     if (!first || !first->validity) {
@@ -578,7 +577,7 @@ class ExprEvaluator {
       return;
     }
     bool had_validity = out.validity != nullptr;
-    BitVector* v = AllocValidity(out);
+    ChunkBits* v = AllocValidity(out);
     if (!had_validity) {
       v->FillBits(0, rows_, true);
     }
@@ -759,7 +758,7 @@ class ExprEvaluator {
                      const Register& y,
                      const int64_t* take_x,
                      Register& out) {
-    BitVector* v = AllocValidity(out);
+    ChunkBits* v = AllocValidity(out);
     v->FillBits(0, rows_, false);
     for (uint32_t r = 0; r < rows_; r += 64) {
       uint32_t n = std::min(64u, rows_ - r);
@@ -825,7 +824,7 @@ class ExprEvaluator {
     const Register& a = regs_[step.a];
     const Register* b = step.op == Op::kNot ? nullptr : &regs_[step.b];
     int64_t* o = Alloc<int64_t>(out);
-    BitVector* known = nullptr;
+    ChunkBits* known = nullptr;
     for (uint32_t r = 0; r < rows_; r += 64) {
       uint32_t n = std::min(64u, rows_ - r);
       uint64_t a_true;
@@ -883,7 +882,7 @@ class ExprEvaluator {
   PERFETTO_NO_INLINE void Call(const ExprStep& step, Register& out) {
     void* o = AllocValues(step.type, out);
     call_arguments_.clear();
-    BitVector* v = nullptr;
+    ChunkBits* v = nullptr;
     for (uint32_t k = 0; k < step.b; ++k) {
       const Register& argument = regs_[step.a + k];
       call_arguments_.push_back(

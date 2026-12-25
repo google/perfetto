@@ -53,19 +53,15 @@ void ExpandColumn(const ColumnView& view,
                   uint32_t rows,
                   ColumnChunk& chunk) {
   const auto* packed = static_cast<const uint8_t*>(view.sparse_data());
-  const BitVector& bits = *view.validity();
+  const ChunkBits& bits = *view.validity();
   uint8_t* values = chunk.Values<uint8_t>();
-  chunk.SizeValidity();
   chunk.validity.ClearAllBits();
   uint32_t kept = selection.size();
   // Locals: the bytes written could otherwise alias the view's fields.
   uint32_t start = view.start();
-  const uint32_t* popcount = view.popcount();
   if (selection.prefix()) {
     // The rows kept are consecutive, so each set bit is the next slot.
-    uint32_t slot =
-        popcount[start / 64] +
-        static_cast<uint32_t>(bits.count_set_bits_until_in_word(start));
+    uint32_t slot = bits.CountSetBitsBefore(start);
     for (uint32_t row = 0; row < kept; ++row) {
       uint8_t* value = values + uint64_t{row} * kWidth;
       if (bits.is_set(start + row)) {
@@ -78,12 +74,13 @@ void ExpandColumn(const ColumnView& view,
     memset(values + uint64_t{kept} * kWidth, 0, uint64_t{rows - kept} * kWidth);
     return;
   }
+  uint32_t popcount[kChunkSize / 64];
+  bits.PrefixPopcountInto(popcount);
   memset(values, 0, uint64_t{rows} * kWidth);
   const uint16_t* indices = selection.indices();
   for (uint32_t i = 0; i < kept; ++i) {
     uint32_t row = indices[i];
-    uint32_t slot =
-        filter::IndexToStorageIndex<SparseNull>(start + row, &bits, popcount);
+    uint32_t slot = filter::SparseStorageIndex(start + row, &bits, popcount);
     if (slot != std::numeric_limits<uint32_t>::max()) {
       CopyValue<kWidth>(packed, slot, values + uint64_t{row} * kWidth);
       chunk.validity.set(row);

@@ -53,15 +53,16 @@ PERFETTO_ALWAYS_INLINE void WriteLayoutColumn(const ColumnView& column,
                                               uint8_t* rows,
                                               Value value) {
   uint32_t start = column.start();
-  const BitVector* validity = column.validity();
+  const ChunkBits* validity = column.validity();
   Selection::Local kept = selection.local();
   if (column.kind().Is<ColumnView::SparseColumn>()) {
-    const uint32_t* popcount = column.popcount();
+    uint32_t popcount[kChunkSize / 64];
+    validity->PrefixPopcountInto(popcount);
     RowLayout::Write<T>(
         slot, selection.size(),
-        [start, validity, popcount, kept, &value](uint32_t row, T* out) {
-          uint32_t at = filter::IndexToStorageIndex<SparseNull>(
-              start + kept[row], validity, popcount);
+        [start, validity, &popcount, kept, &value](uint32_t row, T* out) {
+          uint32_t at =
+              filter::SparseStorageIndex(start + kept[row], validity, popcount);
           if (at == std::numeric_limits<uint32_t>::max()) {
             return false;
           }

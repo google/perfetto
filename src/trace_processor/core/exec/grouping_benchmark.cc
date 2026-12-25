@@ -61,7 +61,7 @@ void BM_GroupBy(benchmark::State& state) {
   std::vector<int64_t> seconds;
   std::vector<double> doubles;
   std::vector<StringPool::Id> strings;
-  BitVector valid = BitVector::CreateWithSize(rows);
+  ChunkBits valid = ChunkBits::CreateWithSize(rows);
   // Shuffle the rows so keys do not repeat in a fixed order. A fixed order
   // would let the hardware prefetcher hide the cost of random access.
   std::vector<uint32_t> order(rows);
