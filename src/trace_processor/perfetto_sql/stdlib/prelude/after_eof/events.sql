@@ -191,7 +191,11 @@ CREATE PERFETTO VIEW gpu_slice(
   -- NULL if unset or 0. The id is unique within one submission only, so use
   -- it together with `submission_id`. The served command ids of a render
   -- stage are the slice args with the flat key `command_instance_ids`.
-  render_pass_instance_id LONG
+  render_pass_instance_id LONG,
+  -- The static GPU execution graph node (`gpu_graph_node.id` in
+  -- `std.gpu.graph`) that this render stage executed. NULL if unset or if the
+  -- referenced `graph_node_iid` was not present in interned data.
+  graph_node_id LONG
 )
 AS
 SELECT
@@ -219,7 +223,8 @@ SELECT
   extract_arg(s.arg_set_id, 'render_stage_category') AS render_stage_category,
   extract_arg(s.arg_set_id, 'standard_stage') AS standard_stage,
   extract_arg(s.arg_set_id, 'parent_stage_id') AS parent_stage_id,
-  extract_arg(s.arg_set_id, 'render_pass_instance_id') AS render_pass_instance_id
+  extract_arg(s.arg_set_id, 'render_pass_instance_id') AS render_pass_instance_id,
+  extract_arg(s.arg_set_id, 'graph_node_id') AS graph_node_id
 FROM slice AS s
 JOIN track AS t ON s.track_id = t.id
 WHERE

@@ -3384,6 +3384,8 @@ perfetto_filegroup(
         "src/trace_processor/importers/proto/gpu_counter_sequence_state.h",
         "src/trace_processor/importers/proto/gpu_event_parser.cc",
         "src/trace_processor/importers/proto/gpu_event_parser.h",
+        "src/trace_processor/importers/proto/gpu_graph_sequence_state.cc",
+        "src/trace_processor/importers/proto/gpu_graph_sequence_state.h",
         "src/trace_processor/importers/proto/graphics_event_module.cc",
         "src/trace_processor/importers/proto/graphics_event_module.h",
         "src/trace_processor/importers/proto/graphics_frame_event_parser.cc",
@@ -4637,6 +4639,7 @@ perfetto_filegroup(
     name = "src_trace_processor_perfetto_sql_stdlib_std_gpu_gpu",
     srcs = [
         "src/trace_processor/perfetto_sql/stdlib/std/gpu/context.sql",
+        "src/trace_processor/perfetto_sql/stdlib/std/gpu/graph.sql",
         "src/trace_processor/perfetto_sql/stdlib/std/gpu/vulkan_debug_names.sql",
     ],
 )

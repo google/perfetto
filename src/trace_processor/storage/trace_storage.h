@@ -254,6 +254,27 @@ class TraceStorage {
     return mutable_table<tables::GpuCounterGroupTable>();
   }
 
+  const tables::GpuGraphTable& gpu_graph_table() const {
+    return table<tables::GpuGraphTable>();
+  }
+  tables::GpuGraphTable* mutable_gpu_graph_table() {
+    return mutable_table<tables::GpuGraphTable>();
+  }
+
+  const tables::GpuGraphNodeTable& gpu_graph_node_table() const {
+    return table<tables::GpuGraphNodeTable>();
+  }
+  tables::GpuGraphNodeTable* mutable_gpu_graph_node_table() {
+    return mutable_table<tables::GpuGraphNodeTable>();
+  }
+
+  const tables::GpuGraphEdgeTable& gpu_graph_edge_table() const {
+    return table<tables::GpuGraphEdgeTable>();
+  }
+  tables::GpuGraphEdgeTable* mutable_gpu_graph_edge_table() {
+    return mutable_table<tables::GpuGraphEdgeTable>();
+  }
+
   const tables::ThreadStateTable& thread_state_table() const {
     return table<tables::ThreadStateTable>();
   }

@@ -1936,3 +1936,549 @@ class GraphicsGpuTrace(TestSuite):
           40,"High A",4294967297,0,4294967297,5
           50,"High B",8589934593,0,8589934593,5
         """))
+
+  def test_gpu_graph_basic_and_replays(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Compute Queue" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "Kernel" category: COMPUTE }
+              debug_annotation_string_values { iid: 1 str: "matmul_layer" }
+              [perfetto.protos.GpuInternedData.compute_arg_names] {
+                iid: 1
+                name: "op_name"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1
+                name: "train_step"
+                args { name: "exec_graph_id" uint_value: 42 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 2
+                name: "child_sub"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1
+                graph_iid: 1
+                name: "kernel_a"
+                args { name_iid: 1 string_value_iid: 1 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2
+                graph_iid: 1
+                name: "event_record"
+                dependency_edges { node_iid: 1 }
+                args { name: "event_ptr" uint_value: 4096 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 3
+                graph_iid: 1
+                name: "kernel_b"
+                dependency_edges { node_iid: 2 }
+                dependency_edges {
+                  node_iid: 1
+                  args { name: "dependency_type" string_value: "programmatic" }
+                }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 4
+                graph_iid: 1
+                name: "tail_host_cb"
+                dependency_edges { node_iid: 3 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 5
+                graph_iid: 1
+                name: "invoke_child"
+                subgraph_iid: 2
+                dependency_edges { node_iid: 1 }
+              }
+            }
+          }
+          # Replay 1 (submission_id = 100)
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 50
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 100
+              name: "KernelA"
+              graph_node_iid: 1
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 160
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 40
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 100
+              name: "KernelB"
+              graph_node_iid: 3
+            }
+          }
+          # Replay 2 (submission_id = 200)
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 300
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 3
+              duration: 45
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 200
+              name: "KernelA"
+              graph_node_iid: 1
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 350
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 4
+              duration: 35
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 200
+              name: "KernelB"
+              graph_node_iid: 3
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            'graph' AS kind,
+            g.name AS a,
+            CAST(extract_arg(g.arg_set_id, 'exec_graph_id') AS TEXT) AS b,
+            NULL AS c
+          FROM gpu_graph g
+          UNION ALL
+          SELECT
+            'node' AS kind,
+            n.name AS a,
+            sg.name AS b,
+            COALESCE(
+              extract_arg(n.arg_set_id, 'op_name'),
+              CAST(extract_arg(n.arg_set_id, 'event_ptr') AS TEXT)
+            ) AS c
+          FROM gpu_graph_node n
+          LEFT JOIN gpu_graph sg ON sg.id = n.subgraph_id
+          UNION ALL
+          SELECT
+            'edge' AS kind,
+            src.name AS a,
+            dst.name AS b,
+            extract_arg(e.arg_set_id, 'dependency_type') AS c
+          FROM gpu_graph_edge e
+          JOIN gpu_graph_node src ON src.id = e.source_node_id
+          JOIN gpu_graph_node dst ON dst.id = e.dest_node_id
+          UNION ALL
+          SELECT
+            'slice' AS kind,
+            s.name AS a,
+            n.name AS b,
+            CAST(s.submission_id AS TEXT) AS c
+          FROM gpu_slice s
+          JOIN gpu_graph_node n ON n.id = s.graph_node_id
+          UNION ALL
+          SELECT
+            'flow_count' AS kind,
+            CAST(COUNT(*) AS TEXT) AS a,
+            NULL AS b,
+            NULL AS c
+          FROM flow
+          ORDER BY kind, a, b, c;
+        ''',
+        out=Csv('''
+          "kind","a","b","c"
+          "edge","event_record","kernel_b","[NULL]"
+          "edge","kernel_a","event_record","[NULL]"
+          "edge","kernel_a","invoke_child","[NULL]"
+          "edge","kernel_a","kernel_b","programmatic"
+          "edge","kernel_b","tail_host_cb","[NULL]"
+          "flow_count","0","[NULL]","[NULL]"
+          "graph","child_sub","[NULL]","[NULL]"
+          "graph","train_step","42","[NULL]"
+          "node","event_record","[NULL]","4096"
+          "node","invoke_child","child_sub","[NULL]"
+          "node","kernel_a","[NULL]","matmul_layer"
+          "node","kernel_b","[NULL]","[NULL]"
+          "node","tail_host_cb","[NULL]","[NULL]"
+          "slice","KernelA","kernel_a","100"
+          "slice","KernelA","kernel_a","200"
+          "slice","KernelB","kernel_b","100"
+          "slice","KernelB","kernel_b","200"
+        '''))
+
+  def test_gpu_graph_search_integration(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "g" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "A"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "B"
+                dependency_edges { node_iid: 1 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 3 graph_iid: 1 name: "C"
+                dependency_edges { node_iid: 2 }
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              graph_node_iid: 3
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+          INCLUDE PERFETTO MODULE graphs.search;
+
+          SELECT n.name
+          FROM graph_reachable_dfs!(
+            gpu_graph_edge,
+            (SELECT id AS node_id FROM gpu_graph_node WHERE name = 'A')
+          ) r
+          JOIN gpu_graph_node n ON n.id = r.node_id
+          ORDER BY n.name;
+        ''',
+        out=Csv('''
+          "name"
+          "A"
+          "B"
+          "C"
+        '''))
+
+  def test_gpu_graph_sequence_isolation_and_reset(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q1" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "seq1_v1" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n_seq1_v1"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "s1_v1"
+              graph_node_iid: 1
+            }
+          }
+          # Sequence 2 reuses iid 1 independently.
+          packet {
+            trusted_packet_sequence_id: 2
+            timestamp: 150
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q2" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "seq2" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n_seq2"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            timestamp: 200
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 2 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "s2"
+              graph_node_iid: 1
+            }
+          }
+          # Sequence 1 clears incremental state and reuses iid 1.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 250
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q1" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "seq1_v2" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n_seq1_v2"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 300
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 3 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "s1_v2"
+              graph_node_iid: 1
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            s.name AS slice_name,
+            g.name AS graph_name,
+            n.name AS node_name,
+            (SELECT COUNT(*) FROM gpu_graph) AS distinct_graphs,
+            (SELECT COUNT(*) FROM gpu_graph_node) AS distinct_nodes
+          FROM gpu_slice s
+          JOIN gpu_graph_node n ON n.id = s.graph_node_id
+          JOIN gpu_graph g ON g.id = n.graph_id
+          ORDER BY s.ts;
+        ''',
+        out=Csv('''
+          "slice_name","graph_name","node_name","distinct_graphs","distinct_nodes"
+          "s1_v1","seq1_v1","n_seq1_v1",3,3
+          "s2","seq2","n_seq2",3,3
+          "s1_v2","seq1_v2","n_seq1_v2",3,3
+        '''))
+
+  def test_gpu_graph_cycle_and_missing_refs(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "cyclic" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "A"
+                dependency_edges { node_iid: 2 }
+                dependency_edges { node_iid: 1 }
+                dependency_edges { node_iid: 999 }
+                dependency_edges {
+                  args { name: "orphan" int_value: 1 }
+                }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "B"
+                dependency_edges { node_iid: 1 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 3 graph_iid: 777 subgraph_iid: 666 name: "missing_graphs"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "valid"
+              graph_node_iid: 1
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 2 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "missing"
+              graph_node_iid: 888
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            'edge' AS kind,
+            src.name AS a,
+            dst.name AS b
+          FROM gpu_graph_edge e
+          JOIN gpu_graph_node src ON src.id = e.source_node_id
+          JOIN gpu_graph_node dst ON dst.id = e.dest_node_id
+          UNION ALL
+          SELECT
+            'node' AS kind,
+            n.name AS a,
+            COALESCE(g.name, 'NULL') || ':' || COALESCE(sg.name, 'NULL') AS b
+          FROM gpu_graph_node n
+          LEFT JOIN gpu_graph g ON g.id = n.graph_id
+          LEFT JOIN gpu_graph sg ON sg.id = n.subgraph_id
+          UNION ALL
+          SELECT
+            'slice' AS kind,
+            s.name AS a,
+            COALESCE(n.name, 'NULL') AS b
+          FROM gpu_slice s
+          LEFT JOIN gpu_graph_node n ON n.id = s.graph_node_id
+          ORDER BY kind, a, b;
+        ''',
+        out=Csv('''
+          "kind","a","b"
+          "edge","A","A"
+          "edge","A","B"
+          "edge","B","A"
+          "node","A","cyclic:NULL"
+          "node","B","cyclic:NULL"
+          "node","missing_graphs","NULL:NULL"
+          "slice","missing","NULL"
+          "slice","valid","A"
+        '''))
+
+  def test_gpu_graph_without_render_stage_event(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          # Interval 1: interned graph + nodes with no GpuRenderStageEvent,
+          # flushed when SEQ_INCREMENTAL_STATE_CLEARED arrives.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1 name: "unexecuted_cleared"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "u1_a"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "u1_b"
+                dependency_edges { node_iid: 1 }
+              }
+            }
+          }
+          # Interval 2: clears sequence 1 and defines a new graph with no
+          # GpuRenderStageEvent, flushed at OnEventsFullyExtracted.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 1
+            interned_data {
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1 name: "unexecuted_eof"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "u2_a"
+              }
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            'node' AS kind,
+            g.name AS a,
+            n.name AS b
+          FROM gpu_graph_node n
+          JOIN gpu_graph g ON g.id = n.graph_id
+          UNION ALL
+          SELECT
+            'edge' AS kind,
+            src.name AS a,
+            dst.name AS b
+          FROM gpu_graph_edge e
+          JOIN gpu_graph_node src ON src.id = e.source_node_id
+          JOIN gpu_graph_node dst ON dst.id = e.dest_node_id
+          ORDER BY kind, a, b;
+        ''',
+        out=Csv('''
+          "kind","a","b"
+          "edge","u1_a","u1_b"
+          "node","unexecuted_cleared","u1_a"
+          "node","unexecuted_cleared","u1_b"
+          "node","unexecuted_eof","u2_a"
+        '''))
+
+  def test_gpu_graph_packet_loss_dedup(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Compute Queue" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "Kernel" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1 name: "post_loss_graph"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n1"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "n2"
+                dependency_edges { node_iid: 1 }
+              }
+            }
+          }
+          # Post-loss event without SEQ_NEEDS_INCREMENTAL_STATE must share the
+          # same GpuGraphSequenceState as the pre-loss generation so flushing
+          # at EOF does not duplicate graph/node/edge rows.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            previous_packet_dropped: 1
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 20
+              hw_queue_iid: 1
+              stage_iid: 2
+              name: "after_loss"
+              graph_node_iid: 2
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            (SELECT count(*) FROM gpu_graph) AS graphs,
+            (SELECT count(*) FROM gpu_graph_node) AS nodes,
+            (SELECT count(*) FROM gpu_graph_edge) AS edges,
+            n.name AS slice_node
+          FROM gpu_slice s
+          JOIN gpu_graph_node n ON n.id = s.graph_node_id;
+        ''',
+        out=Csv('''
+          "graphs","nodes","edges","slice_node"
+          1,2,1,"n2"
+        '''))

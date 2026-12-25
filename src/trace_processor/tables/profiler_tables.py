@@ -1617,6 +1617,109 @@ GpuRenderStageEvent packets.''',
                 HIP, or UNDEFINED).''',
         }))
 
+GPU_GRAPH_TABLE = Table(
+    python_module=__file__,
+    class_name='GpuGraphTable',
+    sql_name='__intrinsic_gpu_graph',
+    wrapping_sql_view=WrappingSqlView('gpu_graph'),
+    columns=[
+        C('name', CppOptional(CppString())),
+        C(
+            'arg_set_id',
+            CppOptional(CppUint32()),
+            sql_access=SqlAccess.HIGH_PERF,
+            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+        ),
+    ],
+    tabledoc=TableDoc(
+        doc='''Reusable GPU execution graphs (e.g. CUDA/HIP graphs, SYCL
+command graphs, D3D12 work graphs, or compiled accelerator DAGs), populated
+from InternedGpuGraph.''',
+        group='Misc',
+        columns={
+            'name':
+                '''Optional name of the GPU execution graph.''',
+            'arg_set_id':
+                ColumnDoc(
+                    '''Typed graph attributes from InternedGpuGraph.args.''',
+                    joinable='args.arg_set_id'),
+        }))
+
+GPU_GRAPH_NODE_TABLE = Table(
+    python_module=__file__,
+    class_name='GpuGraphNodeTable',
+    sql_name='__intrinsic_gpu_graph_node',
+    wrapping_sql_view=WrappingSqlView('gpu_graph_node'),
+    columns=[
+        C('graph_id', CppOptional(CppTableId(GPU_GRAPH_TABLE))),
+        C('name', CppOptional(CppString())),
+        C('subgraph_id', CppOptional(CppTableId(GPU_GRAPH_TABLE))),
+        C(
+            'arg_set_id',
+            CppOptional(CppUint32()),
+            sql_access=SqlAccess.HIGH_PERF,
+            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+        ),
+    ],
+    tabledoc=TableDoc(
+        doc='''Static nodes belonging to an InternedGpuGraph, including both
+nodes executed as GpuRenderStageEvent slices and non-GPU structural nodes
+(such as barriers, event syncs, or host callbacks).''',
+        group='Misc',
+        columns={
+            'graph_id':
+                ColumnDoc(
+                    '''The GPU execution graph this node belongs to.''',
+                    joinable='gpu_graph.id'),
+            'name':
+                '''Optional label for the node.''',
+            'subgraph_id':
+                ColumnDoc(
+                    '''Optional nested child graph invoked by this node.''',
+                    joinable='gpu_graph.id'),
+            'arg_set_id':
+                ColumnDoc(
+                    '''Typed node attributes from InternedGpuGraphNode.args.''',
+                    joinable='args.arg_set_id'),
+        }))
+
+GPU_GRAPH_EDGE_TABLE = Table(
+    python_module=__file__,
+    class_name='GpuGraphEdgeTable',
+    sql_name='__intrinsic_gpu_graph_edge',
+    wrapping_sql_view=WrappingSqlView('gpu_graph_edge'),
+    columns=[
+        C('source_node_id', CppTableId(GPU_GRAPH_NODE_TABLE)),
+        C('dest_node_id', CppTableId(GPU_GRAPH_NODE_TABLE)),
+        C(
+            'arg_set_id',
+            CppOptional(CppUint32()),
+            sql_access=SqlAccess.HIGH_PERF,
+            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+        ),
+    ],
+    tabledoc=TableDoc(
+        doc='''Directed DAG dependency edges between GPU execution graph nodes,
+populated from InternedGpuGraphNode.dependency_edges.''',
+        group='Misc',
+        columns={
+            'source_node_id':
+                ColumnDoc(
+                    '''Predecessor node that must execute before
+                    dest_node_id.''',
+                    joinable='gpu_graph_node.id'),
+            'dest_node_id':
+                ColumnDoc(
+                    '''Dependent successor node.''',
+                    joinable='gpu_graph_node.id'),
+            'arg_set_id':
+                ColumnDoc(
+                    '''Optional typed edge attributes from DependencyEdge.args
+                    (e.g. programmatic dependency launch flags or barrier stage
+                    masks).''',
+                    joinable='args.arg_set_id'),
+        }))
+
 # TODO(lalitm): delete this once we have proper tree functions.
 EXPERIMENTAL_FLAMEGRAPH_TABLE = Table(
     python_module=__file__,
@@ -1743,6 +1846,9 @@ ALL_TABLES = [
     EXPERIMENTAL_FLAMEGRAPH_TABLE,
     GPU_CONTEXT_TABLE,
     GPU_COUNTER_GROUP_TABLE,
+    GPU_GRAPH_EDGE_TABLE,
+    GPU_GRAPH_NODE_TABLE,
+    GPU_GRAPH_TABLE,
     HEAP_GRAPH_CLASS_TABLE,
     HEAP_GRAPH_JAVA_OOME_DETAILS_TABLE,
     HEAP_GRAPH_OBJECT_DATA_TABLE,

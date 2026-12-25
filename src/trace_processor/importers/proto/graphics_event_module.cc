@@ -33,6 +33,7 @@
 
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
+#include "protos/perfetto/trace/gpu/gpu_interned_data.pbzero.h"
 #include "protos/perfetto/trace/interned_data/interned_data.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "protos/third_party/android/frameworks/native/tracing/frameworks_native_trace_packet.pbzero.h"
@@ -65,6 +66,10 @@ GraphicsEventModule::GraphicsEventModule(
   RegisterForField(TracePacket::kGraphicsFrameEventFieldNumber);
   RegisterForField(TracePacket::kVulkanMemoryEventFieldNumber);
   RegisterForField(TracePacket::kVulkanApiEventFieldNumber);
+  RegisterForInternedDataField(
+      protos::pbzero::GpuInternedData::kGpuGraphsFieldNumber);
+  RegisterForInternedDataField(
+      protos::pbzero::GpuInternedData::kGpuGraphNodesFieldNumber);
 }
 
 GraphicsEventModule::~GraphicsEventModule() = default;
@@ -266,6 +271,17 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
           args.ts, args.field.Cast<TracePacket::kGpuMemTotalEvent>());
       return;
   }
+}
+
+void GraphicsEventModule::OnInternedData(
+    uint32_t packet_sequence_id,
+    const RefPtr<PacketSequenceStateGeneration>& state) {
+  parser_.OnGpuGraphInternedData(packet_sequence_id, state);
+}
+
+void GraphicsEventModule::OnIncrementalStateCleared(
+    uint32_t packet_sequence_id) {
+  parser_.OnIncrementalStateCleared(packet_sequence_id);
 }
 
 void GraphicsEventModule::OnEventsFullyExtracted() {
