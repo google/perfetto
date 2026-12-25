@@ -75,6 +75,7 @@ source_set("exec") {
     "../../util:sort",
     "../common",
     "../dataframe:storage",
+    "../memory",
     "../util",
   ]
 }
@@ -123,6 +124,7 @@ perfetto_unittest_source_set("unittests") {
   deps = [
     ":exec",
     ":test_utils",
+    "../..:local_file_system",
     "../../../../gn:default_deps",
     "../../../../gn:gtest_and_gmock",
     "../../../base",
@@ -130,6 +132,7 @@ perfetto_unittest_source_set("unittests") {
     "../common",
     "../dataframe",
     "../dataframe:storage",
+    "../memory",
     "../util",
   ]
 }

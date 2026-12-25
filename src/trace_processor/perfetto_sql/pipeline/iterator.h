@@ -432,7 +432,8 @@ class BatchIterator {
  private:
   friend class PreparedStatement;
 
-  explicit BatchIterator(std::unique_ptr<PhysicalPlan> plan);
+  explicit BatchIterator(std::unique_ptr<PhysicalPlan> plan,
+                         core::MemoryBudget* memory_budget = nullptr);
 
   std::unique_ptr<internal::BatchState> owned_;
   const core::exec::Source* source_ = nullptr;
@@ -512,7 +513,8 @@ class RowIterator {
  private:
   friend class PreparedStatement;
 
-  explicit RowIterator(std::unique_ptr<PhysicalPlan> plan);
+  explicit RowIterator(std::unique_ptr<PhysicalPlan> plan,
+                       core::MemoryBudget* memory_budget = nullptr);
 
   std::unique_ptr<internal::RowState> owned_;
   core::exec::RowCursor* cursor_ = nullptr;

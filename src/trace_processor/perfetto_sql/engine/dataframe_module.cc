@@ -196,7 +196,8 @@ PERFETTO_NO_INLINE int PrepareFilter(DataframeModule::Cursor* c,
   pipeline::ExecutionContext ctx{s->scannable->string_pool(),
                                  nullptr,
                                  nullptr,
-                                 {&table_ptr, &table_ptr + 1}};
+                                 {&table_ptr, &table_ptr + 1},
+                                 v->context->memory_budget};
   auto rows = std::move(stmt).ExecuteRows(ctx);
   if (!rows.ok()) {
     return sqlite::utils::SetError(c->pVtab, rows.status());

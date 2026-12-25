@@ -108,7 +108,7 @@ base::StatusOr<BatchIterator> PreparedStatement::Execute(
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(ClonePlan(*plan_), require_table_stamp_, ctx,
                                 LoweringContext::CopySorted{}));
-  return BatchIterator(std::move(physical));
+  return BatchIterator(std::move(physical), ctx.memory_budget);
 }
 
 base::StatusOr<BatchIterator> PreparedStatement::Execute(
@@ -116,7 +116,7 @@ base::StatusOr<BatchIterator> PreparedStatement::Execute(
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(std::move(*plan_), require_table_stamp_, ctx,
                                 LoweringContext::CopySorted{}));
-  return BatchIterator(std::move(physical));
+  return BatchIterator(std::move(physical), ctx.memory_budget);
 }
 
 base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
@@ -124,7 +124,7 @@ base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(ClonePlan(*plan_), require_table_stamp_, ctx,
                                 LoweringContext::SortedInPlace{}));
-  return RowIterator(std::move(physical));
+  return RowIterator(std::move(physical), ctx.memory_budget);
 }
 
 base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
@@ -132,7 +132,7 @@ base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(std::move(*plan_), require_table_stamp_, ctx,
                                 LoweringContext::SortedInPlace{}));
-  return RowIterator(std::move(physical));
+  return RowIterator(std::move(physical), ctx.memory_budget);
 }
 
 base::StatusOr<StatementEstimate> PreparedStatement::Estimate(

@@ -1200,6 +1200,7 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
   connection->sqlite_connection()->SetAttachReadEnabled(
       config.enable_sql_file_access);
   connection->SetInterruptIncludes(config.interrupt_includes);
+  connection->SetMemoryBudget(args.context->memory_budget.get());
 
   // Register static tables before invoking plugin registration hooks so
   // plugins can bind cursors to table Scannables during RegisterFunctions.

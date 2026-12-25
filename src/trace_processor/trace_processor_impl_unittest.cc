@@ -291,5 +291,72 @@ TEST(TraceProcessorImplTest, MemoryLimitSpillsAndQueriesCorrectly) {
   }
 }
 
+TEST(TraceProcessorImplTest, QueryBuffersShareMemoryBudgetWithTables) {
+  std::string json = "[";
+  constexpr int kSlices = 3000;
+  for (int i = 0; i < kSlices; ++i) {
+    if (i > 0)
+      json += ",";
+    json += "{\"name\":\"s" + std::to_string(i % 13) +
+            "\",\"cat\":\"c\",\"ph\":\"X\",\"ts\":" + std::to_string(i * 100) +
+            ",\"dur\":" + std::to_string((i * 37) % 100 + 1) +
+            ",\"pid\":1,\"tid\":1}";
+  }
+  json += "]";
+
+  class LocalPlatform final : public TraceProcessor::PlatformInterface {
+   public:
+    io::FileSystem* GetFileSystem() override {
+      return io::CreateLocalFileSystem();
+    }
+  };
+  LocalPlatform platform;
+
+  // Measure resident table bytes after loading without eviction, then set the
+  // budget just above the table footprint so tables stay resident until query
+  // buffers push total memory over the limit.
+  uint64_t table_bytes = 0;
+  {
+    Config probe_cfg;
+    probe_cfg.memory_limit_bytes = 64u * 1024u * 1024u;
+    auto probe = TraceProcessor::CreateInstance(probe_cfg, &platform);
+    TraceBlob blob = TraceBlob::CopyFrom(json.data(), json.size());
+    ASSERT_TRUE(probe->Parse(TraceBlobView(std::move(blob))).ok());
+    ASSERT_TRUE(probe->NotifyEndOfFile().ok());
+    auto* impl = static_cast<TraceProcessorImpl*>(probe.get());
+    table_bytes = impl->context()->memory_budget->resident_bytes();
+    ASSERT_GT(table_bytes, 0u);
+    ASSERT_EQ(impl->context()->memory_budget->evicted_count(), 0u);
+  }
+
+  Config cfg;
+  cfg.memory_limit_bytes = table_bytes + 4096u;
+  auto tp = TraceProcessor::CreateInstance(cfg, &platform);
+  TraceBlob blob = TraceBlob::CopyFrom(json.data(), json.size());
+  ASSERT_TRUE(tp->Parse(TraceBlobView(std::move(blob))).ok());
+  ASSERT_TRUE(tp->NotifyEndOfFile().ok());
+
+  auto* impl = static_cast<TraceProcessorImpl*>(tp.get());
+  core::MemoryBudget* budget = impl->context()->memory_budget.get();
+  ASSERT_NE(budget, nullptr);
+  EXPECT_EQ(budget->evicted_count(), 0u);
+
+  {
+    // Running a pipeline with computed output + sort allocates BufferPool
+    // blocks, pushing total resident memory past the shared budget and
+    // evicting cold table chunks.
+    auto pragma = tp->ExecuteQuery("PERFETTO PRAGMA pipelines = 1");
+    CountRows(pragma);
+    ASSERT_TRUE(pragma.Status().ok()) << pragma.Status().message();
+
+    auto it = tp->ExecuteQuery(
+        "FROM slice |> EXTEND ts + dur AS end_ts |> ORDER BY end_ts");
+    EXPECT_EQ(CountRows(it), kSlices);
+    ASSERT_TRUE(it.Status().ok()) << it.Status().message();
+  }
+  EXPECT_GT(budget->evicted_count(), 0u);
+  EXPECT_LE(budget->resident_bytes(), cfg.memory_limit_bytes);
+}
+
 }  // namespace
 }  // namespace perfetto::trace_processor

@@ -30,9 +30,12 @@
 
 namespace perfetto::trace_processor {
 class StringPool;
-namespace core::exec {
+namespace core {
+class MemoryBudget;
+namespace exec {
 class Scannable;
-}  // namespace core::exec
+}  // namespace exec
+}  // namespace core
 }  // namespace perfetto::trace_processor
 
 namespace perfetto::trace_processor::pipeline {
@@ -52,6 +55,8 @@ struct ExecutionContext {
   const PlanKey* plan_key = nullptr;
   // Positional table inputs for Builder::Scan and hoisted SQL sources.
   base::Span<const core::exec::Scannable* const> args;
+  // Optional shared memory budget for query buffer allocations.
+  core::MemoryBudget* memory_budget = nullptr;
 };
 
 // What planning a statement expects of running it.

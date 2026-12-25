@@ -342,6 +342,9 @@ class RowCursor {
   // As above, for a plan whose other pipelines, `pipelines`, `source` and
   // its steps read (see Pipelines). Both must outlive the cursor.
   RowCursor(const Source& source, const Pipelines& pipelines);
+  RowCursor(const Source& source,
+            const Pipelines& pipelines,
+            MemoryBudget* memory_budget);
   ~RowCursor();
 
   // Rewinds and moves to the first row, the run's filters comparing with
