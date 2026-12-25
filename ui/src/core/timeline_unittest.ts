@@ -15,7 +15,10 @@
 import {HighPrecisionTimeSpan} from '../base/high_precision_time_span';
 import {type time, Time} from '../base/time';
 import type {Setting} from '../public/settings';
-import type {DurationPrecision, TimestampFormat} from '../public/timeline';
+import {type DurationPrecision, TimestampFormat} from '../public/timeline';
+import z from 'zod';
+import {InMemoryStorage} from './in_memory_storage';
+import {SettingsManagerImpl} from './settings_manager';
 import type {TraceInfo} from '../public/trace_info';
 import {TimelineImpl} from './timeline';
 
@@ -1156,6 +1159,46 @@ describe('TimelineImpl', () => {
 
       // Should still work, clamping appropriately
       expect(timeline.visibleWindow.contains(timestamp)).toBe(true);
+    });
+  });
+
+  describe('getTimeAxisOrigin with Local timezone', () => {
+    test('returns midnight before trace start in the local timezone', () => {
+      const settings = new SettingsManagerImpl(new InMemoryStorage());
+      const fmtSetting = settings.register({
+        id: 'timestampFormat',
+        name: 'Timestamp format',
+        description: '',
+        schema: z.enum(TimestampFormat),
+        defaultValue: TimestampFormat.Local,
+      });
+      // 2026-10-01T02:00:00Z = 2026-09-30T19:00:00-07:00
+      const startNs = 1_790_820_000_000_000_000n;
+      const info = {
+        start: Time.fromRaw(startNs),
+        end: Time.fromRaw(startNs + 1_000_000_000n),
+        unixOffset: Time.ZERO,
+        tzOffMin: 60, // Trace TZ differs from local TZ
+      } as TraceInfo;
+      const tl = new TimelineImpl(
+        info,
+        fmtSetting,
+        {} as Setting<DurationPrecision>,
+        {} as Setting<string>,
+      );
+
+      // Stub local timezone to UTC-07:00 (Date.getTimezoneOffset returns +420).
+      const spy = vi
+        .spyOn(Date.prototype, 'getTimezoneOffset')
+        .mockReturnValue(420);
+      try {
+        // Midnight of 2026-09-30 in UTC-07:00 is 2026-09-30T07:00:00Z.
+        const expectedMidnightNs =
+          BigInt(Date.UTC(2026, 8, 30, 7, 0, 0)) * 1_000_000n;
+        expect(tl.getTimeAxisOrigin()).toBe(expectedMidnightNs);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 });

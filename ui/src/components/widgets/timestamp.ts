@@ -16,7 +16,7 @@ import m from 'mithril';
 import {assertUnreachable} from '../../base/assert';
 import {copyToClipboard} from '../../base/clipboard';
 import {Icons} from '../../base/semantic_icons';
-import {type time, Time} from '../../base/time';
+import {getLocalTimezoneOffsetMins, type time, Time} from '../../base/time';
 import {Anchor} from '../../widgets/anchor';
 import {MenuDivider, MenuItem, PopupMenu} from '../../widgets/menu';
 import type {Trace} from '../../public/trace';
@@ -71,6 +71,14 @@ export class Timestamp implements m.ClassComponent<TimestampAttrs> {
     switch (fmt) {
       case TimestampFormat.UTC:
         return this.renderRealtimeTimestamp(trace, ts, 0);
+      case TimestampFormat.Local:
+        return this.renderRealtimeTimestamp(
+          trace,
+          ts,
+          getLocalTimezoneOffsetMins(
+            Time.toDate(ts, trace.traceInfo.unixOffset),
+          ),
+        );
       case TimestampFormat.TraceTz:
         return this.renderRealtimeTimestamp(
           trace,

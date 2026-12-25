@@ -582,6 +582,16 @@ export function absTimeStrToIso8601(absTime: string): string {
 }
 
 /**
+ * Returns the host/browser local timezone offset from UTC in minutes at the
+ * given instant (positive east of UTC, negative west of UTC, matching ISO-8601
+ * and `SystemInfo.timezone_off_mins`).
+ */
+export function getLocalTimezoneOffsetMins(date: Date): number {
+  const offset = -date.getTimezoneOffset();
+  return offset === 0 ? 0 : offset;
+}
+
+/**
  * A TypeScript Map that pairs user-friendly timezone descriptions
  * with their corresponding UTC offset in minutes.
  */
