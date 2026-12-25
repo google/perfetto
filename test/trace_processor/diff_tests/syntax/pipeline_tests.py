@@ -4291,6 +4291,28 @@ class PerfettoPipeline(TestSuite):
         "2qq1,3rq0","1pp0,3rp1",1
         """))
 
+  def test_pipeline_parameter_with_pushed_condition(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a, 'p' AS s UNION ALL SELECT 2, 'q' UNION ALL SELECT 3, 'r';
+        CREATE PERFETTO FUNCTION f(x INT, tag STRING)
+        RETURNS TABLE(a INT, s STRING, tag STRING) AS
+          SELECT * FROM (FROM t |> WHERE a >= $x |> EXTEND $tag AS tag
+            |> SELECT a, s, tag);
+        SELECT k.s, f.a, f.tag
+        FROM (SELECT 'q' AS s UNION ALL SELECT 'r' UNION ALL SELECT 'p') k
+        JOIN f(2, 'z') f USING (s)
+        ORDER BY f.a;
+        """,
+        out=Csv("""
+        "s","a","tag"
+        "q",2,"z"
+        "r",3,"z"
+        """))
+
   def test_pipeline_parameter_pattern_outside_condition(self):
     return DiffTestBlueprint(
         trace=TextProto(r''),

@@ -175,7 +175,8 @@ class PerfettoSqlParser {
       SqlSource source,
       const pipesql::Catalog& catalog,
       const std::vector<uint32_t>& passed,
-      const std::vector<pipeline::PipelineParam>& params);
+      const std::vector<pipeline::PipelineParam>& params,
+      const pipesql::PushedFilters& pushed);
 
   ~PerfettoSqlParser();
 

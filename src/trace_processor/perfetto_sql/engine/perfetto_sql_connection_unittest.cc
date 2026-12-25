@@ -740,6 +740,87 @@ TEST_F(PerfettoSqlConnectionPipelineTest, StoredPipelinesRunLater) {
   EXPECT_THAT(*rows, testing::ElementsAre("0,60", "1,20", "2,30"));
 }
 
+// What a pipeline is given of a query on its outputs: conditions, each marked
+// `?` if SQLite tests it again, then a LIMIT and OFFSET if SQLite tests none.
+TEST_F(PerfettoSqlConnectionPipelineTest, PushesConditionsAndLimits) {
+  ASSERT_TRUE(Rows("CREATE PERFETTO VIEW pv AS "
+                   "SELECT * FROM (FROM tree |> SELECT id, self, name)")
+                  .ok());
+  auto pushed = [&](const std::string& rest) -> std::string {
+    auto rows = Rows("EXPLAIN QUERY PLAN SELECT * FROM pv " + rest);
+    PERFETTO_CHECK(rows.ok());
+    for (const std::string& row : *rows) {
+      if (size_t at = row.find(" INDEX "); at != std::string::npos) {
+        std::string index = row.substr(at + 7);
+        return index.substr(index.find(':') + 1);
+      }
+    }
+    return "no index: " + base::Join(*rows, "; ");
+  };
+  EXPECT_EQ(pushed("WHERE id = 1"), "c0=");
+  EXPECT_EQ(pushed("WHERE id >= 1 AND self < 40"), "c0>= c1<");
+  EXPECT_EQ(pushed("WHERE id > 1 AND id <= 3"), "c0> c0<=");
+  EXPECT_EQ(pushed("WHERE id = ?1"), "c0=?");
+  EXPECT_EQ(pushed("WHERE id IN (1, 2)"), "c0 IN?");
+  EXPECT_EQ(pushed("WHERE id = X'01'"), "");
+  EXPECT_EQ(pushed("WHERE name = 'a' COLLATE NOCASE"), "");
+  EXPECT_EQ(pushed("WHERE name > 'a' LIMIT 2 OFFSET 1"), "c2> LIMIT OFFSET");
+  EXPECT_EQ(pushed("LIMIT 2"), "LIMIT");
+  EXPECT_EQ(pushed("WHERE id > ?1 LIMIT 2"), "c0>?");
+  EXPECT_EQ(pushed("WHERE id != 0 LIMIT 2"), "");
+  EXPECT_EQ(pushed("WHERE id > 0 ORDER BY self LIMIT 2"), "c0>");
+}
+
+// A condition the pipeline runs keeps the rows SQLite would: values of other
+// types, nulls and blobs compare by type, as columns with no affinity do.
+TEST_F(PerfettoSqlConnectionPipelineTest, PushedConditionsCompareAsSqlite) {
+  ASSERT_TRUE(Rows(R"(
+    CREATE PERFETTO VIEW pv AS
+    SELECT * FROM (FROM tree |> SELECT id, self, name);
+    CREATE PERFETTO VIEW ref AS
+    SELECT +id AS id, +self AS self, +name AS name FROM tree;
+  )")
+                  .ok());
+  for (const char* condition : {
+           "id = 1",
+           "id = '1'",
+           "id < 'a'",
+           "id > 1.5",
+           "id <= 1.0",
+           "id = NULL",
+           "id < X'00'",
+           "id IN (1, '2', NULL, X'03', 3.0)",
+           "self >= 20 AND self < 40",
+           "name = 'a'",
+           "name > 'b'",
+           "name < 5",
+           "name >= 5",
+           "name IN ('a', NULL, 1)",
+           "name < (SELECT X'00')",
+           "name = (SELECT 'c')",
+           "id >= 1 AND name < (SELECT X'00')",
+           "id > 0 LIMIT 1 OFFSET 1",
+       }) {
+    auto expected = Rows(std::string("SELECT id FROM ref WHERE ") + condition);
+    ASSERT_TRUE(expected.ok()) << condition;
+    auto actual = Rows(std::string("SELECT id FROM pv WHERE ") + condition);
+    ASSERT_TRUE(actual.ok()) << condition << ": " << actual.status().message();
+    EXPECT_EQ(*actual, *expected) << condition;
+  }
+}
+
+// One plan serves every value a join gives it.
+TEST_F(PerfettoSqlConnectionPipelineTest, PushedConditionsFromAJoin) {
+  ASSERT_TRUE(Rows("CREATE PERFETTO VIEW pv AS "
+                   "SELECT * FROM (FROM tree |> SELECT id, self)")
+                  .ok());
+  auto rows = Rows(
+      "SELECT b.id, b.self FROM (SELECT 3 AS x UNION ALL SELECT 1) AS a "
+      "JOIN pv AS b ON b.id = a.x");
+  ASSERT_TRUE(rows.ok()) << rows.status().message();
+  EXPECT_THAT(*rows, testing::ElementsAre("1,20", "3,40"));
+}
+
 TEST_F(PerfettoSqlConnectionPipelineTest, BadPipelines) {
   auto rows = Rows("SELECT c0 FROM __intrinsic_pipeline(1, 'x')");
   EXPECT_THAT(rows.status().message(),

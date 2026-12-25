@@ -71,7 +71,7 @@ class PlanSerializationTest : public ::testing::Test {
   LogicalPlan Compile(const std::string& sql) {
     auto statement = PerfettoSqlParser::TranslatePipelineText(
         SqlSource::FromExecuteQuery(sql), catalog_, {},
-        std::vector<pipeline::PipelineParam>{});
+        std::vector<pipeline::PipelineParam>{}, pipesql::PushedFilters{});
     PERFETTO_CHECK(statement.ok());
     LogicalPlan plan = TestCatalog::ExtractPlan(std::move(*statement));
     auto dataframes =
