@@ -55,7 +55,8 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
         : owned_scannable(
               std::make_unique<core::exec::DataframeScannable>(_dataframe)),
           scannable(owned_scannable.get()),
-          dataframe(_dataframe) {}
+          dataframe(_dataframe),
+          is_static(true) {}
     explicit State(std::unique_ptr<dataframe::Dataframe> _owned_dataframe)
         : owned_dataframe(std::move(_owned_dataframe)),
           owned_scannable(std::make_unique<core::exec::DataframeScannable>(
@@ -64,11 +65,13 @@ struct DataframeModule : sqlite::Module<DataframeModule> {
           dataframe(owned_dataframe.get()) {}
     explicit State(std::unique_ptr<core::exec::Scannable> _owned_scannable)
         : owned_scannable(std::move(_owned_scannable)),
-          scannable(owned_scannable.get()) {}
+          scannable(owned_scannable.get()),
+          is_static(true) {}
     std::unique_ptr<dataframe::Dataframe> owned_dataframe;
     std::unique_ptr<core::exec::Scannable> owned_scannable;
     core::exec::Scannable* scannable = nullptr;
     dataframe::Dataframe* dataframe = nullptr;
+    bool is_static = false;
     std::vector<std::string> named_indexes;
   };
   struct Context : sqlite::ModuleStateManager<DataframeModule> {

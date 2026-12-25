@@ -33,8 +33,10 @@
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/plugins/experimental_annotated_stack/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
@@ -122,16 +124,23 @@ class ExperimentalAnnotatedStack : public StaticTableFunction {
  public:
   class Cursor : public StaticTableFunction::Cursor {
    public:
-    explicit Cursor(TraceProcessorContext* context);
+    Cursor(StringPool* pool,
+           const core::exec::Scannable& callsites,
+           const core::exec::Scannable& frames,
+           const core::exec::Scannable& mappings);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
-    TraceProcessorContext* context_ = nullptr;
+    StringPool* pool_ = nullptr;
+    tables::StackProfileCallsiteTable::ConstCursor cs_cursor_;
+    tables::StackProfileFrameTable::ConstCursor f_cursor_;
+    tables::StackProfileMappingTable::ConstCursor m_cursor_;
     tables::ExperimentalAnnotatedCallstackTable table_;
   };
 
-  explicit ExperimentalAnnotatedStack(TraceProcessorContext* context)
-      : context_(context) {}
+  ExperimentalAnnotatedStack(StringPool* pool,
+                             const PerfettoSqlConnection* conn)
+      : pool_(pool), conn_(conn) {}
 
   std::unique_ptr<StaticTableFunction::Cursor> MakeCursor() override;
   dataframe::DataframeSpec CreateSpec() override;
@@ -139,22 +148,51 @@ class ExperimentalAnnotatedStack : public StaticTableFunction {
   uint32_t GetArgumentCount() const override;
 
  private:
-  TraceProcessorContext* context_ = nullptr;
+  StringPool* pool_ = nullptr;
+  const PerfettoSqlConnection* conn_ = nullptr;
 };
 
-ExperimentalAnnotatedStack::Cursor::Cursor(TraceProcessorContext* context)
-    : context_(context), table_(context->storage->mutable_string_pool()) {}
+ExperimentalAnnotatedStack::Cursor::Cursor(
+    StringPool* pool,
+    const core::exec::Scannable& callsites,
+    const core::exec::Scannable& frames,
+    const core::exec::Scannable& mappings)
+    : pool_(pool),
+      cs_cursor_(tables::StackProfileCallsiteTable::CreateCursor(
+          callsites,
+          {dataframe::FilterSpec{
+              tables::StackProfileCallsiteTable::ColumnIndex::id, 0,
+              dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::StackProfileCallsiteTable::ColumnIndex::id,
+           tables::StackProfileCallsiteTable::ColumnIndex::depth,
+           tables::StackProfileCallsiteTable::ColumnIndex::parent_id,
+           tables::StackProfileCallsiteTable::ColumnIndex::frame_id})),
+      f_cursor_(tables::StackProfileFrameTable::CreateCursor(
+          frames,
+          {dataframe::FilterSpec{
+              tables::StackProfileFrameTable::ColumnIndex::id, 0,
+              dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::StackProfileFrameTable::ColumnIndex::name,
+           tables::StackProfileFrameTable::ColumnIndex::mapping})),
+      m_cursor_(tables::StackProfileMappingTable::CreateCursor(
+          mappings,
+          {dataframe::FilterSpec{
+              tables::StackProfileMappingTable::ColumnIndex::id, 0,
+              dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::StackProfileMappingTable::ColumnIndex::name})),
+      table_(pool) {
+  PERFETTO_DCHECK(callsites.string_pool() == pool);
+  PERFETTO_DCHECK(frames.string_pool() == pool);
+  PERFETTO_DCHECK(mappings.string_pool() == pool);
+}
 
 bool ExperimentalAnnotatedStack::Cursor::Run(
     const std::vector<SqlValue>& arguments) {
   PERFETTO_DCHECK(arguments.size() == 1);
   table_.Clear();
-
-  using CallsiteTable = tables::StackProfileCallsiteTable;
-
-  const auto& cs_table = context_->storage->stack_profile_callsite_table();
-  const auto& f_table = context_->storage->stack_profile_frame_table();
-  const auto& m_table = context_->storage->stack_profile_mapping_table();
 
   if (arguments[0].is_null()) {
     return OnSuccess(&table_.dataframe());
@@ -163,22 +201,36 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
     return OnFailure(base::ErrStatus("invalid input callsite id"));
   }
 
-  auto start_id = cs_table.TryCastId(arguments[0].AsLong());
-  if (!start_id) {
-    return OnFailure(base::ErrStatus("callsite with id %" PRId64 " not found",
-                                     arguments[0].AsLong()));
+  int64_t raw_id = arguments[0].AsLong();
+  cs_cursor_.SetFilterValueUnchecked(0, raw_id);
+  cs_cursor_.Execute();
+  if (cs_cursor_.Eof()) {
+    return OnFailure(
+        base::ErrStatus("callsite with id %" PRId64 " not found", raw_id));
   }
-  auto start_ref = cs_table[*start_id];
+
+  struct CallsiteEntry {
+    CallsiteId id;
+    uint32_t depth;
+    std::optional<CallsiteId> parent_id;
+    FrameId frame_id;
+  };
 
   // Iteratively walk the parent_id chain to construct the list of callstack
   // entries, each pointing at a frame.
-  std::vector<CallsiteTable::RowNumber> cs_rows;
-  cs_rows.push_back(start_ref.ToRowNumber());
-  std::optional<CallsiteId> maybe_parent_id = start_ref.parent_id();
+  std::vector<CallsiteEntry> cs_rows;
+  cs_rows.push_back(CallsiteEntry{cs_cursor_.id(), cs_cursor_.depth(),
+                                  cs_cursor_.parent_id(),
+                                  cs_cursor_.frame_id()});
+  std::optional<CallsiteId> maybe_parent_id = cs_rows.back().parent_id;
   while (maybe_parent_id) {
-    auto parent_ref = cs_table[*maybe_parent_id];
-    cs_rows.push_back(parent_ref.ToRowNumber());
-    maybe_parent_id = parent_ref.parent_id();
+    cs_cursor_.SetFilterValueUnchecked(0, maybe_parent_id->value);
+    cs_cursor_.Execute();
+    PERFETTO_CHECK(!cs_cursor_.Eof());
+    cs_rows.push_back(CallsiteEntry{cs_cursor_.id(), cs_cursor_.depth(),
+                                    cs_cursor_.parent_id(),
+                                    cs_cursor_.frame_id()});
+    maybe_parent_id = cs_rows.back().parent_id;
   }
 
   // Walk the callsites root-to-leaf, annotating:
@@ -192,15 +244,13 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
   // As a consequence of the logic being based on a root-to-leaf walk, a given
   // callsite will always have the same annotation, as the parent path is always
   // the same, and children callsites do not affect their parents' annotations.
-  StringId art_jni_trampoline =
-      context_->storage->InternString("art_jni_trampoline");
+  StringId art_jni_trampoline = pool_->InternString("art_jni_trampoline");
 
-  StringId common_frame = context_->storage->InternString("common-frame");
-  StringId common_frame_interp =
-      context_->storage->InternString("common-frame-interp");
-  StringId art_interp = context_->storage->InternString("interp");
-  StringId art_jit = context_->storage->InternString("jit");
-  StringId art_aot = context_->storage->InternString("aot");
+  StringId common_frame = pool_->InternString("common-frame");
+  StringId common_frame_interp = pool_->InternString("common-frame-interp");
+  StringId art_interp = pool_->InternString("interp");
+  StringId art_jit = pool_->InternString("jit");
+  StringId art_aot = pool_->InternString("aot");
 
   // Annotation FSM states:
   // * kInitial: default, native-only callstacks never leave this state.
@@ -216,9 +266,16 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
 
   std::vector<StringPool::Id> annotations_reversed;
   for (auto it = cs_rows.rbegin(); it != cs_rows.rend(); ++it) {
-    auto cs_ref = it->ToRowReference(cs_table);
-    auto frame_ref = f_table[cs_ref.frame_id()];
-    auto map_ref = m_table[frame_ref.mapping()];
+    f_cursor_.SetFilterValueUnchecked(0, it->frame_id.value);
+    f_cursor_.Execute();
+    PERFETTO_CHECK(!f_cursor_.Eof());
+    StringId fname_id = f_cursor_.name();
+    MappingId mapping_id = f_cursor_.mapping();
+
+    m_cursor_.SetFilterValueUnchecked(0, mapping_id.value);
+    m_cursor_.Execute();
+    PERFETTO_CHECK(!m_cursor_.Eof());
+    StringId map_name_id = m_cursor_.name();
 
     // Keep immediate callee of a JNI trampoline, but keep tagging all
     // successive libart frames as common.
@@ -238,14 +295,13 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
     // TODO(rsavitski): consider detecting standard JNI upcall entrypoints -
     // _JNIEnv::Call*. These are sometimes inlined into other DSOs, so erasing
     // only the libart frames does not clean up all of the JNI-related frames.
-    StringId fname_id = frame_ref.name();
     if (fname_id == art_jni_trampoline) {
       annotations_reversed.push_back(common_frame);
       annotation_state = State::kKeepNext;
       continue;
     }
 
-    NullTermStringView map_view = context_->storage->GetString(map_ref.name());
+    NullTermStringView map_view = pool_->Get(map_name_id);
     MapType map_type = ClassifyMap(map_view);
 
     // Annotate managed frames.
@@ -287,7 +343,7 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
     // "art::interpreter::" according to itanium mangling.
     if (annotation_state == State::kEraseLibart &&
         map_type == MapType::kNativeLibart) {
-      NullTermStringView fname = context_->storage->GetString(fname_id);
+      NullTermStringView fname = pool_->Get(fname_id);
       if (base::StartsWith(fname, "nterp_") ||
           base::StartsWith(fname, "Nterp") ||
           base::StartsWith(fname, "ExecuteNterp") ||
@@ -306,11 +362,10 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
 
   // Build the dynamic table.
   PERFETTO_DCHECK(cs_rows.size() == annotations_reversed.size());
-  size_t row_idx = 0;
-  for (auto it = cs_rows.begin(); it != cs_rows.end(); ++it, ++row_idx) {
-    auto cs_ref = it->ToRowReference(cs_table);
+  for (size_t row_idx = 0; row_idx < cs_rows.size(); ++row_idx) {
+    const CallsiteEntry& cs = cs_rows[row_idx];
     table_.Insert(tables::ExperimentalAnnotatedCallstackTable::Row{
-        cs_ref.id(), cs_ref.depth(), cs_ref.parent_id(), cs_ref.frame_id(),
+        cs.id, cs.depth, cs.parent_id, cs.frame_id,
         annotations_reversed[annotations_reversed.size() - 1 - row_idx]});
   }
   return OnSuccess(&table_.dataframe());
@@ -318,7 +373,10 @@ bool ExperimentalAnnotatedStack::Cursor::Run(
 
 std::unique_ptr<StaticTableFunction::Cursor>
 ExperimentalAnnotatedStack::MakeCursor() {
-  return std::make_unique<Cursor>(context_);
+  return std::make_unique<Cursor>(
+      pool_, conn_->GetScannable(tables::StackProfileCallsiteTable::Name()),
+      conn_->GetScannable(tables::StackProfileFrameTable::Name()),
+      conn_->GetScannable(tables::StackProfileMappingTable::Name()));
 }
 
 dataframe::DataframeSpec ExperimentalAnnotatedStack::CreateSpec() {
@@ -340,10 +398,10 @@ class ExperimentalAnnotatedStackPlugin
   ~ExperimentalAnnotatedStackPlugin() override;
 
   void RegisterStaticTableFunctions(
-      PerfettoSqlConnection*,
+      PerfettoSqlConnection* connection,
       std::vector<std::unique_ptr<StaticTableFunction>>& fns) override {
-    fns.emplace_back(
-        std::make_unique<ExperimentalAnnotatedStack>(trace_context_));
+    fns.emplace_back(std::make_unique<ExperimentalAnnotatedStack>(
+        trace_context_->storage->mutable_string_pool(), connection));
   }
 };
 

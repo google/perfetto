@@ -1090,11 +1090,18 @@ TraceProcessorImpl::InitPerfettoSqlConnection(
       config.enable_sql_file_access);
   connection->SetInterruptIncludes(config.interrupt_includes);
 
-  PerfettoSqlConnection::Initializer init;
-  init.static_tables.reserve(plugin_dataframes.size());
-  for (const auto& df : plugin_dataframes) {
-    init.static_tables.push_back({df.dataframe, df.name});
+  // Register static tables before invoking plugin registration hooks so
+  // plugins can bind cursors to table Scannables during RegisterFunctions.
+  {
+    std::vector<PerfettoSqlConnection::StaticTable> static_tables;
+    static_tables.reserve(plugin_dataframes.size());
+    for (const auto& df : plugin_dataframes) {
+      static_tables.push_back({df.dataframe, df.name});
+    }
+    connection->RegisterStaticTables(static_tables);
   }
+
+  PerfettoSqlConnection::Initializer init;
 
   // Plugin contributions.
   for (auto& p : plugins) {

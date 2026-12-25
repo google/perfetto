@@ -19,19 +19,22 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "perfetto/base/status.h"
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/plugins/ancestor/tables_py.h"
-#include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 
 namespace perfetto::trace_processor {
+
+class PerfettoSqlConnection;
 
 // Implements the following dynamic tables:
 // * ancestor_slice
@@ -46,44 +49,48 @@ class Ancestor : public StaticTableFunction {
   };
   class SliceCursor : public StaticTableFunction::Cursor {
    public:
-    SliceCursor(Type type, TraceStorage* storage);
+    SliceCursor(Type type,
+                StringPool* pool,
+                const core::exec::Scannable& slice_table);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
     Type type_;
-    TraceStorage* storage_ = nullptr;
     tables::SliceSubsetTable table_;
-    std::vector<tables::SliceTable::RowNumber> ancestors_;
+    tables::SliceTable::ConstCursor slice_by_id_;
+    std::vector<tables::SliceSubsetTable::Row> rows_;
   };
   class StackProfileCursor : public StaticTableFunction::Cursor {
    public:
-    explicit StackProfileCursor(TraceStorage* storage);
+    StackProfileCursor(StringPool* pool,
+                       const core::exec::Scannable& callsite_table);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
-    TraceStorage* storage_ = nullptr;
     tables::AncestorStackProfileCallsiteTable table_;
-    std::vector<tables::StackProfileCallsiteTable::RowNumber> ancestors_;
+    tables::StackProfileCallsiteTable::ConstCursor callsite_by_id_;
+    std::vector<tables::AncestorStackProfileCallsiteTable::Row> rows_;
   };
 
-  Ancestor(Type type, TraceStorage* storage);
+  Ancestor(Type type, StringPool* pool, const PerfettoSqlConnection* conn);
 
   std::unique_ptr<StaticTableFunction::Cursor> MakeCursor() override;
   dataframe::DataframeSpec CreateSpec() override;
   std::string TableName() override;
   uint32_t GetArgumentCount() const override;
 
-  // Returns a vector of rows numbers which are ancestors of |slice_id|.
-  // Returns std::nullopt if an invalid |slice_id| is given. This is used by
-  // ConnectedFlow to traverse flow indirectly connected flow events.
-  static bool GetAncestorSlices(const tables::SliceTable& slices,
-                                SliceId slice_id,
-                                std::vector<tables::SliceTable::RowNumber>&,
-                                base::Status&);
+  static tables::SliceTable::ConstCursor MakeSliceParentCursor(
+      const core::exec::Scannable& slice_table);
+
+  // Appends ancestor SliceIds of |slice_id| in id order into |out|.
+  static void GetAncestorSliceIds(tables::SliceTable::ConstCursor& parent_cur,
+                                  tables::SliceTable::Id slice_id,
+                                  std::vector<tables::SliceTable::Id>* out);
 
  private:
   Type type_;
-  TraceStorage* storage_ = nullptr;
+  StringPool* pool_ = nullptr;
+  const PerfettoSqlConnection* conn_ = nullptr;
 };
 
 }  // namespace perfetto::trace_processor

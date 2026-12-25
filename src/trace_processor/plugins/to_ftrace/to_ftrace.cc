@@ -85,12 +85,13 @@ struct FtraceTime {
 
 class ArgsSerializer {
  public:
-  ArgsSerializer(TraceProcessorContext*,
+  ArgsSerializer(TraceProcessorContext* context,
                  ArgSetId arg_set_id,
-                 tables::ArgTable::ConstCursor*,
+                 tables::ArgTable::ConstCursor* cursor,
+                 std::vector<SystraceSerializer::ArgEntry>* args,
                  NullTermStringView event_name,
                  std::vector<std::optional<uint32_t>>* field_id_to_arg_index,
-                 base::DynamicStringWriter*);
+                 base::DynamicStringWriter* writer);
 
   void SerializeArgs();
 
@@ -110,23 +111,23 @@ class ArgsSerializer {
 
   // Arg writing functions.
   void WriteArgForField(uint32_t field_id, const ValueWriter& writer) {
-    std::optional<uint32_t> row = FieldIdToRow(field_id);
-    if (!row)
+    std::optional<uint32_t> idx = FieldIdToArgIndex(field_id);
+    if (!idx)
       return;
-    WriteArgAtRow(*row, writer);
+    WriteArgAtIndex(*idx, writer);
   }
   void WriteArgForField(uint32_t field_id,
                         base::StringView key,
                         const ValueWriter& writer) {
-    std::optional<uint32_t> row = FieldIdToRow(field_id);
-    if (!row)
+    std::optional<uint32_t> idx = FieldIdToArgIndex(field_id);
+    if (!idx)
       return;
-    WriteArg(key, GetArgValue(*storage_, *row), writer);
+    WriteArg(key, (*args_)[*idx].value, writer);
   }
-  void WriteArgAtRow(uint32_t arg_row, const ValueWriter& writer) {
-    const auto& args = storage_->arg_table();
-    const auto& key = storage_->GetString(args[arg_row].key());
-    WriteArg(key, GetArgValue(*storage_, arg_row), writer);
+  void WriteArgAtIndex(uint32_t arg_idx, const ValueWriter& writer) {
+    const auto& entry = (*args_)[arg_idx];
+    const auto& key = storage_->GetString(entry.key);
+    WriteArg(key, entry.value, writer);
   }
   void WriteArg(base::StringView key,
                 Variadic value,
@@ -134,10 +135,10 @@ class ArgsSerializer {
 
   // Value writing functions.
   void WriteValueForField(uint32_t field_id, const ValueWriter& writer) {
-    std::optional<uint32_t> row = FieldIdToRow(field_id);
-    if (!row)
+    std::optional<uint32_t> idx = FieldIdToArgIndex(field_id);
+    if (!idx)
       return;
-    writer(GetArgValue(*storage_, *row));
+    writer((*args_)[*idx].value);
   }
   void WriteKernelFnValue(const Variadic& value) {
     if (value.type == Variadic::Type::kUint) {
@@ -166,24 +167,19 @@ class ArgsSerializer {
     return [this, writer](const Variadic& v) { (this->*writer)(v); };
   }
 
-  // Converts a field id to a row in the args table.
-  std::optional<uint32_t> FieldIdToRow(uint32_t field_id) {
+  // Converts a field id to an index into |args_|.
+  std::optional<uint32_t> FieldIdToArgIndex(uint32_t field_id) {
     PERFETTO_DCHECK(field_id > 0);
     PERFETTO_DCHECK(field_id < field_id_to_arg_index_->size());
-    std::optional<uint32_t> index_in_arg_set =
-        (*field_id_to_arg_index_)[field_id];
-    return index_in_arg_set.has_value()
-               ? std::make_optional(start_row_ + *index_in_arg_set)
-               : std::nullopt;
+    std::optional<uint32_t> idx = (*field_id_to_arg_index_)[field_id];
+    return idx.has_value() && *idx < args_->size() ? idx : std::nullopt;
   }
 
   const TraceStorage* storage_ = nullptr;
   TraceProcessorContext* context_ = nullptr;
-  tables::ArgTable::ConstCursor* cursor_;
+  std::vector<SystraceSerializer::ArgEntry>* args_ = nullptr;
   NullTermStringView event_name_;
   std::vector<std::optional<uint32_t>>* field_id_to_arg_index_;
-
-  uint32_t start_row_ = 0;
 
   base::DynamicStringWriter* writer_ = nullptr;
 };
@@ -192,21 +188,21 @@ ArgsSerializer::ArgsSerializer(
     TraceProcessorContext* context,
     ArgSetId arg_set_id,
     tables::ArgTable::ConstCursor* cursor,
+    std::vector<SystraceSerializer::ArgEntry>* args,
     NullTermStringView event_name,
     std::vector<std::optional<uint32_t>>* field_id_to_arg_index,
     base::DynamicStringWriter* writer)
     : storage_(context->storage.get()),
       context_(context),
-      cursor_(cursor),
+      args_(args),
       event_name_(event_name),
       field_id_to_arg_index_(field_id_to_arg_index),
       writer_(writer) {
-  cursor_->SetFilterValueUnchecked(0, arg_set_id);
-  cursor_->Execute();
-
-  // We assume that the row map is a contiguous range (which is always the case
-  // because arg_set_ids are contiguous by definition).
-  start_row_ = cursor_->Eof() ? 0 : cursor_->ToRowNumber().row_number();
+  args_->clear();
+  cursor->SetFilterValueUnchecked(0, arg_set_id);
+  for (cursor->Execute(); !cursor->Eof(); cursor->Next()) {
+    args_->push_back({cursor->key(), GetArgValue(*storage_, *cursor)});
+  }
 
   // If the vector already has entries, we've previously cached the mapping
   // from field id to arg index.
@@ -231,9 +227,9 @@ ArgsSerializer::ArgsSerializer(
   field_id_to_arg_index_->resize(max + 1);
 
   // Go through each field id and find the entry in the args table for that
-  for (uint32_t r = 0; !cursor_->Eof(); cursor_->Next(), ++r) {
+  for (uint32_t r = 0; r < args_->size(); ++r) {
+    base::StringView key = storage_->GetString((*args_)[r].key);
     for (uint32_t i = 1; i <= max; ++i) {
-      base::StringView key = context->storage->GetString(cursor_->key());
       // Check that name is not nullptr before comparison, as some field ids
       // (e.g., i2c_write, i2c_reply) may not have a name set for backwards
       // compatibility.
@@ -244,15 +240,10 @@ ArgsSerializer::ArgsSerializer(
       }
     }
   }
-
-  // Reset the cursor to the start row so that we can serialize the args
-  // correctly.
-  cursor_->SetFilterValueUnchecked(0, arg_set_id);
-  cursor_->Execute();
 }
 
 void ArgsSerializer::SerializeArgs() {
-  if (cursor_->Eof())
+  if (args_->empty())
     return;
 
   if (event_name_ == "sched_switch") {
@@ -611,8 +602,8 @@ void ArgsSerializer::SerializeArgs() {
     WriteArgForField(I2C::kRetFieldNumber, "ret", DVW());
     return;
   }
-  for (; !cursor_->Eof(); cursor_->Next()) {
-    WriteArgAtRow(cursor_->ToRowNumber().row_number(), DVW());
+  for (uint32_t i = 0; i < args_->size(); ++i) {
+    WriteArgAtIndex(i, DVW());
   }
 }
 
@@ -695,48 +686,90 @@ void ToFtrace::Step(sqlite3_context* ctx, int argc, sqlite3_value** argv) {
 
   auto* context = GetUserData(ctx);
   int64_t raw_row = sqlite::value::Int64(argv[0]);
-  if (raw_row < 0 || static_cast<uint64_t>(raw_row) >=
-                         context->storage->ftrace_event_table().row_count()) {
+  SystraceSerializer::ScopedCString str(nullptr, nullptr);
+  if (!context->serializer.SerializeToString(raw_row, &str)) {
     return sqlite::utils::SetError(ctx, "to_ftrace: row id out of bounds");
   }
-  uint32_t row = static_cast<uint32_t>(raw_row);
-
-  auto str = context->serializer.SerializeToString(row);
   if (str.get() == nullptr) {
     return sqlite::utils::SetError(
-        ctx, base::ErrStatus("to_ftrace: Cannot serialize row id %u", row));
+        ctx, base::ErrStatus("to_ftrace: Cannot serialize row id %" PRId64,
+                             raw_row));
   }
 
   sqlite::result::TransientString(ctx, str.get());
 }
 
-SystraceSerializer::SystraceSerializer(TraceProcessorContext* context)
+SystraceSerializer::SystraceSerializer(const PerfettoSqlConnection* conn,
+                                       TraceProcessorContext* context)
     : storage_(context->storage.get()),
       context_(context),
-      cursor_(storage_->arg_table().CreateCursor({
-          dataframe::FilterSpec{
-              tables::ArgTable::ColumnIndex::arg_set_id,
-              0,
-              dataframe::Eq{},
-              std::nullopt,
-          },
-      })) {}
+      ftrace_cursor_(tables::FtraceEventTable::CreateCursor(
+          conn->GetScannable(tables::FtraceEventTable::Name()),
+          {dataframe::FilterSpec{tables::FtraceEventTable::ColumnIndex::id, 0,
+                                 dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::FtraceEventTable::ColumnIndex::ts,
+           tables::FtraceEventTable::ColumnIndex::ucpu,
+           tables::FtraceEventTable::ColumnIndex::utid,
+           tables::FtraceEventTable::ColumnIndex::name,
+           tables::FtraceEventTable::ColumnIndex::arg_set_id})),
+      cpu_cursor_(tables::CpuTable::CreateCursor(
+          conn->GetScannable(tables::CpuTable::Name()),
+          {dataframe::FilterSpec{tables::CpuTable::ColumnIndex::id, 0,
+                                 dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::CpuTable::ColumnIndex::cpu})),
+      thread_cursor_(tables::ThreadTable::CreateCursor(
+          conn->GetScannable(tables::ThreadTable::Name()),
+          {dataframe::FilterSpec{tables::ThreadTable::ColumnIndex::id, 0,
+                                 dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::ThreadTable::ColumnIndex::tid,
+           tables::ThreadTable::ColumnIndex::upid,
+           tables::ThreadTable::ColumnIndex::name})),
+      process_cursor_(tables::ProcessTable::CreateCursor(
+          conn->GetScannable(tables::ProcessTable::Name()),
+          {dataframe::FilterSpec{tables::ProcessTable::ColumnIndex::id, 0,
+                                 dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::ProcessTable::ColumnIndex::pid})),
+      arg_cursor_(tables::ArgTable::CreateCursor(
+          conn->GetScannable(tables::ArgTable::Name()),
+          {dataframe::FilterSpec{tables::ArgTable::ColumnIndex::arg_set_id, 0,
+                                 dataframe::Eq{}, std::nullopt}},
+          {},
+          {tables::ArgTable::ColumnIndex::key,
+           tables::ArgTable::ColumnIndex::value_type,
+           tables::ArgTable::ColumnIndex::int_value,
+           tables::ArgTable::ColumnIndex::string_value,
+           tables::ArgTable::ColumnIndex::real_value})) {}
 
-SystraceSerializer::ScopedCString SystraceSerializer::SerializeToString(
-    uint32_t raw_row) {
-  const auto& raw = storage_->ftrace_event_table();
+bool SystraceSerializer::SerializeToString(int64_t raw_row,
+                                           ScopedCString* out) {
+  PERFETTO_DCHECK(ftrace_cursor_.scannable()->string_pool() ==
+                  &storage_->string_pool());
+  ftrace_cursor_.SetFilterValueUnchecked(0, raw_row);
+  ftrace_cursor_.Execute();
+  if (ftrace_cursor_.Eof()) {
+    return false;
+  }
 
-  auto row = raw[raw_row];
-  StringId event_name_id = row.name();
+  StringId event_name_id = ftrace_cursor_.name();
   NullTermStringView event_name = storage_->GetString(event_name_id);
   if (base::StartsWith(event_name, "chrome_event.") ||
       base::StartsWith(event_name, "track_event.")) {
-    return ScopedCString(nullptr, nullptr);
+    *out = ScopedCString(nullptr, nullptr);
+    return true;
   }
+
+  int64_t ts = ftrace_cursor_.ts();
+  tables::CpuTable::Id ucpu = ftrace_cursor_.ucpu();
+  UniqueTid utid = ftrace_cursor_.utid();
+  ArgSetId arg_set_id = ftrace_cursor_.arg_set_id();
 
   line_writer_.Clear();
 
-  SerializePrefix(raw_row, &line_writer_);
+  SerializePrefix(ts, ucpu, utid, &line_writer_);
 
   line_writer_.AppendChar(' ');
   if (event_name == "print" || event_name == "g2d_tracing_mark_write" ||
@@ -747,33 +780,38 @@ SystraceSerializer::ScopedCString SystraceSerializer::SerializeToString(
   }
   line_writer_.AppendChar(':');
 
-  ArgsSerializer serializer(context_, row.arg_set_id(), &cursor_, event_name,
-                            &proto_id_to_arg_index_by_event_[event_name_id],
-                            &line_writer_);
+  ArgsSerializer serializer(
+      context_, arg_set_id, &arg_cursor_, &args_, event_name,
+      &proto_id_to_arg_index_by_event_[event_name_id], &line_writer_);
   serializer.SerializeArgs();
 
-  return line_writer_.CreateStringCopy();
+  *out = line_writer_.CreateStringCopy();
+  return true;
 }
 
-void SystraceSerializer::SerializePrefix(uint32_t raw_row,
+void SystraceSerializer::SerializePrefix(int64_t ts,
+                                         tables::CpuTable::Id ucpu,
+                                         UniqueTid utid,
                                          base::DynamicStringWriter* writer) {
-  const auto& raw = storage_->ftrace_event_table();
-  const auto& cpu_table = storage_->cpu_table();
+  cpu_cursor_.SetFilterValueUnchecked(0, ucpu.value);
+  cpu_cursor_.Execute();
+  PERFETTO_CHECK(!cpu_cursor_.Eof());
+  auto cpu = cpu_cursor_.cpu();
 
-  auto row = raw[raw_row];
-  int64_t ts = row.ts();
-  auto ucpu = row.ucpu();
-  auto cpu = cpu_table[ucpu.value].cpu();
-
-  auto thread_row = storage_->thread_table()[row.utid()];
-  int64_t tid = thread_row.tid();
+  thread_cursor_.SetFilterValueUnchecked(0, utid);
+  thread_cursor_.Execute();
+  PERFETTO_CHECK(!thread_cursor_.Eof());
+  int64_t tid = thread_cursor_.tid();
 
   int64_t tgid = 0;
-  auto opt_upid = thread_row.upid();
+  auto opt_upid = thread_cursor_.upid();
   if (opt_upid.has_value()) {
-    tgid = storage_->process_table()[*opt_upid].pid();
+    process_cursor_.SetFilterValueUnchecked(0, *opt_upid);
+    process_cursor_.Execute();
+    PERFETTO_CHECK(!process_cursor_.Eof());
+    tgid = process_cursor_.pid();
   }
-  auto name = context_->storage->GetString(thread_row.name());
+  auto name = storage_->GetString(thread_cursor_.name());
   FtraceTime ftrace_time(ts);
   if (tid == 0) {
     name = "<idle>";
@@ -820,10 +858,10 @@ namespace {
 class ToFtracePlugin : public Plugin<ToFtracePlugin> {
  public:
   ~ToFtracePlugin() override;
-  void RegisterFunctions(PerfettoSqlConnection*,
+  void RegisterFunctions(PerfettoSqlConnection* connection,
                          std::vector<FunctionRegistration>& out) override {
     out.push_back(MakeFunctionRegistration<ToFtrace>(
-        std::make_unique<ToFtrace::UserData>(trace_context_)));
+        std::make_unique<ToFtrace::UserData>(connection, trace_context_)));
   }
 };
 ToFtracePlugin::~ToFtracePlugin() = default;

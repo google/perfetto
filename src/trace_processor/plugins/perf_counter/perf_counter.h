@@ -21,6 +21,7 @@
 
 namespace perfetto::trace_processor {
 
+class PerfettoSqlConnection;
 class TraceStorage;
 class PerfCounterExtractor;  // Defined in .cc file
 
@@ -32,7 +33,7 @@ struct PerfCounterForSampleFunction
   static constexpr int kArgCount = 2;
 
   struct Context {
-    Context(TraceStorage* s);
+    Context(PerfettoSqlConnection* conn, TraceStorage* s);
     ~Context();
 
     TraceStorage* storage;

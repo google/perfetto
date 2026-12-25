@@ -34,8 +34,11 @@ source_set("ancestor") {
     "../../../../gn:default_deps",
     "../../../../include/perfetto/trace_processor:basic_types",
     "../../../base",
+    "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../core/plugin",
+    "../../perfetto_sql/engine",
     "../../storage",
     "../../tables",
     "../../types",
@@ -50,6 +53,11 @@ perfetto_unittest_source_set("unittests") {
     "../../../../gn:default_deps",
     "../../../../gn:gtest_and_gmock",
     "../../../../include/perfetto/trace_processor:basic_types",
+    "../../containers",
+    "../../core/common",
+    "../../core/exec",
+    "../../core/util",
     "../../storage",
+    "../../tables",
   ]
 }

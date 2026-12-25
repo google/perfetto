@@ -244,8 +244,13 @@ int DataframeModule::Create(sqlite3* db,
 }
 
 int DataframeModule::Destroy(sqlite3_vtab* vtab) {
-  std::unique_ptr<Vtab> v(GetVtab(vtab));
-  sqlite::ModuleStateManager<DataframeModule>::OnDestroy(v->state);
+  auto* v = GetVtab(vtab);
+  auto* s = sqlite::ModuleStateManager<DataframeModule>::GetState(v->state);
+  if (s->is_static) {
+    return sqlite::utils::SetError(vtab, "Cannot drop static table");
+  }
+  std::unique_ptr<Vtab> owned(v);
+  sqlite::ModuleStateManager<DataframeModule>::OnDestroy(owned->state);
   return SQLITE_OK;
 }
 

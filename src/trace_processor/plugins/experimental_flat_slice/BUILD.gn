@@ -36,7 +36,9 @@ source_set("experimental_flat_slice") {
     "../../../base",
     "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../core/plugin",
+    "../../perfetto_sql/engine",
     "../../storage",
     "../../tables",
     "../../types",
@@ -53,6 +55,7 @@ perfetto_unittest_source_set("unittests") {
     "../../../../gn:gtest_and_gmock",
     "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../storage",
     "../../tables",
   ]

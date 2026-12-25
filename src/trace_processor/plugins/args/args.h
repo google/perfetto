@@ -18,6 +18,7 @@
 #include <optional>
 
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_value.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -34,11 +35,22 @@ struct ExtractArgFunction : public sqlite::Function<ExtractArgFunction> {
   static constexpr int kArgCount = 2;
 
   struct Context {
-    explicit Context(TraceStorage* s)
-        : storage(s), args_cursor(s->arg_table()) {}
+    Context(PerfettoSqlConnection* conn, TraceStorage* s)
+        : storage(s),
+          args_cursor(tables::ArgTable::CreateCursor(
+              conn->GetScannable(tables::ArgTable::Name()),
+              {dataframe::FilterSpec{tables::ArgTable::ColumnIndex::arg_set_id,
+                                     0, dataframe::Eq{}, std::nullopt},
+               dataframe::FilterSpec{tables::ArgTable::ColumnIndex::key, 1,
+                                     dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::ArgTable::ColumnIndex::value_type,
+               tables::ArgTable::ColumnIndex::int_value,
+               tables::ArgTable::ColumnIndex::string_value,
+               tables::ArgTable::ColumnIndex::real_value})) {}
 
     TraceStorage* storage;
-    ArgExtractor args_cursor;
+    tables::ArgTable::ConstCursor args_cursor;
   };
 
   using UserData = Context;
@@ -51,14 +63,18 @@ struct ArgSetToJson : public sqlite::Function<ArgSetToJson> {
   static constexpr int kArgCount = 1;
 
   struct Context {
-    explicit Context(TraceStorage* s)
+    Context(PerfettoSqlConnection* conn, TraceStorage* s)
         : storage(s),
-          arg_cursor(s->arg_table().CreateCursor({dataframe::FilterSpec{
-              tables::ArgTable::ColumnIndex::arg_set_id,
-              0,
-              dataframe::Eq{},
-              std::nullopt,
-          }})) {}
+          arg_cursor(tables::ArgTable::CreateCursor(
+              conn->GetScannable(tables::ArgTable::Name()),
+              {dataframe::FilterSpec{tables::ArgTable::ColumnIndex::arg_set_id,
+                                     0, dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::ArgTable::ColumnIndex::key,
+               tables::ArgTable::ColumnIndex::value_type,
+               tables::ArgTable::ColumnIndex::int_value,
+               tables::ArgTable::ColumnIndex::string_value,
+               tables::ArgTable::ColumnIndex::real_value})) {}
 
     TraceStorage* storage;
     tables::ArgTable::ConstCursor arg_cursor;

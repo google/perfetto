@@ -28,6 +28,7 @@ source_set("stack_functions") {
     "../../../../include/perfetto/trace_processor:basic_types",
     "../../../../protos/perfetto/trace_processor:zero",
     "../../../base",
+    "../../core/dataframe",
     "../../core/plugin",
     "../../perfetto_sql/engine",
     "../../sqlite",

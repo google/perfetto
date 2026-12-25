@@ -38,8 +38,10 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/plugins/experimental_slice_layout/experimental_slice_layout_impl.h"
 #include "src/trace_processor/plugins/experimental_slice_layout/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -102,10 +104,10 @@ void RowMark(Row& row, int64_t start, int64_t end) {
 
 ExperimentalSliceLayout::Cursor::Cursor(
     StringPool* string_pool,
-    const tables::SliceTable* table,
+    const core::exec::Scannable& slice_table,
     std::unordered_map<StringPool::Id, std::vector<CachedRow>>* cache)
     : string_pool_(string_pool),
-      slice_table_(table),
+      slice_table_(slice_table),
       table_(string_pool),
       cache_(cache) {}
 
@@ -140,20 +142,17 @@ bool ExperimentalSliceLayout::Cursor::Run(
 
   // Find all the slices for the tracks we want to filter using an In filter
   // on track_id to avoid a full table scan.
-  auto track_cursor = slice_table_->CreateCursor(
-      {dataframe::FilterSpec{tables::SliceTable::ColumnIndex::track_id, 0,
-                             dataframe::In{}, std::nullopt}});
+  using CI = tables::SliceTable::ColumnIndex;
+  auto track_cursor = tables::SliceTable::CreateCursor(
+      slice_table_,
+      {dataframe::FilterSpec{CI::track_id, 0, dataframe::In{}, std::nullopt}},
+      {}, {CI::id, CI::ts, CI::dur, CI::depth, CI::parent_id});
   track_cursor.SetFilterValueListUnchecked(
       0, selected_track_ids.data(),
       static_cast<uint32_t>(selected_track_ids.size()));
 
-  std::vector<tables::SliceTable::RowNumber> rows;
-  for (track_cursor.Execute(); !track_cursor.Eof(); track_cursor.Next()) {
-    rows.emplace_back(track_cursor.ToRowNumber());
-  }
-
   // Compute the table and add it to the cache for future use.
-  auto res = ComputeLayoutTable(rows);
+  auto res = ComputeLayoutTable(&track_cursor);
   for (const auto& row : res) {
     table_.Insert({row.id, row.layout_depth});
   }
@@ -199,11 +198,7 @@ bool ExperimentalSliceLayout::Cursor::Run(
 //     boxes overlap which.
 std::vector<ExperimentalSliceLayout::CachedRow>
 ExperimentalSliceLayout::Cursor::ComputeLayoutTable(
-    const std::vector<tables::SliceTable::RowNumber>& rows) {
-  if (rows.empty()) {
-    return {};
-  }
-
+    tables::SliceTable::ConstCursor* track_cursor) {
   // Step 1: reduce each group (a depth 0 root and its descendants) to a
   // bounding box. Slices arrive in id order so a parent is always seen before
   // its children, letting us map every slice to its group in a single pass.
@@ -211,18 +206,17 @@ ExperimentalSliceLayout::Cursor::ComputeLayoutTable(
   // positionally so the emit pass never has to hash.
   base::FlatHashMap<uint32_t, uint32_t> id_to_group;
   std::vector<uint32_t> slice_group;
-  slice_group.reserve(rows.size());
+  std::vector<CachedRow> cached;
   std::vector<GroupInfo> groups;
-  for (tables::SliceTable::RowNumber i : rows) {
-    auto ref = i.ToRowReference(*slice_table_);
-    uint32_t depth = ref.depth();
-    int64_t start = ref.ts();
-    int64_t dur = ref.dur();
+  for (track_cursor->Execute(); !track_cursor->Eof(); track_cursor->Next()) {
+    tables::SliceTable::Id id = track_cursor->id();
+    uint32_t depth = track_cursor->depth();
+    int64_t start = track_cursor->ts();
+    int64_t dur = track_cursor->dur();
     int64_t end = dur == -1 ? std::numeric_limits<int64_t>::max() : start + dur;
 
     uint32_t group_idx;
-    std::optional<tables::SliceTable::Id> parent = ref.parent_id();
-    if (parent) {
+    if (auto parent = track_cursor->parent_id(); parent) {
       group_idx = *id_to_group.Find(parent->value);
       GroupInfo& group = groups[group_idx];
       group.max_depth = std::max(group.max_depth, depth);
@@ -231,8 +225,12 @@ ExperimentalSliceLayout::Cursor::ComputeLayoutTable(
       group_idx = static_cast<uint32_t>(groups.size());
       groups.emplace_back(start, end, depth);
     }
-    id_to_group.Insert(ref.id().value, group_idx);
+    id_to_group.Insert(id.value, group_idx);
     slice_group.push_back(group_idx);
+    cached.push_back(CachedRow{id, depth});
+  }
+  if (cached.empty()) {
+    return {};
   }
 
   // Step 2: order the groups tallest first, ties broken by start ts, then
@@ -307,27 +305,23 @@ ExperimentalSliceLayout::Cursor::ComputeLayoutTable(
     }
   }
 
-  // Step 4: emit each slice at its own depth plus its group's root depth.
-  std::vector<CachedRow> cached;
-  cached.reserve(rows.size());
-  for (uint32_t i = 0; i < rows.size(); ++i) {
-    auto ref = rows[i].ToRowReference(*slice_table_);
-    uint32_t group_depth = groups[slice_group[i]].layout_depth;
-    cached.emplace_back(ExperimentalSliceLayout::CachedRow{
-        ref.id(), ref.depth() + group_depth});
+  // Step 4: add each group's root layout depth to its slices' local depths.
+  for (size_t i = 0; i < cached.size(); ++i) {
+    cached[i].layout_depth += groups[slice_group[i]].layout_depth;
   }
   return cached;
 }
 
 ExperimentalSliceLayout::ExperimentalSliceLayout(
     StringPool* string_pool,
-    const tables::SliceTable* table)
-    : string_pool_(string_pool), slice_table_(table) {}
+    const PerfettoSqlConnection* conn)
+    : string_pool_(string_pool), conn_(conn) {}
 ExperimentalSliceLayout::~ExperimentalSliceLayout() = default;
 
 std::unique_ptr<StaticTableFunction::Cursor>
 ExperimentalSliceLayout::MakeCursor() {
-  return std::make_unique<Cursor>(string_pool_, slice_table_, &cache_);
+  return std::make_unique<Cursor>(
+      string_pool_, conn_->GetScannable(tables::SliceTable::Name()), &cache_);
 }
 
 dataframe::DataframeSpec ExperimentalSliceLayout::CreateSpec() {
@@ -351,11 +345,11 @@ class ExperimentalSliceLayoutPlugin
   ~ExperimentalSliceLayoutPlugin() override;
 
   void RegisterStaticTableFunctions(
-      PerfettoSqlConnection*,
+      PerfettoSqlConnection* connection,
       std::vector<std::unique_ptr<StaticTableFunction>>& fns) override {
     TraceStorage* storage = trace_context_->storage.get();
     fns.emplace_back(std::make_unique<ExperimentalSliceLayout>(
-        storage->mutable_string_pool(), &storage->slice_table()));
+        storage->mutable_string_pool(), connection));
   }
 };
 

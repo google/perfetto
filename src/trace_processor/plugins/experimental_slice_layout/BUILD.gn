@@ -36,7 +36,9 @@ source_set("experimental_slice_layout") {
     "../../../base",
     "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../core/plugin",
+    "../../perfetto_sql/engine",
     "../../storage",
     "../../tables",
     "../../types",
@@ -55,6 +57,7 @@ perfetto_unittest_source_set("unittests") {
     "../../../../include/perfetto/trace_processor:basic_types",
     "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../storage",
     "../../tables",
   ]
@@ -71,6 +74,7 @@ if (enable_perfetto_benchmarks) {
       "../../../../gn:default_deps",
       "../../../../include/perfetto/trace_processor:basic_types",
       "../../containers",
+      "../../core/exec",
       "../../tables",
     ]
   }

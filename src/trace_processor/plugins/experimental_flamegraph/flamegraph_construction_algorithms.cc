@@ -65,40 +65,35 @@ struct FlamegraphTableAndMergedCallsites {
   std::vector<uint32_t> callsite_to_merged_callsite;
 };
 
-std::vector<MergedCallsite> GetMergedCallsites(TraceStorage* storage,
-                                               uint32_t callstack_row) {
-  const tables::StackProfileCallsiteTable& callsites_tbl =
-      storage->stack_profile_callsite_table();
-  const tables::StackProfileFrameTable& frames_tbl =
-      storage->stack_profile_frame_table();
-  const tables::SymbolTable& symbols_tbl = storage->symbol_table();
-  const tables::StackProfileMappingTable& mapping_tbl =
-      storage->stack_profile_mapping_table();
+std::vector<MergedCallsite> GetMergedCallsites(
+    FrameId frame_id,
+    tables::StackProfileFrameTable::ConstCursor& frames_cursor,
+    tables::StackProfileMappingTable::ConstCursor& mapping_cursor,
+    tables::SymbolTable::ConstCursor& symbols_cursor) {
+  frames_cursor.SetFilterValueUnchecked(0, frame_id.value);
+  frames_cursor.Execute();
+  PERFETTO_CHECK(!frames_cursor.Eof());
 
-  auto frame = frames_tbl[callsites_tbl[callstack_row].frame_id()];
-  StringId mapping_name = mapping_tbl[frame.mapping()].name();
-  std::optional<uint32_t> symbol_set_id = frame.symbol_set_id();
+  mapping_cursor.SetFilterValueUnchecked(0, frames_cursor.mapping().value);
+  mapping_cursor.Execute();
+  PERFETTO_CHECK(!mapping_cursor.Eof());
+  StringId mapping_name = mapping_cursor.name();
+  std::optional<uint32_t> symbol_set_id = frames_cursor.symbol_set_id();
 
   if (!symbol_set_id) {
-    StringId frame_name = frame.name();
-    std::optional<StringId> deobfuscated_name = frame.deobfuscated_name();
+    StringId frame_name = frames_cursor.name();
+    std::optional<StringId> deobfuscated_name =
+        frames_cursor.deobfuscated_name();
     return {{deobfuscated_name ? *deobfuscated_name : frame_name, mapping_name,
              std::nullopt, std::nullopt, std::nullopt}};
   }
 
   std::vector<MergedCallsite> result;
-  // id == symbol_set_id for the bottommost frame.
-  // TODO(lalitm): Encode this optimization in the table and remove this
-  // custom optimization.
-  uint32_t symbol_set_idx =
-      symbols_tbl[SymbolId(*symbol_set_id)].ToRowNumber().row_number();
-  for (uint32_t i = symbol_set_idx;
-       i < symbols_tbl.row_count() &&
-       symbols_tbl[i].symbol_set_id() == *symbol_set_id;
-       ++i) {
+  symbols_cursor.SetFilterValueUnchecked(0, *symbol_set_id);
+  for (symbols_cursor.Execute(); !symbols_cursor.Eof(); symbols_cursor.Next()) {
     result.emplace_back(MergedCallsite{
-        symbols_tbl[i].name(), mapping_name, symbols_tbl[i].source_file(),
-        symbols_tbl[i].line_number(), std::nullopt});
+        symbols_cursor.name(), mapping_name, symbols_cursor.source_file(),
+        symbols_cursor.line_number(), std::nullopt});
   }
   std::reverse(result.begin(), result.end());
   return result;
@@ -106,16 +101,55 @@ std::vector<MergedCallsite> GetMergedCallsites(TraceStorage* storage,
 }  // namespace
 
 static FlamegraphTableAndMergedCallsites BuildFlamegraphTableTreeStructure(
+    const PerfettoSqlConnection* connection,
     TraceStorage* storage,
     std::optional<UniquePid> upid,
     std::optional<std::string> upid_group,
     int64_t default_timestamp,
     StringId profile_type) {
-  const tables::StackProfileCallsiteTable& callsites_tbl =
-      storage->stack_profile_callsite_table();
+  const core::exec::Scannable& callsites_scannable =
+      connection->GetScannable(tables::StackProfileCallsiteTable::Name());
+  const core::exec::Scannable& frames_scannable =
+      connection->GetScannable(tables::StackProfileFrameTable::Name());
+  const core::exec::Scannable& mapping_scannable =
+      connection->GetScannable(tables::StackProfileMappingTable::Name());
+  const core::exec::Scannable& symbols_scannable =
+      connection->GetScannable(tables::SymbolTable::Name());
+  PERFETTO_DCHECK(callsites_scannable.string_pool() == &storage->string_pool());
+  PERFETTO_DCHECK(frames_scannable.string_pool() == &storage->string_pool());
+  PERFETTO_DCHECK(mapping_scannable.string_pool() == &storage->string_pool());
+  PERFETTO_DCHECK(symbols_scannable.string_pool() == &storage->string_pool());
 
-  std::vector<uint32_t> callsite_to_merged_callsite(callsites_tbl.row_count(),
-                                                    0);
+  auto callsites_cursor = tables::StackProfileCallsiteTable::CreateCursor(
+      callsites_scannable, {}, {},
+      {tables::StackProfileCallsiteTable::ColumnIndex::id,
+       tables::StackProfileCallsiteTable::ColumnIndex::parent_id,
+       tables::StackProfileCallsiteTable::ColumnIndex::frame_id});
+  auto frames_cursor = tables::StackProfileFrameTable::CreateCursor(
+      frames_scannable,
+      {dataframe::FilterSpec{tables::StackProfileFrameTable::ColumnIndex::id, 0,
+                             dataframe::Eq{}, std::nullopt}},
+      {},
+      {tables::StackProfileFrameTable::ColumnIndex::mapping,
+       tables::StackProfileFrameTable::ColumnIndex::symbol_set_id,
+       tables::StackProfileFrameTable::ColumnIndex::name,
+       tables::StackProfileFrameTable::ColumnIndex::deobfuscated_name});
+  auto mapping_cursor = tables::StackProfileMappingTable::CreateCursor(
+      mapping_scannable,
+      {dataframe::FilterSpec{tables::StackProfileMappingTable::ColumnIndex::id,
+                             0, dataframe::Eq{}, std::nullopt}},
+      {}, {tables::StackProfileMappingTable::ColumnIndex::name});
+  auto symbols_cursor = tables::SymbolTable::CreateCursor(
+      symbols_scannable,
+      {dataframe::FilterSpec{tables::SymbolTable::ColumnIndex::symbol_set_id, 0,
+                             dataframe::Eq{}, std::nullopt}},
+      {},
+      {tables::SymbolTable::ColumnIndex::name,
+       tables::SymbolTable::ColumnIndex::source_file,
+       tables::SymbolTable::ColumnIndex::line_number});
+
+  std::vector<uint32_t> callsite_to_merged_callsite(
+      callsites_scannable.row_count(), 0);
   std::map<MergedCallsite, uint32_t> merged_callsites_to_table_idx;
 
   std::unique_ptr<tables::ExperimentalFlamegraphTable> tbl(
@@ -124,18 +158,22 @@ static FlamegraphTableAndMergedCallsites BuildFlamegraphTableTreeStructure(
   // FORWARD PASS:
   // Aggregate callstacks by frame name / mapping name. Use symbolization
   // data.
-  for (uint32_t i = 0; i < callsites_tbl.row_count(); ++i) {
+  for (callsites_cursor.Execute(); !callsites_cursor.Eof();
+       callsites_cursor.Next()) {
+    uint32_t i = callsites_cursor.id().value;
     std::optional<uint32_t> parent_idx;
 
-    auto opt_parent_id = callsites_tbl[i].parent_id();
+    auto opt_parent_id = callsites_cursor.parent_id();
     if (opt_parent_id) {
-      parent_idx = callsites_tbl[*opt_parent_id].ToRowNumber().row_number();
+      parent_idx = opt_parent_id->value;
       // Make sure what we index into has been populated already.
       PERFETTO_CHECK(*parent_idx < i);
       parent_idx = callsite_to_merged_callsite[*parent_idx];
     }
 
-    auto callsites = GetMergedCallsites(storage, i);
+    auto callsites =
+        GetMergedCallsites(callsites_cursor.frame_id(), frames_cursor,
+                           mapping_cursor, symbols_cursor);
     // Loop below needs to run at least once for parent_idx to get updated.
     PERFETTO_CHECK(!callsites.empty());
     std::map<MergedCallsite, uint32_t> callsites_to_rowid;
@@ -275,19 +313,26 @@ BuildFlamegraphTableHeapSizeAndCount(
 
 static std::unique_ptr<tables::ExperimentalFlamegraphTable>
 BuildFlamegraphTableCallstackSizeAndCount(
-    const TraceStorage& storage,
+    const PerfettoSqlConnection* connection,
     tables::ProfilerSampleTable::ConstCursor& cursor,
     std::unique_ptr<tables::ExperimentalFlamegraphTable> tbl,
     const std::vector<uint32_t>& callsite_to_merged_callsite,
     const std::unordered_set<uint32_t>& utids) {
+  auto task_context_cursor = tables::ProfilerTaskContextTable::CreateCursor(
+      connection->GetScannable(tables::ProfilerTaskContextTable::Name()),
+      {dataframe::FilterSpec{tables::ProfilerTaskContextTable::ColumnIndex::id,
+                             0, dataframe::Eq{}, std::nullopt}},
+      {}, {tables::ProfilerTaskContextTable::ColumnIndex::utid});
   for (; !cursor.Eof(); cursor.Next()) {
     if (!cursor.task_context_id()) {
       continue;
     }
-    auto task_context =
-        storage.profiler_task_context_table()[*cursor.task_context_id()];
-    if (!task_context.utid() ||
-        utids.find(*task_context.utid()) == utids.end()) {
+    task_context_cursor.SetFilterValueUnchecked(
+        0, cursor.task_context_id()->value);
+    task_context_cursor.Execute();
+    PERFETTO_CHECK(!task_context_cursor.Eof());
+    if (!task_context_cursor.utid() ||
+        utids.find(*task_context_cursor.utid()) == utids.end()) {
       continue;
     }
 
@@ -322,27 +367,32 @@ BuildFlamegraphTableCallstackSizeAndCount(
 }
 
 std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildHeapProfileFlamegraph(
+    const PerfettoSqlConnection* connection,
     TraceStorage* storage,
     UniquePid upid,
     int64_t timestamp) {
-  const tables::HeapProfileAllocationTable& allocation_tbl =
-      storage->heap_profile_allocation_table();
   // PASS OVER ALLOCATIONS:
   // Aggregate allocations into the newly built tree.
-  auto cursor = allocation_tbl.CreateCursor({
-      dataframe::FilterSpec{
-          tables::HeapProfileAllocationTable::ColumnIndex::ts,
-          0,
-          dataframe::Le{},
-          {},
+  auto cursor = tables::HeapProfileAllocationTable::CreateCursor(
+      connection->GetScannable(tables::HeapProfileAllocationTable::Name()),
+      {
+          dataframe::FilterSpec{
+              tables::HeapProfileAllocationTable::ColumnIndex::ts,
+              0,
+              dataframe::Le{},
+              {},
+          },
+          dataframe::FilterSpec{
+              tables::HeapProfileAllocationTable::ColumnIndex::upid,
+              1,
+              dataframe::Eq{},
+              {},
+          },
       },
-      dataframe::FilterSpec{
-          tables::HeapProfileAllocationTable::ColumnIndex::upid,
-          1,
-          dataframe::Eq{},
-          {},
-      },
-  });
+      {},
+      {tables::HeapProfileAllocationTable::ColumnIndex::size,
+       tables::HeapProfileAllocationTable::ColumnIndex::count,
+       tables::HeapProfileAllocationTable::ColumnIndex::callsite_id});
   cursor.SetFilterValueUnchecked(0, timestamp);
   cursor.SetFilterValueUnchecked(1, upid);
   cursor.Execute();
@@ -351,8 +401,8 @@ std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildHeapProfileFlamegraph(
   }
   StringId profile_type = storage->InternString("native");
   FlamegraphTableAndMergedCallsites table_and_callsites =
-      BuildFlamegraphTableTreeStructure(storage, upid, std::nullopt, timestamp,
-                                        profile_type);
+      BuildFlamegraphTableTreeStructure(connection, storage, upid, std::nullopt,
+                                        timestamp, profile_type);
   return BuildFlamegraphTableHeapSizeAndCount(
       cursor, std::move(table_and_callsites.tbl),
       table_and_callsites.callsite_to_merged_callsite);
@@ -360,6 +410,7 @@ std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildHeapProfileFlamegraph(
 
 std::unique_ptr<tables::ExperimentalFlamegraphTable>
 BuildNativeCallStackSamplingFlamegraph(
+    const PerfettoSqlConnection* connection,
     TraceStorage* storage,
     std::optional<UniquePid> upid,
     std::optional<std::string> upid_group,
@@ -388,7 +439,10 @@ BuildNativeCallStackSamplingFlamegraph(
             {},
         },
     };
-    auto cursor = storage->thread_table().CreateCursor(thread_fs);
+    auto cursor = tables::ThreadTable::CreateCursor(
+        connection->GetScannable(tables::ThreadTable::Name()), thread_fs, {},
+        {tables::ThreadTable::ColumnIndex::id,
+         tables::ThreadTable::ColumnIndex::upid});
     for (cursor.Execute(); !cursor.Eof(); cursor.Next()) {
       if (upids.count(*cursor.upid())) {
         utids.emplace(cursor.id());
@@ -420,7 +474,12 @@ BuildNativeCallStackSamplingFlamegraph(
       dataframe::IsNotNull{},
       {},
   });
-  auto cursor = storage->profiler_sample_table().CreateCursor(std::move(cs));
+  auto cursor = tables::ProfilerSampleTable::CreateCursor(
+      connection->GetScannable(tables::ProfilerSampleTable::Name()),
+      std::move(cs), {},
+      {tables::ProfilerSampleTable::ColumnIndex::task_context_id,
+       tables::ProfilerSampleTable::ColumnIndex::callsite_id,
+       tables::ProfilerSampleTable::ColumnIndex::ts});
   for (uint32_t i = 0; i < time_constraints.size(); ++i) {
     cursor.SetFilterValueUnchecked(i, time_constraints[i].value);
   }
@@ -445,11 +504,11 @@ BuildNativeCallStackSamplingFlamegraph(
 
   // 4. Build the flamegraph structure.
   FlamegraphTableAndMergedCallsites table_and_callsites =
-      BuildFlamegraphTableTreeStructure(storage, upid, upid_group,
+      BuildFlamegraphTableTreeStructure(connection, storage, upid, upid_group,
                                         default_timestamp,
                                         storage->InternString("perf"));
   return BuildFlamegraphTableCallstackSizeAndCount(
-      *storage, cursor, std::move(table_and_callsites.tbl),
+      connection, cursor, std::move(table_and_callsites.tbl),
       table_and_callsites.callsite_to_merged_callsite, utids);
 }
 

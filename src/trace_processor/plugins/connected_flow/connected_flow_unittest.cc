@@ -19,6 +19,7 @@
 #include <memory>
 
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "test/gtest_and_gmock.h"
 
@@ -30,16 +31,17 @@ TEST(ConnectedFlow, SliceTableNullConstraint) {
   // because the source is empty.
   TraceStorage storage;
   storage.mutable_slice_table()->Insert({});
+  core::exec::DataframeScannable slice(&storage.slice_table().dataframe());
+  core::exec::DataframeScannable flow(&storage.flow_table().dataframe());
 
-  ConnectedFlow generator{ConnectedFlow::Mode::kDirectlyConnectedFlow,
-                          &storage};
-  auto cursor = generator.MakeCursor();
+  ConnectedFlow::Cursor cursor(ConnectedFlow::Mode::kDirectlyConnectedFlow,
+                               storage.mutable_string_pool(), slice, flow);
 
   // Check that if we pass start_id = NULL as a constraint, we correctly return
   // an empty table.
-  bool res = cursor->Run({SqlValue()});
+  bool res = cursor.Run({SqlValue()});
   ASSERT_TRUE(res);
-  ASSERT_EQ(cursor->dataframe()->row_count(), 0u);
+  ASSERT_EQ(cursor.dataframe()->row_count(), 0u);
 }
 
 }  // namespace

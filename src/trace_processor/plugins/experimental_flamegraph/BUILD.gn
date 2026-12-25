@@ -29,6 +29,7 @@ source_set("experimental_flamegraph") {
     "../../../base",
     "../../containers",
     "../../core/dataframe",
+    "../../core/exec",
     "../../core/plugin",
     "../../core/tree",
     "../../perfetto_sql/engine",

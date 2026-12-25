@@ -41,8 +41,8 @@
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/null_term_string_view.h"
 #include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/importers/common/arg_sink.h"
@@ -52,7 +52,12 @@
 #include "src/trace_processor/plugins/winscope_importer/winscope_importer.h"
 #include "src/trace_processor/plugins/winscope_importer/winscope_proto_mapping.h"
 #include "src/trace_processor/plugins/winscope_proto_to_args_with_defaults/tables_py.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_column.h"
+#include "src/trace_processor/sqlite/bindings/sqlite_type.h"
+#include "src/trace_processor/sqlite/sql_source.h"
+#include "src/trace_processor/sqlite/sqlite_connection.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/winscope_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 #include "src/trace_processor/util/descriptors.h"
 
@@ -64,19 +69,19 @@ class WinscopeProtoToArgsWithDefaults : public StaticTableFunction {
   class Cursor : public StaticTableFunction::Cursor {
    public:
     explicit Cursor(StringPool* string_pool,
-                    const PerfettoSqlConnection* connection,
+                    PerfettoSqlConnection* connection,
                     TraceProcessorContext* context);
     bool Run(const std::vector<SqlValue>& arguments) override;
 
    private:
     StringPool* string_pool_ = nullptr;
-    const PerfettoSqlConnection* engine_ = nullptr;
+    PerfettoSqlConnection* engine_ = nullptr;
     TraceProcessorContext* context_ = nullptr;
     tables::WinscopeArgsWithDefaultsTable table_;
   };
 
   explicit WinscopeProtoToArgsWithDefaults(StringPool*,
-                                           const PerfettoSqlConnection*,
+                                           PerfettoSqlConnection*,
                                            TraceProcessorContext* context);
 
   std::unique_ptr<StaticTableFunction::Cursor> MakeCursor() override;
@@ -86,30 +91,8 @@ class WinscopeProtoToArgsWithDefaults : public StaticTableFunction {
 
  private:
   StringPool* string_pool_ = nullptr;
-  const PerfettoSqlConnection* engine_ = nullptr;
+  PerfettoSqlConnection* engine_ = nullptr;
   TraceProcessorContext* context_ = nullptr;
-};
-
-// Helper to extract uint32 values via Cell() callback.
-struct Uint32CellExtractor : dataframe::CellCallback {
-  std::optional<uint32_t> result;
-  void OnCell(int64_t) {}
-  void OnCell(double) {}
-  void OnCell(NullTermStringView) {}
-  void OnCell(std::nullptr_t) { result = std::nullopt; }
-  void OnCell(uint32_t v) { result = v; }
-  void OnCell(int32_t) {}
-};
-
-// Helper to extract int64 values via Cell() callback.
-struct Int64CellExtractor : dataframe::CellCallback {
-  int64_t result = 0;
-  void OnCell(int64_t v) { result = v; }
-  void OnCell(double) {}
-  void OnCell(NullTermStringView) {}
-  void OnCell(std::nullptr_t) {}
-  void OnCell(uint32_t) {}
-  void OnCell(int32_t) {}
 };
 
 // Interned data stored in table with columns:
@@ -129,16 +112,24 @@ using InternedData = base::FlatHashMap<FlatKey, DeinternedIids>;
 using ProtoToInternedData = base::FlatHashMap<ProtoId, InternedData>;
 
 ProtoToInternedData GetProtoToInternedData(const std::string& table_name,
-                                           TraceStorage* storage) {
+                                           const PerfettoSqlConnection* engine,
+                                           const StringPool* string_pool) {
   ProtoToInternedData proto_to_interned_data;
-  const auto* interned_data_table =
-      util::winscope_proto_mapping::GetInternedDataTable(table_name, storage);
-  if (interned_data_table) {
-    for (auto it = interned_data_table->IterateRows(); it; ++it) {
-      const auto proto_id = it.base64_proto_id();
-      const auto flat_key = it.flat_key();
-      const auto iid = it.iid();
-      const auto deinterned_value = it.deinterned_value();
+  const char* interned_name =
+      util::winscope_proto_mapping::GetInternedDataTableName(table_name);
+  if (interned_name) {
+    const core::exec::Scannable& scannable =
+        engine->GetScannable(interned_name);
+    PERFETTO_DCHECK(scannable.string_pool() == string_pool);
+    using CI = tables::ViewCaptureInternedDataTable::ColumnIndex;
+    auto cursor = tables::ViewCaptureInternedDataTable::CreateCursor(
+        scannable, {}, {},
+        {CI::base64_proto_id, CI::flat_key, CI::iid, CI::deinterned_value});
+    for (cursor.Execute(); !cursor.Eof(); cursor.Next()) {
+      const auto proto_id = cursor.base64_proto_id();
+      const auto flat_key = cursor.flat_key();
+      const auto iid = cursor.iid();
+      const auto deinterned_value = cursor.deinterned_value();
       auto& deinterned_iids = proto_to_interned_data[proto_id][flat_key];
       deinterned_iids.Insert(iid, deinterned_value);
     }
@@ -221,7 +212,7 @@ class WinscopeArgsSink : public ArgSink {
 };
 
 base::Status InsertRows(
-    const dataframe::Dataframe& static_table,
+    PerfettoSqlConnection* engine,
     tables::WinscopeArgsWithDefaultsTable* inflated_args_table,
     const std::string& proto_name,
     const std::vector<uint32_t>* allowed_fields,
@@ -232,53 +223,63 @@ base::Status InsertRows(
     const std::string& table_name) {
   util::ProtoToArgsParser args_parser{descriptor_pool, *string_pool};
 
-  auto it = static_table.IndexOfColumnLegacy("base64_proto_id");
-  if (!it) {
-    return base::ErrStatus("Table does not have a base64_proto_id column.");
-  }
-  uint32_t base64_col = *it;
-  std::optional<uint32_t> group_id_col_idx;
+  bool has_container_type =
+      table_name == tables::WindowManagerWindowContainerTable::Name();
+  std::string sql = "SELECT base64_proto_id";
+  std::optional<uint32_t> group_id_col;
+  std::optional<uint32_t> container_type_col;
+  uint32_t next_col = 1;
   if (group_id_col_name) {
-    group_id_col_idx = static_table.IndexOfColumnLegacy(*group_id_col_name);
+    sql += ", " + *group_id_col_name;
+    group_id_col = next_col++;
   }
+  if (has_container_type) {
+    sql += ", container_type";
+    container_type_col = next_col++;
+  }
+  sql += " FROM " + table_name;
+
+  ASSIGN_OR_RETURN(
+      SqliteConnection::PreparedStatement stmt,
+      engine->PrepareSqliteStatement(
+          SqlSource::FromTraceProcessorImplementation(std::move(sql))));
 
   std::unordered_set<uint32_t> inflated_protos;
   std::unordered_map<uint32_t, KeyToRowMap> group_id_to_key_row_map;
-  for (uint32_t i = 0; i < static_table.row_count(); ++i) {
-    Uint32CellExtractor base64_extractor;
-    static_table.GetCell(i, base64_col, base64_extractor);
-    std::optional<uint32_t> base64_proto_id = base64_extractor.result;
-    PERFETTO_CHECK(base64_proto_id.has_value());
-    if (inflated_protos.count(*base64_proto_id) > 0) {
+  while (stmt.Step()) {
+    sqlite3_stmt* s = stmt.sqlite_stmt();
+    PERFETTO_CHECK(sqlite::column::Type(s, 0) == sqlite::Type::kInteger);
+    auto base64_proto_id = static_cast<uint32_t>(sqlite::column::Int64(s, 0));
+    if (inflated_protos.count(base64_proto_id) > 0) {
       continue;
     }
-    inflated_protos.insert(*base64_proto_id);
+    inflated_protos.insert(base64_proto_id);
 
-    if (util::winscope_proto_mapping::ShouldSkipRow(table_name, static_table, i,
-                                                    string_pool)) {
+    std::optional<base::StringView> container_type;
+    if (container_type_col &&
+        sqlite::column::Type(s, *container_type_col) == sqlite::Type::kText) {
+      container_type = sqlite::column::Text(s, *container_type_col);
+    }
+
+    if (util::winscope_proto_mapping::ShouldSkipRow(table_name,
+                                                    container_type)) {
       continue;
     }
 
     const auto raw_proto =
-        string_pool->Get(StringPool::Id::Raw(*base64_proto_id));
+        string_pool->Get(StringPool::Id::Raw(base64_proto_id));
     const auto blob = *base::Base64Decode(raw_proto);
     const auto cb = protozero::ConstBytes{
         reinterpret_cast<const uint8_t*>(blob.data()), blob.size()};
 
     KeyToRowMap* key_to_row = nullptr;
-    if (group_id_col_idx.has_value()) {
-      Int64CellExtractor group_id_extractor;
-      static_table.GetCell(i, *group_id_col_idx, group_id_extractor);
-      uint32_t group_id = static_cast<uint32_t>(group_id_extractor.result);
-      auto pos = group_id_to_key_row_map.find(group_id);
-      if (pos != group_id_to_key_row_map.end()) {
-        key_to_row = &(pos->second);
-      } else {
-        key_to_row = &(group_id_to_key_row_map[group_id]);
-      }
+    if (group_id_col) {
+      auto group_id =
+          static_cast<uint32_t>(sqlite::column::Int64(s, *group_id_col));
+      key_to_row = &group_id_to_key_row_map[group_id];
     }
-    InternedData* interned_data = proto_to_interned_data.Find(*base64_proto_id);
-    WinscopeArgsSink args_sink(*base64_proto_id, inflated_args_table,
+    InternedData* interned_data = proto_to_interned_data.Find(base64_proto_id);
+    WinscopeArgsSink args_sink(base64_proto_id, inflated_args_table,
                                key_to_row);
     std::optional<winscope::DeinterningArgSink> deinterning_sink;
     if (interned_data) {
@@ -306,7 +307,7 @@ base::Status InsertRows(
     std::optional<std::vector<uint32_t>> fields_per_row;
     if (!allowed_fields) {
       fields_per_row = util::winscope_proto_mapping::GetAllowedFieldsPerRow(
-          table_name, static_table, i, string_pool);
+          table_name, container_type);
       allowed_fields_per_row =
           fields_per_row ? &fields_per_row.value() : nullptr;
     }
@@ -316,12 +317,12 @@ base::Status InsertRows(
         allowed_fields ? allowed_fields : allowed_fields_per_row, env, sink,
         nullptr, true));
   }
-  return base::OkStatus();
+  return stmt.status();
 }
 
 WinscopeProtoToArgsWithDefaults::Cursor::Cursor(
     StringPool* string_pool,
-    const PerfettoSqlConnection* connection,
+    PerfettoSqlConnection* connection,
     TraceProcessorContext* context)
     : string_pool_(string_pool),
       engine_(connection),
@@ -342,9 +343,7 @@ bool WinscopeProtoToArgsWithDefaults::Cursor::Run(
   if (table_name_str.substr(0, 12) != "__intrinsic_") {
     table_name_str = "__intrinsic_" + table_name_str;
   }
-  const dataframe::Dataframe* static_table_from_connection =
-      engine_->GetDataframeOrNull(table_name_str);
-  if (!static_table_from_connection) {
+  if (!engine_->GetScannableOrNull(table_name_str)) {
     return OnFailure(
         base::ErrStatus("Failed to find %s table.", table_name_str.c_str()));
   }
@@ -362,10 +361,10 @@ bool WinscopeProtoToArgsWithDefaults::Cursor::Run(
   auto group_id_col_name =
       util::winscope_proto_mapping::GetGroupIdColName(table_name_str);
   auto proto_to_interned_data =
-      GetProtoToInternedData(table_name_str, context_->storage.get());
+      GetProtoToInternedData(table_name_str, engine_, string_pool_);
 
   base::Status insert_status =
-      InsertRows(*static_table_from_connection, &table_, *proto_name,
+      InsertRows(engine_, &table_, *proto_name,
                  allowed_fields ? &allowed_fields.value() : nullptr,
                  group_id_col_name ? &group_id_col_name.value() : nullptr,
                  *context_->descriptor_pool_, string_pool_,
@@ -378,7 +377,7 @@ bool WinscopeProtoToArgsWithDefaults::Cursor::Run(
 
 WinscopeProtoToArgsWithDefaults::WinscopeProtoToArgsWithDefaults(
     StringPool* string_pool,
-    const PerfettoSqlConnection* connection,
+    PerfettoSqlConnection* connection,
     TraceProcessorContext* context)
     : string_pool_(string_pool), engine_(connection), context_(context) {}
 

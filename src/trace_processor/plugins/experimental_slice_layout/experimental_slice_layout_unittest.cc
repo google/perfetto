@@ -21,12 +21,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/plugins/experimental_slice_layout/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
@@ -97,6 +99,17 @@ tables::SliceTable::Id Insert(tables::SliceTable* table,
   return table->Insert(row).id;
 }
 
+struct LayoutRunner {
+  LayoutRunner(StringPool* pool, const tables::SliceTable& slice_table)
+      : scannable(&slice_table.dataframe()), cursor(pool, scannable, &cache) {}
+
+  core::exec::DataframeScannable scannable;
+  std::unordered_map<StringPool::Id,
+                     std::vector<ExperimentalSliceLayout::CachedRow>>
+      cache;
+  ExperimentalSliceLayout::Cursor cursor;
+};
+
 TEST(ExperimentalSliceLayoutTest, SingleRow) {
   StringPool pool;
   tables::SliceTable slice_table(&pool);
@@ -105,9 +118,8 @@ TEST(ExperimentalSliceLayoutTest, SingleRow) {
   Insert(&slice_table, 1 /*ts*/, 5 /*dur*/, 1 /*track_id*/, name,
          std::nullopt /*parent*/);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -124,9 +136,8 @@ TEST(ExperimentalSliceLayoutTest, DoubleRow) {
                    std::nullopt);
   Insert(&slice_table, 1 /*ts*/, 5 /*dur*/, 1 /*track_id*/, name, id);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -148,9 +159,8 @@ TEST(ExperimentalSliceLayoutTest, MultipleRows) {
   auto e = Insert(&slice_table, 1 /*ts*/, 1 /*dur*/, 1 /*track_id*/, name, d);
   base::ignore_result(e);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -179,9 +189,8 @@ TEST(ExperimentalSliceLayoutTest, MultipleTracks) {
   base::ignore_result(b);
   base::ignore_result(y);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -215,9 +224,8 @@ TEST(ExperimentalSliceLayoutTest, MultipleTracksWithGap) {
   base::ignore_result(q);
   base::ignore_result(y);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -259,9 +267,8 @@ TEST(ExperimentalSliceLayoutTest, PreviousGroupFullyNested) {
   auto s = Insert(&slice_table, 3 /*ts*/, 1 /*dur*/, 3 /*track_id*/, name, r);
   base::ignore_result(s);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2,3")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -295,9 +302,8 @@ TEST(ExperimentalSliceLayoutTest, WideShallowGroupDoesNotWedgeTree) {
   auto t3 = Insert(&slice_table, 2 /*ts*/, 4 /*dur*/, 2 /*track_id*/, name, t2);
   base::ignore_result(t3);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -330,9 +336,8 @@ TEST(ExperimentalSliceLayoutTest, FilterOutTracks) {
   base::ignore_result(b);
   base::ignore_result(q);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -354,9 +359,8 @@ TEST(ExperimentalSliceLayoutTest, SameStartLongerSpanPlacedAboveShorter) {
   Insert(&slice_table, 4 /*ts*/, 2 /*dur*/, 1 /*track_id*/, name, std::nullopt);
   Insert(&slice_table, 1 /*ts*/, 5 /*dur*/, 2 /*track_id*/, name, std::nullopt);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -375,9 +379,8 @@ TEST(ExperimentalSliceLayoutTest, SameStartThreeWayTieOrderedLongestFirst) {
   Insert(&slice_table, 1 /*ts*/, 4 /*dur*/, 2 /*track_id*/, name, std::nullopt);
   Insert(&slice_table, 1 /*ts*/, 6 /*dur*/, 3 /*track_id*/, name, std::nullopt);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2,3")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -400,9 +403,8 @@ TEST(ExperimentalSliceLayoutTest, SameStartTallestStillBeatsLonger) {
                    std::nullopt);
   Insert(&slice_table, 1 /*ts*/, 2 /*dur*/, 2 /*track_id*/, name, t0);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   bool res = cursor->Run({SqlValue::String("1,2")});
   EXPECT_TRUE(res);
   ExpectOutput(slice_table, *cursor->dataframe(), R"(
@@ -422,9 +424,8 @@ TEST(ExperimentalSliceLayoutTest, SameStartIncompleteSpanPlacedAboveFinite) {
   auto incomplete_id = Insert(&slice_table, 1 /*ts*/, -1 /*dur*/,
                               2 /*track_id*/, name, std::nullopt);
 
-  ExperimentalSliceLayout gen(&pool, &slice_table);
-
-  auto cursor = gen.MakeCursor();
+  LayoutRunner runner(&pool, slice_table);
+  auto* cursor = &runner.cursor;
   ASSERT_TRUE(cursor->Run({SqlValue::String("1,2")}));
 
   constexpr auto kSpec = tables::ExperimentalSliceLayoutTable::kSpec;

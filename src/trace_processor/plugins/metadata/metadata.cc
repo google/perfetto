@@ -35,12 +35,12 @@ namespace {
 
 void ReportValue(sqlite3_context* ctx,
                  const TraceStorage* storage,
-                 const tables::MetadataTable::ConstRowReference& rr) {
-  if (rr.str_value().has_value()) {
-    sqlite::result::StaticString(ctx,
-                                 storage->GetString(*rr.str_value()).c_str());
-  } else if (rr.int_value().has_value()) {
-    sqlite::result::Long(ctx, *rr.int_value());
+                 const tables::MetadataTable::ConstCursor& cursor) {
+  PERFETTO_DCHECK(cursor.scannable()->string_pool() == &storage->string_pool());
+  if (auto str_value = cursor.str_value(); str_value.has_value()) {
+    sqlite::result::StaticString(ctx, storage->GetString(*str_value).c_str());
+  } else if (auto int_value = cursor.int_value(); int_value.has_value()) {
+    sqlite::result::Long(ctx, *int_value);
   } else {
     sqlite::result::Null(ctx);
   }
@@ -60,9 +60,7 @@ void ExtractMetadata::Step(sqlite3_context* ctx, int, sqlite3_value** argv) {
   cursor.SetFilterValueUnchecked(0, name);
   cursor.Execute();
   if (!cursor.Eof()) {
-    ReportValue(ctx, user_data->storage,
-                user_data->storage
-                    ->metadata_table()[cursor.ToRowNumber().row_number()]);
+    ReportValue(ctx, user_data->storage, cursor);
   }
 }
 
@@ -83,9 +81,7 @@ void ExtractMetadataForMachine::Step(sqlite3_context* ctx,
   cursor.SetFilterValueUnchecked(1, machine_id);
   cursor.Execute();
   if (!cursor.Eof()) {
-    ReportValue(ctx, user_data->storage,
-                user_data->storage
-                    ->metadata_table()[cursor.ToRowNumber().row_number()]);
+    ReportValue(ctx, user_data->storage, cursor);
   }
 }
 
@@ -106,9 +102,7 @@ void ExtractMetadataForTrace::Step(sqlite3_context* ctx,
   cursor.SetFilterValueUnchecked(1, trace_id);
   cursor.Execute();
   if (!cursor.Eof()) {
-    ReportValue(ctx, user_data->storage,
-                user_data->storage
-                    ->metadata_table()[cursor.ToRowNumber().row_number()]);
+    ReportValue(ctx, user_data->storage, cursor);
   }
 }
 
@@ -132,9 +126,7 @@ void ExtractExactMetadata::Step(sqlite3_context* ctx,
   cursor.SetFilterValueUnchecked(2, trace_id);
   cursor.Execute();
   if (!cursor.Eof()) {
-    ReportValue(ctx, user_data->storage,
-                user_data->storage
-                    ->metadata_table()[cursor.ToRowNumber().row_number()]);
+    ReportValue(ctx, user_data->storage, cursor);
   }
 }
 
@@ -144,17 +136,17 @@ namespace {
 class MetadataPlugin : public Plugin<MetadataPlugin> {
  public:
   ~MetadataPlugin() override;
-  void RegisterFunctions(PerfettoSqlConnection*,
+  void RegisterFunctions(PerfettoSqlConnection* connection,
                          std::vector<FunctionRegistration>& out) override {
     auto* s = trace_context_->storage.get();
     out.push_back(MakeFunctionRegistration<ExtractMetadata>(
-        std::make_unique<ExtractMetadata::Context>(s)));
+        std::make_unique<ExtractMetadata::Context>(connection, s)));
     out.push_back(MakeFunctionRegistration<ExtractMetadataForMachine>(
-        std::make_unique<ExtractMetadataForMachine::Context>(s)));
+        std::make_unique<ExtractMetadataForMachine::Context>(connection, s)));
     out.push_back(MakeFunctionRegistration<ExtractMetadataForTrace>(
-        std::make_unique<ExtractMetadataForTrace::Context>(s)));
+        std::make_unique<ExtractMetadataForTrace::Context>(connection, s)));
     out.push_back(MakeFunctionRegistration<ExtractExactMetadata>(
-        std::make_unique<ExtractExactMetadata::Context>(s)));
+        std::make_unique<ExtractExactMetadata::Context>(connection, s)));
   }
 };
 MetadataPlugin::~MetadataPlugin() = default;

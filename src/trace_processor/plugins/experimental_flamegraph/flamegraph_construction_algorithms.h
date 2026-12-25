@@ -49,12 +49,14 @@ std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildHeapGraphFlamegraph(
     UniquePid upid);
 
 std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildHeapProfileFlamegraph(
+    const PerfettoSqlConnection* connection,
     TraceStorage* storage,
     UniquePid upid,
     int64_t timestamp);
 
 std::unique_ptr<tables::ExperimentalFlamegraphTable>
 BuildNativeCallStackSamplingFlamegraph(
+    const PerfettoSqlConnection* connection,
     TraceStorage* storage,
     std::optional<UniquePid> upid,
     std::optional<std::string> upid_group,

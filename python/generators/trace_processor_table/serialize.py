@@ -459,6 +459,9 @@ class {self.table_name} {{
     RowNumber ToRowNumber() const {{
       return RowNumber{{cursor_.RowIndex()}};
     }}
+    const core::exec::Scannable* scannable() const {{
+      return cursor_.scannable();
+    }}
     void Reset() {{ cursor_.Reset(); }}
     {cursor_getter}
 
@@ -600,6 +603,15 @@ class {self.table_name} {{
       return std::nullopt;
     }}
     return Id{{static_cast<uint32_t>(value)}};
+  }}
+
+  static ConstCursor CreateCursor(
+      const core::exec::Scannable& scannable,
+      std::vector<dataframe::FilterSpec> filters = {{}},
+      std::vector<dataframe::SortSpec> sorts = {{}},
+      std::vector<uint32_t> output_columns = {{}}) {{
+    return ConstCursor(scannable, std::move(filters), std::move(sorts),
+                       std::move(output_columns));
   }}
 
   ConstCursor CreateCursor(

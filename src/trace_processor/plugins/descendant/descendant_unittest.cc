@@ -21,6 +21,7 @@
 #include <optional>
 
 #include "perfetto/trace_processor/basic_types.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/plugins/ancestor/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
@@ -35,15 +36,16 @@ TEST(Descendant, SliceTableNullConstraint) {
   // because the source is empty.
   TraceStorage storage;
   storage.mutable_slice_table()->Insert({});
+  core::exec::DataframeScannable scannable(&storage.slice_table().dataframe());
 
-  Descendant generator{Descendant::Type::kSlice, &storage};
-  auto cursor = generator.MakeCursor();
+  Descendant::Cursor cursor(Descendant::Type::kSlice,
+                            storage.mutable_string_pool(), scannable);
 
   // Check that if we pass start_id = NULL as a constraint, we correctly return
   // an empty table.
-  bool res = cursor->Run({SqlValue()});
+  bool res = cursor.Run({SqlValue()});
   ASSERT_TRUE(res);
-  ASSERT_EQ(cursor->dataframe()->row_count(), 0u);
+  ASSERT_EQ(cursor.dataframe()->row_count(), 0u);
 }
 
 // Regression test: a child instant slice at the exact boundary between its
@@ -83,19 +85,20 @@ TEST(Descendant, BoundaryInstantSliceNotDescendantOfUncle) {
   uncle_row.parent_id = std::nullopt;
   auto uncle_id = slices->Insert(uncle_row).id;
 
-  Descendant generator{Descendant::Type::kSlice, &storage};
+  core::exec::DataframeScannable scannable(&storage.slice_table().dataframe());
 
   // descendant_slice(parent) should include the child.
   {
-    auto cursor = generator.MakeCursor();
-    bool res = cursor->Run({SqlValue::Long(parent_id.value)});
+    Descendant::Cursor cursor(Descendant::Type::kSlice,
+                              storage.mutable_string_pool(), scannable);
+    bool res = cursor.Run({SqlValue::Long(parent_id.value)});
     ASSERT_TRUE(res);
-    const auto* df = cursor->dataframe();
+    const auto* df = cursor.dataframe();
     bool found_child = false;
     for (uint32_t i = 0; i < df->row_count(); ++i) {
       auto id = df->GetCellUnchecked<tables::SliceSubsetTable::ColumnIndex::id>(
           tables::SliceSubsetTable::kSpec, i);
-      if (SliceId(id) == child_id) {
+      if (tables::SliceTable::Id(id) == child_id) {
         found_child = true;
       }
     }
@@ -104,15 +107,16 @@ TEST(Descendant, BoundaryInstantSliceNotDescendantOfUncle) {
 
   // descendant_slice(uncle) should NOT include the child.
   {
-    auto cursor = generator.MakeCursor();
-    bool res = cursor->Run({SqlValue::Long(uncle_id.value)});
+    Descendant::Cursor cursor(Descendant::Type::kSlice,
+                              storage.mutable_string_pool(), scannable);
+    bool res = cursor.Run({SqlValue::Long(uncle_id.value)});
     ASSERT_TRUE(res);
-    const auto* df = cursor->dataframe();
+    const auto* df = cursor.dataframe();
     bool found_child = false;
     for (uint32_t i = 0; i < df->row_count(); ++i) {
       auto id = df->GetCellUnchecked<tables::SliceSubsetTable::ColumnIndex::id>(
           tables::SliceSubsetTable::kSpec, i);
-      if (SliceId(id) == child_id) {
+      if (tables::SliceTable::Id(id) == child_id) {
         found_child = true;
       }
     }

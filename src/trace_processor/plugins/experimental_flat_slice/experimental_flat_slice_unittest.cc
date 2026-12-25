@@ -21,6 +21,7 @@
 
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/dataframe_scannable.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/tables/slice_tables_py.h"
 #include "test/gtest_and_gmock.h"
@@ -110,7 +111,9 @@ TEST(ExperimentalFlatSlice, Smoke) {
   // Populate the table.
   inserter.Populate(table);
 
-  auto out = ExperimentalFlatSlice::ComputeFlatSliceTable(table, &pool, 0, 400);
+  core::exec::DataframeScannable scannable(&table.dataframe());
+  auto out =
+      ExperimentalFlatSlice::ComputeFlatSliceTable(scannable, &pool, 0, 400);
   TableAsserter asserter(out.get());
 
   // Track 1's slices.
@@ -189,8 +192,9 @@ TEST(ExperimentalFlatSlice, Bounds) {
   // Populate the table.
   inserter.Populate(table);
 
-  auto out =
-      ExperimentalFlatSlice::ComputeFlatSliceTable(table, &pool, start, end);
+  core::exec::DataframeScannable scannable(&table.dataframe());
+  auto out = ExperimentalFlatSlice::ComputeFlatSliceTable(scannable, &pool,
+                                                          start, end);
   TableAsserter asserter(out.get());
 
   // Track 1's slices.

@@ -17,6 +17,7 @@
 
 #include <optional>
 
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_value.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -30,11 +31,15 @@ struct ExtractMetadata : public sqlite::Function<ExtractMetadata> {
   static constexpr int kArgCount = 1;
 
   struct Context {
-    explicit Context(const TraceStorage* s)
+    Context(PerfettoSqlConnection* conn, const TraceStorage* s)
         : storage(s),
-          cursor(s->metadata_table().CreateCursor(
+          cursor(tables::MetadataTable::CreateCursor(
+              conn->GetScannable(tables::MetadataTable::Name()),
               {dataframe::FilterSpec{tables::MetadataTable::ColumnIndex::name,
-                                     0, dataframe::Eq{}, std::nullopt}})) {}
+                                     0, dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::MetadataTable::ColumnIndex::str_value,
+               tables::MetadataTable::ColumnIndex::int_value})) {}
     const TraceStorage* storage;
     tables::MetadataTable::ConstCursor cursor;
   };
@@ -51,14 +56,18 @@ struct ExtractMetadataForMachine
   static constexpr int kArgCount = 2;
 
   struct Context {
-    explicit Context(const TraceStorage* s)
+    Context(PerfettoSqlConnection* conn, const TraceStorage* s)
         : storage(s),
-          cursor(s->metadata_table().CreateCursor(
+          cursor(tables::MetadataTable::CreateCursor(
+              conn->GetScannable(tables::MetadataTable::Name()),
               {dataframe::FilterSpec{tables::MetadataTable::ColumnIndex::name,
                                      0, dataframe::Eq{}, std::nullopt},
                dataframe::FilterSpec{
                    tables::MetadataTable::ColumnIndex::machine_id, 1,
-                   dataframe::Eq{}, std::nullopt}})) {}
+                   dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::MetadataTable::ColumnIndex::str_value,
+               tables::MetadataTable::ColumnIndex::int_value})) {}
     const TraceStorage* storage;
     tables::MetadataTable::ConstCursor cursor;
   };
@@ -75,14 +84,18 @@ struct ExtractMetadataForTrace
   static constexpr int kArgCount = 2;
 
   struct Context {
-    explicit Context(const TraceStorage* s)
+    Context(PerfettoSqlConnection* conn, const TraceStorage* s)
         : storage(s),
-          cursor(s->metadata_table().CreateCursor(
+          cursor(tables::MetadataTable::CreateCursor(
+              conn->GetScannable(tables::MetadataTable::Name()),
               {dataframe::FilterSpec{tables::MetadataTable::ColumnIndex::name,
                                      0, dataframe::Eq{}, std::nullopt},
                dataframe::FilterSpec{
                    tables::MetadataTable::ColumnIndex::trace_id, 1,
-                   dataframe::Eq{}, std::nullopt}})) {}
+                   dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::MetadataTable::ColumnIndex::str_value,
+               tables::MetadataTable::ColumnIndex::int_value})) {}
     const TraceStorage* storage;
     tables::MetadataTable::ConstCursor cursor;
   };
@@ -98,9 +111,10 @@ struct ExtractExactMetadata : public sqlite::Function<ExtractExactMetadata> {
   static constexpr int kArgCount = 3;
 
   struct Context {
-    explicit Context(const TraceStorage* s)
+    Context(PerfettoSqlConnection* conn, const TraceStorage* s)
         : storage(s),
-          cursor(s->metadata_table().CreateCursor(
+          cursor(tables::MetadataTable::CreateCursor(
+              conn->GetScannable(tables::MetadataTable::Name()),
               {dataframe::FilterSpec{tables::MetadataTable::ColumnIndex::name,
                                      0, dataframe::Eq{}, std::nullopt},
                dataframe::FilterSpec{
@@ -108,7 +122,10 @@ struct ExtractExactMetadata : public sqlite::Function<ExtractExactMetadata> {
                    dataframe::Eq{}, std::nullopt},
                dataframe::FilterSpec{
                    tables::MetadataTable::ColumnIndex::trace_id, 2,
-                   dataframe::Eq{}, std::nullopt}})) {}
+                   dataframe::Eq{}, std::nullopt}},
+              {},
+              {tables::MetadataTable::ColumnIndex::str_value,
+               tables::MetadataTable::ColumnIndex::int_value})) {}
     const TraceStorage* storage;
     tables::MetadataTable::ConstCursor cursor;
   };

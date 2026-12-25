@@ -32,8 +32,10 @@
 #include "perfetto/trace_processor/basic_types.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/specs.h"
+#include "src/trace_processor/core/exec/scannable.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/core/plugin/registration.h"
+#include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/plugins/experimental_flat_slice/experimental_flat_slice_impl.h"
 #include "src/trace_processor/plugins/experimental_flat_slice/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -43,8 +45,9 @@
 
 namespace perfetto::trace_processor {
 
-ExperimentalFlatSlice::Cursor::Cursor(TraceProcessorContext* context)
-    : context_(context), table_(context_->storage->mutable_string_pool()) {}
+ExperimentalFlatSlice::Cursor::Cursor(StringPool* pool,
+                                      const core::exec::Scannable& slice)
+    : pool_(pool), slice_(slice), table_(pool) {}
 
 bool ExperimentalFlatSlice::Cursor::Run(
     const std::vector<SqlValue>& arguments) {
@@ -67,9 +70,7 @@ bool ExperimentalFlatSlice::Cursor::Run(
 
   std::unique_ptr<tables::ExperimentalFlatSliceTable> constructed_table =
       ExperimentalFlatSlice::ComputeFlatSliceTable(
-          context_->storage->slice_table(),
-          context_->storage->mutable_string_pool(), arguments[0].AsLong(),
-          arguments[1].AsLong());
+          slice_, pool_, arguments[0].AsLong(), arguments[1].AsLong());
   if (!constructed_table) {
     return OnFailure(
         base::ErrStatus("Failed to compute ExperimentalFlatSliceTable"));
@@ -78,28 +79,38 @@ bool ExperimentalFlatSlice::Cursor::Run(
   return OnSuccess(&table_.dataframe());
 }
 
-ExperimentalFlatSlice::ExperimentalFlatSlice(TraceProcessorContext* context)
-    : context_(context) {}
+ExperimentalFlatSlice::ExperimentalFlatSlice(StringPool* pool,
+                                             const PerfettoSqlConnection* conn)
+    : pool_(pool), conn_(conn) {}
 
 std::unique_ptr<tables::ExperimentalFlatSliceTable>
-ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
+ExperimentalFlatSlice::ComputeFlatSliceTable(const core::exec::Scannable& slice,
                                              StringPool* pool,
                                              int64_t start_bound,
                                              int64_t end_bound) {
+  PERFETTO_DCHECK(slice.string_pool() == pool);
   std::unique_ptr<tables::ExperimentalFlatSliceTable> out(
       new tables::ExperimentalFlatSliceTable(pool));
 
-  auto insert_slice = [&](uint32_t i, int64_t ts,
+  struct SliceEntry {
+    SliceId id;
+    int64_t ts;
+    int64_t dur;
+    StringId category;
+    StringId name;
+    std::optional<uint32_t> arg_set_id;
+  };
+
+  auto insert_slice = [&](const SliceEntry& s, int64_t ts,
                           tables::TrackTable::Id track_id) {
-    auto rr = slice[i];
     tables::ExperimentalFlatSliceTable::Row row;
     row.ts = ts;
     row.dur = -1;
     row.track_id = track_id;
-    row.category = rr.category();
-    row.name = rr.name();
-    row.arg_set_id = rr.arg_set_id();
-    row.source_id = rr.id();
+    row.category = s.category;
+    row.name = s.name;
+    row.arg_set_id = s.arg_set_id;
+    row.source_id = s.id;
     row.start_bound = start_bound;
     row.end_bound = end_bound;
     return out->Insert(row).row;
@@ -125,26 +136,24 @@ ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
   };
 
   struct ActiveSlice {
-    std::optional<uint32_t> source_row;
+    std::optional<SliceEntry> source;
     uint32_t out_row = std::numeric_limits<uint32_t>::max();
 
-    bool is_sentinel() const { return !source_row; }
+    bool is_sentinel() const { return !source; }
   };
   struct Track {
-    std::vector<uint32_t> parents;
+    std::vector<SliceEntry> parents;
     ActiveSlice active;
     bool initialized = false;
   };
   std::unordered_map<TrackId, Track> tracks;
 
   auto maybe_terminate_active_slice = [&](const Track& t, int64_t fin_ts) {
-    auto rr = slice[t.active.source_row.value()];
-    int64_t ts = rr.ts();
-    int64_t dur = rr.dur();
-    if (dur == -1 || ts + dur > fin_ts)
+    const SliceEntry& s = t.active.source.value();
+    if (s.dur == -1 || s.ts + s.dur > fin_ts)
       return false;
 
-    terminate_slice(t.active.out_row, ts + dur);
+    terminate_slice(t.active.out_row, s.ts + s.dur);
     return true;
   };
 
@@ -169,7 +178,7 @@ ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
 
     // Next, add any parents as appropriate.
     for (int64_t i = static_cast<int64_t>(t.parents.size()) - 1; i >= 0; --i) {
-      uint32_t source_row = t.parents[static_cast<size_t>(i)];
+      SliceEntry source = t.parents[static_cast<size_t>(i)];
       t.parents.pop_back();
 
       auto rr = (*out)[t.active.out_row];
@@ -177,9 +186,8 @@ ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
       int64_t active_dur = rr.dur();
       PERFETTO_DCHECK(active_dur != -1);
 
-      t.active.source_row = source_row;
-      t.active.out_row =
-          insert_slice(source_row, active_ts + active_dur, track_id);
+      t.active.source = source;
+      t.active.out_row = insert_slice(source, active_ts + active_dur, track_id);
 
       if (!maybe_terminate_active_slice(t, fin_ts))
         break;
@@ -202,31 +210,34 @@ ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
       return;
 
     // Otherwise, Add a sentinel slice after the end of the active slice.
-    t.active.source_row = std::nullopt;
+    t.active.source = std::nullopt;
     t.active.out_row = insert_sentinel(ts + dur, track_id);
   };
 
-  for (auto it = slice.IterateRows(); it; ++it) {
-    // TODO(lalitm): this can be optimized using a O(logn) lower bound/filter.
-    // Not adding for now as a premature optimization but may be needed down the
-    // line.
-    int64_t ts = it.ts();
-    if (ts < start_bound)
-      continue;
-
-    if (ts >= end_bound)
-      break;
+  using CI = tables::SliceTable::ColumnIndex;
+  auto cursor = tables::SliceTable::CreateCursor(
+      slice,
+      {dataframe::FilterSpec{CI::ts, 0, dataframe::Ge{}, std::nullopt},
+       dataframe::FilterSpec{CI::ts, 1, dataframe::Lt{}, std::nullopt}},
+      {},
+      {CI::id, CI::ts, CI::dur, CI::track_id, CI::category, CI::name, CI::depth,
+       CI::arg_set_id});
+  cursor.SetFilterValueUnchecked(0, start_bound);
+  cursor.SetFilterValueUnchecked(1, end_bound);
+  for (cursor.Execute(); !cursor.Eof(); cursor.Next()) {
+    int64_t ts = cursor.ts();
+    int64_t dur = cursor.dur();
 
     // Ignore instants as they don't factor into flat slice at all.
-    if (it.dur() == 0)
+    if (dur == 0)
       continue;
 
-    TrackId track_id = it.track_id();
+    TrackId track_id = cursor.track_id();
     Track& track = tracks[track_id];
 
     // Initialize the track (if needed) by adding a sentinel slice starting at
     // start_bound.
-    bool is_root = it.depth() == 0;
+    bool is_root = cursor.depth() == 0;
     if (!track.initialized) {
       // If we are uninitialized and our start box picks up slices mid way
       // through startup, wait until we reach a root slice.
@@ -244,16 +255,21 @@ ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
 
     // If our current slice has a parent, that must be the current active slice.
     if (!is_root) {
-      track.parents.push_back(*track.active.source_row);
+      track.parents.push_back(*track.active.source);
     }
 
     // The depth of our slice should also match the depth of the parent stack
     // (after adding the previous slice).
-    PERFETTO_DCHECK(track.parents.size() == it.depth());
+    PERFETTO_DCHECK(track.parents.size() == cursor.depth());
 
-    track.active.source_row = it.row_number().row_number();
-    track.active.out_row =
-        insert_slice(it.row_number().row_number(), ts, track_id);
+    SliceEntry entry{cursor.id(),
+                     ts,
+                     dur,
+                     cursor.category().value_or(kNullStringId),
+                     cursor.name().value_or(kNullStringId),
+                     cursor.arg_set_id()};
+    track.active.source = entry;
+    track.active.out_row = insert_slice(entry, ts, track_id);
   }
 
   for (const auto& track : tracks) {
@@ -273,7 +289,8 @@ ExperimentalFlatSlice::ComputeFlatSliceTable(const tables::SliceTable& slice,
 
 std::unique_ptr<StaticTableFunction::Cursor>
 ExperimentalFlatSlice::MakeCursor() {
-  return std::make_unique<Cursor>(context_);
+  return std::make_unique<Cursor>(
+      pool_, conn_->GetScannable(tables::SliceTable::Name()));
 }
 
 dataframe::DataframeSpec ExperimentalFlatSlice::CreateSpec() {
@@ -296,9 +313,10 @@ class ExperimentalFlatSlicePlugin : public Plugin<ExperimentalFlatSlicePlugin> {
   ~ExperimentalFlatSlicePlugin() override;
 
   void RegisterStaticTableFunctions(
-      PerfettoSqlConnection*,
+      PerfettoSqlConnection* connection,
       std::vector<std::unique_ptr<StaticTableFunction>>& fns) override {
-    fns.emplace_back(std::make_unique<ExperimentalFlatSlice>(trace_context_));
+    fns.emplace_back(std::make_unique<ExperimentalFlatSlice>(
+        trace_context_->storage->mutable_string_pool(), connection));
   }
 };
 

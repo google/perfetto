@@ -391,13 +391,13 @@ bool ExperimentalFlamegraph::Cursor::Run(
             "experimental_flamegraph: ts and upid must be present for heap "
             "profile"));
       }
-      constructed_table = BuildHeapProfileFlamegraph(context_->storage.get(),
-                                                     *values.upid, *values.ts);
+      constructed_table = BuildHeapProfileFlamegraph(
+          connection_, context_->storage.get(), *values.upid, *values.ts);
       break;
     }
     case ProfileType::kPerf: {
       constructed_table = BuildNativeCallStackSamplingFlamegraph(
-          context_->storage.get(), values.upid, values.upid_group,
+          connection_, context_->storage.get(), values.upid, values.upid_group,
           values.time_constraints);
       break;
     }
