@@ -88,6 +88,11 @@ class DataframeWindows {
     return {lent_.data(), buffers_.data(), static_cast<uint32_t>(lent_.size())};
   }
 
+  // Points `out` at a window holding `rows`, keeping only them, if `rows`
+  // increase within kMaxBatchRows of the first. Returns false, leaving `out`
+  // as it was, otherwise.
+  bool LendRows(base::Span<const uint32_t> rows, RowBatch& out);
+
   // Fills `out` with copies of the values at `rows`, in buffers taken from
   // `context`. A non-null id column is lent `rows` itself if
   // `rows_outlive_run`; otherwise it, and a nullable one, become stored
@@ -105,6 +110,8 @@ class DataframeWindows {
   // By column, the view and buffer of the values last gathered.
   FlexVector<ColumnView> gathered_;
   std::vector<ColumnBuffer> gathered_buffers_;
+  // Where each row LendRows() keeps is in its window.
+  FlexVector<uint32_t> positions_;
   // By column, its prefix popcount if one was built.
   std::vector<Slab<uint32_t>> popcounts_;
 };
@@ -155,9 +162,9 @@ class RangeReader {
   ReadDirection direction_ = Forwards{};
 };
 
-// Reads a list of a dataframe's rows, in list order, a batch at a time. Each
-// batch is a window over a strictly increasing run of the rows, with a
-// selection keeping them, so nothing is copied.
+// Reads a list of a dataframe's rows, in list order, a batch at a time. A
+// batch of strictly increasing rows is a window with a selection keeping
+// them, so nothing is copied; any other batch is copied.
 class RowListReader {
  public:
   // `context` provides the buffers the rows are copied into, and the
@@ -184,8 +191,10 @@ class RowListReader {
     }
     auto count =
         static_cast<uint32_t>(std::min<ptrdiff_t>(kMaxBatchRows, end_ - next_));
-    windows_->Gather(base::Span<const uint32_t>(next_, next_ + count),
-                     rows_outlive_run_, *context_, out);
+    base::Span<const uint32_t> rows(next_, next_ + count);
+    if (!windows_->LendRows(rows, out)) {
+      windows_->Gather(rows, rows_outlive_run_, *context_, out);
+    }
     next_ += count;
     out.SetLast(next_ == end_);
     return true;
@@ -334,8 +343,9 @@ class SortedScan final : public Source {
 // Any other condition is left to a Filter after the scan. The searches run once
 // per run, on the first GetData(). The columns must be finalized.
 //
-// The rows an index finds are rarely near one another, so their values are
-// copied into each batch rather than lent: every column is flat.
+// A batch of rows in increasing order, as equal keys of an index are, is
+// lent as a window, its sparse columns lent sparse. The rows of any other
+// batch are copied: every column is flat.
 class IndexScan final : public Source {
  public:
   static constexpr char kType = 0;

@@ -270,6 +270,8 @@ class RowBatch {
 
   uint32_t column_count() const { return column_count_; }
   const ColumnView& column(uint32_t column) const { return columns_[column]; }
+  // The columns, valid until the batch's columns next change.
+  const ColumnView* columns() const { return columns_; }
 
   // The buffer `column` is onto, null if it borrows its storage.
   const ColumnBuffer& buffer(uint32_t column) const {

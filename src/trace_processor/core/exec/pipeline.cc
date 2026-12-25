@@ -43,6 +43,7 @@ constexpr size_t kTransformStep =
 
 Pipeline::Pipeline(const Source& source, FlexVector<Step> steps)
     : source_(source), steps_(std::move(steps)) {
+  has_own_batches_ = true;
   segments_.push_back({-1, nullptr, 0, 0});
   for (uint32_t i = 0; i < steps_.size(); ++i) {
     if (steps_[i].index() == kTransformStep) {
@@ -111,7 +112,7 @@ void Pipeline::Rewind(OperatorState& state) const {
 // segment, and that segment's transforms. Limits, combining, cancellation and
 // failure are NextSlow()'s.
 // Out of line, so GetData calls it rather than holding a copy.
-RowBatch* Pipeline::Next(RowBatch&, OperatorState& state) const {
+RowBatch* Pipeline::NextOwnBatch(OperatorState& state) const {
   return Next(state);
 }
 
@@ -278,7 +279,7 @@ RowBatch* Pipeline::StartNext(uint32_t segment, State& s) const {
 bool Pipeline::GetData(RowBatch& out, OperatorState& state) const {
   // Releases the caller's last batch first, so its storage can be reused.
   out.Reset();
-  RowBatch* batch = Next(out, state);
+  RowBatch* batch = Next(state);
   if (!batch) {
     out.Reset();
     return false;
@@ -465,6 +466,9 @@ bool RowCursor::Pull() {
       if (PERFETTO_UNLIKELY(may_be_in_place_)) {
         in_place_ = source_.InPlace(*state_);
       }
+      // Locate() moves these only for rows read in place.
+      current_ = batch_;
+      columns_ = batch_->columns();
       Locate();
       return true;
     }
