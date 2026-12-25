@@ -31,6 +31,7 @@ import {ThreadSliceDetailsPanel} from '../../components/details/thread_slice_det
 import {Gpu} from '../../components/gpu';
 import {getMachineCount} from '../../public/utils';
 import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
+import GpuPlugin from '../dev.perfetto.Gpu';
 
 function getProcessDisplayName(
   name: string | null,
@@ -65,7 +66,23 @@ type GpuSliceDataset = SourceDataset<{
 // args extracted once rather than per slice in every leaf query. Only integer
 // args identify a CUDA/HIP stream; other values (e.g. Kineto's string stream
 // names) count as absent, which also keeps each column single-typed.
-async function createGpuSliceTable(engine: Engine) {
+async function createGpuSliceTable(
+  engine: Engine,
+  claimedLogicalQueuesTable?: string,
+) {
+  const unclaimedFilter =
+    claimedLogicalQueuesTable !== undefined
+      ? `AND (
+          s.logical_queue_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ${claimedLogicalQueuesTable} c
+            WHERE c.upid = s.upid
+              AND c.track_id = s.track_id
+              AND c.logical_queue_id = s.logical_queue_id
+          )
+        )`
+      : '';
   return createPerfettoTable({
     engine,
     as: `
@@ -82,18 +99,19 @@ async function createGpuSliceTable(engine: Engine) {
         iif(typeof(stream) = 'integer', stream, NULL) AS stream
       FROM (
         SELECT
-          id,
-          name,
-          ts,
-          dur,
-          track_id,
-          upid,
-          hw_queue_id,
-          context_id,
-          extract_arg(arg_set_id, 'device') AS device,
-          extract_arg(arg_set_id, 'stream') AS stream
-        FROM gpu_slice
-        WHERE upid IS NOT NULL
+          s.id,
+          s.name,
+          s.ts,
+          s.dur,
+          s.track_id,
+          s.upid,
+          s.hw_queue_id,
+          s.context_id,
+          extract_arg(s.arg_set_id, 'device') AS device,
+          extract_arg(s.arg_set_id, 'stream') AS stream
+        FROM gpu_slice s
+        WHERE s.upid IS NOT NULL
+          ${unclaimedFilter}
       )
     `,
   });
@@ -443,12 +461,17 @@ async function discoverApiTracks(
 
 export default class implements PerfettoPlugin {
   static readonly id = 'dev.perfetto.GpuByProcess';
-  static readonly dependencies = [ProcessThreadGroupsPlugin];
+  static readonly dependencies = [ProcessThreadGroupsPlugin, GpuPlugin];
 
   async onTraceLoad(ctx: Trace): Promise<void> {
     // Only needed until every leaf is materialized below.
     await using trash = new AsyncDisposableStack();
-    const sliceTable = trash.use(await createGpuSliceTable(ctx.engine)).name;
+    const claimedTable = ctx.plugins
+      .getPlugin(GpuPlugin)
+      .getClaimedLogicalQueuesTable();
+    const sliceTable = trash.use(
+      await createGpuSliceTable(ctx.engine, claimedTable),
+    ).name;
     const numMachines = await getMachineCount(ctx.engine);
     const apiTracks = await discoverApiTracks(ctx, sliceTable);
     const fallbackTracks = await discoverFallbackTracks(
