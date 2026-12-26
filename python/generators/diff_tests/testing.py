@@ -17,7 +17,7 @@ import inspect
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional, Union
 
 from google.protobuf import text_format
@@ -124,9 +124,13 @@ class Tar:
   `tar`: it uses PAX extended headers and terminates the numeric header fields
   (e.g. size) with a trailing space rather than a NUL, exactly as libarchive
   does. This exercises the parser's handling of such archives.
+
+  `symlinks` maps the path of each symlink in the archive to its target. They
+  are written before the members.
   """
   members: dict[str, Union[str, bytes, 'TextProto', Path, DataPath]]
   macos_style: bool = False
+  symlinks: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

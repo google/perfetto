@@ -67,6 +67,8 @@ Unreleased:
      They now match SQLite.
    * Added import of the memcg values recorded by the `linux.cgroup` data
      source, as counter tracks per cgroup.
+   * Fixed a crash when opening tar archives which contain symlinks or other
+     entries without content.
   UI:
    * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
      `Embedder.branding.badge`. `Embedder.branding` can also replace the
