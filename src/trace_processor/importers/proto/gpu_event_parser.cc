@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -473,22 +474,26 @@ void GpuEventParser::InsertCustomCounterGroups(
 void GpuEventParser::PushGpuCounterValue(
     int64_t ts,
     double value,
+    std::optional<double> weight,
     TrackId track_id,
     bool forwards_looking,
     std::optional<tables::CounterTable::Id>* last_id) {
-  if (forwards_looking) {
-    *last_id = context_->event_tracker->PushCounter(ts, value, track_id);
-    return;
-  }
-  // Backwards-looking: the value applies to the interval *ending* at |ts|, so
-  // push a placeholder (0) at |ts| and retroactively set the previous event's
-  // value to the reported value.
-  auto id = context_->event_tracker->PushCounter(ts, 0, track_id);
-  if (*last_id) {
-    auto row = (*context_->storage->mutable_counter_table())[**last_id];
+  // Forwards-looking values and weights apply to the interval starting at
+  // `ts`; backwards-looking ones apply to the interval ending at `ts`, so push
+  // a placeholder (0) at `ts` and retroactively attach them to `*last_id`.
+  auto counter_id = context_->event_tracker->PushCounter(
+      ts, forwards_looking ? value : 0.0, track_id);
+  std::optional<tables::CounterTable::Id> sample_id =
+      forwards_looking ? counter_id : *last_id;
+  if (sample_id && !forwards_looking) {
+    auto row = (*context_->storage->mutable_counter_table())[*sample_id];
     row.set_value(value);
   }
-  *last_id = id;
+  if (sample_id && weight) {
+    context_->storage->mutable_gpu_counter_weight_table()->Insert(
+        {*sample_id, *weight});
+  }
+  *last_id = counter_id;
 }
 
 void GpuEventParser::PushGpuCounterValues(
@@ -519,6 +524,16 @@ void GpuEventParser::PushGpuCounterValues(
     double counter_val = counter.has_int_value()
                              ? static_cast<double>(counter.int_value())
                              : counter.double_value();
+    std::optional<double> sample_weight;
+    if (counter.has_weight()) {
+      double candidate_weight = counter.weight();
+      if (std::isfinite(candidate_weight) && candidate_weight >= 0.0) {
+        sample_weight = candidate_weight;
+      } else {
+        context_->stats_tracker->IncrementStats(
+            stats::gpu_counters_invalid_weight);
+      }
+    }
     auto [last_it, inserted] =
         gpu_counter_last_id_.Insert(info->track_id, std::nullopt);
     if (inserted) {
@@ -531,8 +546,8 @@ void GpuEventParser::PushGpuCounterValues(
         }
       }
     }
-    PushGpuCounterValue(ts, counter_val, info->track_id, info->forwards_looking,
-                        &*last_it);
+    PushGpuCounterValue(ts, counter_val, sample_weight, info->track_id,
+                        info->forwards_looking, &*last_it);
   }
 }
 

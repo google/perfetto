@@ -14135,6 +14135,13 @@ message GpuCounterEvent {
       int64 int_value = 2;
       double double_value = 3;
     }
+
+    // Optional non-negative weight for VALUE_TYPE_PERCENT or VALUE_TYPE_RATIO
+    // counters averaged over a time range: sum(value * weight) / sum(weight).
+    // For example, a "cycles per fragment" sample can report the shaded
+    // fragment count for that interval. A weight of 0 is valid (e.g. an idle
+    // interval) and distinguishes a zero-weight sample from an unset one.
+    optional double weight = 4;
   }
   repeated GpuCounter counters = 2;
 
