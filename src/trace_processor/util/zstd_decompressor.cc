@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "perfetto/base/build_config.h"
 #include "perfetto/base/logging.h"
@@ -91,6 +92,15 @@ size_t ZstdDecompressor::AvailIn() const {
   return in_size_ - in_pos_;
 }
 
+std::optional<uint64_t> ZstdDecompressor::PeekFrameContentSize() const {
+  unsigned long long size =
+      ZSTD_getFrameContentSize(in_data_ + in_pos_, in_size_ - in_pos_);
+  if (size == ZSTD_CONTENTSIZE_UNKNOWN || size == ZSTD_CONTENTSIZE_ERROR) {
+    return std::nullopt;
+  }
+  return size;
+}
+
 void ZstdDecompressor::Deleter::operator()(ZSTD_DCtx_s* stream) const {
   ZSTD_freeDStream(stream);
 }
@@ -105,6 +115,9 @@ ZstdDecompressor::Result ZstdDecompressor::ExtractOutput(uint8_t*, size_t) {
 }
 size_t ZstdDecompressor::AvailIn() const {
   return 0;
+}
+std::optional<uint64_t> ZstdDecompressor::PeekFrameContentSize() const {
+  return std::nullopt;
 }
 void ZstdDecompressor::Deleter::operator()(ZSTD_DCtx_s*) const {}
 

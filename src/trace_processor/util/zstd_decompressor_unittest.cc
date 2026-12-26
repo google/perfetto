@@ -105,6 +105,108 @@ TEST(ZstdUtilsTest, DecompressToBufferTruncated) {
   EXPECT_FALSE(out);
 }
 
+// Wraps a ZstdDecompressor, recording the size of each output buffer it is
+// given.
+class RecordingDecompressor : public Decompressor {
+ public:
+  void Feed(const uint8_t* data, size_t size) override {
+    impl_.Feed(data, size);
+  }
+  Result ExtractOutput(uint8_t* out, size_t out_capacity) override {
+    capacities.push_back(out_capacity);
+    return impl_.ExtractOutput(out, out_capacity);
+  }
+  void Reset() override { impl_.Reset(); }
+  size_t AvailIn() const override { return impl_.AvailIn(); }
+  std::optional<uint64_t> PeekFrameContentSize() const override {
+    return impl_.PeekFrameContentSize();
+  }
+
+  std::vector<size_t> capacities;
+
+ private:
+  ZstdDecompressor impl_;
+};
+
+TEST(ZstdUtilsTest, DecompressToBufferSizedFromHeader) {
+  // Expands by much more than 4x, so guessing the size would need regrows.
+  std::string random = RandomString(16 * 1000);
+  std::string input;
+  for (size_t i = 0; i < random.size(); i += 16) {
+    input += random.substr(i, 16) + std::string(300, 'a');
+  }
+  std::vector<uint8_t> compressed = Compress(input);
+  ASSERT_GT(input.size(), compressed.size() * 8);
+
+  RecordingDecompressor decompressor;
+  std::optional<DecompressedBuffer> out =
+      DecompressToBuffer(decompressor, compressed.data(), compressed.size(),
+                         FrameMode::kSingleFrame);
+  ASSERT_TRUE(out);
+  EXPECT_EQ(ToString(*out), input);
+  EXPECT_EQ(decompressor.capacities, std::vector<size_t>{input.size()});
+}
+
+TEST(ZstdUtilsTest, DecompressToBufferAboveTrustedRatio) {
+  // Compresses so well that the recorded size is not trusted up front.
+  std::string input(8 * 1024 * 1024, 'a');
+  std::vector<uint8_t> compressed = Compress(input);
+
+  RecordingDecompressor decompressor;
+  std::optional<DecompressedBuffer> out =
+      DecompressToBuffer(decompressor, compressed.data(), compressed.size(),
+                         FrameMode::kSingleFrame);
+  ASSERT_TRUE(out);
+  EXPECT_EQ(ToString(*out), input);
+  EXPECT_LT(decompressor.capacities[0], input.size());
+}
+
+TEST(ZstdUtilsTest, DecompressToBufferHugeSizeInHeader) {
+  // A corrupt frame claiming to hold 2^62 bytes must fail, not allocate them.
+  // Magic, descriptor (8 byte content size, single segment), content size, then
+  // an invalid block.
+  std::vector<uint8_t> bad = {0x28, 0xB5, 0x2F, 0xFD, 0xE0, 0x00, 0x00, 0x00,
+                              0x00, 0x00, 0x00, 0x00, 0x40, 0xFF, 0xFF, 0xFF};
+  ASSERT_EQ(ZSTD_getFrameContentSize(bad.data(), bad.size()), 1ull << 62);
+  EXPECT_FALSE(
+      DecompressToBuffer(CompressionType::kZstd, bad.data(), bad.size()));
+}
+
+TEST(ZstdUtilsTest, DecompressToBufferEmptyFirstFrame) {
+  // The first frame's size says nothing about how much follows it.
+  std::vector<uint8_t> compressed = Compress("");
+  std::string input = RandomString(64 * 1024);
+  std::vector<uint8_t> second = Compress(input);
+  compressed.insert(compressed.end(), second.begin(), second.end());
+
+  std::optional<DecompressedBuffer> out = DecompressToBuffer(
+      CompressionType::kZstd, compressed.data(), compressed.size());
+  ASSERT_TRUE(out);
+  EXPECT_EQ(ToString(*out), input);
+}
+
+TEST(ZstdUtilsTest, PeekFrameContentSizeUnknown) {
+  ZstdDecompressor decompressor;
+  EXPECT_EQ(decompressor.PeekFrameContentSize(), std::nullopt);
+
+  // Streaming without declaring the size up front leaves it out of the header.
+  std::string input = "frame-one";
+  std::vector<uint8_t> compressed(ZSTD_compressBound(input.size()));
+  ZSTD_CCtx* cctx = ZSTD_createCCtx();
+  ZSTD_inBuffer in = {input.data(), input.size(), 0};
+  ZSTD_outBuffer out = {compressed.data(), compressed.size(), 0};
+  ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_continue);
+  ASSERT_EQ(ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_end), 0u);
+  ZSTD_freeCCtx(cctx);
+
+  decompressor.Feed(compressed.data(), out.pos);
+  EXPECT_EQ(decompressor.PeekFrameContentSize(), std::nullopt);
+  std::optional<DecompressedBuffer> buf =
+      DecompressToBuffer(CompressionType::kZstd, compressed.data(), out.pos);
+  ASSERT_TRUE(buf);
+  EXPECT_EQ(ToString(*buf), input);
+}
+
 // Drives the streaming path with a tiny output buffer so the internal zstd
 // block buffer must be flushed across multiple ExtractOutput() calls. This is
 // the case the whole-file DecompressingTraceReader relies on.
