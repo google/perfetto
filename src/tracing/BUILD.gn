@@ -158,6 +158,7 @@ perfetto_unittest_source_set("unittests") {
       "internal/interceptor_trace_writer_unittest.cc",
       "traced_proto_unittest.cc",
       "traced_value_unittest.cc",
+      "track_event_state_tracker_unittest.cc",
     ]
   }
 }

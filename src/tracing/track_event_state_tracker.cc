@@ -16,6 +16,8 @@
 
 #include "perfetto/tracing/track_event_state_tracker.h"
 
+#include <optional>
+
 #include "perfetto/ext/base/fnv_hash.h"
 #include "perfetto/tracing/internal/track_event_internal.h"
 
@@ -41,8 +43,9 @@ TrackEventStateTracker::Delegate::~Delegate() = default;
 void TrackEventStateTracker::ProcessTracePacket(
     Delegate& delegate,
     SequenceState& sequence_state,
-    const protos::pbzero::TracePacket_Decoder& packet) {
-  UpdateIncrementalState(delegate, sequence_state, packet);
+    const protos::pbzero::TracePacket_Decoder& packet,
+    bool retain_idle_tracks) {
+  UpdateIncrementalState(delegate, sequence_state, packet, retain_idle_tracks);
 
   if (!packet.has_track_event())
     return;
@@ -59,12 +62,43 @@ void TrackEventStateTracker::ProcessTracePacket(
     sequence_state.most_recent_absolute_time_ns = timestamp;
   }
 
+  switch (track_event.type()) {
+    case protos::pbzero::TrackEvent::TYPE_SLICE_BEGIN:
+    case protos::pbzero::TrackEvent::TYPE_SLICE_END:
+    case protos::pbzero::TrackEvent::TYPE_INSTANT:
+      break;
+    case protos::pbzero::TrackEvent::TYPE_COUNTER:
+    case protos::pbzero::TrackEvent::TYPE_UNSPECIFIED:
+    default:
+      // TODO(skyostil): Support counters.
+      return;
+  }
+
   Track* track = &sequence_state.track;
+  std::optional<Track> ephemeral_track;
+  SessionState* session_state = nullptr;
+  std::map<uint64_t, Track>::iterator track_it;
+  bool prune_track_if_empty = false;
   if (track_event.has_track_uuid()) {
-    auto* session_state = delegate.GetSessionState();
+    session_state = delegate.GetSessionState();
     if (!session_state)
       return;  // Tracing must have ended.
-    track = &session_state->tracks[track_event.track_uuid()];
+    uint64_t track_uuid = track_event.track_uuid();
+    if (retain_idle_tracks ||
+        track_event.type() == protos::pbzero::TrackEvent::TYPE_SLICE_BEGIN) {
+      track = &session_state->tracks.try_emplace(track_uuid).first->second;
+      track->uuid = track_uuid;
+    } else {
+      track_it = session_state->tracks.find(track_uuid);
+      if (track_it != session_state->tracks.end()) {
+        track = &track_it->second;
+        track->uuid = track_uuid;
+        prune_track_if_empty = true;
+      } else {
+        track = &ephemeral_track.emplace();
+        track->uuid = track_uuid;
+      }
+    }
   }
 
   // We only log the first category of each event.
@@ -139,9 +173,8 @@ void TrackEventStateTracker::ProcessTracePacket(
       break;
     case protos::pbzero::TrackEvent::TYPE_INSTANT:
       break;
-    case protos::pbzero::TrackEvent::TYPE_COUNTER:
-    case protos::pbzero::TrackEvent::TYPE_UNSPECIFIED:
-      // TODO(skyostil): Support counters.
+    default:
+      PERFETTO_DCHECK(false);
       return;
   }
 
@@ -158,13 +191,17 @@ void TrackEventStateTracker::ProcessTracePacket(
       !track->stack.empty()) {
     track->stack.pop_back();
   }
+  if (prune_track_if_empty && track->stack.empty()) {
+    session_state->tracks.erase(track_it);
+  }
 }
 
 // static
 void TrackEventStateTracker::UpdateIncrementalState(
     Delegate& delegate,
     SequenceState& sequence_state,
-    const protos::pbzero::TracePacket_Decoder& packet) {
+    const protos::pbzero::TracePacket_Decoder& packet,
+    bool retain_idle_tracks) {
 #if PERFETTO_DCHECK_IS_ON()
   if (!sequence_state.sequence_id) {
     sequence_state.sequence_id = packet.trusted_packet_sequence_id();
@@ -241,9 +278,23 @@ void TrackEventStateTracker::UpdateIncrementalState(
     perfetto::protos::pbzero::TrackDescriptor::Decoder track_descriptor(
         packet.track_descriptor());
     auto* session_state = delegate.GetSessionState();
-    auto& track = session_state->tracks[track_descriptor.uuid()];
-    if (!track.index)
-      track.index = static_cast<uint32_t>(session_state->tracks.size() + 1);
+    if (!session_state)
+      return;  // Tracing must have ended.
+    std::optional<Track> ephemeral_track;
+    Track* track_ptr = nullptr;
+    if (retain_idle_tracks) {
+      track_ptr = &session_state->tracks[track_descriptor.uuid()];
+      if (!track_ptr->index) {
+        track_ptr->index =
+            static_cast<uint32_t>(session_state->tracks.size() + 1);
+      }
+    } else {
+      auto it = session_state->tracks.find(track_descriptor.uuid());
+      track_ptr = it != session_state->tracks.end()
+                      ? &it->second
+                      : &ephemeral_track.emplace();
+    }
+    Track& track = *track_ptr;
     track.uuid = track_descriptor.uuid();
 
     if (track_descriptor.has_name()) {
