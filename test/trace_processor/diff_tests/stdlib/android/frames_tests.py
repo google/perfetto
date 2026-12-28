@@ -333,7 +333,8 @@ class Frames(TestSuite):
         """))
 
   # An app using out-of-process rendering (OOPR) records DrawFrames on the UI
-  # thread with no RenderThread or GPU completion fence.
+  # thread with no RenderThread or GPU completion fence. Only frames for which
+  # the CUJ layer submitted new content are counted.
   def test_android_jank_cuj_frame_oopr(self):
     return DiffTestBlueprint(
         trace=Path('jank_cuj_oopr.py'),
@@ -349,6 +350,7 @@ class Frames(TestSuite):
         10,0,1,0,0
         20,0,1,0,0
         40,0,1,1,0
+        80,0,1,0,0
         """))
 
   def test_android_jank_cuj_metric_oopr(self):

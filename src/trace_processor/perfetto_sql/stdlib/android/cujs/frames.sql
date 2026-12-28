@@ -56,7 +56,11 @@ CREATE PERFETTO TABLE _android_jank_cuj_frame_timeline(
   -- Number of layers drawn for this frame.
   number_of_layers_for_frame LONG,
   -- Name of the layer drawn for this frame.
-  frame_layer_name STRING
+  frame_layer_name STRING,
+  -- Whether the app submitted new content for this frame: a buffer, or an
+  -- out-of-process rendering (OOPR) frame. False if it only applied a
+  -- transaction or dropped the frame before submitting it.
+  has_buffer LONG
 )
 AS
 WITH
@@ -87,7 +91,8 @@ SELECT
   COALESCE(MAX(expected.dur), 16600000) AS dur_expected,
   COUNT(DISTINCT timeline.layer_name) AS number_of_layers_for_frame,
   -- we use MAX to get at least one of the frame's layer names
-  MAX(timeline.layer_name) AS frame_layer_name
+  MAX(timeline.layer_name) AS frame_layer_name,
+  MAX(extract_arg(timeline.arg_set_id, 'Is Buffer?') = 'Yes') AS has_buffer
 FROM _android_jank_cuj_vsync_boundary AS boundary
 JOIN android_jank_cuj AS cuj USING (cuj_id)
 JOIN actual_timeline_with_vsync AS timeline
@@ -160,7 +165,7 @@ WITH
   -- are grouped into one frame below.
   rendered_frame AS (
     -- RenderThread DrawFrames with a GPU completion fence.
-    SELECT cuj_id, vsync, fence_idx, 0 AS is_oopr
+    SELECT cuj_id, vsync, fence_idx
     FROM _android_jank_cuj_draw_frame_slice AS draw_frame
     LEFT JOIN _android_jank_cuj_gpu_completion_fence AS fence USING (
       cuj_id,
@@ -171,19 +176,20 @@ WITH
     UNION ALL
     -- Out-of-process rendering (OOPR): the thread that runs doFrame also
     -- records the DrawFrames, and SurfaceFlinger submits the GPU work, so the
-    -- app has no GPU completion fence. Skipped draws are not frames.
-    SELECT do_frame.cuj_id, do_frame.vsync, NULL AS fence_idx, 1 AS is_oopr
+    -- app has no GPU completion fence. Not every DrawFrames submits a frame
+    -- (e.g. nothing to draw, backpressure), so rely on the frame timeline.
+    SELECT do_frame.cuj_id, do_frame.vsync, NULL AS fence_idx
     FROM _android_jank_cuj_do_frames AS do_frame
     JOIN android_frames_draw_frame AS draw_frame
       ON draw_frame.frame_id = do_frame.vsync
       AND draw_frame.render_thread_utid = do_frame.utid
+    JOIN slice AS draw_slice ON draw_slice.id = draw_frame.id
+    JOIN _android_jank_cuj_frame_timeline AS timeline
+      ON timeline.cuj_id = do_frame.cuj_id
+      AND timeline.vsync = do_frame.vsync
     WHERE
-      NOT EXISTS (
-        SELECT 1
-        FROM descendant_slice(draw_frame.id) AS child
-        WHERE
-          child.name GLOB 'Frame skipped:*'
-      )
+      draw_slice.dur > 0
+      AND timeline.has_buffer
   ),
   frame_base AS (
     SELECT
@@ -194,8 +200,8 @@ WITH
       boundary.ts_expected,
       boundary.ts_do_frame_start,
       COUNT(fence_idx) AS gpu_fence_count,
-      COUNT(fence_idx) > 0
-      OR MAX(is_oopr) AS drew_anything
+      -- Every row of rendered_frame is a draw.
+      TRUE AS drew_anything
     FROM _android_jank_cuj_do_frames AS do_frame
     JOIN _android_jank_cuj_main_thread_frame_boundary AS boundary USING (
       cuj_id,
