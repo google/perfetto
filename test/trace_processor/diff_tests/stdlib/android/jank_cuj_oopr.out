@@ -1,0 +1,98 @@
+android_jank_cuj {
+  cuj {
+    id: 1
+    name: "OOPR_CUJ"
+    process {
+      name: "com.android.systemui"
+      uid: 10001
+      android_user_id: 0
+      pid: 1000
+      is_kernel_task: false
+    }
+    layer_name: "TX - NotificationShade#77"
+    ts: 10000000
+    dur: 83000000
+    counter_metrics {
+      sf_callback_missed_frames: 0
+      hwui_callback_missed_frames: 0
+    }
+    trace_metrics {
+      total_frames: 3
+      missed_frames: 1
+      missed_app_frames: 1
+      missed_sf_frames: 0
+      weighted_missed_frames: 1.000000
+      weighted_missed_app_frames: 1.000000
+      weighted_missed_sf_frames: 0.000000
+      sf_callback_missed_frames: 0
+      hwui_callback_missed_frames: 0
+      frame_dur_max: 19000000
+      frame_dur_avg: 8333333
+      frame_dur_p50: 3000000
+      frame_dur_p90: 15800000
+      frame_dur_p95: 17400000
+      frame_dur_p99: 18680000
+      frame_dur_ms_p50: 3.000000
+      frame_dur_ms_p90: 15.800000
+      frame_dur_ms_p95: 17.400000
+      frame_dur_ms_p99: 18.680000
+    }
+    timeline_metrics {
+      total_frames: 4
+      missed_frames: 1
+      missed_app_frames: 1
+      missed_sf_frames: 0
+      weighted_missed_frames: 1.000000
+      weighted_missed_app_frames: 1.000000
+      weighted_missed_sf_frames: 0.000000
+      sf_callback_missed_frames: 0
+      hwui_callback_missed_frames: 0
+      frame_dur_max: 19000000
+      frame_dur_avg: 7000000
+      frame_dur_p50: 3000000
+      frame_dur_p90: 14200000
+      frame_dur_p95: 16599999
+      frame_dur_p99: 18519999
+      frame_dur_ms_p50: 3.0
+      frame_dur_ms_p90: 14.200000000000003
+      frame_dur_ms_p95: 16.599999999999994
+      frame_dur_ms_p99: 18.519999999999996
+    }
+    frame {
+      frame_number: 1
+      vsync: 10
+      ts: 10000000
+      dur: 3000000
+      dur_expected: 16000000
+      app_missed: false
+      sf_missed: false
+      jank_score: 0.000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+    }
+    frame {
+      frame_number: 2
+      vsync: 20
+      ts: 30000000
+      dur: 3000000
+      dur_expected: 16000000
+      app_missed: false
+      sf_missed: false
+      jank_score: 0.000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+    }
+    frame {
+      frame_number: 4
+      vsync: 40
+      ts: 70000000
+      dur: 19000000
+      dur_expected: 16000000
+      app_missed: true
+      sf_missed: false
+      jank_score: 1.000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+    }
+  }
+}

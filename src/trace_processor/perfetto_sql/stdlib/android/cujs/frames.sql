@@ -129,7 +129,7 @@ CREATE PERFETTO TABLE _android_jank_cuj_frame(
   ts_expected TIMESTAMP,
   -- Start timestamp of the Choreographer#doFrame slice.
   ts_do_frame_start TIMESTAMP,
-  -- Number of GPU completion fences for this frame.
+  -- Number of GPU completion fences for this frame (0 for OOPR frames).
   gpu_fence_count LONG,
   -- Whether the frame drew anything.
   drew_anything LONG,
@@ -156,6 +156,35 @@ CREATE PERFETTO TABLE _android_jank_cuj_frame(
 )
 AS
 WITH
+  -- Draws the app made for a vsync. There can be several rows per vsync, they
+  -- are grouped into one frame below.
+  rendered_frame AS (
+    -- RenderThread DrawFrames with a GPU completion fence.
+    SELECT cuj_id, vsync, fence_idx, 0 AS is_oopr
+    FROM _android_jank_cuj_draw_frame_slice AS draw_frame
+    LEFT JOIN _android_jank_cuj_gpu_completion_fence AS fence USING (
+      cuj_id,
+      vsync
+    )
+    WHERE
+      draw_frame.id = fence.draw_frame_slice_id
+    UNION ALL
+    -- Out-of-process rendering (OOPR): the thread that runs doFrame also
+    -- records the DrawFrames, and SurfaceFlinger submits the GPU work, so the
+    -- app has no GPU completion fence. Skipped draws are not frames.
+    SELECT do_frame.cuj_id, do_frame.vsync, NULL AS fence_idx, 1 AS is_oopr
+    FROM _android_jank_cuj_do_frames AS do_frame
+    JOIN android_frames_draw_frame AS draw_frame
+      ON draw_frame.frame_id = do_frame.vsync
+      AND draw_frame.render_thread_utid = do_frame.utid
+    WHERE
+      NOT EXISTS (
+        SELECT 1
+        FROM descendant_slice(draw_frame.id) AS child
+        WHERE
+          child.name GLOB 'Frame skipped:*'
+      )
+  ),
   frame_base AS (
     SELECT
       cuj_id,
@@ -165,19 +194,14 @@ WITH
       boundary.ts_expected,
       boundary.ts_do_frame_start,
       COUNT(fence_idx) AS gpu_fence_count,
-      COUNT(fence_idx) > 0 AS drew_anything
+      COUNT(fence_idx) > 0
+      OR MAX(is_oopr) AS drew_anything
     FROM _android_jank_cuj_do_frames AS do_frame
     JOIN _android_jank_cuj_main_thread_frame_boundary AS boundary USING (
       cuj_id,
       vsync
     )
-    JOIN _android_jank_cuj_draw_frame_slice AS draw_frame USING (cuj_id, vsync)
-    LEFT JOIN _android_jank_cuj_gpu_completion_fence AS fence USING (
-      cuj_id,
-      vsync
-    )
-    WHERE
-      draw_frame.id = fence.draw_frame_slice_id
+    JOIN rendered_frame USING (cuj_id, vsync)
     GROUP BY
       cuj_id,
       vsync,
