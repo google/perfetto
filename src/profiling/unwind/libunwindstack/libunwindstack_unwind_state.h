@@ -135,7 +135,8 @@ class LibunwindstackProcessState : public ProcessUnwindState {
 
   FrameData BuildFrameFromPc(uint64_t pc,
                              CpuArch arch,
-                             bool resolve_names) override;
+                             bool resolve_names,
+                             bool adjust_pc = true) override;
 
   UnwindResult Unwind(const UnwindInputSample& sample,
                       const UnwindOptions& options,

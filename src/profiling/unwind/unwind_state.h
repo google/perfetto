@@ -61,13 +61,18 @@ class ProcessUnwindState {
   // Constructs a single FrameData for a raw program counter |pc| without
   // performing stack unwinding.
   // - Looks up the containing memory mapping for |pc|.
-  // - Computes the ELF-relative PC and return-address adjustment for |arch|.
+  // - Computes the ELF-relative PC.
+  // - If |adjust_pc| is true, treats |pc| as a return address and moves it back
+  //   into the call instruction, by an amount that depends on |arch|. Pass
+  //   false if |pc| is the instruction that was executing, e.g. for the leaf
+  //   frame.
   // - Optionally resolves the symbol name.
   // If |pc| does not fall within any known mapping, returns a FrameData with
   // an empty |map_info|.
   virtual FrameData BuildFrameFromPc(uint64_t pc,
                                      CpuArch arch,
-                                     bool resolve_names) = 0;
+                                     bool resolve_names,
+                                     bool adjust_pc = true) = 0;
 
   // Backend-specific DWARF unwinding for the process. Populates |out_frames|
   // ordered leaf to root, clearing existing entries while retaining vector

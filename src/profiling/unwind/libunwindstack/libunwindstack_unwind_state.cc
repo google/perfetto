@@ -21,6 +21,7 @@
 #include <cinttypes>
 
 #include <procinfo/process_map.h>
+#include <unwindstack/Elf.h>
 #include <unwindstack/MachineArm.h>
 #include <unwindstack/MachineArm64.h>
 #include <unwindstack/MachineRiscv64.h>
@@ -303,11 +304,29 @@ LibunwindstackProcessState::WrapMapping(unwindstack::MapInfo* map_info) {
 
 FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,
                                                        CpuArch arch,
-                                                       bool resolve_names) {
+                                                       bool resolve_names,
+                                                       bool adjust_pc) {
+  unwindstack::ArchEnum unwindstack_arch = ToLibUnwindstackArch(arch);
   unwindstack::FrameData raw_frame =
       unwindstack::Unwinder::BuildFrameFromPcOnly(
-          pc, ToLibUnwindstackArch(arch), &metadata_.fd_maps,
+          pc, unwindstack_arch, &metadata_.fd_maps,
           /*jit_debug=*/nullptr, metadata_.fd_mem, resolve_names);
+
+  // BuildFrameFromPcOnly always adjusts the pc as if it were a return address.
+  // Undo that, and redo the symbol lookup as it used the adjusted pc. The pc
+  // only differs if a mapping was found, so |map_info| is not null here.
+  if (!adjust_pc && raw_frame.pc != pc) {
+    raw_frame.rel_pc += pc - raw_frame.pc;
+    raw_frame.pc = pc;
+    if (resolve_names) {
+      unwindstack::Elf* elf =
+          raw_frame.map_info->GetElf(metadata_.fd_mem, unwindstack_arch);
+      if (!elf->GetFunctionName(raw_frame.rel_pc, &raw_frame.function_name,
+                                &raw_frame.function_offset)) {
+        raw_frame.function_name = "";
+      }
+    }
+  }
 
   FrameData frame{};
   frame.pc = raw_frame.pc;
