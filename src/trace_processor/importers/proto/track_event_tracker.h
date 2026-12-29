@@ -37,6 +37,8 @@
 
 namespace perfetto::trace_processor {
 
+struct TrackEventExtensionParserContext;
+
 // Tracks and stores tracks based on track types, ids and scopes.
 class TrackEventTracker {
  public:
@@ -248,7 +250,10 @@ class TrackEventTracker {
   // reservation for the same |uuid| already exists, verifies that the present
   // reservation matches the new one. Returns whether this is the first
   // reservation for |uuid|.
-  bool ReserveDescriptorTrack(uint64_t uuid, const DescriptorTrackReservation&);
+  bool ReserveDescriptorTrack(
+      uint64_t uuid,
+      const DescriptorTrackReservation&,
+      std::optional<uint32_t> packet_sequence_id = std::nullopt);
 
   // Resolves a descriptor track UUID to a `ResolvedDescriptorTrack` object.
   // This object contains information about the track's scope (global, process,
@@ -387,6 +392,12 @@ class TrackEventTracker {
 
   void OnFirstPacketOnSequence(uint32_t packet_sequence_id);
 
+  // Materializes uninterned TrackDescriptors (and their parent_uuid ancestors)
+  // whose well-known dimensions match non-TrackEvent activity reported by
+  // extension parsers.
+  void OnEventsFullyExtracted(
+      const TrackEventExtensionParserContext& extension_parsers);
+
   std::optional<int64_t> range_of_interest_start_us() const {
     return range_of_interest_start_us_;
   }
@@ -411,6 +422,7 @@ class TrackEventTracker {
     // Effective descriptor dimensions, computed by ResolveDimensions. Shared
     // thread tracks omit them, but their children still inherit them.
     std::optional<DimensionVec> dimensions = std::nullopt;
+    bool has_conflicting_dimensions = false;
   };
 
   std::optional<TrackId> InternDescriptorTrackForParent(
@@ -483,7 +495,13 @@ class TrackEventTracker {
   // Helper to record analysis errors with track_uuid arg
   void RecordTrackError(size_t stat_key, uint64_t track_uuid);
 
+  struct WellKnownDimensionTrack {
+    uint64_t uuid;
+    std::optional<uint32_t> packet_sequence_id;
+  };
+
   base::FlatHashMap<uint64_t /* uuid */, State> descriptor_tracks_state_;
+  std::vector<WellKnownDimensionTrack> well_known_dimension_tracks_;
 
   // Stores the descriptor uuid used for the primary process/thread track
   // for the given upid / utid. Used for pid/tid reuse detection.

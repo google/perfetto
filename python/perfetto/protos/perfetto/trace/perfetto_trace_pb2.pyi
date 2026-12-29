@@ -4201,7 +4201,7 @@ class CgroupConfig(_message.Message):
     def __init__(self, memcg_config: _Optional[_Union[MemcgConfig, _Mapping]] = ...) -> None: ...
 
 class MemcgConfig(_message.Message):
-    __slots__ = ("field", "android_scope", "poll_period_ms")
+    __slots__ = ("field", "android_scope", "poll_period_ms", "cache_ttl_ms")
     class MemcgField(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         MEMCG_UNSPECIFIED: _ClassVar[MemcgConfig.MemcgField]
@@ -4452,10 +4452,12 @@ class MemcgConfig(_message.Message):
     FIELD_FIELD_NUMBER: _ClassVar[int]
     ANDROID_SCOPE_FIELD_NUMBER: _ClassVar[int]
     POLL_PERIOD_MS_FIELD_NUMBER: _ClassVar[int]
+    CACHE_TTL_MS_FIELD_NUMBER: _ClassVar[int]
     field: _containers.RepeatedScalarFieldContainer[MemcgConfig.MemcgField]
     android_scope: _containers.RepeatedCompositeFieldContainer[MemcgConfig.AndroidScope]
     poll_period_ms: int
-    def __init__(self, field: _Optional[_Iterable[_Union[MemcgConfig.MemcgField, str]]] = ..., android_scope: _Optional[_Iterable[_Union[MemcgConfig.AndroidScope, _Mapping]]] = ..., poll_period_ms: _Optional[int] = ...) -> None: ...
+    cache_ttl_ms: int
+    def __init__(self, field: _Optional[_Iterable[_Union[MemcgConfig.MemcgField, str]]] = ..., android_scope: _Optional[_Iterable[_Union[MemcgConfig.AndroidScope, _Mapping]]] = ..., poll_period_ms: _Optional[int] = ..., cache_ttl_ms: _Optional[int] = ...) -> None: ...
 
 class SystemdJournaldConfig(_message.Message):
     __slots__ = ("min_prio", "filter_identifiers", "filter_units")

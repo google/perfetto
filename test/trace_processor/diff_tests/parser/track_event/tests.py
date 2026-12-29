@@ -3417,3 +3417,228 @@ class TrackEvent(TestSuite):
         "ParentA",10000,"ParentB",60000
         "ParentB",60000,"ParentC",200000
         """))
+
+  # TrackDescriptors with well-known dimensions (and their parent_uuid
+  # ancestors) materialize when another data source's track with matching
+  # dimensions has events, while idle queues/domains/GPUs and plain unused
+  # descriptors stay unmaterialized.
+  def test_track_event_gpu_descriptor_materialized_by_gpu_events(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { trusted_packet_sequence_id: 1 timestamp: 0 incremental_state_cleared: true
+          track_descriptor { uuid: 1 name: "NVIDIA H100"
+            dimensions { name: "rank" int_value: 0 }
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 2 parent_uuid: 1 name: "Channels" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 3 parent_uuid: 2 name: "Channel #0"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 4 parent_uuid: 2 name: "Idle channel"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 5 parent_uuid: 1 name: "Idle group" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 6 parent_uuid: 5 name: "Idle group channel"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 2 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 7 parent_uuid: 1 name: "SM #2"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 2 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 8 parent_uuid: 1 name: "Idle SM #3"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_domain_id: 3 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 9 parent_uuid: 1 name: "Unused plain" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 10 name: "Idle GPU 1"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 1 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 11 parent_uuid: 9999 name: "Broken parent"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 2 sequence_flags: 1
+          interned_data {
+            gpu_specifications { iid: 1 hw_queue_id: 0 name: "hw queue 0" }
+            gpu_specifications { iid: 2 name: "kernel" category: COMPUTE }
+            gpu_counter_descriptors {
+              iid: 1 gpu_id: 0 gpu_domain_id: 2
+              counter_descriptor { specs { counter_id: 1 name: "Power" } }
+            }
+            gpu_counter_descriptors {
+              iid: 2 gpu_id: 0 gpu_domain_id: 3
+              counter_descriptor { specs { counter_id: 1 name: "Power" } }
+            }
+          } }
+        packet { trusted_packet_sequence_id: 2 sequence_flags: 2 timestamp: 50
+          gpu_render_stage_event {
+            event_id: 1 duration: 10 gpu_id: 0 hw_queue_iid: 1 stage_iid: 2 } }
+        packet { trusted_packet_sequence_id: 2 timestamp: 60
+          gpu_counter_event { counter_descriptor_iid: 1
+            counters { counter_id: 1 int_value: 42 } } }
+        """),
+        query="""
+        SELECT
+          t.name,
+          p.name AS parent_name,
+          extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+          extract_arg(t.dimension_arg_set_id, 'gpu_domain') AS gpu_domain,
+          extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS gpu_hw_queue,
+          extract_arg(t.dimension_arg_set_id, 'custom_dimension.rank') AS rank,
+          (SELECT value FROM stats WHERE name = 'track_hierarchy_missing_uuid') AS missing_uuid
+        FROM track AS t
+        LEFT JOIN track AS p ON p.id = t.parent_id
+        WHERE t.type GLOB '*_track_event'
+        ORDER BY t.name;
+        """,
+        out=Csv("""
+        "name","parent_name","gpu","gpu_domain","gpu_hw_queue","rank","missing_uuid"
+        "Channel #0","Channels",0,"[NULL]",0,0,1
+        "Channels","NVIDIA H100",0,"[NULL]","[NULL]",0,1
+        "NVIDIA H100","[NULL]",0,"[NULL]","[NULL]",0,1
+        "SM #2","NVIDIA H100",0,2,"[NULL]",0,1
+        """))
+
+  # GpuTrackDescriptors stay unmaterialized when no events occur in the trace.
+  def test_track_event_gpu_descriptor_without_any_events(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { trusted_packet_sequence_id: 1 timestamp: 0 incremental_state_cleared: true
+          track_descriptor { uuid: 1 name: "NVIDIA H100"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 2 parent_uuid: 1 name: "Channels" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 3 parent_uuid: 2 name: "Channel #0"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { hw_queue_id: 0 } } }
+        """),
+        query="SELECT count(*) AS cnt FROM track;",
+        out=Csv("""
+        "cnt"
+        0
+        """))
+
+  # Process-scoped GpuTrackDescriptors with logical_queue_id get the
+  # gpu_logical_queue dimension, materialize at EOF when matching
+  # GpuRenderStageEvents exist for that process/GPU, and leave idle,
+  # wrong-process, wrong-GPU, global, and thread-scoped logical queue
+  # descriptors unmaterialized.
+  def test_track_event_gpu_logical_queue(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { trusted_packet_sequence_id: 1 timestamp: 0 incremental_state_cleared: true
+          track_descriptor { uuid: 10 process { pid: 42 process_name: "trainer" } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 11 parent_uuid: 10 name: "CUDA" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 12 parent_uuid: 11 name: "Device #0"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 13 parent_uuid: 12 name: "Stream #7"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              logical_queue_id: 4294967303
+            } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 14 parent_uuid: 12 name: "Idle Stream #8"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { logical_queue_id: 8 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 15 parent_uuid: 11 name: "Idle Device #2"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 2 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 16 parent_uuid: 15 name: "Device #2 Stream #7"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              logical_queue_id: 4294967303
+            } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 22 parent_uuid: 11 name: "Idle Device #0 Group"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { gpu_id: 0 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 23 parent_uuid: 22 name: "Idle Stream #12"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { logical_queue_id: 12 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 17 parent_uuid: 10 name: "Process Queue #9"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { logical_queue_id: 9 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 18 parent_uuid: 17 name: "Conflicting Queue"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] { logical_queue_id: 10 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 19 parent_uuid: 10 name: "Reserved Custom"
+            dimensions { name: "gpu_logical_queue" int_value: 7 } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 20 process { pid: 99 process_name: "other" } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 21 parent_uuid: 20 name: "Other Stream #7"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              logical_queue_id: 4294967303
+            } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 30 name: "Invalid Global Stream"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              logical_queue_id: 4294967303
+            } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 40 thread { pid: 42 tid: 42 thread_name: "main" } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 0
+          track_descriptor { uuid: 41 parent_uuid: 40 name: "Invalid Thread Stream"
+            [perfetto.protos.GpuTrackDescriptorExtension.gpu_track] {
+              logical_queue_id: 4294967303
+            } } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 18 type: TYPE_INSTANT name: "conflict_ev" } }
+        packet { trusted_packet_sequence_id: 1 timestamp: 100
+          track_event { track_uuid: 19 type: TYPE_INSTANT name: "reserved_ev" } }
+        packet { trusted_packet_sequence_id: 2 sequence_flags: 1
+          interned_data {
+            graphics_contexts { iid: 1 pid: 42 api: CUDA }
+            graphics_contexts { iid: 2 pid: 99 api: CUDA }
+            gpu_specifications { iid: 1 hw_queue_id: 0 name: "hw queue 0" }
+            gpu_specifications { iid: 2 name: "kernel" category: COMPUTE }
+          } }
+        packet { trusted_packet_sequence_id: 2 sequence_flags: 2 timestamp: 200
+          gpu_render_stage_event {
+            event_id: 1 duration: 20 gpu_id: 0 hw_queue_iid: 1 stage_iid: 2
+            context: 1 logical_queue_id: 4294967303 } }
+        packet { trusted_packet_sequence_id: 2 timestamp: 230
+          gpu_render_stage_event {
+            event_id: 2 duration: 20 gpu_id: 1 hw_queue_iid: 1 stage_iid: 2
+            context: 1 logical_queue_id: 9 } }
+        packet { trusted_packet_sequence_id: 2 timestamp: 260
+          gpu_render_stage_event {
+            event_id: 3 duration: 20 gpu_id: 2 hw_queue_iid: 1 stage_iid: 2
+            context: 2 logical_queue_id: 88 } }
+        """),
+        query="""
+        SELECT
+          t.name,
+          parent.name AS parent_name,
+          proc.pid AS pid,
+          extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+          extract_arg(t.dimension_arg_set_id, 'gpu_logical_queue') AS logical_queue
+        FROM track AS t
+        LEFT JOIN track AS parent ON parent.id = t.parent_id
+        LEFT JOIN process AS proc
+          ON proc.upid = extract_arg(t.dimension_arg_set_id, 'upid')
+        WHERE t.type GLOB '*_track_event' AND t.name IS NOT NULL
+        UNION ALL
+        SELECT
+          name,
+          '[STAT]',
+          value,
+          NULL,
+          NULL
+        FROM stats
+        WHERE name IN (
+          'track_descriptor_reserved_dimension_name',
+          'track_dimension_conflicting_value')
+        ORDER BY 1;
+        """,
+        out=Csv("""
+        "name","parent_name","pid","gpu","logical_queue"
+        "CUDA","[NULL]",42,"[NULL]","[NULL]"
+        "Conflicting Queue","Process Queue #9",42,"[NULL]",9
+        "Device #0","CUDA",42,0,"[NULL]"
+        "Process Queue #9","[NULL]",42,"[NULL]",9
+        "Reserved Custom","[NULL]",42,"[NULL]","[NULL]"
+        "Stream #7","Device #0",42,0,4294967303
+        "track_descriptor_reserved_dimension_name","[STAT]",1,"[NULL]","[NULL]"
+        "track_dimension_conflicting_value","[STAT]",1,"[NULL]","[NULL]"
+        """))

@@ -33,6 +33,7 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/small_vector.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -709,11 +710,28 @@ void ProtoTraceReader::ParseInternedData(
   }
 
   // Store references to interned data submessages into the sequence's state.
+  const auto& interned_modules = module_context_.modules_by_interned_field;
+  const uint32_t min_field_id = module_context_.min_interned_data_field_id;
+  base::SmallVector<ProtoImporterModule*, 4> matched_modules;
   protozero::ProtoDecoder decoder(interned_data.data(), interned_data.length());
   for (protozero::Field f = decoder.ReadField(); f.valid();
        f = decoder.ReadField()) {
     auto bytes = f.as_bytes();
     state->InternMessage(f.id(), interned_data.slice(bytes.data, bytes.size));
+    if (PERFETTO_UNLIKELY(f.id() >= min_field_id &&
+                          f.id() < interned_modules.size() &&
+                          !interned_modules[f.id()].empty())) {
+      for (ProtoImporterModule* module : interned_modules[f.id()]) {
+        if (std::find(matched_modules.begin(), matched_modules.end(), module) ==
+            matched_modules.end()) {
+          matched_modules.emplace_back(module);
+        }
+      }
+    }
+  }
+  for (ProtoImporterModule* module : matched_modules) {
+    module->OnInternedData(packet_decoder.trusted_packet_sequence_id(),
+                           state->current_generation());
   }
 }
 

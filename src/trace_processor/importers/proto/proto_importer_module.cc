@@ -16,6 +16,7 @@
 
 #include "src/trace_processor/importers/proto/proto_importer_module.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -72,6 +73,15 @@ void ProtoImporterModule::RegisterForField(uint32_t field_id) {
     module_context_->modules_by_field.resize(field_id + 1);
   }
   module_context_->modules_by_field[field_id].push_back(this);
+}
+
+void ProtoImporterModule::RegisterForInternedDataField(uint32_t field_id) {
+  if (module_context_->modules_by_interned_field.size() <= field_id) {
+    module_context_->modules_by_interned_field.resize(field_id + 1);
+  }
+  module_context_->modules_by_interned_field[field_id].push_back(this);
+  module_context_->min_interned_data_field_id =
+      std::min(module_context_->min_interned_data_field_id, field_id);
 }
 
 void ProtoImporterModuleContext::PushFtraceEvent(uint32_t cpu,

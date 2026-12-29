@@ -678,6 +678,7 @@ void SystemProbesParser::ParseSysStats(int64_t ts, ConstBytes blob) {
 
   for (auto it = sys_stats.gpufreq_mhz(); it; ++it, ++c) {
     auto ugpu = context_->gpu_tracker->GetOrCreateGpu(0);
+    context_->gpu_tracker->MarkGpuActive(ugpu);
     TrackId track = context_->track_tracker->InternTrack(
         tracks::kGpuFrequencyBlueprint,
         tracks::Dimensions(ugpu.value, uint32_t{0}));

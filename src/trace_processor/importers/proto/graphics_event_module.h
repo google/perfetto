@@ -40,6 +40,12 @@ class GraphicsEventModule : public ProtoImporterModule {
 
   ModuleResult TokenizePacket(const TokenizePacketArgs& args) override;
 
+  void OnInternedData(
+      uint32_t packet_sequence_id,
+      const RefPtr<PacketSequenceStateGeneration>& state) override;
+
+  void OnIncrementalStateCleared(uint32_t packet_sequence_id) override;
+
   void ParseField(const ParseFieldArgs& args) override;
 
   void OnEventsFullyExtracted() override;

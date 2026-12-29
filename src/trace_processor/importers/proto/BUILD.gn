@@ -171,6 +171,8 @@ source_set("full") {
     "gpu_counter_sequence_state.h",
     "gpu_event_parser.cc",
     "gpu_event_parser.h",
+    "gpu_graph_sequence_state.cc",
+    "gpu_graph_sequence_state.h",
     "graphics_event_module.cc",
     "graphics_event_module.h",
     "graphics_frame_event_parser.cc",

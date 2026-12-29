@@ -27,6 +27,7 @@
 
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/protozero/field.h"
+#include "perfetto/trace_processor/ref_counted.h"
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_render_stage_event.pbzero.h"
@@ -36,6 +37,8 @@
 #include "src/trace_processor/storage/trace_storage.h"
 
 #include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/tables/profiler_tables_py.h"
 
 namespace perfetto {
 
@@ -96,6 +99,11 @@ class GpuEventParser {
 
   void ParseGpuMemTotalEvent(int64_t, ConstBytes);
 
+  void OnGpuGraphInternedData(
+      uint32_t packet_sequence_id,
+      const RefPtr<PacketSequenceStateGeneration>& state);
+  void OnIncrementalStateCleared(uint32_t packet_sequence_id);
+
   void OnEventsFullyExtracted();
 
  private:
@@ -139,14 +147,21 @@ class GpuEventParser {
   const StringId frame_id_id_;
   const StringId submission_id_id_;
   const StringId hw_queue_id_id_;
+  const StringId logical_queue_id_id_;
   const StringId upid_id_;
   const StringId pid_id_;
   const StringId tid_id_;
+
+  struct CounterScope {
+    tables::GpuTable::Id ugpu;
+    std::optional<uint32_t> gpu_domain_id;
+  };
 
   // Track-level last_id for GPU counters. Used by both the interned and the
   // legacy inline descriptor paths when pushing samples. Key: TrackId.
   base::FlatHashMap<TrackId, std::optional<tables::CounterTable::Id>>
       gpu_counter_last_id_;
+  base::FlatHashMap<TrackId, CounterScope> gpu_counter_scopes_;
 
   // For GpuCounterSpec
   const StringId counter_id_id_;
@@ -176,12 +191,19 @@ class GpuEventParser {
   const StringId parent_stage_id_id_;
   const StringId render_pass_instance_id_id_;
   const StringId command_instance_ids_id_;
+  const StringId graph_node_id_id_;
   struct PendingParentStage {
     SliceId slice_id;
     uint64_t parent_event_id;
     ArgsTracker::CompactArgSet args;
   };
   std::vector<PendingParentStage> pending_parent_stages_;
+  // Active per-sequence generations that have received InternedGpuGraph or
+  // InternedGpuGraphNode entries. Flushed and released on
+  // SEQ_INCREMENTAL_STATE_CLEARED (or at OnEventsFullyExtracted for still-open
+  // sequences) so cleared IncrementalStates are never pinned until EOF.
+  base::FlatHashMap<uint32_t, RefPtr<PacketSequenceStateGeneration>>
+      gpu_graph_generations_;
   std::vector<std::optional<HwQueueInfo>> gpu_hw_queue_ids_;
   base::FlatHashMap<uint64_t, bool> gpu_hw_queue_ids_name_to_set_;
 
@@ -194,6 +216,13 @@ class GpuEventParser {
   void ParseComputeKernelLaunch(PacketSequenceStateGeneration* sequence_state,
                                 protozero::ConstBytes bytes,
                                 ArgsInserter* inserter);
+  std::optional<tables::GpuGraphTable::Id> InternGpuGraph(
+      PacketSequenceStateGeneration* sequence_state,
+      uint64_t graph_iid);
+  std::optional<tables::GpuGraphNodeTable::Id> InternGpuGraphNode(
+      PacketSequenceStateGeneration* sequence_state,
+      uint64_t node_iid);
+  void FlushGpuGraphs(PacketSequenceStateGeneration* sequence_state);
 
   void InternGpuContext(
       uint64_t context_id,

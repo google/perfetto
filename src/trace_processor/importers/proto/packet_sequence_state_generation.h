@@ -88,6 +88,11 @@ class PacketSequenceStateGeneration : public RefCounted {
   InternedMessageView* GetInternedMessageView(uint32_t field_id, uint64_t iid) {
     return incremental_state_->GetInternedMessageView(field_id, iid);
   }
+  template <typename Fn>
+  void ForEachInternedMessageId(uint32_t field_id, Fn&& fn) const {
+    incremental_state_->ForEachInternedMessageId(field_id,
+                                                 std::forward<Fn>(fn));
+  }
 
   // Resolves a "string-like" interned message - one whose iid is field 1 and
   // whose string value is field 2 (i.e. InternedString, and the EventName /

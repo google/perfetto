@@ -421,9 +421,13 @@ ModuleResult TrackEventTokenizer::TokenizeTrackDescriptorPacket(
   // Producers re-emit their descriptors (e.g. on every incremental state
   // clear), so the errors of the dimensions are only recorded for the first
   // reservation of a uuid.
+  std::optional<uint32_t> packet_sequence_id;
+  if (args.decoder.has_trusted_packet_sequence_id()) {
+    packet_sequence_id = args.decoder.trusted_packet_sequence_id();
+  }
   auto reserve = [&]() {
-    if (track_event_tracker_->ReserveDescriptorTrack(track.uuid(),
-                                                     reservation)) {
+    if (track_event_tracker_->ReserveDescriptorTrack(track.uuid(), reservation,
+                                                     packet_sequence_id)) {
       for (size_t stat : dimension_errors) {
         RecordTokenizationErrorWithTrackUuid(stat, track.uuid(), args.packet);
       }

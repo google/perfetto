@@ -61,6 +61,7 @@ struct AndroidKernelWakelockState;
 struct AndroidCpuPerUidState;
 class TrackEventSequenceState;
 struct GpuCounterSequenceState;
+struct GpuGraphSequenceState;
 
 using CustomStateClasses = std::tuple<StackProfileSequenceState,
                                       ProfilePacketSequenceState,
@@ -68,7 +69,8 @@ using CustomStateClasses = std::tuple<StackProfileSequenceState,
                                       AndroidKernelWakelockState,
                                       AndroidCpuPerUidState,
                                       TrackEventSequenceState,
-                                      GpuCounterSequenceState>;
+                                      GpuCounterSequenceState,
+                                      GpuGraphSequenceState>;
 
 // Defines an optional dependency for a `CustomState` class, which will be
 // passed as an argument to its constructor. The default leaves `Tracker` as
@@ -162,6 +164,17 @@ class IncrementalState : public RefCounted {
       return view;
     OnInternedMessageMissing();
     return nullptr;
+  }
+
+  // Invokes |fn(iid)| for every interned message stored under |field_id| in
+  // this incremental state (in arbitrary hash order).
+  template <typename Fn>
+  void ForEachInternedMessageId(uint32_t field_id, Fn&& fn) const {
+    for (auto it = interned_data_.GetIterator(); it; ++it) {
+      if (it.key().field_id == field_id) {
+        fn(it.key().iid);
+      }
+    }
   }
 
   // Lazy-creates the requested CustomState if absent; returns the cached

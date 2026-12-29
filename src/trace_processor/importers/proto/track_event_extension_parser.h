@@ -116,6 +116,44 @@ struct TrackDescriptorFieldContext {
   std::vector<size_t> errors;
 };
 
+// Effective scope and well-known dimensions of an uninterned TrackDescriptor
+// evaluated at EOF to decide whether non-TrackEvent activity warrants
+// materializing it (and its parent_uuid ancestors).
+class TrackDescriptorMaterializationContext {
+ public:
+  struct WellKnownDimension {
+    StringId id;
+    int64_t value;
+  };
+
+  TrackDescriptorMaterializationContext(std::optional<UniquePid> upid,
+                                        std::optional<UniqueTid> utid,
+                                        const WellKnownDimension* dimensions,
+                                        size_t dimension_count)
+      : upid_(upid),
+        utid_(utid),
+        dimensions_(dimensions),
+        dimension_count_(dimension_count) {}
+
+  std::optional<UniquePid> upid() const { return upid_; }
+  std::optional<UniqueTid> utid() const { return utid_; }
+
+  std::optional<int64_t> GetDimension(WellKnownDimensionId dim) const {
+    for (size_t i = 0; i < dimension_count_; ++i) {
+      if (dimensions_[i].id == dim.string_id()) {
+        return dimensions_[i].value;
+      }
+    }
+    return std::nullopt;
+  }
+
+ private:
+  std::optional<UniquePid> upid_;
+  std::optional<UniqueTid> utid_;
+  const WellKnownDimension* dimensions_;
+  size_t dimension_count_;
+};
+
 // Parses the TrackEvent fields it registered for. Every field of an event
 // that the importer does not consume for the row itself is dispatched, in
 // order, to the parser registered for its id and then reflected into the
@@ -143,6 +181,12 @@ class TrackEventExtensionParser {
   // Called when the descriptor is tokenized, before its track is reserved.
   virtual void OnTrackDescriptorField(const TypedProtoField& field,
                                       TrackDescriptorFieldContext* descriptor);
+
+  // Returns whether an uninterned TrackDescriptor (and its parent_uuid
+  // ancestors) should be materialized at EOF because non-TrackEvent data
+  // matching its well-known dimensions was parsed.
+  virtual bool ShouldMaterializeDescriptor(
+      const TrackDescriptorMaterializationContext& descriptor);
 
  protected:
   // Registers this parser as the owner of |field_id| (CHECKs if already
