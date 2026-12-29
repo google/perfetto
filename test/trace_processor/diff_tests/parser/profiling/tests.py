@@ -404,6 +404,86 @@ class Profiling(TestSuite):
         1,0
         """))
 
+  # Producers declare what their stacks mean on the timebase descriptor;
+  # undeclared sessions on time, cycles or instructions count as periodic.
+  def test_stack_sample_session_stack_capture(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          trusted_packet_sequence_id: 1
+          timestamp: 1000
+          stack_sample {
+            task_context {
+              pid: 100
+              tid: 101
+            }
+            callstack {
+              frames {
+                function_name: "foo"
+              }
+            }
+            primary_descriptor {
+              name: "sched_switch"
+              unit: UNIT_COUNT
+              stack_capture: STACK_CAPTURE_SWITCH_OUT
+            }
+            primary_weight: 1
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 2
+          timestamp: 2000
+          stack_sample {
+            task_context {
+              pid: 100
+              tid: 101
+            }
+            callstack {
+              frames {
+                function_name: "foo"
+              }
+            }
+            primary_descriptor {
+              name: "wall-time"
+              unit: UNIT_NANOSECONDS
+              stack_capture: STACK_CAPTURE_NONE
+            }
+            primary_weight: 1
+          }
+        }
+        packet {
+          trusted_packet_sequence_id: 3
+          timestamp: 3000
+          stack_sample {
+            task_context {
+              pid: 100
+              tid: 101
+            }
+            callstack {
+              frames {
+                function_name: "foo"
+              }
+            }
+            primary_descriptor {
+              name: "cycles"
+              unit: UNIT_CPU_CYCLES
+            }
+            primary_weight: 1
+          }
+        }
+        """),
+        query="""
+        SELECT timebase_unit, stack_capture
+        FROM stack_sample_session
+        ORDER BY id;
+        """,
+        out=Csv("""
+        "timebase_unit","stack_capture"
+        "count","switch_out"
+        "ns","[NULL]"
+        "cycles","periodic"
+        """))
+
   def test_perf_sample_sc(self):
     return DiffTestBlueprint(
         trace=DataPath('perf_sample_sc.pb'),

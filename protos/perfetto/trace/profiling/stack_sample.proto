@@ -57,6 +57,37 @@ message StackSample {
     UNIT_COUNT = 9;
   }
 
+  // What the stack of a sample says about its task at the sample's timestamp.
+  // It depends on what triggered the sample, so it is declared on the
+  // sampling timebase's CounterDescriptor. Append-only: never renumber or
+  // repurpose an existing value.
+  enum StackCapture {
+    // Not declared. Trace processor treats samples on a timebase in
+    // nanoseconds, cycles or instructions as STACK_CAPTURE_PERIODIC, and
+    // others as not describing the task at that time.
+    STACK_CAPTURE_UNSPECIFIED = 0;
+
+    // The task was running this stack. Samples are taken at regular
+    // intervals of time or work (e.g. cpu-clock, cycles, instructions).
+    STACK_CAPTURE_PERIODIC = 1;
+
+    // The task was running this stack. Samples are taken on some other
+    // event (e.g. page faults).
+    STACK_CAPTURE_EVENT = 2;
+
+    // The task was switched out of the cpu in this stack, and stays in it
+    // until it runs again (e.g. sched:sched_switch, context-switches).
+    STACK_CAPTURE_SWITCH_OUT = 3;
+
+    // The task was off the cpu in this stack until the sample's timestamp,
+    // for the sample's primary_weight in nanoseconds (e.g. perf record
+    // --off-cpu).
+    STACK_CAPTURE_OFF_CPU = 4;
+
+    // The stack doesn't describe the task at the sample's timestamp.
+    STACK_CAPTURE_NONE = 5;
+  }
+
   // The task an observation is attributed to. At least one of pid / tid /
   // async_id should be set. async_id identifies a stackful async context
   // (goroutine, fiber, ...) described by an AsyncContextDescriptor whose iid
@@ -168,6 +199,10 @@ message StackSample {
 
     // The scope of this counter's instances. Absent means SCOPE_GLOBAL.
     optional Scope scope = 7;
+
+    // What the stacks of samples taken on this counter say about their task.
+    // Only meaningful when this counter is a sample's timebase.
+    optional StackCapture stack_capture = 8;
   }
 
   // Describes a kind of error that stopped a sampler from taking a sample.

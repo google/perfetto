@@ -578,8 +578,10 @@ PROFILER_SESSION_TABLE = Table(
                    until it runs again) or "off_cpu" (the thread was off the
                    cpu in this stack until the sample's timestamp, for the
                    sample's timebase counter in nanoseconds, e.g. perf record
-                   --off-cpu). NULL if the stack is not known to describe the
-                   thread at that time.''',
+                   --off-cpu). "none" if the importer declared that the stack
+                   doesn't describe the thread at that time, NULL if it
+                   didn't say. The stack_sample_session view turns "none" into
+                   NULL and fills in undeclared values.''',
         }))
 
 PROFILER_COUNTER_SET_TABLE = Table(
