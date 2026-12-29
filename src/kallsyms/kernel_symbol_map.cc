@@ -302,6 +302,14 @@ size_t KernelSymbolMap::Parse(int fd) {
       name = name.substr(0, name.size() - cfi_jt.size());
     }
 
+    // Aliases (several names for the same address, e.g. memcpy, __memcpy and
+    // __pi_memcpy) are listed on adjacent lines. Keep only the last name, as
+    // otherwise the tokens of all of them would be joined into one name.
+    while (!symbol_tokens.empty() && symbol_tokens.back().addr == addr) {
+      symbol_tokens.back().token_map_entry->second.count--;
+      symbol_tokens.pop_back();
+    }
+
     // Split each symbol name in tokens, using '_' as a separator (so that
     // "foo_bar" -> ["foo", "bar"]). For each token hash:
     // 1. Keep track of the frequency of each token.

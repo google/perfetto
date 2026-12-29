@@ -398,7 +398,7 @@ std::string ReasonText(UnresolvedReason reason, bool llvm_unavailable) {
     case UnresolvedReason::kNoSymbolForAddress:
       return "binary found, but it has no symbol for the address";
     case UnresolvedReason::kKernel:
-      return "kernel frames, no vmlinux in the searched paths";
+      return "kernel frames, no vmlinux or kallsyms in the searched paths";
     case UnresolvedReason::kNoBuildId:
       return "no build ID recorded, so symbols cannot be looked up";
     case UnresolvedReason::kAnonymous:
@@ -417,7 +417,7 @@ std::string ReasonWithPathsText(UnresolvedReason reason) {
     case UnresolvedReason::kNoSymbolForAddress:
       return "binary found, but it has no symbol for the address; searched:";
     case UnresolvedReason::kKernel:
-      return "no kernel symbols (vmlinux) in:";
+      return "no kernel symbols (vmlinux or kallsyms) in:";
     case UnresolvedReason::kNotSearched:
     case UnresolvedReason::kNoBuildId:
     case UnresolvedReason::kAnonymous:

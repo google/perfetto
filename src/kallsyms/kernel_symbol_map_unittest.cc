@@ -93,6 +93,8 @@ ffffff8f73e2fa70 t ___se___v_e__n___
 ffffff8f73e2fa80 t _eight_omg_this_name_is_so_loooooooooooooooooooooooooooooooooooong_should_be_truncated_exactly_here_because_this_is_the_128_char_TRUNCATED_HERE
 ffffff8f73e2fa90 t NiNe
 ffffff8f73e2faa0 t tls_get.cfi_jt
+ffffff8f73e2fab0 T memcpy
+ffffff8f73e2fab0 T __pi_memcpy
 )";
   base::WriteAll(tmp.fd(), kContents, sizeof(kContents));
   base::FlushFile(tmp.fd());
@@ -101,7 +103,7 @@ ffffff8f73e2faa0 t tls_get.cfi_jt
   EXPECT_EQ(kallsyms.Lookup(0x42), "");
 
   kallsyms.Parse(*base::OpenFile(tmp.path().c_str(), O_RDONLY));
-  EXPECT_EQ(kallsyms.num_syms(), 10u);
+  EXPECT_EQ(kallsyms.num_syms(), 11u);
 
   // Test first exact lookups.
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa10ULL), "one");
@@ -127,6 +129,9 @@ ffffff8f73e2faa0 t tls_get.cfi_jt
   // We strip arm64 clang control flow integrity suffixes straight away.
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fa50ULL), "_five__");
   EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2faa0ULL), "tls_get");
+
+  // Of several names for the same address, the last one is kept.
+  EXPECT_EQ(kallsyms.Lookup(0xffffff8f73e2fab0ULL), "__pi_memcpy");
 
   // This is too far from the last symbol and should fail.
   EXPECT_EQ(kallsyms.Lookup(0xffffff8fffffffffULL), "");

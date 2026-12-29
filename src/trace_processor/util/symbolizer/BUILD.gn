@@ -41,6 +41,11 @@ perfetto_component("symbolizer") {
     "symbolizer.cc",
     "symbolizer.h",
   ]
+
+  # The kallsyms parser relies on POSIX file APIs.
+  if (!is_win) {
+    deps += [ "../../../kallsyms" ]
+  }
 }
 
 if (enable_perfetto_trace_processor) {

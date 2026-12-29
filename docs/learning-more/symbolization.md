@@ -283,10 +283,15 @@ Common messages and what they mean:
   the `symbols` directory of the matching platform build. Re-run with
   `--verbose` to see the Build IDs and every path that was tried.
 
-- **`N frames from M mappings: kernel frames, no vmlinux in the searched
-  paths`**: install the kernel debug package (`linux-image-$(uname -r)-dbg`
-  on Debian/Ubuntu, `dnf debuginfo-install kernel` on Fedora) or point
-  `--symbol-paths` at the `vmlinux` from your kernel build.
+- **`N frames from M mappings: kernel frames, no vmlinux or kallsyms in the
+  searched paths`**: install the kernel debug package
+  (`linux-image-$(uname -r)-dbg` on Debian/Ubuntu, `dnf debuginfo-install
+  kernel` on Fedora) or point `--symbol-paths` at the `vmlinux` from your
+  kernel build. Without a vmlinux, function names (no file or line) come from
+  the copy of `/proc/kallsyms` that `perf record` saves in its build-id cache,
+  `~/.debug/[kernel.kallsyms]/<build-id>/kallsyms`; this needs `perf record`
+  to have been able to read kernel addresses (root, or a lowered
+  `kptr_restrict`).
 
 - **`N frames from M mappings: no build ID recorded, so symbols cannot be
   looked up`**: the trace's mappings have no Build ID, so symbols cannot be

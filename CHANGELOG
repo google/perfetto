@@ -11,6 +11,10 @@ Unreleased:
    * Fixed kernel frames of the earliest samples of Linux perf.data files
      having no mapping when those samples are not the first ones in the
      file, e.g. when another CPU's buffer was written first.
+   * `trace_processor_shell bundle` now names kernel frames of Linux
+     perf.data files from the kallsyms copy that `perf record` keeps in its
+     build-id cache (`~/.debug/[kernel.kallsyms]/`) when no vmlinux is
+     available, as on Arch and Fedora.
    * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
      out Vulkan memory events that change no `vulkan.mem.*` counter, such as
      buffer and image metadata, unmatched destroys and zero-size allocations.

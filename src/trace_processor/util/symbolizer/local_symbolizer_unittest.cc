@@ -505,6 +505,43 @@ TEST(LocalSymbolizerTest, MachOAddressesAreRelativeToText) {
                               "BBBBBBBBBBBBBBBB", 0x10),
             "0x1244");
 }
+
+TEST(LocalSymbolizerTest, KernelFallsBackToKallsymsInBuildIdCache) {
+  base::TmpDirTree tmp;
+  tmp.AddDir("debug");
+  tmp.AddDir("debug/[kernel.kallsyms]");
+  tmp.AddDir("debug/[kernel.kallsyms]/41414141");
+  tmp.AddFile("debug/[kernel.kallsyms]/41414141/kallsyms",
+              "ffffffffa1000000 T _text\n"
+              "ffffffffa1000100 T foo\n"
+              "ffffffffa1000200 t bar\n");
+
+  LocalSymbolizer local_symbolizer(
+      "/nonexistent/llvm-symbolizer",
+      std::make_unique<LocalBinaryIndexer>(std::vector<std::string>{},
+                                           std::vector<std::string>{}),
+      /*use_kernel_paths=*/true,
+      {tmp.AbsolutePath("missing"), tmp.AbsolutePath("debug")});
+  UnsymbolizedMapping mapping{"AAAA", "[kernel.kallsyms]_text", 0, 0, 0};
+  // Addresses are relative to _text.
+  SymbolizeResult result =
+      local_symbolizer.Symbolize({}, mapping, {0x104, 0x210});
+
+  ASSERT_EQ(result.frames.size(), 2u);
+  ASSERT_EQ(result.frames[0].size(), 1u);
+  EXPECT_EQ(result.frames[0][0].function_name, "foo");
+  ASSERT_EQ(result.frames[1].size(), 1u);
+  EXPECT_EQ(result.frames[1][0].function_name, "bar");
+
+  ASSERT_EQ(result.attempts.size(), 2u);
+  EXPECT_EQ(
+      result.attempts[0].path,
+      tmp.AbsolutePath("missing") + "/[kernel.kallsyms]/41414141/kallsyms");
+  EXPECT_EQ(result.attempts[0].error, SymbolPathError::kFileNotFound);
+  EXPECT_EQ(result.attempts[1].path,
+            tmp.AbsolutePath("debug") + "/[kernel.kallsyms]/41414141/kallsyms");
+  EXPECT_EQ(result.attempts[1].error, SymbolPathError::kOk);
+}
 #endif
 
 }  // namespace

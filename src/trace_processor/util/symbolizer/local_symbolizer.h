@@ -24,6 +24,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/trace_processor/util/symbolizer/subprocess.h"
@@ -147,11 +148,18 @@ class LLVMSymbolizerProcess {
 
 class LocalSymbolizer : public Symbolizer {
  public:
+  // |kallsyms_roots| are directories laid out like perf's build-id cache
+  // (~/.debug). When no vmlinux is found for a kernel mapping, function names
+  // are looked up in |root|/[kernel.kallsyms]/<build-id>/kallsyms. Only used
+  // when |use_kernel_paths| is true.
   LocalSymbolizer(const std::string& symbolizer_path,
                   std::unique_ptr<BinaryFinder> finder,
-                  bool use_kernel_paths);
+                  bool use_kernel_paths,
+                  std::vector<std::string> kallsyms_roots = {});
 
-  LocalSymbolizer(std::unique_ptr<BinaryFinder> finder, bool use_kernel_paths);
+  LocalSymbolizer(std::unique_ptr<BinaryFinder> finder,
+                  bool use_kernel_paths,
+                  std::vector<std::string> kallsyms_roots = {});
 
   SymbolizeResult Symbolize(const Environment& env,
                             const UnsymbolizedMapping& mapping,
@@ -160,10 +168,22 @@ class LocalSymbolizer : public Symbolizer {
   ~LocalSymbolizer() override;
 
  private:
+  // The outcome of looking up the kallsyms file of one kernel.
+  struct KallsymsLookup;
+
+  // Finds and parses the kallsyms file for |build_id| under |kallsyms_roots_|.
+  // |base_symbol| is the symbol the mapping's addresses are relative to.
+  const KallsymsLookup& FindKallsyms(const std::string& build_id,
+                                     const std::string& base_symbol);
+
   LLVMSymbolizerProcess llvm_symbolizer_;
   std::unique_ptr<BinaryFinder> finder_;
   // Remote lookup uses build IDs instead of searching host kernel paths.
   bool use_kernel_paths_;
+  std::vector<std::string> kallsyms_roots_;
+  // Keyed by kernel build ID and base symbol.
+  std::map<std::pair<std::string, std::string>, std::unique_ptr<KallsymsLookup>>
+      kallsyms_cache_;
 };
 
 bool IsLlvmSymbolizerAvailable();
