@@ -22,6 +22,9 @@ Unreleased:
    * Imported the switch records of Linux perf.data files (`perf record
      --switch-events`) as thread states: Running, R+ when preempted and S
      otherwise. With `-a`, they also give each CPU's scheduling slices.
+   * Added `stack_sample_session.stack_capture`, saying what the stacks of
+     each session show about its threads: periodic or other on-CPU samples,
+     the stack a thread was switched out in, or its stack while off-CPU.
    * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
      out Vulkan memory events that change no `vulkan.mem.*` counter, such as
      buffer and image metadata, unmatched destroys and zero-size allocations.

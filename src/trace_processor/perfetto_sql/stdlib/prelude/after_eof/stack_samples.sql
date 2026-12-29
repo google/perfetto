@@ -27,10 +27,27 @@ CREATE PERFETTO TABLE stack_sample_session(
   -- NULL if unknown.
   timebase_unit STRING,
   -- Command line used to collect the data, if known.
-  cmdline STRING
+  cmdline STRING,
+  -- What the stack of each sample says about the thread at the sample's
+  -- timestamp: "periodic" (running this stack; samples taken at regular
+  -- intervals of time or work), "event" (running this stack; samples taken on
+  -- some other event), "switch_out" (switched out of the cpu in this stack,
+  -- until it runs again) or "off_cpu" (off the cpu in this stack until the
+  -- sample's timestamp, for the sample's timebase counter in nanoseconds).
+  -- NULL if the stack is not known to describe the thread at that time. Sessions whose importer doesn't say are "periodic"
+  -- if sampled on time, cycles or instructions.
+  stack_capture STRING
 )
 AS
-SELECT s.id, s.source, s.timebase_unit, s.cmdline
+SELECT
+  s.id,
+  s.source,
+  s.timebase_unit,
+  s.cmdline,
+  coalesce(
+    s.stack_capture,
+    iif(s.timebase_unit IN ('ns', 'cycles', 'instructions'), 'periodic', NULL)
+  ) AS stack_capture
 FROM __intrinsic_profiler_session AS s
 WHERE
   s.id IN (

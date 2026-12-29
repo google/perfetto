@@ -81,6 +81,48 @@ const char* TimebaseUnit(const perf_event_attr& attr) {
       return nullptr;
   }
 }
+// What the stack of a sample says about its thread at the sample's
+// timestamp (see the stack_capture column of ProfilerSessionTable).
+const char* StackCapture(const PerfEventAttr& attr) {
+  // The event name is only known once the event description feature is read;
+  // tracepoints can only be told apart by it.
+  const std::string& name = attr.event_name();
+  if (attr.is_off_cpu()) {
+    // perf record --off-cpu: the stack is from when the thread was switched
+    // out, the timestamp from when it was switched back in and the period is
+    // the time in between.
+    return "off_cpu";
+  }
+  if (name == "sched:sched_switch") {
+    return "switch_out";
+  }
+  if (attr.type() == PERF_TYPE_SOFTWARE &&
+      attr.config() == PERF_COUNT_SW_CONTEXT_SWITCHES) {
+    return "switch_out";
+  }
+  if (attr.type() == PERF_TYPE_SOFTWARE &&
+      attr.config() == PERF_COUNT_SW_BPF_OUTPUT) {
+    // Other BPF output carries arbitrary data: its stack and timestamp can
+    // mean anything.
+    return nullptr;
+  }
+  const char* unit = TimebaseUnit(attr.attr());
+  if (unit && strcmp(unit, "count") != 0) {
+    return "periodic";
+  }
+  return "event";
+}
+
+void UpdateStackCapture(TraceProcessorContext* context,
+                        const PerfEventAttr& attr) {
+  const char* capture = StackCapture(attr);
+  auto row = (*context->storage->mutable_profiler_session_table())
+      [attr.perf_session_id()];
+  row.set_stack_capture(capture ? std::make_optional(
+                                      context->storage->InternString(capture))
+                                : std::nullopt);
+}
+
 }  // namespace
 
 base::StatusOr<RefPtr<PerfInvocation>> PerfInvocation::Builder::Build() {
@@ -106,6 +148,7 @@ base::StatusOr<RefPtr<PerfInvocation>> PerfInvocation::Builder::Build() {
                                .id;
     RefPtr<PerfEventAttr> attr(
         new PerfEventAttr(context_, perf_session_id, entry.attr));
+    UpdateStackCapture(context_, *attr);
     if (!first_attr) {
       first_attr = attr;
     }
@@ -215,6 +258,7 @@ void PerfInvocation::SetEventName(uint64_t event_id, std::string name) {
     return;
   }
   (*it)->set_event_name(std::move(name));
+  UpdateStackCapture(context_, **it);
 }
 
 void PerfInvocation::SetEventName(uint32_t type,
@@ -223,6 +267,7 @@ void PerfInvocation::SetEventName(uint32_t type,
   for (auto it = attrs_by_id_.GetIterator(); it; ++it) {
     if (it.value()->type() == type && it.value()->config() == config) {
       it.value()->set_event_name(name);
+      UpdateStackCapture(context_, *it.value());
     }
   }
 }

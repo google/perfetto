@@ -101,6 +101,20 @@ class PerfEventAttr : public RefCounted {
     return perf_session_id_;
   }
 
+  const std::string& event_name() const { return event_name_; }
+
+  // Whether this is the event perf record --off-cpu creates: a BPF output
+  // event whose samples carry their data in the raw payload. The name is only
+  // known once the event description feature is read, which can be after the
+  // samples, so an unnamed event of that shape counts too.
+  bool is_off_cpu() const {
+    return attr_.type == PERF_TYPE_SOFTWARE &&
+           attr_.config == PERF_COUNT_SW_BPF_OUTPUT &&
+           (attr_.sample_type & PERF_SAMPLE_RAW) &&
+           (event_name_.empty() || event_name_ == "offcpu-time");
+  }
+  const perf_event_attr& attr() const { return attr_; }
+
   void set_event_name(std::string event_name) {
     event_name_ = std::move(event_name);
   }
