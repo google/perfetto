@@ -774,6 +774,11 @@ namespace perfetto::trace_processor::stats {
   F(perf_record_skipped,                  kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
       "Count of perf.data records of a type trace processor imports which "    \
       "failed to parse. Their data is missing from the trace."),               \
+  F(perf_off_cpu_task_guessed,            kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+      "Count of perf record --off-cpu samples whose process and thread ids "  \
+      "couldn't be told apart from the threads and processes in the trace. "   \
+      "perf writes them in different orders for different samples, so these " \
+      "samples may be attributed to the wrong thread."),                       \
   F(perf_records_lost,                    kSingle,  kDataLoss, kTrace, Scope::kMachineAndTrace,         \
       "Count of perf records the kernel dropped because the ring buffer "      \
       "was full, from PERF_RECORD_LOST and PERF_RECORD_LOST_SAMPLES. Any "     \

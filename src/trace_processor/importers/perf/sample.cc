@@ -155,6 +155,39 @@ bool ParseSampleCallchain(Reader& reader,
   out = std::move(frames);
   return true;
 }
+base::Status ParseOffCpuRaw(Reader& reader, Sample* sample) {
+  // perf record --off-cpu writes the sample's task, period and callchain into
+  // the raw payload rather than the regular fields (see __set_offcpu_sample()
+  // in perf's util/evsel.c):
+  //   u32 id, u32 id;  the process and thread ids (order resolved later)
+  //   u64 period;      nanoseconds spent off-cpu
+  //   u64 nr, ips[nr]; callchain, like PERF_SAMPLE_CALLCHAIN
+  //   u64 cgroup_id;
+  uint32_t raw_size;
+  if (PERFETTO_UNLIKELY(!reader.Read(raw_size))) {
+    return base::ErrStatus("Not enough data to read PERF_SAMPLE_RAW size");
+  }
+  const size_t start = reader.size_left();
+  uint32_t first_id;
+  uint32_t second_id;
+  uint64_t off_cpu_period;
+  if (PERFETTO_UNLIKELY(!reader.Read(first_id) || !reader.Read(second_id) ||
+                        !reader.Read(off_cpu_period))) {
+    return base::ErrStatus("Not enough data to read off-cpu sample");
+  }
+  sample->callchain.clear();
+  if (PERFETTO_UNLIKELY(
+          !ParseSampleCallchain(reader, sample->cpu_mode, sample->callchain))) {
+    return base::ErrStatus("Failed to read off-cpu sample callchain");
+  }
+  if (PERFETTO_UNLIKELY(start - reader.size_left() > raw_size)) {
+    return base::ErrStatus("Off-cpu sample larger than its PERF_SAMPLE_RAW");
+  }
+  sample->off_cpu_task_ids = std::make_pair(first_id, second_id);
+  sample->period = off_cpu_period;
+  return base::OkStatus();
+}
+
 }  // namespace
 
 base::Status Sample::Parse(int64_t in_trace_ts, const Record& record) {
@@ -246,6 +279,10 @@ base::Status Sample::Parse(int64_t in_trace_ts, const Record& record) {
     if (PERFETTO_UNLIKELY(!ParseSampleCallchain(reader, cpu_mode, callchain))) {
       return base::ErrStatus("Failed to read PERF_SAMPLE_CALLCHAIN field");
     }
+  }
+
+  if ((sample_type & PERF_SAMPLE_RAW) && attr->is_off_cpu()) {
+    return ParseOffCpuRaw(reader, this);
   }
 
   return base::OkStatus();

@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -63,6 +64,11 @@ struct Sample {
   std::optional<uint64_t> period;
   std::vector<ReadGroup> read_groups;
   std::vector<Frame> callchain;
+  // For perf's off-cpu samples (perf record --off-cpu): the two task ids in
+  // the raw payload. perf writes the process and thread ids in different
+  // orders for the samples it dumps directly and for the ones it accumulates
+  // until the end of the recording, so which is which is resolved later.
+  std::optional<std::pair<uint32_t, uint32_t>> off_cpu_task_ids;
 
   base::Status Parse(int64_t trace_ts, const Record& record);
 };
