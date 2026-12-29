@@ -631,6 +631,36 @@ class Simpleperf(TestSuite):
         "thread_state",4000,-1,11,"Running",0
         '''))
 
+  # Off-cpu samples carry their task, period and callchain in the raw
+  # payload.
+  def test_perf_off_cpu(self):
+    return DiffTestBlueprint(
+        trace=Path('perf_off_cpu.py'),
+        query='''
+        SELECT
+          ss.ts,
+          t.tid,
+          p.pid,
+          s.stack_capture,
+          c.value AS total_off_cpu_ns,
+          cs.depth AS stack_depth
+        FROM stack_sample ss
+        JOIN stack_sample_session s ON s.id = ss.session_id
+        JOIN stack_sample_task_context tc ON tc.id = ss.task_context_id
+        JOIN thread t USING (utid)
+        JOIN process p USING (upid)
+        JOIN stack_sample_counter c ON c.stack_sample_id = ss.id
+        JOIN stack_profile_callsite cs ON cs.id = ss.callsite_id
+        ORDER BY ss.ts;
+        ''',
+        out=Csv('''
+        "ts","tid","pid","stack_capture","total_off_cpu_ns","stack_depth"
+        10000,101,100,"off_cpu",4000.000000,1
+        20000,100,100,"off_cpu",11000.000000,0
+        30000,101,100,"off_cpu",17000.000000,1
+        40000,201,200,"off_cpu",20000.000000,1
+        '''))
+
   # Bytes after the last section, e.g. from an older recording, are ignored
   # and reported in the import logs.
   def test_perf_trailing_bytes(self):

@@ -262,6 +262,45 @@ base::Status RecordParser::ParseSample(int64_t ts, Record record) {
   return InternSample(std::move(sample));
 }
 
+Sample::PidTid RecordParser::ResolveOffCpuTask(
+    std::pair<uint32_t, uint32_t> ids) const {
+  const auto [first, second] = ids;
+  // A thread already known to belong to the other id's process settles it.
+  auto belongs_to = [this](uint32_t tid, uint32_t pid) {
+    std::optional<UniqueTid> utid =
+        context_->process_tracker->GetThreadOrNull(tid);
+    if (!utid) {
+      return false;
+    }
+    std::optional<UniquePid> upid =
+        context_->storage->thread_table()[tables::ThreadTable::Id(*utid)]
+            .upid();
+    return upid && context_->storage->process_table()
+                           [tables::ProcessTable::Id(*upid)]
+                               .pid() == pid;
+  };
+  if (belongs_to(second, first)) {
+    return {first, second};
+  }
+  if (belongs_to(first, second)) {
+    return {second, first};
+  }
+  // Failing that, an id which is a known process and one which isn't.
+  auto* process_tracker = context_->process_tracker.get();
+  const bool first_is_process =
+      process_tracker->GetProcessOrNull(first).has_value();
+  const bool second_is_process =
+      process_tracker->GetProcessOrNull(second).has_value();
+  if (first_is_process != second_is_process) {
+    return first_is_process ? Sample::PidTid{first, second}
+                            : Sample::PidTid{second, first};
+  }
+  // Otherwise use the order of the samples perf dumps directly, the only
+  // off-cpu samples with a usable timestamp: thread id first.
+  context_->stats_tracker->IncrementStats(stats::perf_off_cpu_task_guessed);
+  return {second, first};
+}
+
 base::Status RecordParser::InternSample(Sample sample) {
   if (!sample.time.has_value()) {
     // We do not really use this TS as this is using the perf clock, but we need
@@ -282,6 +321,10 @@ base::Status RecordParser::InternSample(Sample sample) {
       protos::pbzero::perfetto_pbzero_enum_Profiling::MODE_UNKNOWN) {
     context_->stats_tracker->IncrementStats(
         stats::perf_samples_cpu_mode_unknown);
+  }
+
+  if (sample.off_cpu_task_ids) {
+    sample.pid_tid = ResolveOffCpuTask(*sample.off_cpu_task_ids);
   }
 
   UniqueTid utid = context_->process_tracker->UpdateThread(sample.pid_tid->tid,

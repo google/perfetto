@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "perfetto/base/status.h"
@@ -64,6 +65,9 @@ class RecordParser : public TraceSorter::Sink<Record, RecordParser> {
   base::Status ParseLostSamples(Record record);
 
   base::Status InternSample(Sample sample);
+  // Returns the process and thread of an off-cpu sample from the two ids in
+  // its raw payload.
+  Sample::PidTid ResolveOffCpuTask(std::pair<uint32_t, uint32_t> ids) const;
 
   base::StatusOr<std::vector<CounterId>> UpdateCounters(const Sample& sample,
                                                         UniqueTid utid);
