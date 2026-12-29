@@ -60,9 +60,9 @@ std::string SymlinkProblemDescription(const std::string& path) {
   }
   if (stat(path.c_str(), &st) != 0) {
     if (errno == ELOOP) {
-      return "symbolic link loop (the link ultimately points to itself)";
+      return "symlink loop";
     }
-    return "broken symbolic link (its target does not exist)";
+    return "broken symlink";
   }
   return "";
 #endif
@@ -137,33 +137,25 @@ base::Status BundleSubcommand::Run(const SubcommandContext& ctx) {
   if (!base::FileExists(input_file)) {
     std::string symlink_problem = SymlinkProblemDescription(input_file);
     if (!symlink_problem.empty()) {
-      return base::ErrStatus(
-          "bundle: input file '%s' is a %s. Fix the symlink and try again.",
-          input_file.c_str(), symlink_problem.c_str());
+      return base::ErrStatus("bundle: input file '%s' is a %s",
+                             input_file.c_str(), symlink_problem.c_str());
     }
-    return base::ErrStatus(
-        "bundle: input file '%s' does not exist. Check the path and try "
-        "again.",
-        input_file.c_str());
+    return base::ErrStatus("bundle: input file '%s' does not exist",
+                           input_file.c_str());
   }
   if (base::DirectoryExists(input_file)) {
-    return base::ErrStatus(
-        "bundle: input path '%s' is a directory, expected a trace file. If "
-        "you are trying to bundle a directory of traces, point at the "
-        "individual files instead.",
-        input_file.c_str());
+    return base::ErrStatus("bundle: input '%s' is a directory, expected a file",
+                           input_file.c_str());
   }
   if (base::DirectoryExists(output_file)) {
     return base::ErrStatus(
-        "bundle: output path '%s' is a directory, expected a file path for "
-        "the bundle (e.g. %s.bundle.tar).",
-        output_file.c_str(), input_file.c_str());
+        "bundle: output '%s' is a directory, expected a file path",
+        output_file.c_str());
   }
   std::string symlink_problem = SymlinkProblemDescription(output_file);
   if (!symlink_problem.empty()) {
-    return base::ErrStatus(
-        "bundle: output path '%s' is a %s. Fix the symlink and try again.",
-        output_file.c_str(), symlink_problem.c_str());
+    return base::ErrStatus("bundle: output '%s' is a %s", output_file.c_str(),
+                           symlink_problem.c_str());
   }
 
   // Fail fast on output paths that cannot be created, before spending time
@@ -174,11 +166,8 @@ base::Status BundleSubcommand::Run(const SubcommandContext& ctx) {
     base::ScopedFile probe =
         base::OpenFile(output_file, O_CREAT | O_WRONLY, 0644);
     if (!probe) {
-      return base::ErrStatus(
-          "bundle: cannot create output file '%s' (errno: %d, %s). Check "
-          "that the parent directory exists and is writable, then try "
-          "again.",
-          output_file.c_str(), errno, strerror(errno));
+      return base::ErrStatus("bundle: cannot create '%s': %s (errno: %d)",
+                             output_file.c_str(), strerror(errno), errno);
     }
   }
 #endif

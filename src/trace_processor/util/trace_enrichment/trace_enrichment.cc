@@ -155,24 +155,10 @@ std::string GetKernelSymbolizationWarning(TraceProcessor* tp) {
     return "";
   }
 
-  return R"(Kernel function names: this trace contains function_graph events
-whose kernel function names were not captured at record time, so they appear
-as raw hex addresses. These cannot be symbolized offline: Perfetto does not
-store absolute kernel addresses in traces (to protect KASLR), so the only fix
-is to re-record the trace with `symbolize_ksyms: true` in the ftrace config:
-
-  data_sources: {
-    config {
-      name: "linux.ftrace"
-      ftrace_config {
-        symbolize_ksyms: true
-        # ... your ftrace_events / function_graph config ...
-      }
-    }
-  }
-
-See https://perfetto.dev/docs/learning-more/symbolization#ftrace for details.
-)";
+  return "Kernel symbols: function_graph events have raw hex addresses "
+         "(cannot be symbolized offline).\n"
+         "  Re-record with `symbolize_ksyms: true` in `ftrace_config` "
+         "(https://perfetto.dev/docs/learning-more/symbolization#ftrace).\n";
 }
 
 }  // namespace
@@ -263,15 +249,10 @@ EnrichmentResult EnrichTrace(TraceProcessor* tp,
 
     // Add deobfuscation failures to details if any explicit maps failed.
     if (!failed_explicit_maps.empty()) {
-      result.warnings +=
-          "Deobfuscation: failed to read the following explicitly-provided "
-          "ProGuard/R8 map(s):\n";
+      result.warnings += "Deobfuscation: failed to read ProGuard/R8 map(s):\n";
       for (const auto& path : failed_explicit_maps) {
         result.warnings += "  - " + path + "\n";
       }
-      result.warnings +=
-          "Check that each file exists and is a valid mapping.txt produced "
-          "by R8/ProGuard for the build that ran on the device.\n";
     }
   }
 
