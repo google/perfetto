@@ -38,11 +38,18 @@
 #include "perfetto/base/logging.h"
 #include "perfetto/ext/base/file_utils.h"
 #include "perfetto/ext/base/scoped_file.h"
+#include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/util/symbolizer/elf.h"
 #include "src/trace_processor/util/symbolizer/filesystem.h"
 #include "src/trace_processor/util/symbolizer/symbolizer.h"
+
+#if PERFETTO_BUILDFLAG(PERFETTO_LOCAL_SYMBOLIZER) && \
+    !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+#define PERFETTO_SYMBOLIZER_HAS_KALLSYMS
+#include "src/kallsyms/kernel_symbol_map.h"
+#endif
 
 namespace perfetto::profiling {
 
@@ -797,6 +804,23 @@ std::optional<FoundBinary> FindKernelBinary(
   return std::nullopt;
 }
 
+#if defined(PERFETTO_SYMBOLIZER_HAS_KALLSYMS)
+// Returns the address of the symbol |name| in the kallsyms-format |text|
+// ("<hex address> <type> <name>[\t[module]]" per line).
+std::optional<uint64_t> FindKallsymsAddress(std::string text,
+                                            const std::string& name) {
+  for (base::StringSplitter lines(std::move(text), '\n'); lines.Next();) {
+    base::StringSplitter cols(&lines, ' ');
+    if (!cols.Next())
+      continue;
+    std::string addr(cols.cur_token(), cols.cur_token_size());
+    if (cols.Next() && cols.Next() && name == cols.cur_token())
+      return base::StringToUInt64(addr, 16);
+  }
+  return std::nullopt;
+}
+#endif
+
 }  // namespace
 
 bool ParseLlvmSymbolizerJsonLine(const std::string& line,
@@ -1116,6 +1140,62 @@ uint64_t ComputeUserSpaceAddressCorrection(
 
 }  // namespace
 
+struct LocalSymbolizer::KallsymsLookup {
+  std::vector<SymbolPathAttempt> attempts;
+#if defined(PERFETTO_SYMBOLIZER_HAS_KALLSYMS)
+  // Null if no usable kallsyms file was found.
+  std::unique_ptr<KernelSymbolMap> symbols;
+  // Absolute address of the base symbol.
+  uint64_t base_address = 0;
+#endif
+};
+
+#if defined(PERFETTO_SYMBOLIZER_HAS_KALLSYMS)
+const LocalSymbolizer::KallsymsLookup& LocalSymbolizer::FindKallsyms(
+    const std::string& build_id,
+    const std::string& base_symbol) {
+  auto [it, inserted] =
+      kallsyms_cache_.emplace(std::make_pair(build_id, base_symbol), nullptr);
+  if (!inserted)
+    return *it->second;
+  it->second = std::make_unique<KallsymsLookup>();
+  KallsymsLookup& lookup = *it->second;
+
+  // perf's build-id cache keeps a copy of /proc/kallsyms for each recorded
+  // kernel at <root>/[kernel.kallsyms]/<build-id>/kallsyms.
+  std::string hex_build_id = base::ToHex(build_id);
+  for (std::string path : kallsyms_roots_) {
+    if (!path.empty() && path.back() != '/')
+      path += '/';
+    path += "[kernel.kallsyms]/" + hex_build_id + "/kallsyms";
+    std::string text;
+    if (!base::ReadFile(path, &text)) {
+      lookup.attempts.emplace_back(path, SymbolPathError::kFileNotFound);
+      continue;
+    }
+    std::optional<uint64_t> base_address =
+        FindKallsymsAddress(std::move(text), base_symbol);
+    if (!base_address) {
+      lookup.attempts.emplace_back(path, SymbolPathError::kParseError,
+                                   "no " + base_symbol + " symbol");
+      continue;
+    }
+    auto symbols = std::make_unique<KernelSymbolMap>();
+    base::ScopedFile fd = base::OpenFile(path, O_RDONLY);
+    if (!fd || *base_address == 0 || symbols->Parse(*fd) == 0) {
+      lookup.attempts.emplace_back(path, SymbolPathError::kParseError,
+                                   "no function addresses");
+      continue;
+    }
+    lookup.attempts.emplace_back(path, SymbolPathError::kOk);
+    lookup.symbols = std::move(symbols);
+    lookup.base_address = *base_address;
+    break;
+  }
+  return lookup;
+}
+#endif
+
 SymbolizeResult LocalSymbolizer::Symbolize(
     const Environment& env,
     const UnsymbolizedMapping& mapping,
@@ -1134,6 +1214,32 @@ SymbolizeResult LocalSymbolizer::Symbolize(
   }
   std::vector<SymbolPathAttempt> attempts =
       ToSymbolPathAttempts(binary_attempts);
+#if defined(PERFETTO_SYMBOLIZER_HAS_KALLSYMS)
+  // Linux perf names the kernel mapping "[kernel.kallsyms]" followed by the
+  // symbol at its start (e.g. "_text"); addresses are relative to that symbol.
+  std::string base_symbol =
+      is_kernel ? mapping.name.substr(strlen("[kernel.kallsyms]")) : "";
+  if (!binary && use_kernel_paths_ && !base_symbol.empty() &&
+      !mapping.build_id.empty()) {
+    const KallsymsLookup& kallsyms =
+        FindKallsyms(mapping.build_id, base_symbol);
+    attempts.insert(attempts.end(), kallsyms.attempts.begin(),
+                    kallsyms.attempts.end());
+    if (kallsyms.symbols) {
+      SymbolizeResult result;
+      result.attempts = std::move(attempts);
+      result.frames.reserve(addresses.size());
+      for (uint64_t address : addresses) {
+        auto& frames = result.frames.emplace_back();
+        std::string name =
+            kallsyms.symbols->Lookup(kallsyms.base_address + address);
+        if (!name.empty())
+          frames.push_back({std::move(name), {}, 0});
+      }
+      return result;
+    }
+  }
+#endif
   if (!binary) {
     return {{}, std::move(attempts)};
   }
@@ -1163,15 +1269,20 @@ SymbolizeResult LocalSymbolizer::Symbolize(
 
 LocalSymbolizer::LocalSymbolizer(const std::string& symbolizer_path,
                                  std::unique_ptr<BinaryFinder> finder,
-                                 bool use_kernel_paths)
+                                 bool use_kernel_paths,
+                                 std::vector<std::string> kallsyms_roots)
     : llvm_symbolizer_(symbolizer_path),
       finder_(std::move(finder)),
-      use_kernel_paths_(use_kernel_paths) {}
+      use_kernel_paths_(use_kernel_paths),
+      kallsyms_roots_(std::move(kallsyms_roots)) {}
 
 LocalSymbolizer::LocalSymbolizer(std::unique_ptr<BinaryFinder> finder,
-                                 bool use_kernel_paths)
-    : LocalSymbolizer(kDefaultSymbolizer, std::move(finder), use_kernel_paths) {
-}
+                                 bool use_kernel_paths,
+                                 std::vector<std::string> kallsyms_roots)
+    : LocalSymbolizer(kDefaultSymbolizer,
+                      std::move(finder),
+                      use_kernel_paths,
+                      std::move(kallsyms_roots)) {}
 
 LocalSymbolizer::~LocalSymbolizer() = default;
 
@@ -1197,15 +1308,15 @@ std::unique_ptr<Symbolizer> MaybeLocalSymbolizer(
 #if PERFETTO_BUILDFLAG(PERFETTO_LOCAL_SYMBOLIZER)
     std::unique_ptr<BinaryFinder> finder;
     if (!mode || strncmp(mode, "find", 4) == 0) {
-      finder = std::make_unique<LocalBinaryFinder>(std::move(directories));
+      finder = std::make_unique<LocalBinaryFinder>(directories);
     } else if (strncmp(mode, "index", 5) == 0) {
-      finder = std::make_unique<LocalBinaryIndexer>(
-          std::move(directories), std::move(individual_files));
+      finder =
+          std::make_unique<LocalBinaryIndexer>(directories, individual_files);
     } else {
       PERFETTO_FATAL("Invalid symbolizer mode [find | index]: %s", mode);
     }
-    symbolizer = std::make_unique<LocalSymbolizer>(std::move(finder),
-                                                   /*use_kernel_paths=*/true);
+    symbolizer = std::make_unique<LocalSymbolizer>(
+        std::move(finder), /*use_kernel_paths=*/true, directories);
 #else
     base::ignore_result(mode);
     PERFETTO_FATAL("This build does not support local symbolization.");
