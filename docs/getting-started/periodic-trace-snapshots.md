@@ -1,27 +1,18 @@
 # Cookbook: Capturing Periodic Trace Snapshots
 
-In this guide, you'll learn how to:
-
-- Run a continuous ring-buffer trace on an Android device or Linux machine.
-- Take periodic snapshots of the trace using `--clone-by-name`.
-- Analyze each snapshot with Trace Processor to monitor device metrics over
-  time.
-
-This workflow is useful when you need to repeatedly observe system metrics
-(CPU frequency, power rails, temperatures, etc.) while iterating on device
-or system configuration, without restarting tracing each time.
+This page shows how to keep a ring-buffer trace running on an Android device or
+Linux machine, take snapshots of it with `--clone-by-name`, and query each
+snapshot with Trace Processor.
 
 ## Use case
 
-Imagine you are tuning device or system parameters (e.g. writing to `/proc` or
-`/sys` nodes) and want to see the effect on power, thermals and CPU behavior
-within seconds. The traditional workflow of "start trace, stop trace, pull,
-analyze" adds unnecessary friction.
+Say you are tuning a device by writing to `/proc` or `/sys` nodes and want to
+see how each change affects power, temperature and CPU frequency. Starting and
+stopping a trace for every change gets tedious quickly.
 
-With **periodic trace snapshots** you start a single ring-buffer trace once,
-then clone it as many times as you like. Each clone is an independent snapshot
-of the ring buffer at that point in time; the original trace keeps running
-undisturbed.
+Instead, you can start one ring-buffer trace and clone it after each change. A
+clone is a copy of the ring buffer at that point in time. The original trace
+keeps running.
 
 ## Prerequisites
 
@@ -42,8 +33,8 @@ chmod +x ./trace_processor
 TAB: Linux
 
 - A Linux machine with Perfetto v49+ installed, or the `tracebox` binary
-  downloaded. `tracebox` bundles `traced`, `traced_probes` and the `perfetto`
-  client into a single statically linked executable:
+  downloaded. `tracebox` is a statically linked executable containing `traced`,
+  `traced_probes` and the `perfetto` client:
 
 ```bash
 curl -LO https://get.perfetto.dev/tracebox
@@ -56,8 +47,8 @@ chmod +x tracebox
 curl -LO https://get.perfetto.dev/trace_processor
 chmod +x ./trace_processor
 ```
-- Access to `tracefs` for ftrace-based data sources. You do **not** need to run
-  as root; instead, `chown` the tracefs directory to your user:
+- Access to `tracefs` for ftrace-based data sources. You can `chown` the tracefs
+  directory to your user to avoid running as root:
 
 ```bash
 sudo chown -R $USER /sys/kernel/tracing
@@ -131,8 +122,8 @@ adb shell perfetto -c /data/misc/perfetto-configs/snapshot_config.pbtxt --txt \
   --background -o /data/misc/perfetto-traces/snapshot_bg
 ```
 
-The `--background` flag returns immediately; the trace keeps running in the
-ring buffer on the device.
+With `--background`, the command returns immediately and the trace keeps running
+on the device.
 
 TAB: Linux
 
@@ -198,15 +189,14 @@ perfetto -c snapshot_config.pbtxt --txt \
   --background -o /tmp/snapshot_bg
 ```
 
-The `--background` flag returns immediately; the trace keeps running in the
-ring buffer.
+With `--background`, the command returns immediately and the trace keeps
+running.
 
 </tabs?>
 
 ## Step 2: Take a snapshot
 
-Whenever you want to capture the current state of the ring buffer, clone the
-session by name:
+To take a snapshot, clone the session by name:
 
 <?tabs>
 
@@ -217,9 +207,8 @@ adb shell perfetto --clone-by-name my_snapshot \
   -o /data/misc/perfetto-traces/snapshot_1.pftrace
 ```
 
-This creates a read-only copy of the ring buffer contents at that instant. The
-original tracing session continues to run. You can repeat this as many
-times as you like, giving each snapshot a different output file name:
+You can do this as many times as you like. Use a different output file each
+time:
 
 ```bash
 # After making a system/device parameter change...
@@ -237,9 +226,8 @@ perfetto --clone-by-name my_snapshot \
   -o /tmp/snapshot_1.pftrace
 ```
 
-This creates a read-only copy of the ring buffer contents at that instant. The
-original tracing session continues to run. You can repeat this as many
-times as you like, giving each snapshot a different output file name:
+You can do this as many times as you like. Use a different output file each
+time:
 
 ```bash
 # After making a system parameter change...
@@ -267,13 +255,13 @@ The snapshot is already on the local filesystem at `/tmp/snapshot_1.pftrace`.
 
 </tabs?>
 
-You can analyze the snapshot using the `trace_processor_shell` command line,
-the Python API, or by opening it in the
-[Perfetto UI](https://ui.perfetto.dev).
+The snapshot is a normal trace file, so you can open it in the
+[Perfetto UI](https://ui.perfetto.dev) or query it from the command line or
+Python.
 
 ### Querying with trace_processor_shell
 
-Run a one-off query directly from the command line using the `query` subcommand:
+Use the `query` subcommand to run a single query:
 
 ```bash
 ./trace_processor query /tmp/snapshot_1.pftrace "
@@ -282,13 +270,13 @@ Run a one-off query directly from the command line using the `query` subcommand:
 "
 ```
 
-Or open an interactive SQL shell to explore the data:
+Or open an interactive SQL shell:
 
 ```bash
 ./trace_processor /tmp/snapshot_1.pftrace
 ```
 
-Here are some useful queries:
+Some queries to start with:
 
 #### CPU frequency
 
@@ -330,9 +318,8 @@ WHERE t.type = 'thermal_temperature';
 
 ### Querying with the Python API
 
-The `perfetto` Python package lets you load traces and query them
-programmatically, which is convenient for building custom dashboards or
-post-processing data with Pandas / Polars. Install it with:
+If you want to plot the data or process it with Pandas or Polars, use the
+`perfetto` Python package:
 
 ```bash
 pip install perfetto
@@ -367,14 +354,13 @@ plt.show()
 See the [Trace Processor Python docs](/docs/analysis/trace-processor-python.md)
 for more details.
 
-If you want to analyze multiple snapshots together,
-[Batch Trace Processor](/docs/analysis/batch-trace-processor.md) lets you run a
-single query across a set of traces in one go.
+To run the same query over several snapshots, use
+[Batch Trace Processor](/docs/analysis/batch-trace-processor.md).
 
 ## Automating snapshots
 
-A simple shell loop can take a snapshot every N seconds and run a query against
-it:
+This shell loop takes 10 snapshots, sleeping 5 seconds after each one, and
+prints the average CPU frequency for each:
 
 <?tabs>
 
@@ -437,24 +423,11 @@ killall tracebox
 
 ## Limitations and caveats
 
-- **Data source flush intervals**: Not all data sources emit data continuously.
-  For example, `android.power` polls at the configured `battery_poll_ms`
-  interval, and some data sources only write data on trace start or stop. The
-  snapshot will contain whatever has been written to the ring buffer up to that
-  point.
-- **Ring buffer overwrites**: If the buffer is too small relative to the data
-  rate, older data will be overwritten before you snapshot it. Increase
-  `size_kb` if you find gaps.
-- **Clone availability**: The `--clone-by-name` flag requires Perfetto v49+.
-  On Android this means Android 14 (U) or later. On Linux, ensure you are
-  using a recent `tracebox` or Perfetto build.
-- **Not real-time streaming**: Each snapshot is a point-in-time copy of the
-  buffer, not a live stream. There will always be some delay between the last
-  event written and the moment you run the clone command.
-- **Linux ftrace permissions**: On Linux, ftrace-based data sources require
-  access to `tracefs`. Rather than running as root, `chown` the directory to
-  your user: `sudo chown -R $USER /sys/kernel/tracing`.
-- **Intel CPU frequency**: On most modern Intel CPUs, the `power/cpu_frequency`
-  ftrace event is not emitted because frequency scaling is managed internally
-  by the CPU. Use the `linux.sys_stats` polling data source with
-  `cpufreq_period_ms` as a fallback.
+- A snapshot only contains what has been written to the ring buffer so far. Some
+  data sources poll (e.g. `android.power` every `battery_poll_ms`) and others
+  only write data when the trace starts or stops, so recent data may be missing.
+- If the buffer is too small for the rate of data, older events will be
+  overwritten before you take a snapshot. Increase `size_kb` if this happens.
+- Most modern Intel CPUs manage frequency scaling internally and don't emit the
+  `power/cpu_frequency` ftrace event. The configs above also poll the frequency
+  using `cpufreq_period_ms` in `linux.sys_stats` for this reason.

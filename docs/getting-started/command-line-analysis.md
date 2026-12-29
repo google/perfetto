@@ -1,10 +1,9 @@
 # Cookbook: Analyzing Traces from the Command Line
 
-This page is a set of task-oriented recipes for working with traces from a
-shell using `trace_processor`: running queries, iterating without
-re-parsing, merging, exporting and converting. It shows the common form of
-each task; the full list of subcommands and flags is in the
-[Trace Processor reference](/docs/reference/trace-processor-cli.md).
+This page shows how to use `trace_processor` from a shell to query, merge,
+export and convert traces. It only covers the common cases. See the
+[Trace Processor reference](/docs/reference/trace-processor-cli.md) for all the
+subcommands and flags.
 
 ## Get the binary
 
@@ -13,14 +12,14 @@ curl -LO https://get.perfetto.dev/trace_processor
 chmod +x ./trace_processor
 ```
 
-This is a thin Python wrapper that fetches and caches the right native
-binary for your platform on first use (Windows and other options:
-[reference](/docs/analysis/trace-processor.md#shell)).
+This is a small Python script which downloads and caches the native binary for
+your platform the first time you run it. For Windows and other ways to install
+it, see the [Trace Processor docs](/docs/analysis/trace-processor.md#shell).
 
 ## Run a query
 
-`query` loads a trace, runs one or more `;`-separated SQL statements, and
-prints each result set as CSV (blank line between result sets):
+`query` loads a trace, runs one or more SQL statements separated by `;` and
+prints the results as CSV, with a blank line between result sets:
 
 ```bash
 # Inline SQL.
@@ -30,16 +29,15 @@ trace_processor query trace.pftrace "SELECT ts, dur, name FROM slice LIMIT 5"
 trace_processor query -f queries.sql trace.pftrace
 ```
 
-The trace argument can also be an `http(s)://` URL or a Perfetto UI share
-link (`https://ui.perfetto.dev/#!/?s=<hash>`); the trace is downloaded and
-cached locally under `~/.cache/perfetto/`.
+You can also pass an `http(s)://` URL or a Perfetto UI share link
+(`https://ui.perfetto.dev/#!/?s=<hash>`) instead of a file. The trace is
+downloaded and cached in `~/.cache/perfetto/`.
 
 ## Iterate without re-parsing: sessions
 
-Parsing the trace is the expensive part (tens of seconds for large
-traces), and a plain `query` invocation pays it every time. When you'll
-run more than one query against the same trace, load it once into a named
-background **session** and point each invocation at it with `--remote`:
+Every time you run `query`, it parses the trace from scratch, which can take
+tens of seconds for large traces. If you want to run several queries on the same
+trace, load it into a background session and use `--remote` to query that:
 
 ```bash
 # 1. Load the trace into a background session (once per trace).
@@ -53,56 +51,51 @@ trace_processor query --remote mysession \
 trace_processor server kill mysession
 ```
 
-Session state persists across `--remote` invocations: a
-`CREATE PERFETTO TABLE` or `INCLUDE PERFETTO MODULE` from one call is
-visible to the next, exactly as within a single interactive shell, so
-materializing intermediate results pays off across calls. Idle sessions
-are reaped automatically after 30 minutes.
+Tables and modules persist for the lifetime of the session: if you run
+`CREATE PERFETTO TABLE` or `INCLUDE PERFETTO MODULE` in one command, later
+commands can use the result. Sessions shut down after being idle for 30 minutes.
 
-Two things to know:
+Flags which affect how the trace is loaded, such as `--full-sort` or
+`--add-sql-package`, need to be passed to `server unix`. `query --remote`
+rejects them.
 
-- Flags that configure trace loading (`--full-sort`,
-  `--add-sql-package`, ...) belong on the `server unix` invocation;
-  `query --remote` rejects them.
-- `--remote` works with `interactive` and `summarize` too, so you can
-  drop into a REPL on an already-warm session, or summarize it.
+`--remote` also works with `interactive` and `summarize`.
 
-Session naming, socket paths and idle-timeout tuning:
-[reference](/docs/reference/trace-processor-cli.md#subcommand-server).
+See the [reference](/docs/reference/trace-processor-cli.md#subcommand-server)
+for how to name sessions, choose the socket path and change the idle timeout.
 
 ## Merge traces
 
-To analyze several trace files as one (e.g. traces from two devices, or a
-system trace plus an in-process trace), pack them into one archive. For
-the common case (traces whose clocks already relate), no configuration is
-needed:
+You can combine several trace files and analyze them as one, e.g. traces from
+two devices, or a system trace and an in-process trace. If Perfetto can already
+relate the clocks in the traces, you don't need any configuration:
 
 ```bash
 trace_processor util merge -o merged.tar trace1.pftrace trace2.pftrace
 trace_processor query merged.tar "SELECT count(*) FROM slice"
 ```
 
-`util merge` writes a TAR that Trace Processor opens as a single merged
-trace, and dry-runs the result to warn if the traces would not merge
-cleanly (`--strict` makes that a hard error, handy in CI). Any ZIP or TAR
-of trace files opens the same way, so without a `trace_processor`
-dependency you can pack them yourself:
+`util merge` writes a TAR file which Trace Processor opens as a single trace. It
+also checks the result and warns you if the traces don't merge cleanly. Pass
+`--strict` to make this an error, e.g. in CI.
+
+Trace Processor can open any ZIP or TAR of trace files, so if you don't have
+`trace_processor` available where you create the archive, you can use
 `tar cf merged.tar trace1.pftrace trace2.pftrace`.
 
-Do not merge by concatenating the files with `cat`; that is not a merge,
-see [Trace merging](/docs/concepts/merging-traces.md).
+Don't merge traces by concatenating them with `cat`.
+[Trace merging](/docs/concepts/merging-traces.md) explains why this doesn't
+work.
 
-When you need control over how the traces combine (keeping devices' data
-separate, aligning unsynchronized clocks, naming machines), pass a trace
-manifest to `util merge` (`--manifest manifest.json`) or tar it into the
-archive yourself. See
-[Merging traces from the command line](/docs/analysis/merging-traces.md)
-for the details, including how to verify a merge placed every event.
+If you need to keep data from different devices separate, align clocks which
+aren't synchronized or name the machines, write a trace manifest and pass it
+with `--manifest manifest.json`, or add it to the archive yourself. See
+[Merging traces from the command line](/docs/analysis/merging-traces.md) for how
+to do this and how to check that every event was placed correctly.
 
 ## Export trace data
 
-`export` writes the parsed trace data to a file. The format is the first
-positional argument, `-o FILE` the output path:
+`export` writes the parsed trace data to a file in one of these formats:
 
 ```bash
 trace_processor export perfetto -o archive.tar trace.pftrace
@@ -111,49 +104,44 @@ trace_processor export arrow_zstd_tar -o tables_zstd.tar trace.pftrace
 trace_processor export sqlite -o trace.db trace.pftrace
 ```
 
-- **`perfetto`**: a version-coupled archive of the static tables. A fresh
-  trace processor instance from the same version can load it back as a trace;
-  a different version may load it, but this is not guaranteed. The only
-  format that can be reloaded.
-- **`arrow_tar`**: one standard [Apache Arrow](https://arrow.apache.org/)
-  file per statically registered table, packed in a tar. Stable across trace
-  processor versions, for analysis with pandas, Polars or pyarrow. Cannot be
-  loaded back into trace processor.
-- **`arrow_zstd_tar`**: the same as `arrow_tar`, with every Arrow buffer
-  compressed with zstd using Arrow's standard buffer compression, typically
-  4-6x smaller. pyarrow, pandas, Polars and DuckDB read it directly; Apache
-  Arrow JS needs a zstd codec registered first. Requires a build of trace
-  processor with zstd support, which the prebuilt binaries have.
-- **`sqlite`**: the statically registered tables plus the trace's views, as
-  a SQLite database file that any SQLite tool can open.
+- `perfetto` is an archive of the static tables. This is the only format which
+  Trace Processor can load again, and it is only guaranteed to work with the
+  same version of Trace Processor which wrote it.
+- `arrow_tar` is a tar with one [Apache Arrow](https://arrow.apache.org/) file
+  per static table, for use with pandas, Polars or pyarrow. The format is stable
+  across Trace Processor versions.
+- `arrow_zstd_tar` is the same as `arrow_tar` but compressed with zstd, which
+  typically makes it 4-6x smaller. pyarrow, pandas, Polars and DuckDB can read
+  it directly, but Apache Arrow JS needs a zstd codec. If you build Trace Processor
+  yourself, it needs to have zstd support.
+- `sqlite` is a SQLite database with the static tables and the trace's views.
 
-All formats export the statically registered tables; only `sqlite` also
-includes views. Runtime tables created during the session (e.g.
-`CREATE PERFETTO TABLE`) are not exported. See the
+Tables you create yourself, e.g. with `CREATE PERFETTO TABLE`, are not exported
+in any of these formats. See the
 [Trace Processor reference](/docs/reference/trace-processor-cli.md#subcommand-export)
-for the flag and format details.
+for more details.
 
 ## Convert to another trace format
 
-`convert` wraps the traceconv tool to translate a Perfetto trace into
-other formats, e.g. Chrome JSON (loadable in chrome://tracing or other
-Catapult tooling) or pprof:
+`convert` uses the traceconv tool to convert a Perfetto trace to other formats,
+such as pprof or the Chrome JSON format used by chrome://tracing and other
+Catapult tools:
 
 ```bash
 trace_processor convert json trace.pftrace trace.json
 trace_processor convert text trace.pftrace trace.txt
 ```
 
-Run `trace_processor convert --help` for the full format list, and see
-[Converting from Perfetto](/docs/quickstart/traceconv.md) for more on the
-underlying traceconv tool. `convert` translates the trace itself; to dump the
-parsed tables instead, see [Export trace data](#export-trace-data) above.
+Run `trace_processor convert --help` for the list of formats, and see
+[Converting from Perfetto](/docs/quickstart/traceconv.md) for more about
+traceconv. If you want the parsed tables rather than the trace itself, use
+[`export`](#export-trace-data).
 
 ## Next steps
 
-- Writing the queries themselves:
-  [Getting started with PerfettoSQL](/docs/analysis/perfetto-sql-getting-started.md).
-- Automating analysis across many traces from Python:
-  [Batch Trace Processor](/docs/analysis/batch-trace-processor.md).
-- Every subcommand and flag:
-  [Trace Processor reference](/docs/reference/trace-processor-cli.md).
+- [Getting started with PerfettoSQL](/docs/analysis/perfetto-sql-getting-started.md)
+  if you are new to writing queries.
+- [Batch Trace Processor](/docs/analysis/batch-trace-processor.md) for querying
+  many traces from Python.
+- [Trace Processor reference](/docs/reference/trace-processor-cli.md) for all
+  subcommands and flags.

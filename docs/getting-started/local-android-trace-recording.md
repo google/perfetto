@@ -1,18 +1,15 @@
 # Cookbook: Recording Android Traces Locally
 
-This page collects **end-to-end recipes** for recording Perfetto traces on
-Android in situations that the standard interactive workflow does not cover.
+This page has recipes for recording traces on Android when you can't just press
+record at the right moment:
 
-- [Tracing Android boot](#boot-tracing): record a trace covering the boot
-  sequence, which you cannot start by hand while the device is booting.
-- [Capturing a heap dump on OutOfMemoryError](#oom-heap-dump): automatically
-  dump the Java heap when an app crashes with an `OutOfMemoryError`.
+- [Tracing Android boot](#boot-tracing)
+- [Capturing a heap dump on OutOfMemoryError](#oom-heap-dump)
 
-The recipes assume a host with `adb` access to the device. Each recipe is
-self-contained: copy the config and commands as they are, then adjust the
-highlighted parameters. If you have never recorded a trace before, start with
-the [system tracing tutorial](/docs/getting-started/system-tracing.md). For the
-full reference on each topic, follow the links into the deeper guides:
+You need a host with `adb` access to the device. If you have never recorded a
+trace before, start with the
+[system tracing tutorial](/docs/getting-started/system-tracing.md). For more
+detail on the topics covered here, see:
 
 - [Trace configuration](/docs/concepts/config.md)
 - [ART heap dumps](/docs/data-sources/java-heap-profiler.md)
@@ -20,18 +17,14 @@ full reference on each topic, follow the links into the deeper guides:
 
 ## Recipe: Tracing Android boot {#boot-tracing}
 
-Goal: record a trace covering the Android boot sequence, to profile process
-startup, scheduling and everything else that happens while the device boots.
+Since Android 13 (T), you can tell perfetto to start recording automatically on
+the next boot. This is useful for looking at process startup and scheduling
+while the device boots.
 
-You cannot start a trace by hand while the device is still booting. Instead,
-since Android 13 (T), perfetto can be armed to start recording automatically on
-the next boot.
-
-**1. Write a config.** The boot trace config must be in **text** format (not
-binary). Save the following as `boottrace.pbtxt`. It records process scheduling
-and lifecycle events, but any
-[trace configuration](/docs/concepts/config.md) works here (more examples in
-[/test/configs/](/test/configs/)):
+First, save the following config as `boottrace.pbtxt`. It records process
+scheduling and lifecycle events, but you can use any
+[trace configuration](/docs/concepts/config.md) as long as it's in text rather
+than binary format. There are more examples in [/test/configs/](/test/configs/).
 
 ```protobuf
 # One buffer allocated within the central tracing binary for the entire trace,
@@ -77,69 +70,63 @@ data_sources {
 duration_ms: 10000
 ```
 
-**2. Push the config to the device.** The path is fixed; perfetto only looks
-for `/data/misc/perfetto-configs/boottrace.pbtxt`:
+Push the config to the device. It has to be at this exact path:
 
 ```bash
 adb push boottrace.pbtxt /data/misc/perfetto-configs/boottrace.pbtxt
 ```
 
-**3. Arm tracing for the next boot:**
+Enable tracing for the next boot:
 
 ```bash
 adb shell setprop persist.debug.perfetto.boottrace 1
 ```
 
-The property is reset during boot, so each boot trace is one-shot: to trace
-another boot, set the property again.
+The property is reset during boot, so you need to set it again each time you
+want to trace a boot.
 
-**4. Reboot the device:**
+Reboot the device:
 
 ```bash
 adb reboot
 ```
 
-**5. Pull the trace.** The trace is written to
-`/data/misc/perfetto-traces/boottrace.perfetto-trace`. The file appears only
-after the recording has stopped, once `duration_ms` has elapsed, so keep it to
-a reasonable value. (If your config sets `write_into_file: true`, the file is
-instead written incrementally, every `file_write_period_ms`.)
+Once the recording has finished, i.e. after `duration_ms`, pull the trace. The
+file doesn't exist until then, unless your config sets `write_into_file: true`,
+in which case it is written every `file_write_period_ms`.
 
 ```bash
 adb pull /data/misc/perfetto-traces/boottrace.perfetto-trace
 ```
 
-The file is removed before a new boot trace starts, so pull it before arming
-the next one.
+The next boot trace deletes this file, so make sure to pull it first.
 
-**6. View it.** Open `boottrace.perfetto-trace` in the
-[Perfetto UI](https://ui.perfetto.dev). To dig into the data with SQL, see the
-[Android trace analysis cookbook](/docs/getting-started/android-trace-analysis.md).
+You can then open `boottrace.perfetto-trace` in the
+[Perfetto UI](https://ui.perfetto.dev). See the
+[Android trace analysis cookbook](/docs/getting-started/android-trace-analysis.md)
+for how to query it with SQL.
 
 ### How early in boot does the trace start?
 
-The trace is started by the `perfetto_trace_on_boot` oneshot init service,
-defined in [perfetto.rc](/perfetto.rc). Init starts it once three conditions
-hold: persistent properties have been loaded (which happens only after `/data`
-has been mounted), the `traced` daemon is up, and boot has not completed yet.
-The last condition is why setting the property on a booted device arms the
-*next* boot instead of starting a trace immediately. The earliest boot stages
-(kernel init, mounting filesystems) are therefore not covered by the trace.
+The trace is started by the `perfetto_trace_on_boot` init service, defined in
+[perfetto.rc](/perfetto.rc). Init starts it once persistent properties have been
+loaded and `traced` is running. Persistent properties are only loaded after
+`/data` is mounted, so the trace doesn't cover the earliest parts of boot, like
+kernel init and mounting filesystems.
+
+Init also checks that boot has not completed yet, which is why setting the
+property on a running device doesn't start a trace immediately.
 
 ## Recipe: Capturing a heap dump on OutOfMemoryError {#oom-heap-dump}
 
-Goal: automatically capture an ART (Java/Kotlin) heap dump at the moment a
-process crashes with a `java.lang.OutOfMemoryError`, so you can see exactly
-what was keeping memory alive when allocations started failing.
-
-Since Android 14 (U), ART notifies perfetto when a Java process is about to
-crash with an `OutOfMemoryError`, and perfetto can use that notification as a
-trigger to dump the Java heap of the crashing process.
+Since Android 14 (U), ART notifies perfetto when a process is about to crash
+with a `java.lang.OutOfMemoryError`. You can use this as a trigger to dump the
+ART (Java/Kotlin) heap of the process and see what was keeping the memory alive.
 
 ### Option A: using the helper script
 
-If you have a perfetto checkout, `tools/java_heap_dump` drives this end to end.
-Pass `--wait-for-oom` together with the process to watch (`-n '*'` matches all
+If you have a perfetto checkout, run `tools/java_heap_dump` with
+`--wait-for-oom` and the name of the process to watch (`-n '*'` matches all
 processes):
 
 ```bash
@@ -147,13 +134,12 @@ tools/java_heap_dump --wait-for-oom --oom-wait-seconds 3600 \
   -n 'com.example.myapp' -o oome.pftrace
 ```
 
-The script starts a tracing session, waits up to `--oom-wait-seconds` for an
-`OutOfMemoryError` to be thrown, then pulls the heap dump to `oome.pftrace`.
+The script waits up to `--oom-wait-seconds` for an `OutOfMemoryError`, then
+pulls the heap dump to `oome.pftrace`.
 
 ### Option B: using only adb
 
-If you don't have a checkout, the following command does the same with nothing
-but `adb` access. It is safe to copy-paste as-is:
+If you don't have a checkout, you can do the same thing with `adb`:
 
 ```bash
 cat << EOF | adb shell perfetto -c - --txt -o /data/misc/perfetto-traces/oome.pftrace
@@ -189,12 +175,11 @@ data_sources {
 EOF
 ```
 
-This starts a tracing session that waits for up to one hour
-(`trigger_timeout_ms`) for any ART runtime instance to hit an
-`OutOfMemoryError`. To watch only your own app, replace the `"*"` in
-`process_cmdline` with its process name (e.g. `"com.example.myapp"`).
+This waits up to an hour (`trigger_timeout_ms`) for any ART process to hit an
+`OutOfMemoryError`. To only watch your own app, replace the `"*"` in
+`process_cmdline` with its process name, e.g. `"com.example.myapp"`.
 
-Once an error is hit, the heap is dumped and tracing stops:
+When a process hits the error, its heap is dumped and tracing stops:
 
 ```text
 [862.335]    perfetto_cmd.cc:1047 Connected to the Perfetto traced service, TTL: 3601s
@@ -211,11 +196,11 @@ adb pull /data/misc/perfetto-traces/oome.pftrace
 
 Open `oome.pftrace` in the [Perfetto UI](https://ui.perfetto.dev) and click the
 chevron marker in the _"ART heap dump"_ track to get a flamegraph of what
-retained the memory. For a guided investigation, see:
+retained the memory. See also:
 
-- [Heap Dump Explorer](/docs/visualization/heap-dump-explorer.md), interactive
-  dominator-tree and class-level analysis of heap dumps.
-- [Debugging memory usage](/docs/case-studies/memory.md), an end-to-end guide
-  to investigating Android memory issues.
-- [ART heap dumps](/docs/data-sources/java-heap-profiler.md), the full
-  reference for the underlying data source.
+- [Heap Dump Explorer](/docs/visualization/heap-dump-explorer.md) for looking at
+  the dominator tree and individual classes.
+- [Debugging memory usage](/docs/case-studies/memory.md) for how to investigate
+  Android memory issues in general.
+- [ART heap dumps](/docs/data-sources/java-heap-profiler.md) for the data source
+  reference.

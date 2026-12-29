@@ -10,11 +10,10 @@ and
 [go/perfetto-ai-skills-android-memory](http://go/perfetto-ai-skills-android-memory)
 instead of the public setup instructions.
 
-An AI coding agent with the Perfetto skill installed
-([setup](using-ai.md)) can go well beyond the recipes on this page: it can
-record traces from a connected device, answer ad-hoc questions about CPU,
-scheduling, and startup in plain English, and follow dedicated workflows for
-memory debugging.
+If you use an AI coding agent, you can install the Perfetto skill
+([setup](using-ai.md)) and ask it questions about your trace instead of writing
+the SQL yourself. It can also record traces from a connected device and has
+specific workflows for debugging memory.
 
 ### Ad-hoc questions
 
@@ -27,7 +26,8 @@ memory debugging.
 
 ### Memory debugging
 
-Guided workflows for memory leaks, OOMs, churn, and allocation hot paths.
+The skill has workflows for memory leaks, OOMs, churn and finding the code which
+allocates the most.
 
 ```
 > Investigate object retention and potential leaks in /tmp/heap_dump.pftrace.
@@ -39,25 +39,23 @@ Guided workflows for memory leaks, OOMs, churn, and allocation hot paths.
   find what is keeping memory alive.
 ```
 
-The agent records the trace if needed, runs tested SQL to extract dominator
-paths, native callstacks, or allocation summaries, then searches your
-workspace for the suspect classes and points at the exact files and lines to
-fix.
+The skill includes SQL for extracting dominator paths, native callstacks and
+allocation summaries. The agent then looks for the classes involved in your
+workspace to find what needs fixing.
 
 ### Fleet clustering (many traces)
 
-For OOM spikes across a device population, a clustering workflow finds the
-common leak signatures across a batch of heap dumps.
+If you have heap dumps from many devices, e.g. because of a spike in OOMs, the
+agent can cluster them to find the leaks they have in common.
 
 ```
 > Here are 40 heap dumps of com.example.app in ~/dumps/. Cluster the memory
   attribution paths and determine the common root causes.
 ```
 
-The agent extracts dominator paths from every trace, normalizes them into
-canonical class chains, clusters them (TF-IDF + K-Means), and collapses
-wrapper chains so you get a short list of root causes instead of per-dump
-noise.
+It does this by extracting the dominator paths from every trace, normalizing
+them into chains of classes and clustering those with TF-IDF and K-Means. Chains
+which only differ by wrapper classes are collapsed together.
 
 ## Finding slices
 
@@ -215,11 +213,10 @@ Demonstrates:
 - Querying memory usage per process
 - Finding peak memory usage during a trace
 
-Android provides comprehensive memory tracking through various metrics including
-RSS (Resident Set Size), swap usage, and oom_score_adj
-([OOM-killer adjustment scores](https://man7.org/linux/man-pages/man5/proc_pid_oom_score_adj.5.html),
-a measure of process importance). The `android.memory.process` module provides
-standardized tables for analyzing memory consumption patterns.
+The `android.memory.process` module has tables which combine the RSS (Resident
+Set Size) and swap usage of each process with its oom_score_adj
+([OOM-killer adjustment score](https://man7.org/linux/man-pages/man5/proc_pid_oom_score_adj.5.html),
+a measure of process importance).
 
 To query memory usage for a specific process like SystemUI:
 
@@ -256,9 +253,9 @@ WHERE process_name GLOB 'com.android.systemui*'
 GROUP BY process_name;
 ```
 
-**Note:** For comprehensive documentation on available memory tables and
-metrics, refer to the
-[Android Memory Process module documentation](https://perfetto.dev/docs/analysis/stdlib-docs#android-memory-process).
+See the
+[Android Memory Process module documentation](https://perfetto.dev/docs/analysis/stdlib-docs#android-memory-process)
+for the other tables and metrics available.
 
 ## Find top causes for uninterruptible sleep
 
@@ -508,12 +505,8 @@ Demonstrates:
 - Including Perfetto modules for SQL queries
 - Converting duration to milliseconds using `time_to_ms` function
 
-JobScheduler is an Android system service that helps apps schedule background
-tasks (like data syncs or file downloads) efficiently. In Android development,
-_Background jobs_ generally refer to any work that an application needs to
-perform without directly interacting with the user interface. This could include
-tasks like syncing data with a server, downloading files, processing images,
-sending analytics, or performing database operations.
+JobScheduler is the Android system service which apps use to schedule background
+work, such as syncing data with a server or downloading files.
 
 To collect data for background jobs in `android_job_scheduler_states` table, you
 will need the following snippet in your Perfetto configuration when recording
@@ -547,15 +540,13 @@ WHERE package_name = 'com.google.android.adservices.api'
 GROUP BY job_name, job_id, internal_stop_reason, package_name;
 ```
 
-Long durations, frequent errors and retries indicate issues within your
-background jobs themselves (e.g., bugs in your code, unhandled exceptions,
-incorrect data processing). They can lead to increased resource consumption,
-battery drain and data usage on the user's device.
+Long durations, frequent errors and retries usually mean there is a problem in
+the job itself, such as a bug or an unhandled exception. These jobs waste
+battery and data on the user's device.
 
-Long queue times mean your background jobs are waiting too long to execute. This
-can have downstream effects. For instance, if a job is responsible for syncing
-user data, long queue times could lead to stale information being displayed to
-the user or a delay in critical updates.
+Long queue times mean your jobs are waiting a long time before they run. For a
+job which syncs user data, for example, this could mean the user sees stale
+data.
 
 Result
 
@@ -613,12 +604,9 @@ data_sources {
 
 ### Process Level CPU utilization
 
-CPU utilization for an Android device refers to the percentage of time the
-device's CPU is actively working to execute instructions and run programs. CPU
-utilization can be measured using CPU cycles which is directly proportional to
-the time taken by the CPU to complete a task. High CPU utilization by a specific
-Android process indicates that it is demanding a significant portion of the
-CPU's processing power.
+One way to measure how much CPU a process uses is to count the CPU cycles it ran
+for. Unlike the time spent running, this takes the CPU frequency into account.
+The following query shows both for `system_server`:
 
 ```sql
 INCLUDE PERFETTO MODULE linux.cpu.utilization.process;
@@ -675,11 +663,9 @@ Result:
 
 ### The number of times cpu exits idle state
 
-When the CPU is idle, it enters a low-power state to conserve energy. Wake-ups
-disrupt this state, forcing the CPU to ramp up its activity and consume more
-power.
-
-The number of times cpu exits idle state during the trace duration:
+When the CPU is idle, it enters a low-power state. Each wake-up takes it out of
+this state and uses more power. To count how many times this happened during the
+trace:
 
 ```sql
 select
@@ -694,15 +680,9 @@ AND value = 4294967295;
 Value 4294967295 (0xffffffff) represents
 [back to not-idle](https://perfetto.dev/docs/data-sources/cpu-freq#sql).
 
-When a process wakes the CPU from idle state excessively, it can have the
-following adverse effects:
-
-1. Battery drain: Frequent wake-ups can significantly drain the battery
-2. Latency: Waking up the CPU from idle introduces latency, as it takes time for
-   the CPU to transition from a low-power state to an active state.
-3. Context Switching: Each wake-up might involve context switching, where the
-   CPU has to save the state of the current task and load the state of the new
-   task, further adding to the overhead.
+Frequent wake-ups drain the battery. They also add latency, as the CPU takes
+time to leave the low-power state and may need to context switch to another
+task.
 
 ### Number of events scheduled on the cpu by your process
 

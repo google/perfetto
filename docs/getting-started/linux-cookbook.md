@@ -1,14 +1,11 @@
 # Cookbook: Tracing on Linux
 
-This page collects **end-to-end recipes** for profiling and tracing your own
-programs on Linux: how to build so that traces can be symbolized, how to record
-the most common kinds of trace, and how to turn raw addresses into function
-names afterwards.
+This page has recipes for profiling and tracing native programs on Linux, both
+on a normal Linux machine and on embedded targets (Yocto, QNX and similar). It
+covers building your binary so it can be symbolized, recording a few common
+kinds of trace, and symbolizing them afterwards.
 
-It is aimed at developers profiling native binaries on a Linux host or embedded
-Linux target (including Yocto, QNX and similar). Each recipe is self-contained
-and includes the commands to download the tools it needs. For the full reference
-on each topic, follow the links into the deeper guides:
+The recipes only cover the common cases. For more detail see:
 
 - [Recording system traces](/docs/getting-started/system-tracing.md)
 - [CPU profiling and perf counters](/docs/getting-started/cpu-profiling.md)
@@ -18,26 +15,25 @@ on each topic, follow the links into the deeper guides:
 
 ## Setup: tools and permissions {#setup}
 
-Two tools cover everything on this page. Both are single self-contained
-downloads:
+Most recipes on this page use these two tools:
 
-- **`tracebox`**: the recording engine. It bundles `traced`, `traced_probes` and
-  all data source implementations into one statically linked binary.
+- `tracebox` records traces. It is a statically linked binary containing
+  `traced`, `traced_probes` and all the data sources.
   ```bash
   curl -LO https://get.perfetto.dev/tracebox
   chmod +x tracebox
   ```
-- **`trace_processor`**: a host-side toolkit for converting and, importantly here,
-  symbolizing traces. It is a thin Python wrapper that downloads the right native
-  binary for your platform on first use.
+- `trace_processor` runs on the host. Here we use it to symbolize and convert
+  traces. The download is a small Python script which fetches the native binary
+  for your platform the first time you run it.
   ```bash
   curl -LO https://get.perfetto.dev/trace_processor
   chmod +x trace_processor
   ```
 
 Recording from ftrace and `perf_event_open` needs elevated privileges. The
-simplest option is to run `tracebox` as root (`sudo ./tracebox ...`).
-Alternatively, grant the specific permissions once per boot:
+easiest thing to do is run `tracebox` as root (`sudo ./tracebox ...`). If you
+don't want to do that, you can run the following after each boot instead:
 
 ```bash
 # ftrace-based data sources (scheduling, function_graph, ...).
@@ -53,38 +49,37 @@ echo 0  | sudo tee /proc/sys/kernel/kptr_restrict
 
 ## Building binaries Perfetto can symbolize {#building-with-symbols}
 
-Perfetto records raw instruction **addresses** for native callstacks (from the
-CPU profiler and the heap profiler). To turn those addresses into function names,
-files and line numbers, the host doing the symbolization needs unstripped ELF
-binaries whose **Build ID matches** the ones that ran on the target. Do this
-before you record.
+The CPU and heap profilers record native callstacks as raw instruction
+addresses. To turn these into function names, files and line numbers, the
+machine doing the symbolization needs unstripped ELF binaries with the same
+Build ID as the ones which ran on the target. You need to set this up before you
+record.
 
-**1. Compile with debug info.** Add `-g`. This does not change the generated
-code, only the DWARF debug info attached to it:
+First, compile with `-g`. This adds DWARF debug info without changing the
+generated code:
 
 ```bash
 gcc -g -O2 -o myapp myapp.c        # or clang, same flags
 ```
 
-`-O2 -g` is the recommended combination for profiling: optimised code (so you
-profile what you actually ship) with enough debug info to map addresses back to
-source lines.
+We recommend profiling with optimizations on (e.g. `-O2`), as otherwise you are
+measuring code which is different from what you ship.
 
-**2. Keep a Build ID.** Modern toolchains emit a GNU Build ID by default. Confirm
-it with:
+Next, check that the binary has a GNU Build ID. Modern toolchains add one by
+default:
 
 ```bash
 readelf -n ./myapp | grep -A1 'Build ID'
 ```
 
-The Build ID is how Perfetto matches a binary on disk to the mapping recorded in
-the trace. Two different builds have different Build IDs, and Perfetto will
-refuse to apply mismatched symbols (this is a feature, it prevents wrong
-symbolization).
+Perfetto uses the Build ID to match a binary on disk to the mapping recorded in
+the trace. If you rebuild with different code, the Build ID changes and Perfetto
+won't use the new binary to symbolize the old trace, as the function names would
+be wrong.
 
-**3. (Optional) Ship stripped, keep the symbols.** You do not need to deploy
-debug info to the target. Split it into a sidecar file and strip the deployed
-binary; matching is by Build ID, so the filenames need not line up:
+The target doesn't need the debug info. If you want to deploy a stripped binary,
+split the debug info into a separate file and keep that on your host. The
+filenames don't have to match because the lookup is by Build ID:
 
 ```bash
 gcc -g -O2 -o myapp myapp.c
@@ -97,21 +92,22 @@ objcopy --strip-debug --add-gnu-debuglink=myapp.debug myapp
 # Keep `myapp.debug` (or the original unstripped binary) on your host.
 ```
 
-On distributions that package debug info separately (`-dbg` / `-dbgsym` /
-`debuginfo` packages), installing those on your host gives the same result:
-unstripped symbols under `/usr/lib/debug`.
+For libraries which come from your distribution, install the matching `-dbg`,
+`-dbgsym` or `debuginfo` package on your host. These put the symbols under
+`/usr/lib/debug`.
 
 ## Recipe: CPU profiling with full symbols {#cpu-profiling}
 
-Goal: a flamegraph of where a process spends CPU time, with real function names.
-This is the end-to-end version of the
-[CPU profiling guide](/docs/getting-started/cpu-profiling.md).
+This recipe gets you a flamegraph of where a process spends its CPU time. The
+[CPU profiling guide](/docs/getting-started/cpu-profiling.md) explains the
+concepts in more detail.
 
-**1. Build with symbols** as described [above](#building-with-symbols).
+Start by building your program with symbols as described
+[above](#building-with-symbols).
 
-**2. Write a config.** This samples callstacks 100 times per second per CPU,
-unwinding only when your process is on-CPU, and adds scheduling context. Save it
-as `cpu.cfg` and change `target_cmdline` to a substring of your process name:
+Then save the following config as `cpu.cfg`, changing `target_cmdline` to a
+substring of your process name. It samples each CPU 100 times per second,
+unwinding only when your process is running, and also records scheduling data:
 
 ```protobuf
 duration_ms: 10000
@@ -164,27 +160,28 @@ data_sources {
 }
 ```
 
-**3. Record** (see [Setup](#setup) for the `tracebox` download and permissions):
+Record the trace (see [Setup](#setup) for how to get `tracebox` and the
+permissions it needs):
 
 ```bash
 sudo ./tracebox -c cpu.cfg --txt -o /tmp/trace.pftrace
 ```
 
-At this point **kernel** frames are already symbolized (resolved on-device from
-kallsyms), but **userspace** frames are still raw addresses.
+Kernel frames are symbolized while recording, using kallsyms. Userspace frames
+are still raw addresses at this point.
 
-**4. Bake in userspace symbols** with `trace_processor bundle`. It auto-discovers the
-binaries that were loaded (using the absolute paths recorded in the trace, which
-works well when you profiled on the same machine), and writes a single
-self-contained trace:
+To symbolize those, use `trace_processor bundle`, which writes a new file
+containing both the trace and the symbols. It looks for binaries at the paths
+recorded in the trace, so if you recorded on the same machine it should find
+them without any extra flags:
 
 ```bash
 # llvm-symbolizer must be on $PATH, e.g. `sudo apt install llvm`.
 ./trace_processor bundle /tmp/trace.pftrace /tmp/trace.bundle
 ```
 
-If your symbols live elsewhere (a build host, a `.debug` directory, an embedded
-sysroot), point `bundle` at them:
+If your symbols are somewhere else, e.g. in a build directory or an embedded
+sysroot, pass the paths explicitly:
 
 ```bash
 ./trace_processor bundle \
@@ -193,13 +190,13 @@ sysroot), point `bundle` at them:
   /tmp/trace.pftrace /tmp/trace.bundle
 ```
 
-**5. View.** Open `/tmp/trace.bundle` in the
-[Perfetto UI](https://ui.perfetto.dev); select a time range over the samples to
-get a flamegraph. The Build-ID lookup order and "could not find library"
-troubleshooting are documented in the
+Open `/tmp/trace.bundle` in the [Perfetto UI](https://ui.perfetto.dev) and
+select a time range containing samples to see the flamegraph. If you get "could
+not find library" errors or frames are missing names, see the
 [symbolization guide](/docs/learning-more/symbolization.md#callstacks).
 
-To instead produce aggregated [pprof](https://github.com/google/pprof) profiles:
+You can also convert the trace to [pprof](https://github.com/google/pprof)
+profiles:
 
 ```bash
 ./trace_processor convert profile --perf /tmp/trace.pftrace
@@ -207,41 +204,38 @@ To instead produce aggregated [pprof](https://github.com/google/pprof) profiles:
 
 ## Recipe: Native heap (memory) profiling {#heap-profiling}
 
-Goal: see which callstacks allocated the most native (malloc) memory. On Linux
-the `heap_profile` helper drives this end to end, including launching your binary
-with the profiler preloaded.
+This recipe shows which callstacks allocated the most native (malloc) memory. On
+Linux, the easiest way to do this is with the `heap_profile` script, which
+starts your binary with the profiler preloaded.
 
-Download the helper script:
+Download the script:
 
 ```bash
 curl -LO https://raw.githubusercontent.com/google/perfetto/main/tools/heap_profile
 chmod +x heap_profile
 ```
 
-Run your binary under it:
+Then use it to run your binary:
 
 ```bash
 python3 heap_profile host -- ./myapp --some-flag
 ```
 
-The script auto-downloads `tracebox` and the `libheapprofd_glibc_preload.so`
-preload library, runs your binary with heapprofd attached, and on exit (or
-`Ctrl-C`) writes a `raw-trace` plus per-process pprof files to a `/tmp` directory
-it prints. Because you profiled locally, the matching binaries are present, so
-symbols resolve automatically.
+The script downloads `tracebox` and `libheapprofd_glibc_preload.so` for you.
+When your program exits, or you press `Ctrl-C`, it writes a `raw-trace` file and
+one pprof file per process to a directory in `/tmp` and prints the path. There
+is no separate symbolization step, as the binaries are already on the machine.
 
-Open the `raw-trace` file in the [Perfetto UI](https://ui.perfetto.dev) to see
-the allocation flamegraph. See
-[native heap profiler: Linux support](/docs/data-sources/native-heap-profiler.md#non-android-linux-support)
-for the full set of options (custom preload libraries, sampling interval, etc.).
+Open `raw-trace` in the [Perfetto UI](https://ui.perfetto.dev) to see the
+flamegraph. For other options, such as the sampling interval or using your own
+preload library, see
+[native heap profiler: Linux support](/docs/data-sources/native-heap-profiler.md#non-android-linux-support).
 
 ## Recipe: Kernel function graph tracing {#funcgraph}
 
-Goal: see exactly which kernel functions ran, and for how long, as nested slices.
-The single most common mistake is forgetting `symbolize_ksyms`, which leaves
-every function as a hex address.
-
-Save as `funcgraph.cfg` (this traces `__schedule` and everything it calls):
+This recipe records which kernel functions ran and how long each one took. The
+config below traces `__schedule` and the functions it calls, up to 10 levels
+deep. Save it as `funcgraph.cfg`:
 
 ```protobuf
 duration_ms: 10000
@@ -265,39 +259,41 @@ data_sources {
 }
 ```
 
-Record it (function graph drives the kernel tracer, so root is required):
+Record the trace. This one has to be run as root:
 
 ```bash
 sudo ./tracebox -c funcgraph.cfg --txt -o /tmp/funcgraph.pftrace
 ```
 
-Open `/tmp/funcgraph.pftrace` in the UI; the calls appear as nested slices on a
-per-thread `Funcgraph` track. See the dedicated
-[function graph data source](/docs/data-sources/funcgraph.md) page for the kernel
-requirements (`CONFIG_FUNCTION_GRAPH_TRACER`), the filtering options, and how the
-calls are visualised. Note that, unlike the [CPU profile](#cpu-profiling) recipe,
-these kernel symbols come from `symbolize_ksyms` and **cannot** be added later
+Open `/tmp/funcgraph.pftrace` in the UI. Each thread has a `Funcgraph` track
+with the calls shown as nested slices.
+
+If you see hex addresses instead of function names, check that `symbolize_ksyms`
+is set in the config and record again. You can't add these symbols afterwards
 with `trace_processor bundle`.
+
+Your kernel needs to be built with `CONFIG_FUNCTION_GRAPH_TRACER`. See the
+[function graph data source](/docs/data-sources/funcgraph.md) page for the other
+requirements and the filtering options.
 
 ## Recipe: Finding why a thread is blocked {#blocked-thread}
 
-Goal: understand why a thread keeps getting descheduled (lock contention,
-priority inversion, blocking syscalls).
+This recipe helps you find out why a thread keeps getting descheduled, e.g.
+because of lock contention, priority inversion or a blocking syscall.
 
-On Linux the right tool is **callstack sampling triggered by scheduling events**:
-use a `sched/sched_switch` (and `sched/sched_waking`) tracepoint as the perf
-`timebase`, so you capture a callstack at the exact moment a thread blocks or is
-woken. This is far more precise than time-based sampling for blockage analysis.
+Sampling on a timer doesn't help much here because a blocked thread isn't
+running. Instead, you can use the `sched/sched_switch` tracepoint as the perf
+`timebase`, which records a callstack every time a thread is descheduled. You
+can do the same with `sched/sched_waking` to see what woke it up.
 
-WARNING: The Android `blocked_function` field (from the
-`sched/sched_blocked_reason` ftrace event used in the
-[Android cookbook](/docs/getting-started/android-trace-analysis.md)) is an
-Android kernel feature and is generally **not** present on upstream/desktop Linux
-kernels. Use the callstack-sampling approach below instead.
+WARNING: The [Android cookbook](/docs/getting-started/android-trace-analysis.md)
+uses the `blocked_function` field for this, which comes from the
+`sched/sched_blocked_reason` ftrace event. This is an Android kernel feature and
+generally doesn't exist on upstream or desktop Linux kernels.
 
-Minimal config (save as `blocked.cfg`, adjust the `comm` filters to your
-process). The tracepoint `filter` keeps the sampler from being overrun by
-unrelated threads:
+Save the following config as `blocked.cfg` and change the `comm` filters to
+match your process. Without the `filter`, you would get a sample for every
+context switch on the machine, which can overrun the sampler:
 
 ```protobuf
 duration_ms: 10000
@@ -328,9 +324,11 @@ data_sources {
 }
 ```
 
-Record and symbolize exactly as in the [CPU profiling recipe](#cpu-profiling)
-(`sudo ./tracebox -c blocked.cfg --txt -o ...`, then `./trace_processor bundle ...`).
+Record with `sudo ./tracebox -c blocked.cfg --txt -o ...` and symbolize with
+`./trace_processor bundle ...`, as in the
+[CPU profiling recipe](#cpu-profiling).
 
-For a full worked example, including filtering on both `sched_switch` and
-`sched_waking` and how to reason about the captured callstacks, see the
-[scheduling blockages case study](/docs/case-studies/scheduling-blockages.md).
+The
+[scheduling blockages case study](/docs/case-studies/scheduling-blockages.md)
+works through a real example of this, using both `sched_switch` and
+`sched_waking`, and shows how to interpret the callstacks.

@@ -1,19 +1,9 @@
 # Converting arbitrary timestamped data to Perfetto
 
-In this guide, you'll learn how to:
-
-- Convert your own timestamped data into the Perfetto trace format.
-- Create custom tracks, slices, and counters.
-- Visualize your custom data in the Perfetto UI.
-
-If you have existing logs or timestamped data from your own systems, you don't
-need to miss out on Perfetto's powerful visualization and analysis capabilities.
-By converting your data into Perfetto's native protobuf-based trace format, you
-can create synthetic traces that can be opened in the Perfetto UI and queried
-with Trace Processor.
-
-This page provides a guide on how to programmatically generate these synthetic
-traces.
+If you have logs or other timestamped data from your own systems, you can
+convert it to a Perfetto trace, look at it in the Perfetto UI and query it with
+Trace Processor. This page shows how to do that by writing Perfetto's protobuf
+format from a Python script.
 
 ## The Basics: Perfetto's Trace Format
 
@@ -22,60 +12,46 @@ A Perfetto trace file (`.pftrace` or `.perfetto-trace`) is a sequence of
 root [Trace](/protos/perfetto/trace/trace.proto) message. Each `TracePacket` can
 contain various types of data.
 
-For generating traces from custom data, the most common and flexible payload to
-use within a `TracePacket` is the
-[TrackEvent](/protos/perfetto/trace/track_event/track_event.proto). `TrackEvent`
-allows you to define:
+Most of the time, the `TracePacket`s you write will contain a
+[TrackEvent](/protos/perfetto/trace/track_event/track_event.proto). With
+`TrackEvent` you can create:
 
-- **Tracks**: A single sequence of events (slices or counter) over time.
-  Corresponds to a single "swim-lane" in the Perfetto UI.
-- **Slices**: Events with a name, start timestamp, and duration (e.g., function
-  calls, tasks).
-- **Counters**: Numeric values that change over time (e.g., memory usage, custom
-  metrics).
-- **Flows**: Arrows connecting related slices across different tracks.
+- **Tracks**: a sequence of events (slices or counters) over time. Each one is a
+  single "swim-lane" in the Perfetto UI.
+- **Slices**: events with a name, start timestamp and duration, e.g. function
+  calls or tasks.
+- **Counters**: numeric values that change over time, e.g. memory usage.
+- **Flows**: arrows connecting related slices, usually on different tracks.
 
 ## Generating Traces Programmatically
 
-The examples in this guide use Python and a helper class from the `perfetto`
-Python library to demonstrate how to construct these protobuf messages. However,
-the underlying principles and protobuf definitions are language-agnostic. You
-can generate Perfetto traces in any programming language that has Protocol
-Buffer support.
-
-- **Official Protobuf Libraries:** Google provides official protobuf compilers
-  and runtime libraries for languages like
-  [Java](https://protobuf.dev/reference/java/java-generated/),
-  [C++](https://protobuf.dev/reference/cpp/cpp-generated/),
-  [Python](https://protobuf.dev/reference/python/python-generated/),
-  [Go](https://protobuf.dev/reference/go/go-generated/), and
-  [more](https://protobuf.dev/reference/).
-- **Third-Party Libraries:** Numerous third-party libraries also provide
-  protobuf support for a wide range of languages.
-
-Regardless of the language, the core task is to construct `TracePacket` messages
-according to the Perfetto
+The examples on this page use Python and a helper class from the `perfetto`
+Python library. You can do the same thing in any language with Protocol Buffers
+support, by constructing `TracePacket` messages using the Perfetto
 [protobuf schemas](https://source.chromium.org/chromium/chromium/src/+/main:third_party/perfetto/protos/perfetto/trace/)
-and serialize them into a binary file.
+and serializing them to a file.
+
+There are official protobuf libraries for
+[Java](https://protobuf.dev/reference/java/java-generated/),
+[C++](https://protobuf.dev/reference/cpp/cpp-generated/),
+[Python](https://protobuf.dev/reference/python/python-generated/),
+[Go](https://protobuf.dev/reference/go/go-generated/) and
+[several other languages](https://protobuf.dev/reference/), and third-party
+libraries for many more.
 
 ### Python Script Template
 
-For the Python examples in the following sections, we'll use a script template.
-This script handles the basics of creating a trace file and serializing
-`TracePacket` messages. You'll fill in the `populate_packets` function with the
-specific logic for the type of trace data you want to create.
+All the examples use the same script, which creates the trace and writes it to a
+file. Only the `populate_packets` function changes between them.
 
-First, ensure you have the `perfetto` library installed, which provides the
-necessary protobuf classes and potentially a builder utility (like the
-`TraceProtoBuilder` class you've designed, or an equivalent from the library).
+First, install the `perfetto` library, which contains the protobuf classes and
+the `TraceProtoBuilder` helper:
 
 ```bash
 pip install perfetto
 ```
 
-Here is the Python script template. Save this as `trace_converter_template.py`
-or a similar name. Each subsequent example will show you what code to place
-inside the `populate_packets` function.
+Then save the following as `trace_converter_template.py`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -143,56 +119,33 @@ if __name__ == "__main__":
 
 </details>
 
-**To use this template:**
+For each example below, replace the body of `populate_packets` with the code
+from the example and run `python trace_converter_template.py`. This writes the
+trace to `my_custom_trace.pftrace`.
 
-1. Save the code above as a Python file (e.g. `trace_converter_template.py`).
-2. For each example in the sections that follow (e.g., "Thread-scoped slices,"
-   "Counters"), copy the Python code provided in that section and paste it into
-   the `populate_packets` function in your `trace_converter_template.py` file,
-   replacing the example placeholder content.
-3. Run the script: `python trace_converter_template.py`. This will generate
-   `my_custom_trace.pftrace`.
-
-The TraceProtoBuilder class (which is imported from `perfetto` pip package)
-helps manage the list of `TracePacket` messages that form the `Trace`. The
-`populate_packets` function is where you'll define the content of these packets
-based on your specific data.
+`TraceProtoBuilder` keeps track of the `TracePacket` messages which make up the
+`Trace`.
 
 ## Creating Basic Timeline Slices
 
-The most fundamental way to represent an activity in Perfetto is as a "slice." A
-slice is simply a named event that has a start time and a duration. Slices live
-on "tracks," which are visual timelines in the Perfetto UI. Essentially, slices
-are used in any situation where you want to say "a named activity was happening
-during this specific interval of time."
+A slice is a named event with a start time and a duration. Use slices for
+anything which happened over an interval of time, such as a function executing,
+a request waiting for a response or a file being loaded.
 
-Common examples of what slices can represent include:
+Slices live on tracks. To create some:
 
-- The interval of time during which a particular **function was executing**.
-- The interval of time spent **waiting for a server to respond** to a network
-  request.
-- The time it takes for a **resource (like an image, a script, or a data file)
-  to load**.
-- The duration of a specific phase in an application's lifecycle, like "parsing
-  data" or "rendering frame."
-
-To create slices from your custom data, you'll typically:
-
-1.  Define a **track** where your slices will appear. This is done using a
-    `TrackDescriptor` packet. For basic custom data, you can create a generic
-    track that isn't tied to a specific process or thread.
-2.  For each event in your data, emit `TrackEvent` packets to mark the beginning
-    and end of the slice.
+1.  Write a `TrackDescriptor` packet to define the track. The track doesn't have
+    to belong to a process or thread.
+2.  For each event in your data, write one `TrackEvent` packet for the start of
+    the slice and one for the end.
 
 ### Python Example: Basic Slices
 
-Let's say you have data representing tasks with a name, start time, and end
-time. Here's how you could convert them into Perfetto slices on a custom track.
-This first example will show distinct, non-nested slices and a single instant
-event.
+This example converts some tasks, each with a name, start time and end time, to
+slices on a custom track. The slices don't overlap. It also adds an instant
+event, which has a timestamp but no duration.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -248,12 +201,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Basic Timeline Slices](/docs/images/converting-basic-slices.png)
 
-You can query these slices using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the slices in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT ts, dur, name FROM slice 
 JOIN track ON slice.track_id = track.id 
@@ -262,39 +216,25 @@ WHERE track.name = 'My Custom Data Timeline';
 
 ## Nested Slices (Hierarchical Activities)
 
-Often, an activity or operation is made up of several sub-activities that must
-complete before the main activity can finish. Nested slices are perfect for
-representing these hierarchical relationships. The key rule is that child slices
-must start after their parent slice begins and finish before their parent slice
-ends.
+If an activity is made up of smaller ones, you can nest the slices. A child
+slice has to start after its parent starts and finish before its parent ends.
+For example:
 
-This is very common for:
+- A function calling other functions.
+- A coroutine launching child coroutines and waiting for them to finish.
+- A compiler running lexing, parsing, optimization and code generation.
+- A web server parsing headers, authenticating the user and querying a database
+  while handling a request.
 
-- **Function execution:** A function call (parent slice) contains calls to other
-  functions (child slices).
-- **Structured concurrency:** Operations like Kotlin Coroutines, where child
-  coroutines are launched within the scope of a parent coroutine and must
-  complete before the parent.
-- **Phases of a larger operation:** A complex task like "Compiling Module"
-  (parent) might have distinct phases like "Lexical Analysis," "Parsing,"
-  "Optimization," and "Code Generation" as nested child slices.
-- **UI rendering pipelines:** A "RenderFrame" slice might encompass "Measure
-  Pass," "Layout Pass," and "Draw Pass" as child slices.
-- **Request handling with sub-operations:** A web server handling a
-  "ProcessHTTPRequest" (parent) might have nested slices for "ParseHeaders,"
-  "AuthenticateUser," "FetchDataFromDB," and "RenderResponse."
-
-The Perfetto UI will visually nest these slices, making the hierarchy clear.
+The UI draws child slices underneath their parent.
 
 ### Python Example: Nested Slices
 
-This example demonstrates creating multiple stacks of nested slices on a custom
-track. The packets are emitted in timestamp order to correctly represent the
-nesting. We'll define a small helper function `add_event` inside
-`populate_packets` to reduce boilerplate.
+This example creates several stacks of nested slices on one track. The packets
+are written in timestamp order so that the nesting is correct. The `add_event`
+helper is only there to reduce boilerplate.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -346,12 +286,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Nested Slices](/docs/images/converting-nested.png)
 
-You can query these nested slices and see their hierarchy using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the slices and their depth in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT ts, dur, name, depth FROM slice
 JOIN track ON slice.track_id = track.id
@@ -361,46 +302,26 @@ ORDER BY ts;
 
 ## Asynchronous Slices and Overlapping Events
 
-Many systems deal with asynchronous operations where multiple activities can be
-in progress simultaneously and their lifetimes can overlap without strict
-nesting. Examples include:
+Sometimes events overlap without being nested, e.g. when a process has several
+network requests in flight or several components hold wakelocks at once.
 
-- **Network Requests:** A process might issue multiple network requests
-  concurrently.
-- **Broadcast Receivers (Android):** An application can receive multiple
-  broadcast intents. The handling of each can overlap.
-- **Wakelocks (Android/Linux):** Multiple components can hold wakelocks
-  simultaneously.
-- **File I/O Operations:** A program might initiate several asynchronous read or
-  write operations to different files.
+You can't put these events on a single track because `TYPE_SLICE_END` always
+closes the most recently opened slice _on that track_. Instead, give each
+overlapping operation its own track with a unique UUID.
 
-In these scenarios, you cannot represent all these overlapping events on a
-single track if you are using begin/end slice semantics, because
-`TYPE_SLICE_END` always closes the most recently opened slice _on that specific
-track_.
-
-The Perfetto way to model this is to assign each concurrent, potentially
-overlapping operation to its **own unique track (with a unique UUID)**. To
-achieve visual grouping in the Perfetto UI for these related asynchronous
-operations, you can give the `TrackDescriptor` of each of these individual
-operation tracks the **same `name`** (e.g., "Network Connections" or "File
-I/O"). The slices themselves on these tracks can have distinct names (e.g., "GET
-/api/data", "Read /config.txt").
-
-The Perfetto UI will group or visually merge tracks that have the same name.
-This is a convention and can be controlled by the user. For more details, see
-the section on controlling merging in the
-[synthetic track event reference docs](/docs/reference/synthetic-track-event.md#controlling-track-merging).
+To keep the tracks together in the UI, give them all the same `name` in their
+`TrackDescriptor`, e.g. "Network Connections". The slices on them can still have
+different names, e.g. "GET /api/data". By default, the UI merges tracks with the
+same name. See
+[controlling track merging](/docs/reference/synthetic-track-event.md#controlling-track-merging)
+for how to change this.
 
 ### Python Example: Asynchronous Slices
 
-Imagine we are tracking active network connections. Each connection is an
-independent asynchronous event. We'll give all connection tracks the same name
-to encourage the UI to group them. We'll use helper functions to define tracks
-and add events.
+This example shows some network connections which overlap in time. Each
+connection gets its own track and all the tracks have the same name.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script:
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -445,12 +366,13 @@ your `trace_converter_template.py` script:
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Asynchronous Slices](/docs/images/converting-async-slices.png)
 
-You can query these overlapping slices across all HTTP connection tracks using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the slices from all the connection tracks in the UI's Query tab or
+with [Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT ts, dur, name FROM slice
 JOIN track ON slice.track_id = track.id
@@ -460,36 +382,23 @@ ORDER BY ts;
 
 ## Counters (Values Changing Over Time)
 
-Counters are used to represent a numerical value that changes over time. They
-are excellent for tracking metrics or states that are not event-based but rather
-reflect a continuous or sampled quantity.
+Use a counter for a number which changes over time, such as memory usage, CPU
+frequency, queue size or battery percentage.
 
-Common examples of what counters can represent include:
+To create a counter track:
 
-- **Memory usage:** Total memory consumed by a process, or specific memory
-  pools.
-- **CPU frequency:** The current operating frequency of a CPU core.
-- **Queue sizes:** The number of outstanding requests in a network queue or
-  tasks in a work queue.
-- **Battery percentage:** The remaining battery charge.
-- **Resource limits:** The current value of a resource like file descriptors or
-  network bandwidth being utilized.
-
-To create a counter track, you'll:
-
-1.  Define a `TrackDescriptor` for your counter. This track needs a `uuid`, a
-    `name`, and importantly, its `counter` field should be populated. This tells
-    Perfetto to treat this track as a counter.
-2.  Emit `TrackEvent` packets with `type: TYPE_COUNTER`. Each such packet should
-    have a `timestamp` and either a `counter_value` (an integer) or a
-    `double_counter_value` (a double).
+1.  Write a `TrackDescriptor` with a `uuid`, a `name` and the `counter` field
+    set. The `counter` field is what tells Perfetto that this is a counter
+    track.
+2.  Write `TrackEvent` packets with `type: TYPE_COUNTER`, a `timestamp` and
+    either a `counter_value` (an integer) or a `double_counter_value` (a
+    double).
 
 ### Python Example: Counters
 
-Let's say we want to track the number of outstanding network requests over time.
+This example tracks the number of outstanding network requests.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -530,12 +439,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Counters](/docs/images/converting-counters.png)
 
-You can query the counter values using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the counter values in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT ts, value FROM counter
 JOIN track ON counter.track_id = track.id
@@ -544,38 +454,27 @@ WHERE track.name = 'Outstanding Network Requests';
 
 ## State Tracks (Named States Over Time)
 
-State tracks are used to represent something that is always in exactly one of a
-set of named states, and moves from one state to another over time. Think of
-them as counters whose values are words instead of numbers: each value lasts
-until the next change.
+Use a state track for something which is always in one of a set of named states,
+such as a network connection which can be `Connecting`, `Connected` or `Idle`,
+or an app which is in the foreground or background. You can think of it as a
+counter whose values are words instead of numbers.
 
-Common examples of what state tracks can represent include:
+Unlike with slices, you only record when each state starts. Perfetto ends the
+previous state at that point.
 
-- **Connection state:** A network connection moving between `Connecting`,
-  `Connected` and `Idle`.
-- **App lifecycle:** An app moving between the foreground and the background.
-- **Screen state:** A display being on or off.
-- **State machines:** The current state of any state machine in your system.
+To create a state track:
 
-Unlike slices, state changes don't need to be paired up: you only record each
-new state and when it started, and Perfetto ends the previous state at that
-point.
-
-To create a state track, you'll:
-
-1.  Define a `TrackDescriptor` for your state track. This track needs a `uuid`,
-    a `name`, and importantly, its `state` field should be populated. This tells
-    Perfetto to treat this track as a state track.
-2.  Emit `TrackEvent` packets with `type: TYPE_STATE`. Each such packet should
-    have a `timestamp` and the new state in its `name`. A `TYPE_STATE` event
-    without a `name` ends the current state without starting a new one.
+1.  Write a `TrackDescriptor` with a `uuid`, a `name` and the `state` field set.
+    The `state` field is what tells Perfetto that this is a state track.
+2.  Write `TrackEvent` packets with `type: TYPE_STATE`, a `timestamp` and the
+    new state in `name`. If you leave out the `name`, the current state ends without
+    starting a new one.
 
 ### Python Example: State Tracks
 
-Let's say we want to track the state of a network connection over time.
+This example tracks the state of a network connection.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -613,14 +512,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![State tracks](/docs/images/converting-state-tracks.png)
 
-You can query the states using SQL in the Perfetto UI's Query tab or with
-[Trace Processor](/docs/analysis/getting-started.md). Each row is one state,
-from the time it started until the next change:
+You can query the states in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md). Each row is one state:
 
 ```sql
 SELECT ts, dur, value FROM state
@@ -628,56 +526,35 @@ JOIN track ON state.track_id = track.id
 WHERE track.name = 'Network Connection';
 ```
 
-For more details on how state tracks work, see
-[RFC-0023](https://github.com/google/perfetto/discussions/5549).
+See [RFC-0023](https://github.com/google/perfetto/discussions/5549) for more
+details on how state tracks work.
 
 ## Flows (Connecting Causally Related Events)
 
-Flows are used to visually connect slices that have an explicit causal or
-dependency relationship, especially when these slices occur on different tracks
-(like different threads or even different processes). They are crucial for
-understanding how an action in one part of a system triggers or enables an
-action in another.
+Flows are arrows between slices which show that one caused the other. They are
+most useful when the slices are on different tracks, for example:
 
-Think of flows as drawing an arrow from a "cause" or "dispatch" event to an
-"effect" or "handling" event. Common scenarios include:
+- A UI thread posts a task and a worker thread runs it.
+- A client makes an RPC and a server handles it.
+- An event is added to a message queue and processed later.
 
-- A UI thread dispatches a task to a worker thread: a flow connects the dispatch
-  slice to the execution slice on the worker.
-- A service makes an RPC/IPC call to another service: a flow can link the
-  client-side call initiation to the server-side request handling.
-- An event is posted to a message queue and later processed: a flow can show the
-  link from posting to processing.
+To create a flow, pick a unique 64-bit `flow_id` and add it to the `TrackEvent`s
+you want to connect. Usually this means the `TYPE_SLICE_BEGIN` or
+`TYPE_SLICE_END` event of the first slice and the `TYPE_SLICE_BEGIN` event of
+the slice it caused. An event can have more than one `flow_id`.
 
-In Perfetto's `TrackEvent` model, you establish a flow by:
-
-1.  Assigning one or more unique 64-bit `flow_id`s to the `TrackEvent`s that are
-    part of the flow. This ID acts as the link.
-2.  Typically, a `flow_id` is added to a `TYPE_SLICE_BEGIN` or `TYPE_SLICE_END`
-    event to mark the origin or termination of a causal link from/to that slice.
-3.  The same `flow_id` is then added to another `TrackEvent` (often a
-    `TYPE_SLICE_BEGIN` on a different track) to show the continuation or
-    handling of that causally linked operation.
-
-The Perfetto UI will draw arrows connecting the slices that share a common
-`flow_id`, making the dependency chain explicit.
-
-**Alternative: Correlation IDs** For events that are part of the same logical
-operation but not causally connected, consider using correlation IDs instead of
-or in addition to flows. Correlation IDs group related events visually (e.g.,
-with consistent colors) without implying causality. See the
-[Linking Related Events with Correlation IDs](/docs/reference/synthetic-track-event.md#linking-related-events-with-correlation-ids)
-section in the Advanced Guide for details.
+If events belong to the same logical operation but didn't cause each other, you
+can use correlation IDs instead of flows, or as well as them. The UI shows that
+the events are related, e.g. by giving them the same color. See
+[Linking Related Events with Correlation IDs](/docs/reference/synthetic-track-event.md#linking-related-events-with-correlation-ids).
 
 ### Python Example: Flows
 
-Let's model a simple system where a "Request Handler" track dispatches work to a
-"Data Processor" track. We'll use flows to link the request dispatch to its
-processing, and then link the processing completion back to the handler
-acknowledging completion.
+In this example, a "Request Handler" track dispatches work to a "Data Processor"
+track. One flow links the dispatch slice to the processing slice, and another
+links the processing slice to the one where the handler acknowledges completion.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -740,12 +617,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Flows](/docs/images/converting-flows.png)
 
-You can query flow connections between slices using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the flows in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT slice_out.name AS source_slice, slice_in.name AS dest_slice
 FROM flow
@@ -755,43 +633,25 @@ JOIN slice AS slice_in ON flow.slice_in = slice_in.id;
 
 ## Grouping Tracks with Hierarchies
 
-As traces become more complex, you might want to group related tracks together
-to create a more organized and understandable visualization. Perfetto allows you
-to define a parent-child relationship between tracks using the `parent_uuid`
-field in the `TrackDescriptor`.
+If your trace has a lot of tracks, you can group them by setting `parent_uuid`
+in the `TrackDescriptor` of the child tracks. The UI shows the result as a tree
+which you can expand. For example, you could have a track for a machine, with a
+child track for each GPU and a child of that for each GPU engine.
 
-This is useful when:
-
-- You have a high-level component (parent track) that comprises several
-  sub-components (child tracks), and you want to see them grouped in the UI.
-- You want to create logical groupings for different types of asynchronous
-  events or different sets of counters.
-- You are representing a system with inherent hierarchical structures (e.g., a
-  machine with multiple GPUs, each GPU having multiple engines).
-
-A parent track can serve two main purposes:
-
-- **Pure Grouping:** The parent track itself might not have any direct events
-  (slices or counters) but acts solely as a container to group its child tracks
-  in the UI.
-- **Summary Track:** The parent track can also have its own slices or counters.
-  These could represent an overview or a summary of the activity detailed in its
-  child tracks, or an independent set of events related to the parent itself.
-
-The Perfetto UI will typically render these as an expandable tree.
+The parent track doesn't need to have any events of its own. If it does, you can
+use them for anything you like, e.g. a summary of what's happening in the child
+tracks.
 
 ### Python Example: Track Hierarchies
 
-Let's create a hierarchy:
+This example creates the following hierarchy:
 
-- A "Main System" track, which will also have its own summary slice.
-- Two child tracks of "Main System": "Subsystem A" and "Subsystem B".
-- "Subsystem A" will further have its own child track, "Detail A.1".
-- We'll then place slices on the parent "Main System" track, "Subsystem B", and
-  on the deepest child track "Detail A.1".
+- "Main System", which has its own summary slice.
+  - "Subsystem A", which has no slices.
+    - "Detail A.1", which has slices.
+  - "Subsystem B", which has slices.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -857,12 +717,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Grouping Tracks with Hierarchies](/docs/images/converting-track-groups.png)
 
-You can query slices across the track hierarchy using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the slices from the whole hierarchy in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT slice.ts, slice.dur, slice.name, track.name AS track_name
 FROM slice 
@@ -873,32 +734,20 @@ ORDER BY slice.ts;
 
 ## Track Hierarchies for Waterfall / Trace Views
 
-Another powerful use of track hierarchies is to visualize the breakdown of a
-complex operation or request, similar to how "trace views" or "span views" are
-displayed in distributed tracing systems. This is useful when an operation
-involves sequential or parallel steps, potentially across different logical
-components, and you want to see the timing and relationship of these steps in a
-waterfall or Gantt-like chart.
+You can also use track hierarchies to show how a request breaks down into steps,
+like the trace or span views in distributed tracing systems.
 
-In this model:
-
-- A **root track** represents the entire end-to-end request or operation.
-- Each **major step, function call, or RPC call** within that operation is
-  represented as a **child track** parented under the root track (or under
-  another step if it's a sub-sub-step).
-- A **slice** on each child track shows the duration of that specific step.
-- The `parent_uuid` field creates the hierarchy. The UI will then typically
-  render these as an expandable tree, and the start/end times of the slices on
-  these hierarchically arranged tracks create the "waterfall" effect.
+To do this, create a root track for the whole request and a child track for each
+step, such as a function call or RPC. If a step has steps of its own, make those
+children of its track. Then put a slice on each track showing how long that step
+took. When you expand the tree in the UI, the slices form a waterfall.
 
 ### Python Example: Service Request Breakdown
 
-Let's imagine a frontend service makes a request that involves calls to two
-backend services: an Authentication Service and a Data Service. The Data Service
-call can only happen after the Authentication Service call completes.
+In this example, a frontend service calls an Authentication Service and then,
+once that has finished, a Data Service.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -974,12 +823,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Track Hierarchies for Waterfall / Trace Views](/docs/images/converting-waterfall.png)
 
-You can query this request breakdown to analyze timing using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the timing of each step in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT slice.ts, slice.dur, slice.name, track.name AS service
 FROM slice 
@@ -990,32 +840,18 @@ ORDER BY slice.ts;
 
 ## {#debug-annotations} Adding Debug Annotations to Events
 
-Debug annotations allow you to attach arbitrary key-value data to any
-`TrackEvent`. They appear in the Perfetto UI when you inspect individual
-events, making them useful for providing additional context about what was
-happening during specific slices or instants.
+You can attach key-value data to any `TrackEvent` using debug annotations. The
+UI shows them when you click on the event. Use them for things like request IDs,
+configuration values or error messages.
 
-Debug annotations are useful for:
-
-- Adding object IDs, request IDs, or other identifiers
-- Including configuration values or state information
-- Attaching error messages or status codes
-- Providing structured data like arrays or nested objects
-- Any contextual data that enriches your trace events
-
-Debug annotations support various data types including basic values (strings,
-integers, booleans, doubles), nested dictionaries, and arrays. They use the
-`DebugAnnotation` protobuf message, which can represent complex nested
-structures.
+Values can be strings, integers, booleans, doubles, dictionaries or arrays. See
+the `DebugAnnotation` protobuf message for the details.
 
 ### Python Example: Basic Debug Annotations
 
-This example shows how to add simple key-value debug annotations to track
-events. This is useful for attaching additional information like object IDs,
-state values, or other contextual data.
+This example adds some simple key-value annotations.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -1095,12 +931,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Adding Debug Annotations](/docs/images/converting-debug-basic.png)
 
-You can query debug annotations using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the annotations in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT slice.name, EXTRACT_ARG(slice.arg_set_id, 'debug.query_id') AS query_id
 FROM slice 
@@ -1110,12 +947,9 @@ WHERE track.name = 'Debug Annotations Example';
 
 ### Python Example: Nested Debug Annotations
 
-Debug annotations can represent complex nested data structures including
-dictionaries and arrays. This is useful when you need to attach structured
-information like configuration objects, arrays of values, or hierarchical data.
+This example adds annotations containing dictionaries and arrays.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -1179,12 +1013,13 @@ your `trace_converter_template.py` script.
 
 </details>
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Nested Debug Annotations](/docs/images/converting-debug-nested.png)
 
-You can query nested debug annotations using SQL in the Perfetto UI's Query tab or with [Trace Processor](/docs/analysis/getting-started.md):
+You can query the nested annotations in the UI's Query tab or with
+[Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT slice.name, 
        EXTRACT_ARG(slice.arg_set_id, 'debug.config.database') AS database,
@@ -1196,33 +1031,25 @@ WHERE track.name = 'Nested Debug Annotations';
 
 ## {#callstacks} Attaching Callstacks to Events
 
-Callstacks (also known as stack traces or backtraces) show the sequence of
-function calls that led to a particular event. Adding callstacks to your trace
-events can be invaluable for understanding the code paths that triggered
-specific operations.
+You can attach a callstack to an event to show which code path led to it. There
+are two ways to do this:
 
-There are two different ways to associate a callstack to an event:
+1. **Inline callstacks**: put the function names, and optionally source
+   locations, directly in each event. This is the simplest option and works well
+   if your callstacks are mostly unique or you don't mind a larger trace.
+2. **Interned callstacks**: write each callstack once and refer to it by ID from
+   the events. Use this if the same callstacks appear many times or if you need
+   binary/mapping information for symbolization.
 
-1. **Inline callstacks**: Embed stack frames directly in each event with
-   function names and optional source locations. This is simple and requires no
-   setup, making it ideal when trace size is not a concern or callstacks are
-   unique.
-2. **Interned callstacks**: Define the callstack structure once and reference
-   it by ID from multiple events. This is much more efficient when callstacks repeat
-   frequently or when you need binary/mapping information for symbolization.
-
-This guide covers inline callstacks, which are perfect for getting started. For
-repeated callstacks or when you need binary mapping information, use
-[interned callstacks](/docs/reference/synthetic-track-event.md#callstacks)
-instead.
+This page only covers inline callstacks. See
+[interned callstacks](/docs/reference/synthetic-track-event.md#callstacks) for
+the other option.
 
 ### Python Example: Inline Callstacks
 
-Each frame includes a function name, and optionally a source file and line
-number.
+Each frame has a function name and, optionally, a source file and line number.
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -1303,74 +1130,57 @@ your `trace_converter_template.py` script.
 
 </details>
 
-NOTE: Frames are ordered from outermost (bottom of stack, e.g.,
-`main()`) to innermost (top of stack, where the event occurred).
+NOTE: Frames are ordered from outermost (bottom of stack, e.g. `main()`) to
+innermost (top of stack, where the event occurred).
 
-When you provide a callstack on the slice end event, Trace Processor stores it
-separately from the begin callstack (as `end_callsite_id` rather than
-`callsite_id`). This is handy for quickly comparing entry/exit stacks.
+You can also put a callstack on the slice end event. Trace Processor stores it
+as `end_callsite_id`, separately from the `callsite_id` of the begin event, so
+you can compare the two.
 
-After running the script, opening the generated `my_custom_trace.pftrace` in the
-[Perfetto UI](https://ui.perfetto.dev) will display the following output:
+Run the script and open `my_custom_trace.pftrace` in the
+[Perfetto UI](https://ui.perfetto.dev). You should see this:
 
 ![Inline Callstacks](/docs/images/converting-inline-callstacks.png)
 
-Note that you can also do an "area selection" (AKA box selection) to get a
-flamegraph of the callstacks:
+You can also select an area of the timeline to get a flamegraph of the
+callstacks:
 
 ![Inline Callstacks Area Select](/docs/images/inline-callstacks-flamegraph.png)
 
-By default each callstack counts once in the flamegraph. To attribute a value
-to each occurrence instead (e.g. bytes allocated), see
+By default, each callstack counts once in the flamegraph. If you want to give
+each one a value instead, e.g. bytes allocated, see
 [Weighted Callstacks and Custom Measures](/docs/reference/synthetic-track-event.md#callstack-weights).
 
 ## Adding Trace-Level Metadata
 
-Sometimes the data you want to attach isn't tied to any specific event, slice,
-or track, but describes the trace as a whole, things like a build ID, the
-version of the tool that produced the trace, or the hostname of the machine
-that captured it. Perfetto's
-[TraceAttributes](/protos/perfetto/common/trace_attributes.proto) message lets
-you attach this kind of trace-level metadata directly to a `TracePacket`, with
-no track or timestamp required.
+Some data describes the whole trace rather than a single event or track, such as
+a build ID, the hostname of the machine or the version of the tool which wrote
+the trace. You can add this using the
+[TraceAttributes](/protos/perfetto/common/trace_attributes.proto) message.
 
-Trace-level metadata is useful for:
+For each piece of metadata, add an `Attribute` to the
+`trace_attributes.attribute` field of a `TracePacket` and set its `key` and
+either `string_value` or `long_value`. Prefix the key with a reverse domain name
+(e.g. `com.example.myapp.build_id`) so it doesn't collide with keys from other
+producers.
 
-- Recording the version of the tool, library, or pipeline that produced the
-  trace.
-- Attaching a build ID or commit hash so a trace can be correlated with the
-  code that generated it.
-- Recording the hostname, device, or environment where the trace was
-  captured.
-- Any other producer-specific fact about the trace that doesn't belong on a
-  particular slice, counter, or track.
+These packets can go anywhere in the trace and don't need a `timestamp`,
+`track_uuid` or `trusted_packet_sequence_id`.
 
-To attach trace-level metadata:
+NOTE: Only string and 64-bit integer values are supported. If you set the same
+key more than once, in the same packet or in different ones, the last value
+wins.
 
-1.  For each piece of metadata, add an `Attribute` to the
-    `trace_attributes.attribute` field of a `TracePacket`, setting its `key`
-    along with either `string_value` or `long_value`.
-2.  Namespace your keys with a reverse-domain-style prefix (e.g.
-    `com.example.myapp.build_id`) so they don't collide with keys used by
-    other producers.
-3.  Emit these packets anywhere in the trace. No `timestamp`, `track_uuid`, or
-    `trusted_packet_sequence_id` is required.
-
-NOTE: Only string and 64-bit integer values are supported. If the same key is
-set more than once, whether within a single packet or across several
-packets, the last value written wins.
-
-Besides writing packets, attributes can be set when recording a trace with
-`perfetto --add-attribute key=value`; both end up in the same
-`trace_attribute.*` rows. Trace archives can additionally be annotated via
-the `attributes` section of a
-[trace manifest](/docs/reference/perfetto-manifest.md#attributes), which
-uses its own `manifest_attribute.*` namespace.
+If you are recording a trace rather than generating one, you can set attributes
+with `perfetto --add-attribute key=value`. These also end up in the
+`trace_attribute.*` rows described below. For trace archives, you can use the
+`attributes` section of a
+[trace manifest](/docs/reference/perfetto-manifest.md#attributes), which uses a
+separate `manifest_attribute.*` namespace.
 
 ### Python Example: Trace Metadata
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -1392,19 +1202,16 @@ your `trace_converter_template.py` script.
 
 </details>
 
-Unlike the other examples on this page, there's no track or slice to look at
-in the timeline view. Instead, after running the script and opening
-`my_custom_trace.pftrace` in the [Perfetto UI](https://ui.perfetto.dev), these
-attributes show up on the "Overview" page, reachable from the left sidebar,
-under the "Trace Attributes" section of the "Metadata" tab, alongside the rest
-of the trace's metadata.
+These attributes don't appear on the timeline. To see them, run the script, open
+`my_custom_trace.pftrace` in the [Perfetto UI](https://ui.perfetto.dev) and go
+to the "Overview" page in the left sidebar. They are in the "Trace Attributes"
+section of the "Metadata" tab.
 
 ![Trace attributes in the Overview page](/docs/images/converting-trace-attributes.png)
 
-In Trace Processor, each attribute becomes a row in the `metadata` table, with
-its key prefixed by `trace_attribute.` to keep custom attributes separate from
-the built-in metadata. You can query trace-level metadata using SQL in the
-Perfetto UI's Query tab or with
+In Trace Processor, each attribute is a row in the `metadata` table. The key is
+prefixed with `trace_attribute.` to separate it from the built-in metadata. You
+can query them in the UI's Query tab or with
 [Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT name, ifnull(str_value, cast(int_value as text)) AS value
@@ -1414,15 +1221,15 @@ WHERE name GLOB 'trace_attribute.*';
 
 ## Reporting Sampling Errors
 
-If your data comes from a stack sampler (a profiler that periodically captures
-callstacks), some samples may fail: the sampler could not read a thread's
-stack, or could not unwind it. Recording these failures in the trace shows how
-much data is missing and why, instead of leaving silent gaps.
+If your data comes from a profiler which samples callstacks, some of the samples
+may fail because the profiler couldn't read or unwind a thread's stack. You can
+record these failures in the trace so that anyone looking at it knows how much
+data is missing and why.
 
 Stack samples are written as
 [StackSample](/protos/perfetto/trace/profiling/stack_sample.proto) packets. To
-report a sample that could not be taken, emit a `StackSample` with its `error`
-field set instead of a callstack:
+report a failed sample, write a `StackSample` with the `error` field set instead
+of a callstack:
 
 1.  Describe the error with an `ErrorDescriptor`. For the kinds Perfetto knows
     about, set `builtin`: `BUILTIN_SAMPLE_FAILED` when the sample could not be
@@ -1432,12 +1239,12 @@ field set instead of a callstack:
     so it doesn't collide with kinds used by other producers. You can also set
     a `severity` (`SEVERITY_INFO`, `SEVERITY_DATA_LOSS` or `SEVERITY_ERROR`;
     data loss if unset) and a `description`.
-3.  Keep the sample's `timestamp` and `task_context`, but leave out the
-    callstack: the error stands in for it.
+3.  Set the sample's `timestamp` and `task_context` as usual, but leave out the
+    callstack.
 
-If your sampler reports many errors, intern the descriptors: emit each one
-once in `interned_data.stack_sample_error_descriptors` with an `iid`, and
-reference it from each sample with `error_iid`.
+If your sampler reports a lot of errors, you can intern the descriptors. Write
+each one once in `interned_data.stack_sample_error_descriptors` with an `iid`
+and refer to it from each sample with `error_iid`.
 
 NOTE: A sample can't have both an error and a callstack. If it does, Trace
 Processor keeps the error, ignores the callstack and counts the sample in the
@@ -1445,8 +1252,7 @@ Processor keeps the error, ignores the callstack and counts the sample in the
 
 ### Python Example: Sampling Errors
 
-Copy the following Python code into the `populate_packets(builder)` function in
-your `trace_converter_template.py` script.
+Use this code for `populate_packets`:
 
 <details>
 <summary><b>Click to expand/collapse Python code</b></summary>
@@ -1491,15 +1297,16 @@ your `trace_converter_template.py` script.
 
 </details>
 
-Trace Processor doesn't create a sample for an error. Instead, each error
-counts towards a stat for its kind: `stack_sample_failed` and
+Trace Processor doesn't create a sample for an error. Instead, it counts the
+errors of each kind in a stat: `stack_sample_failed` and
 `stack_sample_unwind_failed` for the builtin kinds, and
-`stack_sample_error.<name>` for each kind you define. In the
-[Perfetto UI](https://ui.perfetto.dev), these stats show up on the "Overview"
-page, reachable from the left sidebar: data loss in the "Data Losses" tab,
-errors in the "Trace Errors" tab, and all of them in the "Stats" tab.
+`stack_sample_error.<name>` for the ones you define.
 
-You can also query them using SQL in the Perfetto UI's Query tab or with
+To see these in the [Perfetto UI](https://ui.perfetto.dev), go to the "Overview"
+page in the left sidebar. Data losses are in the "Data Losses" tab, errors are
+in the "Trace Errors" tab and the "Stats" tab has all of them.
+
+You can also query them in the UI's Query tab or with
 [Trace Processor](/docs/analysis/getting-started.md):
 ```sql
 SELECT name, severity, value
@@ -1509,8 +1316,8 @@ WHERE name GLOB 'stack_sample_*' AND value > 0;
 
 ## Exporting the data back out
 
-Once your trace is loaded, trace processor can write the parsed tables back
-out with the `export` subcommand:
+You can write the parsed tables of any trace to a file with the `export`
+subcommand of Trace Processor:
 
 ```bash
 trace_processor export perfetto -o archive.tar my_custom_trace.pftrace
@@ -1519,47 +1326,28 @@ trace_processor export arrow_zstd_tar -o tables_zstd.tar my_custom_trace.pftrace
 trace_processor export sqlite -o trace.db my_custom_trace.pftrace
 ```
 
-`perfetto` can be loaded back by a trace processor instance from the same
-version, `arrow_tar` targets external tools such as pandas, Polars or pyarrow,
-`arrow_zstd_tar` is the same with zstd-compressed Arrow buffers, and `sqlite`
-produces a database any SQLite tool can open. For how to choose
-between the formats and the exact contents of each, see
+Use `perfetto` if you want to load the data into the same version of Trace
+Processor again, `arrow_tar` for tools such as pandas, Polars or pyarrow,
+`arrow_zstd_tar` for a smaller, zstd-compressed version of this, and `sqlite`
+for a database which any SQLite tool can open. See
 [Export trace data](/docs/getting-started/command-line-analysis.md#export-trace-data)
 and the
-[Trace Processor reference](/docs/reference/trace-processor-cli.md#subcommand-export).
+[Trace Processor reference](/docs/reference/trace-processor-cli.md#subcommand-export)
+for what each format contains.
 
 ## Next Steps
 
-You've now seen how to convert custom timestamped data into Perfetto traces
-using Python and `TrackEvent`. With these techniques, you can represent slices,
-counters, flows, track hierarchies, debug annotations, callstacks, and
-trace-level metadata.
-
-Once you have your custom data in the Perfetto trace format (`.pftrace` file),
-you can:
-
-- **Explore advanced `TrackEvent` features:** For more detailed control over
-  track and event appearance, interning, and other advanced capabilities of the
-  `TrackEvent` protobuf, refer to the
-  [Writing synthetic traces using TrackEvent protobufs](/docs/reference/synthetic-track-event.md)
-  reference page.
-- **Attach custom typed fields:** If `debug_annotations` aren't expressive
-  enough and you want your own schema, define a protobuf extension on
-  `TrackEvent` and set those fields alongside the built-ins. The
-  [Advanced Guide section on proto extensions](/docs/reference/synthetic-track-event.md#proto-extensions)
-  walks through the Python workflow; see
+- [Writing synthetic traces using TrackEvent protobufs](/docs/reference/synthetic-track-event.md)
+  covers the more advanced `TrackEvent` features, such as interning and
+  controlling how tracks and events appear in the UI.
+- If your trace is too large to build in memory, you can
+  [stream it to a file](/docs/reference/synthetic-track-event.md#handling-large-traces-with-streaming)
+  instead.
+- If debug annotations aren't enough and you want your own schema, you can add
+  typed fields to `TrackEvent` with a
+  [proto extension](/docs/reference/synthetic-track-event.md#proto-extensions).
   [Extending TrackEvent with Custom Protos](/docs/instrumentation/extensions.md)
-  for background on the mechanism and how descriptors reach Trace Processor.
-- **Visualize your trace:** Open your generated `.pftrace` file in the
-  [Perfetto UI](https://ui.perfetto.dev) to explore your data on an interactive
-  timeline.
-- **Analyze with SQL:** Use the
-  [Trace Processor](/docs/analysis/getting-started.md) to query your custom
-  trace data. Your custom tracks and events will populate standard tables like
-  `slice`, `track`, `counter`, etc.
-- **Get the data back out:** Export the parsed tables with the
-  [`export` subcommand](/docs/getting-started/command-line-analysis.md#export-trace-data)
-  (SQLite, Arrow, or a reloadable Perfetto archive).
-- **Handle large datasets:** If you are generating very large traces and want to
-  avoid high memory usage, learn how to stream data directly to a file in the
-  [Advanced Guide's section on streaming](/docs/reference/synthetic-track-event.md#handling-large-traces-with-streaming).
+  explains how extensions work and how Trace Processor gets the descriptors.
+- To analyze your data with SQL, see the
+  [Trace Processor docs](/docs/analysis/getting-started.md). Your events will be
+  in the standard tables, such as `slice`, `track` and `counter`.

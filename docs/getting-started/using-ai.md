@@ -6,12 +6,11 @@ and
 instead of this page.
 
 The Perfetto AI skill is a [skill](https://agentskills.io) for coding agents
-such as Claude Code, Codex, OpenCode, Antigravity and Cursor. Point your agent
-at a trace and ask questions in plain English: it loads the trace into
-`trace_processor`, writes the PerfettoSQL and reports what it found. It can
-also record traces and follow guided workflows for Android memory and GPU
-analysis. The skill bundles `trace_processor`, so there is nothing else to
-install.
+such as Claude Code, Codex, OpenCode, Antigravity and Cursor. With it installed,
+you can ask your agent questions about a trace and it will load the trace into
+`trace_processor`, write the PerfettoSQL and tell you what it found. It can also
+record traces, and has specific workflows for Android memory and GPU analysis.
+You don't need to install `trace_processor` separately.
 
 ## Quick start
 
@@ -44,28 +43,29 @@ in your repo (for example `.claude/`) and commit the result.
 
 ### 2. Ask about a trace
 
-Mention a trace file and ask your question:
+Include the path to the trace in your question:
 
 ```
 > Investigate object retention and potential leaks in heap_dump.pftrace.
 ```
 
-No trace yet? Let the agent record one:
+If you don't have a trace, you can ask the agent to record one:
 
 ```
 > Record a Java heap dump of com.example.app from my connected device and
   find what is keeping memory alive.
 ```
 
-You do not need to mention the skill: the agent picks it up whenever the
-conversation involves a trace or a performance problem. In Claude Code you can
-also invoke it explicitly with `/perfetto:perfetto`.
+You don't need to mention the skill. The agent should use it whenever you ask
+about a trace or a performance problem. In Claude Code you can also invoke it
+explicitly with `/perfetto:perfetto`.
 
 ## Example prompts
 
 ### Memory leaks and heap dumps
 
-Guided workflows for leaks, OOMs, churn and allocation hot paths.
+The skill has workflows for leaks, OOMs, churn and finding the code which
+allocates the most.
 
 ```
 > Investigate object retention and potential leaks in heap_dump.pftrace.
@@ -83,15 +83,14 @@ Guided workflows for leaks, OOMs, churn and allocation hot paths.
   find the common root causes.
 ```
 
-The agent runs tested SQL to extract dominator paths, native callstacks or
-allocation summaries, then searches your workspace for the suspect classes and
-points at the files to fix. See
-[Using AI in the Android cookbook](android-trace-analysis.md#using-ai) for
-more.
+The skill includes SQL for extracting dominator paths, native callstacks and
+allocation summaries. The agent then looks for the classes involved in your
+workspace to find what needs fixing. See
+[Using AI in the Android cookbook](android-trace-analysis.md#using-ai) for more.
 
 ### Ad-hoc trace analysis
 
-Any question you could answer with PerfettoSQL.
+You can ask anything which can be answered with PerfettoSQL.
 
 ```
 > Load ~/traces/startup.pftrace and tell me which threads used the most CPU
@@ -105,25 +104,25 @@ Any question you could answer with PerfettoSQL.
 > Which frames were janky in jank.pftrace and what was the UI thread doing?
 ```
 
-The agent discovers the tables and standard library modules it needs rather
-than guessing, and keeps the trace loaded across queries.
+The agent looks up which tables and standard library modules to use, and keeps
+the trace loaded between queries.
 
 ### Recording
 
-Traces from a connected Android device or the local Linux machine.
+The agent can record from a connected Android device or the local Linux machine.
 
 ```
 > Record a 10 second trace of com.example.app starting up on my connected
   device, then tell me what took the longest.
 ```
 
-The agent picks a config from the bundled examples, records the trace and
+It starts from one of the example configs in the skill, records the trace and
 then analyses it.
 
 ### GPU performance
 
-Is the workload GPU-bound or host-bound, and why. Counter support is deepest
-for NVIDIA/CUDA today.
+The skill can help you work out whether a workload is GPU-bound or host-bound,
+and why. Counter support is currently best for NVIDIA/CUDA.
 
 ```
 > Is this workload GPU-bound or host-bound? The trace is at game.pftrace.
@@ -135,19 +134,17 @@ for NVIDIA/CUDA today.
   memory-bound?
 ```
 
-The agent splits the timeline into busy and idle time, attributes idle gaps to
-host-side causes, checks for DVFS ramp or thermal throttling, and for compute
-workloads classifies kernels against the hardware's compute and memory
-ceilings.
+The agent looks at when the GPU was idle and what the host was doing at the
+time, and checks for DVFS ramp and thermal throttling. For compute workloads, it
+also compares each kernel to the compute and memory limits of the hardware.
 
 ## Offline install {#offline-install}
 
-Machines that can't reach github.com at install time can use the
-`perfetto-ai-skill.zip` asset attached to each
-[GitHub release](https://github.com/google/perfetto/releases): download it
-where you have connectivity, copy it across, and unzip it into your agent's
-skills directory (for example `.claude/skills/`). It contains a single
-`perfetto/` skill folder with `SKILL.md` inside — no installer needed.
+If the machine can't reach github.com, download `perfetto-ai-skill.zip` from a
+[GitHub release](https://github.com/google/perfetto/releases) on another
+machine, copy it across and unzip it into your agent's skills directory (for
+example `.claude/skills/`). It contains a single `perfetto/` folder with
+`SKILL.md` inside.
 
 The bundled `bin/trace_processor` wrapper downloads the native
 `trace_processor` binary on first use and caches it in
@@ -170,13 +167,13 @@ must come from the same release. On Windows the cache directory is
 
 ## Updating
 
-Updating uses the same mechanism as installing:
+How you update depends on how you installed the skill:
 
 | Installed via | Update by |
 | ------------- | --------- |
 | Claude Code marketplace | Claude Code's normal plugin update flow (`/plugin` → manage/update, which pulls the latest `ai-agents` branch). |
 | Codex marketplace | Codex's plugin update mechanism. |
-| OpenCode `skills.urls` | Nothing to do — the URL always serves the latest published skill. |
+| OpenCode `skills.urls` | Nothing to do. The URL always serves the latest published skill. |
 | Fallback installer | Re-run the same `curl ... agents-install` command. It detects the existing install and asks before replacing it (pass `--yes` to skip the prompt). |
 
 New skill versions are published with each Perfetto release. The fallback
