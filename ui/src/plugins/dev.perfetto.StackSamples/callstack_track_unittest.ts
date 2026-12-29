@@ -26,7 +26,7 @@ describe('CallstackTrack', () => {
     const ready = defer<void>();
     const query = vi.fn(async (_sql: string) => {
       await ready;
-      return {iter: () => ({valid: () => false})};
+      return {iter: () => ({valid: () => false}), numRows: () => 0};
     });
     const trace = {
       engine: {query},
@@ -36,7 +36,7 @@ describe('CallstackTrack', () => {
       source,
       utid: 1,
       upid: 2,
-      sessionId: 3,
+      sessionIds: [3],
     });
     const context = {} as TrackRenderContext;
     return {track, query, ready, context};
@@ -57,14 +57,14 @@ describe('CallstackTrack', () => {
     expect(render).not.toHaveBeenCalled();
     ready.resolve();
     await Promise.all([first, second]);
-    expect(query).toHaveBeenCalledTimes(7); // Four modules, one runs table, two selections.
+    expect(query).toHaveBeenCalledTimes(8); // Four modules, off-cpu spans, one runs table, two selections.
     expect(track.getDataset()).toBeDefined();
     const sql = query.mock.calls.map(([statement]) => statement).join('\n');
-    expect(sql).toContain('ss.session_id = 3');
+    expect(sql).toContain('ss.session_id in (3)');
     expect(sql).not.toContain('_samples as');
     track.render(context);
     expect(render).toHaveBeenCalledWith(context);
-    expect(query).toHaveBeenCalledTimes(7);
+    expect(query).toHaveBeenCalledTimes(8);
   });
 
   test('sources with the same sanitized name keep separate run tables', async () => {

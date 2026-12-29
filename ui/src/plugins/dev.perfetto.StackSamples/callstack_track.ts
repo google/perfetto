@@ -21,6 +21,7 @@ import {AsyncMemo} from '../../base/async_memo';
 import {uuidv4Sql} from '../../base/uuid';
 import {Time, type time} from '../../base/time';
 import {formatDuration} from '../../components/time_utils';
+import {RECT_PATTERN_HATCHED} from '../../base/renderer';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {Trace} from '../../public/trace';
 import type {
@@ -75,9 +76,24 @@ export interface CallstackTrackConfig {
   readonly source: string;
   readonly utid: number;
   readonly upid: number | undefined;
-  // Undefined means all sessions; null means samples without a session.
-  readonly sessionId?: number | null;
+  // The sessions whose samples make up the flamechart: those whose stacks
+  // describe what the thread was doing at each sample's timestamp.
+  readonly sessionIds: ReadonlyArray<number>;
+  // Sessions of off-cpu samples (stack_capture "off_cpu"): each sample's stack
+  // is where the thread was off-cpu, for the sample's weight in nanoseconds,
+  // ending at the sample's timestamp.
+  readonly offCpuSessionIds?: ReadonlyArray<number>;
 }
+
+// Time spans where the thread was not running, per the thread_state table.
+interface OffCpuSpans {
+  readonly starts: BigInt64Array;
+  readonly ends: BigInt64Array;
+}
+
+// Translucent black, drawn hatched over the frames so that the stripes, which
+// the renderer lightens, stand out against the darkened frames.
+const OFF_CPU_COLOR = 0x00000059;
 
 const ROW_SCHEMA = {
   id: NUM,
@@ -101,6 +117,10 @@ export class CallstackTrack implements TrackRenderer {
   private initializationPromise?: Promise<void>;
   private initialized = false;
   private readonly tableName = `__flamechart_runs_${uuidv4Sql()}`;
+  private offCpu: OffCpuSpans = {
+    starts: new BigInt64Array(0),
+    ends: new BigInt64Array(0),
+  };
 
   constructor(
     private readonly trace: Trace,
@@ -175,6 +195,62 @@ export class CallstackTrack implements TrackRenderer {
       return;
     }
     this.inner.render(ctx);
+    this.renderOffCpu(ctx);
+  }
+
+  // Hatches each frame over the part of it where the thread was off-cpu: the
+  // frame is the stack the thread was in while off-cpu.
+  private renderOffCpu(ctx: TrackRenderContext): void {
+    const {starts: spanStarts, ends: spanEnds} = this.offCpu;
+    if (spanStarts.length === 0) return;
+    const rendered = this.inner.getRenderedSlices();
+    if (rendered === undefined || rendered.count === 0) return;
+    const {start, starts, ends, depths, count, rowLayout} = rendered;
+    // Work in ns relative to the start of the rendered slices, like they are.
+    const base = BigInt(start);
+    const pieceStarts: number[] = [];
+    const pieceEnds: number[] = [];
+    const pieceDepths: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const sliceStart = starts[i]!;
+      const sliceEnd = ends[i]!;
+      // First span ending after the slice starts.
+      let lo = 0;
+      let hi = spanEnds.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (Number(spanEnds[mid]! - base) <= sliceStart) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let k = lo; k < spanStarts.length; k++) {
+        const spanStart = Number(spanStarts[k]! - base);
+        if (spanStart >= sliceEnd) break;
+        const from = Math.max(spanStart, sliceStart);
+        const to = Math.min(Number(spanEnds[k]! - base), sliceEnd);
+        if (to <= from) continue;
+        pieceStarts.push(from);
+        pieceEnds.push(to);
+        pieceDepths.push(depths[i]!);
+      }
+    }
+    const n = pieceStarts.length;
+    if (n === 0) return;
+    const {timescale, renderer} = ctx;
+    renderer.drawSlices(
+      {
+        starts: Float32Array.from(pieceStarts),
+        ends: Float32Array.from(pieceEnds),
+        depths: Uint16Array.from(pieceDepths),
+        colors: new Uint32Array(n).fill(OFF_CPU_COLOR),
+        patterns: new Uint8Array(n).fill(RECT_PATTERN_HATCHED),
+        count: n,
+      },
+      rowLayout,
+      {
+        scale: timescale.durationToPx(1n),
+        offset: timescale.timeToPx(start),
+      },
+    );
   }
 
   getHeight() {
@@ -219,26 +295,83 @@ export class CallstackTrack implements TrackRenderer {
     return this.initialized ? this.inner.detailsPanel(selection) : undefined;
   }
 
-  private sampleConstraint(): string {
+  private sampleConstraint(sessionIds: ReadonlyArray<number>): string {
     const {config} = this;
     const source = sqlValueToSqliteString(config.source);
-    const parts = [`ss.source = ${source}`, `tc.utid = ${config.utid}`];
-    if (config.sessionId === null) {
-      parts.push('ss.session_id is null');
-    } else if (config.sessionId !== undefined) {
-      parts.push(`ss.session_id = ${config.sessionId}`);
+    return [
+      `ss.source = ${source}`,
+      `tc.utid = ${config.utid}`,
+      `ss.session_id in (${sessionIds.join(', ')})`,
+    ].join(' and ');
+  }
+
+  // Off-cpu samples as (start, end, callsite) spans. The sample's weight is a
+  // running total per counter track, so each span's length is the difference
+  // to the previous sample on the same track.
+  private offCpuSpansSql(): string | undefined {
+    const ids = this.config.offCpuSessionIds ?? [];
+    if (ids.length === 0) return undefined;
+    return `
+      select
+        ss.ts - (c.value - coalesce(
+          lag(c.value) over (partition by c.track_id order by ss.ts), 0
+        )) as start,
+        ss.ts as end,
+        ss.callsite_id
+      from stack_sample ss
+      join stack_sample_task_context tc on tc.id = ss.task_context_id
+      join stack_sample_counter c on c.stack_sample_id = ss.id
+      join stack_sample_counter_track ct
+        on ct.id = c.track_id and ct.is_timebase
+      where ${this.sampleConstraint(ids)}
+    `;
+  }
+
+  private async loadOffCpu(): Promise<void> {
+    const offCpuSamples = this.offCpuSpansSql();
+    const result = await this.trace.engine.query(`
+      select ts, end from (
+        select ts, iif(dur < 0, trace_end(), ts + dur) as end
+        from thread_state
+        where utid = ${this.config.utid} and state != 'Running'
+        ${
+          offCpuSamples === undefined
+            ? ''
+            : `union all
+               select cast(start as int) as ts, end from (${offCpuSamples})`
+        }
+      )
+      order by ts
+    `);
+    // Merge overlapping spans, e.g. the same off-cpu time recorded both as a
+    // thread state and as an off-cpu sample.
+    const starts: bigint[] = [];
+    const ends: bigint[] = [];
+    for (const it = result.iter({ts: LONG, end: LONG}); it.valid(); it.next()) {
+      const last = ends.length - 1;
+      if (last >= 0 && it.ts <= ends[last]!) {
+        if (it.end > ends[last]!) ends[last] = it.end;
+        continue;
+      }
+      starts.push(it.ts);
+      ends.push(it.end);
     }
-    return parts.join(' and ');
+    this.offCpu = {
+      starts: BigInt64Array.from(starts),
+      ends: BigInt64Array.from(ends),
+    };
   }
 
   private async prepare(): Promise<void> {
     const {trace, tableName} = this;
     const engine = trace.engine;
-    const constraint = this.sampleConstraint();
+    const constraint = this.sampleConstraint(this.config.sessionIds);
+    const offCpuSamples = this.offCpuSpansSql();
     await engine.query('include perfetto module callstacks.stack_profile;');
     await engine.query('include perfetto module std.trees.table_conversion;');
     await engine.query('include perfetto module std.stack_sample.flamechart;');
     await engine.query('include perfetto module std.stack_sample.mapping;');
+    await this.loadOffCpu();
     await engine.query(`
       create perfetto table ${tableName} as
       select row_number() over (order by ts, depth) as id, *
@@ -265,7 +398,17 @@ export class CallstackTrack implements TrackRenderer {
               on fl.callsite_id = ss.callsite_id
               and fl.is_leaf_function_in_callsite_frame
             where ${constraint}
-            order by ss.ts
+            ${
+              offCpuSamples === undefined
+                ? ''
+                : `union all
+                   select cast(o.start as int) as ts, fl.id as leaf_id
+                   from (${offCpuSamples}) o
+                   join _callstack_spc_forest fl
+                     on fl.callsite_id = o.callsite_id
+                     and fl.is_leaf_function_in_callsite_frame`
+            }
+            order by ts
           )
         ) as r
         join _callstack_spc_forest as f on f.id = r.id
@@ -284,24 +427,27 @@ export function createCallstackTrack(
   const track: Track = {
     uri,
     description:
-      'This track shows sampled callstacks. Each row is a stack depth, and ' +
-      'each block represents a frame observed in consecutive samples. ' +
-      'Unlike instrumented slices, block boundaries and durations are inferred ' +
-      'from samples, not recorded function entry and exit times. Calls between ' +
-      'samples may be missed. Frames still open at the last sample extend ' +
-      'to trace end as incomplete.',
+      "This track shows the thread's sampled callstacks over time. Each row " +
+      'is a stack depth, and each block represents a frame observed in ' +
+      'consecutive samples, from every event whose stack shows what the ' +
+      'thread was doing at that time. Unlike instrumented slices, block ' +
+      'boundaries and durations are inferred from samples, not recorded ' +
+      'function entry and exit times. Calls between samples may be missed. ' +
+      'Hatched spans are when the thread was not running, when the trace ' +
+      'records it; the frames under them are the stack it was in. Frames ' +
+      'still open at the last sample extend to trace end as incomplete.',
     tags: {
-      // Preserve stack-sample area selection for the child as well.
-      // Automatic sample-track discovery excludes the flamechart kind.
+      // Area selections of this track aggregate the samples of the sessions
+      // it draws. Automatic sample-track discovery excludes the flamechart
+      // kind.
       kinds: [STACK_SAMPLE_TRACK_KIND, STACK_SAMPLE_FLAMECHART_TRACK_KIND],
       utid: config.utid,
       upid: config.upid,
       stackSampleSource: config.source,
-      ...(config.sessionId !== undefined &&
-        config.sessionId !== null && {
-          stackSampleSessionId: config.sessionId,
-        }),
-      ...(config.sessionId === null && {stackSampleNullSession: true}),
+      stackSampleSessionIds: [
+        ...config.sessionIds,
+        ...(config.offCpuSessionIds ?? []),
+      ],
     },
     renderer,
   };

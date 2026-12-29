@@ -1246,6 +1246,34 @@ export class SliceTrack<T extends RowSchema> implements TrackRenderer {
     return this.computedTrackHeight;
   }
 
+  /**
+   * The slices drawn by the last render: their starts and ends in ns relative
+   * to `start`, their depths, and the row layout they were drawn with. Lets a
+   * wrapping track draw over exactly the slices that are on screen.
+   */
+  getRenderedSlices():
+    | {
+        readonly start: time;
+        readonly starts: Float32Array;
+        readonly ends: Float32Array;
+        readonly depths: Uint16Array;
+        readonly count: number;
+        readonly rowLayout: RowLayout;
+      }
+    | undefined {
+    const frame = this.currentDataFrame;
+    if (!frame) return undefined;
+    const {starts, ends, depths, count} = frame.slices;
+    return {
+      start: frame.start,
+      starts,
+      ends,
+      depths,
+      count,
+      rowLayout: this.buildRowLayout(),
+    };
+  }
+
   getSliceVerticalBounds(depth: number): VerticalBounds | undefined {
     if (depth >= this.rowCount) return undefined;
     const layout = this.buildRowLayout();
