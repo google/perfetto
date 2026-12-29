@@ -24,6 +24,7 @@
 #include <utility>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/string_utils.h"
@@ -31,17 +32,25 @@
 #include "src/trace_processor/importers/common/address_range.h"
 #include "src/trace_processor/importers/common/create_mapping_params.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
+#include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/registered_file_tracker.h"
 #include "src/trace_processor/importers/common/symbol_tracker.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/perf/aux_data_tokenizer.h"
 #include "src/trace_processor/importers/perf/auxtrace_info_record.h"
+#include "src/trace_processor/importers/perf/mmap_record.h"
 #include "src/trace_processor/importers/perf/perf_event.h"
+#include "src/trace_processor/importers/perf/perf_invocation.h"
+#include "src/trace_processor/importers/perf/reader.h"
+#include "src/trace_processor/importers/perf/record.h"
 #include "src/trace_processor/importers/perf/spe_tokenizer.h"
 #include "src/trace_processor/storage/trace_storage.h"
+#include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/perf_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
+#include "src/trace_processor/util/build_id.h"
 
+#include "protos/perfetto/trace/profiling/profile_packet.pbzero.h"
 #include "protos/third_party/simpleperf/record_file.pbzero.h"
 
 namespace perfetto::trace_processor::perf_importer {
@@ -68,7 +77,54 @@ bool IsBpfMapping(const CreateMappingParams& params) {
   return params.name == "[bpf]";
 }
 
+CreateMappingParams BuildCreateMappingParams(
+    const CommonMmapRecordFields& fields,
+    std::string filename,
+    std::optional<BuildId> build_id) {
+  return {AddressRange::FromStartAndSize(fields.addr, fields.len), fields.pgoff,
+          // start_offset: This is the offset into the file where the ELF header
+          // starts. We assume all file mappings are ELF files an thus this
+          // offset is 0.
+          0,
+          // load_bias: This can only be read out of the actual ELF file, which
+          // we do not have here, so we set it to 0. When symbolizing we will
+          // hopefully have the real load bias and we can compensate there for a
+          // possible mismatch.
+          0, std::move(filename), std::move(build_id)};
+}
+
+bool IsInKernel(protos::pbzero::Profiling::CpuMode cpu_mode) {
+  switch (cpu_mode) {
+    case protos::pbzero::Profiling::MODE_GUEST_KERNEL:
+    case protos::pbzero::Profiling::MODE_KERNEL:
+      return true;
+    case protos::pbzero::Profiling::MODE_USER:
+    case protos::pbzero::Profiling::MODE_HYPERVISOR:
+    case protos::pbzero::Profiling::MODE_GUEST_USER:
+    case protos::pbzero::Profiling::MODE_UNKNOWN:
+      return false;
+  }
+  PERFETTO_FATAL("For GCC.");
+}
+
 }  // namespace
+
+base::Status CommRecord::Parse(const Record& record) {
+  Reader reader(record.payload.copy(), record.session->byte_order());
+  if (!reader.Read(pid) || !reader.Read(tid) || !reader.ReadCString(comm)) {
+    return base::ErrStatus("Failed to parse PERF_RECORD_COMM");
+  }
+  return base::OkStatus();
+}
+
+base::Status ForkRecord::Parse(const Record& record) {
+  Reader reader(record.payload.copy(), record.session->byte_order());
+  if (!reader.Read(pid) || !reader.Read(ppid) || !reader.Read(tid) ||
+      !reader.Read(ptid)) {
+    return base::ErrStatus("Failed to parse PERF_RECORD_FORK");
+  }
+  return base::OkStatus();
+}
 
 PerfTracker::PerfTracker(
     TraceProcessorContext* context,
@@ -157,6 +213,67 @@ void PerfTracker::CreateUserMemoryMapping(int64_t trace_ts,
   AddMapping(trace_ts, upid,
              context_->mapping_tracker->CreateUserMemoryMapping(
                  upid, std::move(params)));
+}
+
+void PerfTracker::AddMmapRecord(int64_t trace_ts,
+                                const PerfInvocation& session,
+                                const MmapRecord& mmap) {
+  std::optional<BuildId> build_id =
+      session.LookupBuildId(mmap.pid, mmap.filename);
+  auto params =
+      BuildCreateMappingParams(mmap, mmap.filename, std::move(build_id));
+  if (IsInKernel(mmap.cpu_mode)) {
+    CreateKernelMemoryMapping(trace_ts, std::move(params));
+  } else {
+    CreateUserMemoryMapping(trace_ts, GetUpid(mmap), std::move(params));
+  }
+}
+
+void PerfTracker::AddMmap2Record(int64_t trace_ts,
+                                 const PerfInvocation& session,
+                                 const Mmap2Record& mmap2) {
+  std::optional<BuildId> build_id = mmap2.GetBuildId();
+  if (!build_id.has_value()) {
+    build_id = session.LookupBuildId(mmap2.pid, mmap2.filename);
+  }
+  auto params =
+      BuildCreateMappingParams(mmap2, mmap2.filename, std::move(build_id));
+  if (IsInKernel(mmap2.cpu_mode)) {
+    CreateKernelMemoryMapping(trace_ts, std::move(params));
+  } else {
+    CreateUserMemoryMapping(trace_ts, GetUpid(mmap2), std::move(params));
+  }
+}
+
+void PerfTracker::AddCommRecord(const CommRecord& comm) {
+  context_->process_tracker->UpdateThread(comm.tid, comm.pid);
+  auto utid = context_->process_tracker->GetOrCreateThread(comm.tid);
+  context_->process_tracker->UpdateThreadNameAndMaybeProcessName(
+      utid, context_->storage->InternString(base::StringView(comm.comm)),
+      ThreadNamePriority::kPerfComm);
+}
+
+void PerfTracker::AddForkRecord(const ForkRecord& fork) {
+  // PERF_RECORD_FORK is emitted for both process forks and thread creation
+  // (clone with CLONE_THREAD). When spawning a thread within the same process,
+  // pid == ppid; only update process parentage when a new process is forked.
+  if (fork.pid != fork.ppid) {
+    UniquePid parent_upid =
+        context_->process_tracker->GetOrCreateProcess(fork.ppid);
+    UniquePid child_upid =
+        context_->process_tracker->GetOrCreateProcess(fork.pid);
+    context_->process_tracker->SetProcessParent(child_upid, parent_upid);
+  }
+  context_->process_tracker->UpdateThread(fork.tid, fork.pid);
+}
+
+UniquePid PerfTracker::GetUpid(const CommonMmapRecordFields& fields) const {
+  UniqueTid utid =
+      context_->process_tracker->UpdateThread(fields.tid, fields.pid);
+  auto upid =
+      context_->storage->thread_table()[tables::ThreadTable::Id(utid)].upid();
+  PERFETTO_CHECK(upid.has_value());
+  return *upid;
 }
 
 void PerfTracker::AddMapping(int64_t trace_ts,

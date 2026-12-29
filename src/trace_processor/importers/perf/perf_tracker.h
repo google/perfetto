@@ -21,20 +21,43 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
+#include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/importers/common/create_mapping_params.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/perf/aux_data_tokenizer.h"
 #include "src/trace_processor/importers/perf/auxtrace_info_record.h"
+#include "src/trace_processor/importers/perf/mmap_record.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
 
 #include "protos/third_party/simpleperf/record_file.pbzero.h"
 
 namespace perfetto::trace_processor::perf_importer {
+
+class PerfInvocation;
+struct Record;
+
+struct CommRecord {
+  uint32_t pid;
+  uint32_t tid;
+  std::string comm;
+
+  base::Status Parse(const Record& record);
+};
+
+struct ForkRecord {
+  uint32_t pid;
+  uint32_t ppid;
+  uint32_t tid;
+  uint32_t ptid;
+
+  base::Status Parse(const Record& record);
+};
 
 class PerfTracker {
  public:
@@ -64,7 +87,17 @@ class PerfTracker {
                                UniquePid upid,
                                CreateMappingParams params);
 
+  void AddMmapRecord(int64_t trace_ts,
+                     const PerfInvocation& session,
+                     const MmapRecord& mmap);
+  void AddMmap2Record(int64_t trace_ts,
+                      const PerfInvocation& session,
+                      const Mmap2Record& mmap2);
+  void AddCommRecord(const CommRecord& comm);
+  void AddForkRecord(const ForkRecord& fork);
+
  private:
+  UniquePid GetUpid(const CommonMmapRecordFields& fields) const;
   void AddMapping(int64_t trace_ts,
                   std::optional<UniquePid> upid,
                   const VirtualMemoryMapping& mapping);

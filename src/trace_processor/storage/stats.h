@@ -767,8 +767,13 @@ namespace perfetto::trace_processor::stats {
   F(perf_process_shard_count,             kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(perf_chosen_process_shard,            kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(perf_guardrail_stop_ts,               kIndexed, kDataLoss, kTrace, Scope::kMachineAndTrace,    ""), \
-  F(perf_unknown_record_type,             kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace, ""), \
-  F(perf_record_skipped,                  kIndexed, kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(perf_unknown_record_type,             kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+      "Count of perf.data records of a type trace processor does not import. " \
+      "Most are bookkeeping records with nothing to show, e.g. "               \
+      "FINISHED_ROUND or CPU_MAP."),                                           \
+  F(perf_record_skipped,                  kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
+      "Count of perf.data records of a type trace processor imports which "    \
+      "failed to parse. Their data is missing from the trace."),               \
   F(perf_samples_skipped,                 kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Count of skipped perf samples that otherwise matched the tracing "      \
       "config. This will cause a process to be completely absent from the "    \

@@ -27,6 +27,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "perfetto/base/flat_set.h"
@@ -329,6 +330,7 @@ PerfDataTokenizer::SeekRecords() {
 base::StatusOr<PerfDataTokenizer::ParsingResult>
 PerfDataTokenizer::ParseRecords() {
   while (buffer_.start_offset() < header_.data.end()) {
+    size_t record_offset = buffer_.start_offset();
     Record record;
 
     if (auto res = ParseRecord(record);
@@ -344,7 +346,7 @@ PerfDataTokenizer::ParseRecords() {
       return ParsingResult::kSuccess;
     }
 
-    RETURN_IF_ERROR(ProcessRecord(std::move(record)));
+    RETURN_IF_ERROR(ProcessRecord(std::move(record), record_offset));
   }
 
   RETURN_IF_ERROR(aux_manager_.FinalizeStreams());
@@ -353,7 +355,8 @@ PerfDataTokenizer::ParseRecords() {
   return ParsingResult::kSuccess;
 }
 
-base::Status PerfDataTokenizer::ProcessRecord(Record record) {
+base::Status PerfDataTokenizer::ProcessRecord(Record record,
+                                              size_t byte_offset) {
   const uint32_t type = record.header.type;
   switch (type) {
     case PERF_RECORD_AUXTRACE:
@@ -372,10 +375,30 @@ base::Status PerfDataTokenizer::ProcessRecord(Record record) {
       return ProcessTimeConvRecord(std::move(record));
 
     case PERF_RECORD_ITRACE_START:
-      return ProcessItraceStartRecord(std::move(record));
+      return ProcessItraceStartRecord(std::move(record), byte_offset);
+
+    case PERF_RECORD_MMAP:
+    case PERF_RECORD_MMAP2:
+    case PERF_RECORD_COMM:
+    case PERF_RECORD_FORK:
+    case PERF_RECORD_EXIT:
+    case PERF_RECORD_SAMPLE:
+      MaybePushRecord(std::move(record), byte_offset);
+      return base::OkStatus();
 
     default:
-      MaybePushRecord(std::move(record));
+      context_->import_logs_tracker->RecordTokenizationLog(
+          stats::perf_unknown_record_type, byte_offset,
+          [this, type](ArgsInserter& inserter) {
+            inserter.AddArg(context_->storage->InternString("record_type"),
+                            Variadic::UnsignedInteger(type));
+          });
+      context_->import_logs_tracker->RecordTokenizationLog(
+          stats::perf_record_skipped, byte_offset,
+          [this, type](ArgsInserter& inserter) {
+            inserter.AddArg(context_->storage->InternString("record_type"),
+                            Variadic::UnsignedInteger(type));
+          });
       return base::OkStatus();
   }
 }
@@ -428,36 +451,76 @@ std::optional<int64_t> PerfDataTokenizer::ExtractTraceTimestamp(
                                               static_cast<int64_t>(*time));
 }
 
-void PerfDataTokenizer::MaybePushRecord(Record record) {
+void PerfDataTokenizer::MaybePushRecord(Record record, size_t byte_offset) {
   std::optional<int64_t> trace_ts = ExtractTraceTimestamp(record);
-
-  // Track minimum timestamp for records without timestamps
   if (trace_ts) {
-    min_timestamp_ = std::min(min_timestamp_.value_or(*trace_ts), *trace_ts);
-  }
-  // Buffer COMM records until end of file to make sure regardless of whether
-  // or not they have timestamps, they are sent in the correct order.
-  if (record.header.type == PERF_RECORD_COMM) {
-    buffered_comm_records_.push_back({std::move(record), trace_ts});
+    stream_->Push(*trace_ts, std::move(record));
     return;
   }
-  // Record has no timestamp (e.g. MMAP, MMAP2). Buffer it until the end
-  // of file and send with the minimum timestamp seen in the file.
-  if (!trace_ts) {
-    pending_records_without_timestamp_.push_back(std::move(record));
-    return;
-  }
+  ProcessUntimestampedRecord(std::move(record), byte_offset);
+}
 
-  // Flush all pending records without timestamps with the minimum timestamp.
-  // We do this here to make sure that if `record` depends on any of the
-  // pending records, we process them in order.
-  for (auto& pending : pending_records_without_timestamp_) {
-    stream_->Push(*min_timestamp_, std::move(pending));
-  }
-  pending_records_without_timestamp_.clear();
+void PerfDataTokenizer::ProcessUntimestampedRecord(Record record,
+                                                   size_t byte_offset) {
+  const uint32_t type = record.header.type;
+  base::Status status;
+  switch (type) {
+    case PERF_RECORD_MMAP: {
+      MmapRecord mmap;
+      status = mmap.Parse(record);
+      if (status.ok()) {
+        untimestamped_records_.emplace_back(std::move(mmap));
+      }
+      break;
+    }
+    case PERF_RECORD_MMAP2: {
+      Mmap2Record mmap2;
+      status = mmap2.Parse(record);
+      if (status.ok()) {
+        untimestamped_records_.emplace_back(std::move(mmap2));
+      }
+      break;
+    }
+    case PERF_RECORD_COMM: {
+      CommRecord comm;
+      status = comm.Parse(record);
+      if (status.ok()) {
+        untimestamped_records_.emplace_back(std::move(comm));
+      }
+      break;
+    }
+    case PERF_RECORD_FORK: {
+      ForkRecord fork;
+      status = fork.Parse(record);
+      if (status.ok()) {
+        untimestamped_records_.emplace_back(std::move(fork));
+      }
+      break;
+    }
+    case PERF_RECORD_ITRACE_START:
+      // Already handled in ProcessItraceStartRecord.
+      return;
 
-  // Now push the current record.
-  stream_->Push(*trace_ts, std::move(record));
+    case PERF_RECORD_SAMPLE:
+    case PERF_RECORD_EXIT:
+      status =
+          base::ErrStatus("Untimestamped PERF_RECORD with type %" PRIu32, type);
+      break;
+
+    default:
+      PERFETTO_FATAL("Unexpected untimestamped record type: %" PRIu32, type);
+  }
+  if (!status.ok()) {
+    context_->import_logs_tracker->RecordTokenizationLog(
+        stats::perf_record_skipped, byte_offset,
+        [this, type, &status](ArgsInserter& inserter) {
+          inserter.AddArg(context_->storage->InternString("record_type"),
+                          Variadic::UnsignedInteger(type));
+          inserter.AddArg(context_->storage->InternString("error"),
+                          Variadic::String(context_->storage->InternString(
+                              status.c_message())));
+        });
+  }
 }
 
 base::StatusOr<PerfDataTokenizer::ParsingResult>
@@ -652,12 +715,13 @@ PerfDataTokenizer::ParseAuxtraceData() {
   return ParseRecords();
 }
 
-base::Status PerfDataTokenizer::ProcessItraceStartRecord(Record record) {
+base::Status PerfDataTokenizer::ProcessItraceStartRecord(Record record,
+                                                         size_t byte_offset) {
   ItraceStartRecord start;
   RETURN_IF_ERROR(start.Parse(record));
   context_->process_tracker->UpdateThread(start.tid, start.pid);
   aux_manager_.OnItraceStartRecord(std::move(start));
-  MaybePushRecord(std::move(record));
+  MaybePushRecord(std::move(record), byte_offset);
   return base::OkStatus();
 }
 
@@ -667,20 +731,21 @@ base::Status PerfDataTokenizer::OnPushDataToSorter() {
     return base::ErrStatus("Premature end of perf file. (ERR:tp-corrupt)");
   }
 
-  // Flush all buffered COMM records in file order
-  for (auto& comm : buffered_comm_records_) {
-    int64_t ts;
-    if (comm.timestamp.has_value()) {
-      ts = *comm.timestamp;
-    } else if (min_timestamp_.has_value()) {
-      ts = *min_timestamp_;
-    } else {
-      // Skip records without timestamps if we never saw a minimum timestamp
-      continue;
+  // Apply non-timestamped records now that feature sections (including
+  // ID_BUILD_ID) have been parsed, and before any timestamped records are
+  // extracted from the sorter.
+  for (const auto& rec : untimestamped_records_) {
+    if (const auto* mmap = std::get_if<MmapRecord>(&rec)) {
+      perf_tracker_.AddMmapRecord(0, *perf_invocation_, *mmap);
+    } else if (const auto* mmap2 = std::get_if<Mmap2Record>(&rec)) {
+      perf_tracker_.AddMmap2Record(0, *perf_invocation_, *mmap2);
+    } else if (const auto* comm = std::get_if<CommRecord>(&rec)) {
+      perf_tracker_.AddCommRecord(*comm);
+    } else if (const auto* fork = std::get_if<ForkRecord>(&rec)) {
+      perf_tracker_.AddForkRecord(*fork);
     }
-    stream_->Push(ts, std::move(comm.record));
   }
-  buffered_comm_records_.clear();
+  untimestamped_records_.clear();
 
   return base::OkStatus();
 }

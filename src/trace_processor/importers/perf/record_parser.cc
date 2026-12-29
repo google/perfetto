@@ -19,7 +19,6 @@
 #include <cinttypes>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -27,12 +26,11 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/status_or.h"
-#include "perfetto/ext/base/string_view.h"
 #include "perfetto/public/compiler.h"
 #include "perfetto/trace_processor/ref_counted.h"
-#include "src/trace_processor/importers/common/address_range.h"
+#include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/common/cpu_tracker.h"
-#include "src/trace_processor/importers/common/create_mapping_params.h"
+#include "src/trace_processor/importers/common/import_logs_tracker.h"
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/profiler_sample_tracker.h"
@@ -54,28 +52,12 @@
 #include "src/trace_processor/tables/metadata_tables_py.h"
 #include "src/trace_processor/tables/profiler_tables_py.h"
 #include "src/trace_processor/types/trace_processor_context.h"
-#include "src/trace_processor/util/build_id.h"
+#include "src/trace_processor/types/variadic.h"
 
 #include "protos/perfetto/trace/profiling/profile_packet.pbzero.h"
 
 namespace perfetto::trace_processor::perf_importer {
 namespace {
-
-CreateMappingParams BuildCreateMappingParams(
-    const CommonMmapRecordFields& fields,
-    std::string filename,
-    std::optional<BuildId> build_id) {
-  return {AddressRange::FromStartAndSize(fields.addr, fields.len), fields.pgoff,
-          // start_offset: This is the offset into the file where the ELF header
-          // starts. We assume all file mappings are ELF files an thus this
-          // offset is 0.
-          0,
-          // load_bias: This can only be read out of the actual ELF file, which
-          // we do not have here, so we set it to 0. When symbolizing we will
-          // hopefully have the real load bias and we can compensate there for a
-          // possible mismatch.
-          0, std::move(filename), std::move(build_id)};
-}
 
 bool IsInKernel(protos::pbzero::Profiling::CpuMode cpu_mode) {
   switch (cpu_mode) {
@@ -106,9 +88,17 @@ RecordParser::RecordParser(TraceProcessorContext* context,
 RecordParser::~RecordParser() = default;
 
 void RecordParser::Parse(int64_t ts, Record record) {
+  const uint32_t type = record.header.type;
   if (base::Status status = ParseRecord(ts, std::move(record)); !status.ok()) {
-    context_->stats_tracker->IncrementIndexedStats(
-        stats::perf_record_skipped, static_cast<int>(record.header.type));
+    context_->import_logs_tracker->RecordParserLog(
+        stats::perf_record_skipped, ts,
+        [this, type, &status](ArgsInserter& inserter) {
+          inserter.AddArg(context_->storage->InternString("record_type"),
+                          Variadic::UnsignedInteger(type));
+          inserter.AddArg(context_->storage->InternString("error"),
+                          Variadic::String(context_->storage->InternString(
+                              status.c_message())));
+        });
   }
 }
 
@@ -138,16 +128,11 @@ base::Status RecordParser::ParseRecord(int64_t ts, Record record) {
     case PERF_RECORD_AUX:
     case PERF_RECORD_AUXTRACE:
     case PERF_RECORD_AUXTRACE_INFO:
-      // These should be dealt with at tokenization time
+    default:
+      // Unknown and tokenization-only record types are dealt with at
+      // tokenization time.
       PERFETTO_FATAL("Unexpected record type at parsing time: %" PRIu32,
                      record.header.type);
-
-    default:
-      context_->stats_tracker->IncrementIndexedStats(
-          stats::perf_unknown_record_type,
-          static_cast<int>(record.header.type));
-      return base::ErrStatus("Unknown PERF_RECORD with type %" PRIu32,
-                             record.header.type);
   }
 }
 
@@ -283,44 +268,16 @@ std::optional<CallsiteId> RecordParser::InternCallchain(
 }
 
 base::Status RecordParser::ParseComm(Record record) {
-  Reader reader(record.payload.copy(), record.session->byte_order());
-  uint32_t pid;
-  uint32_t tid;
-  std::string comm;
-  if (!reader.Read(pid) || !reader.Read(tid) || !reader.ReadCString(comm)) {
-    return base::ErrStatus("Failed to parse PERF_RECORD_COMM");
-  }
-
-  context_->process_tracker->UpdateThread(tid, pid);
-  auto utid = context_->process_tracker->GetOrCreateThread(tid);
-  context_->process_tracker->UpdateThreadNameAndMaybeProcessName(
-      utid, context_->storage->InternString(base::StringView(comm)),
-      ThreadNamePriority::kPerfComm);
-
+  CommRecord comm;
+  RETURN_IF_ERROR(comm.Parse(record));
+  perf_tracker_->AddCommRecord(comm);
   return base::OkStatus();
 }
 
 base::Status RecordParser::ParseFork(int64_t, Record record) {
-  Reader reader(record.payload.copy(), record.session->byte_order());
-  uint32_t pid;
-  uint32_t ppid;
-  uint32_t tid;
-  uint32_t ptid;
-  if (!reader.Read(pid) || !reader.Read(ppid) || !reader.Read(tid) ||
-      !reader.Read(ptid)) {
-    return base::ErrStatus("Failed to parse PERF_RECORD_FORK");
-  }
-
-  // PERF_RECORD_FORK is emitted for both process forks and thread creation
-  // (clone with CLONE_THREAD). When spawning a thread within the same process,
-  // pid == ppid; only update process parentage when a new process is forked.
-  if (pid != ppid) {
-    UniquePid parent_upid = context_->process_tracker->GetOrCreateProcess(ppid);
-    UniquePid child_upid = context_->process_tracker->GetOrCreateProcess(pid);
-    context_->process_tracker->SetProcessParent(child_upid, parent_upid);
-  }
-
-  context_->process_tracker->UpdateThread(tid, pid);
+  ForkRecord fork;
+  RETURN_IF_ERROR(fork.Parse(record));
+  perf_tracker_->AddForkRecord(fork);
   return base::OkStatus();
 }
 
@@ -343,39 +300,14 @@ base::Status RecordParser::ParseExit(int64_t ts, Record record) {
 base::Status RecordParser::ParseMmap(int64_t trace_ts, Record record) {
   MmapRecord mmap;
   RETURN_IF_ERROR(mmap.Parse(record));
-  std::optional<BuildId> build_id =
-      record.session->LookupBuildId(mmap.pid, mmap.filename);
-
-  auto params =
-      BuildCreateMappingParams(mmap, mmap.filename, std::move(build_id));
-
-  if (IsInKernel(record.GetCpuMode())) {
-    perf_tracker_->CreateKernelMemoryMapping(trace_ts, std::move(params));
-  } else {
-    perf_tracker_->CreateUserMemoryMapping(trace_ts, GetUpid(mmap),
-                                           std::move(params));
-  }
+  perf_tracker_->AddMmapRecord(trace_ts, *record.session, mmap);
   return base::OkStatus();
 }
 
 base::Status RecordParser::ParseMmap2(int64_t trace_ts, Record record) {
   Mmap2Record mmap2;
   RETURN_IF_ERROR(mmap2.Parse(record));
-  std::optional<BuildId> build_id = mmap2.GetBuildId();
-  if (!build_id.has_value()) {
-    build_id = record.session->LookupBuildId(mmap2.pid, mmap2.filename);
-  }
-
-  auto params =
-      BuildCreateMappingParams(mmap2, mmap2.filename, std::move(build_id));
-
-  if (IsInKernel(record.GetCpuMode())) {
-    perf_tracker_->CreateKernelMemoryMapping(trace_ts, std::move(params));
-  } else {
-    perf_tracker_->CreateUserMemoryMapping(trace_ts, GetUpid(mmap2),
-                                           std::move(params));
-  }
-
+  perf_tracker_->AddMmap2Record(trace_ts, *record.session, mmap2);
   return base::OkStatus();
 }
 
@@ -384,15 +316,6 @@ base::Status RecordParser::ParseItraceStart(Record record) {
   RETURN_IF_ERROR(start.Parse(record));
   context_->process_tracker->UpdateThread(start.tid, start.pid);
   return base::OkStatus();
-}
-
-UniquePid RecordParser::GetUpid(const CommonMmapRecordFields& fields) const {
-  UniqueTid utid =
-      context_->process_tracker->UpdateThread(fields.tid, fields.pid);
-  auto upid =
-      context_->storage->thread_table()[tables::ThreadTable::Id(utid)].upid();
-  PERFETTO_CHECK(upid.has_value());
-  return *upid;
 }
 
 base::StatusOr<std::vector<CounterId>> RecordParser::UpdateCounters(
