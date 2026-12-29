@@ -300,7 +300,12 @@ Common messages and what they mean:
 
 - **`N frames from M mappings: no backing file to read symbols from (JIT,
   anonymous or [vdso]-style mappings)`**: these frames come from memory with
-  no binary behind it. Nothing offline can name them.
+  no binary behind it. Nothing offline can name them, except `[vdso]` frames
+  of Linux perf.data files: they are named from the copy of the vDSO that
+  `perf record` saves in its build-id cache
+  (`~/.debug/[vdso]/<build-id>/vdso`), or, if the vDSO has no Build ID (as on
+  Arch), from the vDSO of the running kernel when `bundle` runs on the kernel
+  the trace was recorded on (same kernel Build ID).
 
 - **`Kernel function names: this trace contains function_graph events ...`**:
   the trace contains kernel addresses from `function_graph` (or similar

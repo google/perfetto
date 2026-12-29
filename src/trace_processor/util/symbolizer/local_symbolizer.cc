@@ -40,6 +40,7 @@
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/string_splitter.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/ext/base/temp_file.h"
 #include "perfetto/ext/base/utils.h"
 #include "src/trace_processor/util/symbolizer/elf.h"
 #include "src/trace_processor/util/symbolizer/filesystem.h"
@@ -49,6 +50,12 @@
     !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
 #define PERFETTO_SYMBOLIZER_HAS_KALLSYMS
 #include "src/kallsyms/kernel_symbol_map.h"
+#endif
+
+#if PERFETTO_BUILDFLAG(PERFETTO_LOCAL_SYMBOLIZER) && \
+    (PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) ||        \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID))
+#define PERFETTO_SYMBOLIZER_HAS_RUNNING_VDSO
 #endif
 
 namespace perfetto::profiling {
@@ -821,7 +828,39 @@ std::optional<uint64_t> FindKallsymsAddress(std::string text,
 }
 #endif
 
+#if defined(PERFETTO_SYMBOLIZER_HAS_RUNNING_VDSO)
+// Writes the [vdso] mapping of this process, as listed in /proc/self/maps,
+// to |fd|.
+base::Status CopyOwnVdso(int fd) {
+  std::string maps;
+  if (!base::ReadFile("/proc/self/maps", &maps))
+    return base::ErrStatus("cannot read /proc/self/maps");
+  for (base::StringSplitter lines(std::move(maps), '\n'); lines.Next();) {
+    if (!base::EndsWith(lines.cur_token(), " [vdso]"))
+      continue;
+    uint64_t start = 0;
+    uint64_t end = 0;
+    if (sscanf(lines.cur_token(), "%" SCNx64 "-%" SCNx64, &start, &end) != 2 ||
+        end <= start) {
+      return base::ErrStatus("cannot parse the [vdso] line of /proc/self/maps");
+    }
+    const auto* data =
+        reinterpret_cast<const char*>(static_cast<uintptr_t>(start));
+    auto size = static_cast<size_t>(end - start);
+    if (base::WriteAll(fd, data, size) != static_cast<ssize_t>(size))
+      return base::ErrStatus("cannot write a copy of the vDSO");
+    return base::OkStatus();
+  }
+  return base::ErrStatus("this process has no [vdso] mapping");
+}
+#endif
+
 }  // namespace
+
+std::optional<std::string> GetBuildIdFromElfNotes(const char* data,
+                                                  size_t size) {
+  return GetBuildIdFromNotes<Elf64>(data, size);
+}
 
 bool ParseLlvmSymbolizerJsonLine(const std::string& line,
                                  std::vector<SymbolizedFrame>* result,
@@ -1150,6 +1189,81 @@ struct LocalSymbolizer::KallsymsLookup {
 #endif
 };
 
+struct LocalSymbolizer::RunningVdso {
+#if defined(PERFETTO_SYMBOLIZER_HAS_RUNNING_VDSO)
+  // Raw build ID of the running kernel; empty if unknown.
+  std::string kernel_build_id;
+  std::optional<base::TempFile> file;
+  // Null if the vDSO could not be copied; |error| says why.
+  std::optional<FoundBinary> binary;
+  std::string error;
+#endif
+};
+
+std::optional<FoundBinary> LocalSymbolizer::FindRunningVdso(
+    const Environment& env,
+    const UnsymbolizedMapping& mapping,
+    std::vector<SymbolPathAttempt>* attempts) {
+#if defined(PERFETTO_SYMBOLIZER_HAS_RUNNING_VDSO)
+  static constexpr char kPath[] = "[vdso] of the running kernel";
+  // A vDSO without a build ID can only be matched through its kernel.
+  if (mapping.build_id.empty() && !env.kernel_build_id) {
+    attempts->emplace_back(kPath, SymbolPathError::kBuildIdMismatch,
+                           "the trace records no kernel build ID");
+    return std::nullopt;
+  }
+  if (!running_vdso_) {
+    running_vdso_ = std::make_unique<RunningVdso>();
+    RunningVdso& vdso = *running_vdso_;
+    std::string notes;
+    if (base::ReadFile("/sys/kernel/notes", &notes)) {
+      vdso.kernel_build_id =
+          GetBuildIdFromElfNotes(notes.data(), notes.size()).value_or("");
+    }
+    base::StatusOr<base::TempFile> file = base::TempFile::Create();
+    base::Status status = file.ok() ? CopyOwnVdso(file->fd()) : file.status();
+    if (status.ok()) {
+      BinaryPathError error;
+      vdso.binary = FindBinaryFile(file->path(), std::nullopt, &error);
+      if (!vdso.binary)
+        status = base::ErrStatus("cannot parse the copy of the vDSO");
+      vdso.file = std::move(*file);
+    }
+    vdso.error = status.message();
+  }
+  const RunningVdso& vdso = *running_vdso_;
+  if (!vdso.binary) {
+    attempts->emplace_back(kPath, SymbolPathError::kParseError, vdso.error);
+    return std::nullopt;
+  }
+  if (!mapping.build_id.empty()) {
+    BinaryPathError error;
+    std::optional<FoundBinary> binary =
+        FindBinaryFile(vdso.binary->file_name, mapping.build_id, &error);
+    attempts->emplace_back(kPath, ToSymbolPathError(error));
+    return binary;
+  }
+  if (vdso.kernel_build_id.empty()) {
+    attempts->emplace_back(
+        kPath, SymbolPathError::kFileNotFound,
+        "no kernel build ID in /sys/kernel/notes to compare with the trace");
+    return std::nullopt;
+  }
+  if (vdso.kernel_build_id != *env.kernel_build_id) {
+    attempts->emplace_back(kPath, SymbolPathError::kBuildIdMismatch,
+                           "the running kernel (build ID " +
+                               base::ToHex(vdso.kernel_build_id) +
+                               ") is not the traced kernel");
+    return std::nullopt;
+  }
+  attempts->emplace_back(kPath, SymbolPathError::kOk);
+  return vdso.binary;
+#else
+  base::ignore_result(env, mapping, attempts);
+  return std::nullopt;
+#endif
+}
+
 #if defined(PERFETTO_SYMBOLIZER_HAS_KALLSYMS)
 const LocalSymbolizer::KallsymsLookup& LocalSymbolizer::FindKallsyms(
     const std::string& build_id,
@@ -1201,12 +1315,13 @@ SymbolizeResult LocalSymbolizer::Symbolize(
     const UnsymbolizedMapping& mapping,
     const std::vector<uint64_t>& addresses) {
   bool is_kernel = base::StartsWith(mapping.name, "[kernel.kallsyms]");
+  bool is_vdso = mapping.name == "[vdso]";
   std::optional<FoundBinary> binary;
   std::vector<BinaryPathAttempt> binary_attempts;
   if (is_kernel && use_kernel_paths_) {
     if (env.os_release)
       binary = FindKernelBinary(*env.os_release, binary_attempts);
-  } else {
+  } else if (!is_vdso || !mapping.build_id.empty()) {
     BinaryLookupResult lookup =
         finder_->FindBinary(mapping.name, mapping.build_id);
     binary = std::move(lookup.binary);
@@ -1214,6 +1329,10 @@ SymbolizeResult LocalSymbolizer::Symbolize(
   }
   std::vector<SymbolPathAttempt> attempts =
       ToSymbolPathAttempts(binary_attempts);
+  // perf's build-id cache keeps a vDSO with a build ID, which |finder_| finds
+  // like any binary. Otherwise the vDSO of the running kernel may match.
+  if (!binary && is_vdso && use_kernel_paths_)
+    binary = FindRunningVdso(env, mapping, &attempts);
 #if defined(PERFETTO_SYMBOLIZER_HAS_KALLSYMS)
   // Linux perf names the kernel mapping "[kernel.kallsyms]" followed by the
   // symbol at its start (e.g. "_text"); addresses are relative to that symbol.

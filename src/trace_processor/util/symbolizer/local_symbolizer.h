@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_UTIL_SYMBOLIZER_LOCAL_SYMBOLIZER_H_
 #define SRC_TRACE_PROCESSOR_UTIL_SYMBOLIZER_LOCAL_SYMBOLIZER_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -152,6 +153,10 @@ class LocalSymbolizer : public Symbolizer {
   // (~/.debug). When no vmlinux is found for a kernel mapping, function names
   // are looked up in |root|/[kernel.kallsyms]/<build-id>/kallsyms. Only used
   // when |use_kernel_paths| is true.
+  //
+  // With |use_kernel_paths|, on Linux and Android, a [vdso] mapping that is
+  // not found by |finder| is symbolized with the vDSO of the running kernel
+  // when that is the traced kernel.
   LocalSymbolizer(const std::string& symbolizer_path,
                   std::unique_ptr<BinaryFinder> finder,
                   bool use_kernel_paths,
@@ -170,11 +175,21 @@ class LocalSymbolizer : public Symbolizer {
  private:
   // The outcome of looking up the kallsyms file of one kernel.
   struct KallsymsLookup;
+  // A copy of the vDSO of this process, i.e. of the running kernel.
+  struct RunningVdso;
 
   // Finds and parses the kallsyms file for |build_id| under |kallsyms_roots_|.
   // |base_symbol| is the symbol the mapping's addresses are relative to.
   const KallsymsLookup& FindKallsyms(const std::string& build_id,
                                      const std::string& base_symbol);
+
+  // Returns the vDSO of the running kernel if it matches |mapping| (by its
+  // build ID, else by the build ID of the traced kernel). Appends the outcome
+  // to |attempts|.
+  std::optional<FoundBinary> FindRunningVdso(
+      const Environment& env,
+      const UnsymbolizedMapping& mapping,
+      std::vector<SymbolPathAttempt>* attempts);
 
   LLVMSymbolizerProcess llvm_symbolizer_;
   std::unique_ptr<BinaryFinder> finder_;
@@ -184,6 +199,7 @@ class LocalSymbolizer : public Symbolizer {
   // Keyed by kernel build ID and base symbol.
   std::map<std::pair<std::string, std::string>, std::unique_ptr<KallsymsLookup>>
       kallsyms_cache_;
+  std::unique_ptr<RunningVdso> running_vdso_;
 };
 
 bool IsLlvmSymbolizerAvailable();
@@ -202,6 +218,11 @@ std::optional<FoundBinary> FindBinaryFile(
     const std::string& path,
     std::optional<std::string_view> build_id,
     BinaryPathError* error);
+
+// Returns the GNU build ID (an NT_GNU_BUILD_ID note named "GNU") in the ELF
+// note blob |data|, e.g. the contents of /sys/kernel/notes.
+std::optional<std::string> GetBuildIdFromElfNotes(const char* data,
+                                                  size_t size);
 
 // Whether llvm-symbolizer can be spawned, so callers can fail before
 // downloading debug files that could not be symbolized anyway.

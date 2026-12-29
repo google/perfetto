@@ -15,6 +15,10 @@ Unreleased:
      perf.data files from the kallsyms copy that `perf record` keeps in its
      build-id cache (`~/.debug/[kernel.kallsyms]/`) when no vmlinux is
      available, as on Arch and Fedora.
+   * `trace_processor_shell bundle` now names `[vdso]` frames of Linux
+     perf.data files, from the vDSO copy in perf's build-id cache or, when
+     bundling on the kernel the trace was recorded on, from the running
+     kernel's vDSO, as `perf script` does.
    * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
      out Vulkan memory events that change no `vulkan.mem.*` counter, such as
      buffer and image metadata, unmatched destroys and zero-size allocations.
