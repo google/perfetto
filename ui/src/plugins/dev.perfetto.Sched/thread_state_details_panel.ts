@@ -357,7 +357,7 @@ export class ThreadStateDetailsPanel implements TrackEventDetailsPanel {
       this.trace.commands.hasCommand(CRITICAL_PATH_LITE_CMD) &&
         m(ButtonBar, [
           m(Button, {
-            label: 'Critical path lite',
+            label: 'Critical path',
             intent: Intent.Primary,
             variant: ButtonVariant.Filled,
             onclick: () => {

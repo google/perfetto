@@ -304,7 +304,7 @@ What happened meanwhile?
 
 ![Recap](/docs/images/sched-latency/recap.png)
 
-We can use the **"Critical path lite"** button to see the list of threads
+We can use the **"Critical path"** button to see the list of threads
 that lead to the change of state of the main thread, without having to follow
 manually the various "Woken by" labels in the thread state tracks:
 
