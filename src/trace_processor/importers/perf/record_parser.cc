@@ -34,8 +34,10 @@
 #include "src/trace_processor/importers/common/mapping_tracker.h"
 #include "src/trace_processor/importers/common/process_tracker.h"
 #include "src/trace_processor/importers/common/profiler_sample_tracker.h"
+#include "src/trace_processor/importers/common/sched_event_tracker.h"
 #include "src/trace_processor/importers/common/stack_profile_tracker.h"
 #include "src/trace_processor/importers/common/stats_tracker.h"
+#include "src/trace_processor/importers/common/thread_state_tracker.h"
 #include "src/trace_processor/importers/common/virtual_memory_mapping.h"
 #include "src/trace_processor/importers/perf/itrace_start_record.h"
 #include "src/trace_processor/importers/perf/mmap_record.h"
@@ -46,6 +48,7 @@
 #include "src/trace_processor/importers/perf/reader.h"
 #include "src/trace_processor/importers/perf/record.h"
 #include "src/trace_processor/importers/perf/sample.h"
+#include "src/trace_processor/importers/perf/sample_id.h"
 #include "src/trace_processor/importers/proto/profile_packet_utils.h"
 #include "src/trace_processor/storage/stats.h"
 #include "src/trace_processor/storage/trace_storage.h"
@@ -83,7 +86,10 @@ RecordParser::RecordParser(TraceProcessorContext* context,
     : context_(context),
       perf_tracker_(perf_tracker),
       mapping_tracker_(context->mapping_tracker.get()),
-      linux_perf_source_id_(context->storage->InternString("linux.perf")) {}
+      linux_perf_source_id_(context->storage->InternString("linux.perf")),
+      running_string_id_(context->storage->InternString("Running")),
+      runnable_preempted_string_id_(context->storage->InternString("R+")),
+      sleeping_string_id_(context->storage->InternString("S")) {}
 
 RecordParser::~RecordParser() = default;
 
@@ -125,6 +131,16 @@ base::Status RecordParser::ParseRecord(int64_t ts, Record record) {
     case PERF_RECORD_ITRACE_START:
       return ParseItraceStart(std::move(record));
 
+    case PERF_RECORD_SWITCH:
+    case PERF_RECORD_SWITCH_CPU_WIDE:
+      return ParseSwitch(ts, std::move(record));
+
+    case PERF_RECORD_LOST:
+      return ParseLost(std::move(record));
+
+    case PERF_RECORD_LOST_SAMPLES:
+      return ParseLostSamples(std::move(record));
+
     case PERF_RECORD_AUX:
     case PERF_RECORD_AUXTRACE:
     case PERF_RECORD_AUXTRACE_INFO:
@@ -134,6 +150,105 @@ base::Status RecordParser::ParseRecord(int64_t ts, Record record) {
       PERFETTO_FATAL("Unexpected record type at parsing time: %" PRIu32,
                      record.header.type);
   }
+}
+
+base::Status RecordParser::ParseSwitch(int64_t ts, Record record) {
+  const bool cpu_wide = record.header.type == PERF_RECORD_SWITCH_CPU_WIDE;
+  if (cpu_wide) {
+    // The pid and tid of the task switched to (for a switch out) or from (for
+    // a switch in). The sample_id of the record identifies the other task, so
+    // the pair of records for each switch already covers both tasks.
+    Reader reader(record.payload.copy(), record.session->byte_order());
+    uint32_t next_prev_pid;
+    uint32_t next_prev_tid;
+    if (!reader.Read(next_prev_pid) || !reader.Read(next_prev_tid)) {
+      return base::ErrStatus("Failed to parse PERF_RECORD_SWITCH_CPU_WIDE");
+    }
+  }
+
+  SampleId sample_id;
+  RETURN_IF_ERROR(sample_id.ParseFromRecord(record));
+  if (!sample_id.time() || !sample_id.tid() || !sample_id.pid()) {
+    return base::ErrStatus(
+        "PERF_RECORD_SWITCH without time or tid: record with sample_id_all "
+        "and PERF_SAMPLE_TID | PERF_SAMPLE_TIME");
+  }
+  const uint32_t tid = *sample_id.tid();
+  const std::optional<uint32_t> cpu = sample_id.cpu();
+  const bool out = record.header.misc & PERF_RECORD_MISC_SWITCH_OUT;
+  const bool preempted =
+      out && (record.header.misc & PERF_RECORD_MISC_SWITCH_OUT_PREEMPT);
+
+  UniqueTid utid =
+      context_->process_tracker->UpdateThread(tid, *sample_id.pid());
+  // A task switched out without being preempted is no longer runnable, but
+  // the record doesn't say in which state. It is shown as S, the common case,
+  // even though it may be e.g. D (uninterruptible sleep) or exiting.
+  StringId state = !out        ? running_string_id_
+                   : preempted ? runnable_preempted_string_id_
+                               : sleeping_string_id_;
+
+  // Idle (tid 0) runs on every cpu at once, so it has no single state.
+  if (tid != 0) {
+    ThreadStateTracker::GetOrCreate(context_)->PushThreadState(
+        ts, utid, state,
+        !out && cpu ? std::optional<uint16_t>(static_cast<uint16_t>(*cpu))
+                    : std::nullopt);
+  }
+
+  // Only cpu-wide records cover every task on a cpu, so only they describe
+  // what each cpu ran.
+  if (!cpu_wide || !cpu) {
+    return base::OkStatus();
+  }
+  if (*cpu >= CpuTracker::kMaxCpusPerMachine) {
+    return base::ErrStatus("PERF_RECORD_SWITCH_CPU_WIDE with invalid cpu %u",
+                           *cpu);
+  }
+  if (*cpu >= pending_cpu_slices_.size()) {
+    pending_cpu_slices_.resize(*cpu + 1);
+  }
+  std::optional<PendingCpuSlice>& pending = pending_cpu_slices_[*cpu];
+  if (out) {
+    if (pending && pending->utid == utid) {
+      context_->sched_event_tracker->ClosePendingSlice(pending->row, ts, state);
+      pending.reset();
+    }
+    return base::OkStatus();
+  }
+  if (pending) {
+    // The switch out of the previous task is missing: end its slice here,
+    // with an unknown end state.
+    context_->sched_event_tracker->ClosePendingSlice(pending->row, ts,
+                                                     kNullStringId);
+  }
+  // perf switch records don't carry the priority of the task.
+  pending = PendingCpuSlice{
+      context_->sched_event_tracker->AddStartSlice(*cpu, ts, utid, 0), utid};
+  return base::OkStatus();
+}
+
+base::Status RecordParser::ParseLost(Record record) {
+  Reader reader(record.payload.copy(), record.session->byte_order());
+  uint64_t id;
+  uint64_t lost;
+  if (!reader.Read(id) || !reader.Read(lost)) {
+    return base::ErrStatus("Failed to parse PERF_RECORD_LOST");
+  }
+  context_->stats_tracker->IncrementStats(stats::perf_records_lost,
+                                          static_cast<int64_t>(lost));
+  return base::OkStatus();
+}
+
+base::Status RecordParser::ParseLostSamples(Record record) {
+  Reader reader(record.payload.copy(), record.session->byte_order());
+  uint64_t lost;
+  if (!reader.Read(lost)) {
+    return base::ErrStatus("Failed to parse PERF_RECORD_LOST_SAMPLES");
+  }
+  context_->stats_tracker->IncrementStats(stats::perf_records_lost,
+                                          static_cast<int64_t>(lost));
+  return base::OkStatus();
 }
 
 base::Status RecordParser::ParseSample(int64_t ts, Record record) {

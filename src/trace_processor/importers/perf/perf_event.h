@@ -282,6 +282,11 @@ enum perf_record_misc {
   PERF_RECORD_MISC_GUEST_KERNEL = 4,
   PERF_RECORD_MISC_GUEST_USER = 5,
 
+  // For PERF_RECORD_SWITCH(_CPU_WIDE): set when the task is switched out.
+  PERF_RECORD_MISC_SWITCH_OUT = 1U << 13,
+  // For PERF_RECORD_SWITCH(_CPU_WIDE): set when the task was preempted, i.e.
+  // it was still runnable when it was switched out.
+  PERF_RECORD_MISC_SWITCH_OUT_PREEMPT = 1U << 14,
   PERF_RECORD_MISC_MMAP_BUILD_ID = 1U << 14,
   PERF_RECORD_MISC_EXT_RESERVED = 1U << 15,
 };
