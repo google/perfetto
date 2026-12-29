@@ -185,6 +185,8 @@ add_actual_surface_frame(trace, 30, 50_000_000, 3_000_000, layer=OTHER_LAYER)
 add_actual_surface_frame(
     trace, 40, 70_000_000, 19_000_000, present_type=PRESENT_LATE)
 add_actual_surface_frame(trace, 50, 90_000_000, 2_000_000, is_buffer=False)
+# Tie the two longest durations so percentile interpolation does not depend
+# on floating-point rounding in the SQLite build.
 add_actual_surface_frame(
     trace,
     60,
@@ -196,7 +198,7 @@ add_actual_surface_frame(
     trace,
     70,
     130_000_000,
-    22_000_000,
+    42_000_000,
     is_buffer=False,
     present_type=PRESENT_DROPPED)
 add_actual_surface_frame(trace, 70, 130_000_000, 3_000_000, layer=OTHER_LAYER)

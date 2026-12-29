@@ -69,15 +69,15 @@ android_jank_cuj {
       missed_app_frames: 1
       missed_sf_frames: 0
       frame_dur_max: 42000000
-      frame_dur_avg: 11111111
+      frame_dur_avg: 13333333
       frame_dur_p50: 3000000
-      frame_dur_p90: 26000000
-      frame_dur_p95: 33999999
-      frame_dur_p99: 40400000
+      frame_dur_p90: 42000000
+      frame_dur_p95: 42000000
+      frame_dur_p99: 42000000
       frame_dur_ms_p50: 3.0
-      frame_dur_ms_p90: 26.0
-      frame_dur_ms_p95: 33.99999999999999
-      frame_dur_ms_p99: 40.400000000000006
+      frame_dur_ms_p90: 42.0
+      frame_dur_ms_p95: 42.0
+      frame_dur_ms_p99: 42.0
       sf_callback_missed_frames: 0
       hwui_callback_missed_frames: 0
       weighted_missed_app_frames: 1.0
