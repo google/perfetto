@@ -305,9 +305,13 @@ PerfDataTokenizer::ParseAttrs() {
 
   ASSIGN_OR_RETURN(perf_invocation_, builder.Build());
   perf_invocation_->SetByteOrder(byte_order_);
+  // When the events use the perf clock, it replaces MONOTONIC as this file's
+  // default clock (the one bridged to trace time on the first conversion) and
+  // is claimed as the trace time clock.
   if (perf_invocation_->HasPerfClock()) {
-    context_->clock_tracker->SetGlobalClock(
-        ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_PERF));
+    ClockId perf_clock = ClockId::Machine(protos::pbzero::BUILTIN_CLOCK_PERF);
+    context_->clock_tracker->SetTraceDefaultClock(perf_clock);
+    context_->clock_tracker->SetGlobalClock(perf_clock);
   }
   parsing_state_ = ParsingState::kSeekRecords;
   return ParsingResult::kSuccess;
