@@ -134,7 +134,9 @@ CREATE PERFETTO TABLE _android_jank_cuj_frame(
   ts_expected TIMESTAMP,
   -- Start timestamp of the Choreographer#doFrame slice.
   ts_do_frame_start TIMESTAMP,
-  -- Number of GPU completion fences for this frame (0 for OOPR frames).
+  -- Number of GPU completion fences recorded by the app for this frame.
+  -- With out-of-process rendering (OOPR), SurfaceFlinger submits the GPU
+  -- work instead of the app, so this count is zero.
   gpu_fence_count LONG,
   -- Whether the frame drew anything.
   drew_anything LONG,
@@ -174,10 +176,10 @@ WITH
     WHERE
       draw_frame.id = fence.draw_frame_slice_id
     UNION ALL
-    -- Out-of-process rendering (OOPR): the thread that runs doFrame also
-    -- records the DrawFrames, and SurfaceFlinger submits the GPU work, so the
-    -- app has no GPU completion fence. Not every DrawFrames submits a frame
-    -- (e.g. nothing to draw, backpressure), so rely on the frame timeline.
+    -- With OOPR, DrawFrames runs on the UI thread and can return without
+    -- submitting a frame, for example when too many frames are in flight.
+    -- Require FrameTimeline to report new content (has_buffer). A frame
+    -- submitted but later dropped by SurfaceFlinger still counts.
     SELECT do_frame.cuj_id, do_frame.vsync, NULL AS fence_idx
     FROM _android_jank_cuj_do_frames AS do_frame
     JOIN android_frames_draw_frame AS draw_frame
