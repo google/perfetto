@@ -587,6 +587,23 @@ class Simpleperf(TestSuite):
         1001,"worker-v2",2000,1000,"[NULL]"
         '''))
 
+  def test_perf_kernel_mmap_no_timestamp(self):
+    return DiffTestBlueprint(
+        trace=Path('perf_kernel_mmap_no_timestamp.py'),
+        query='''
+        SELECT ss.ts, m.name AS mapping, f.rel_pc
+        FROM stack_sample ss
+        JOIN stack_profile_callsite c ON c.id = ss.callsite_id
+        JOIN stack_profile_frame f ON f.id = c.frame_id
+        JOIN stack_profile_mapping m ON m.id = f.mapping
+        ORDER BY ss.ts;
+        ''',
+        out=Csv('''
+        "ts","mapping","rel_pc"
+        1000,"[kernel.kallsyms]_text",4096
+        2000,"[kernel.kallsyms]_text",8192
+        '''))
+
   # Bytes after the last section, e.g. from an older recording, are ignored
   # and reported in the import logs.
   def test_perf_trailing_bytes(self):

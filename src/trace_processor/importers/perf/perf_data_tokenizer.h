@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "perfetto/base/flat_set.h"
@@ -81,15 +82,16 @@ class PerfDataTokenizer : public ChunkedTraceReader {
   base::StatusOr<ParsingResult> ParseFeatures();
 
   base::StatusOr<PerfDataTokenizer::ParsingResult> ParseRecord(Record& record);
-  void MaybePushRecord(Record record);
+  void MaybePushRecord(Record record, size_t byte_offset);
+  void ProcessUntimestampedRecord(Record record, size_t byte_offset);
   base::Status ParseFeature(uint8_t feature_id, TraceBlobView payload);
 
-  base::Status ProcessRecord(Record record);
+  base::Status ProcessRecord(Record record, size_t byte_offset);
   base::Status ProcessIdIndexRecord(Record record);
   base::Status ProcessAuxRecord(Record record);
   base::Status ProcessAuxtraceInfoRecord(Record record);
   base::Status ProcessTimeConvRecord(Record record);
-  base::Status ProcessItraceStartRecord(Record record);
+  base::Status ProcessItraceStartRecord(Record record, size_t byte_offset);
 
   std::optional<int64_t> ExtractTraceTimestamp(const Record& record);
 
@@ -113,20 +115,13 @@ class PerfDataTokenizer : public ChunkedTraceReader {
 
   util::TraceBlobViewReader buffer_;
 
-  // Records without timestamps (e.g. MMAP, MMAP2) are buffered here
-  // until we see the first record with a valid timestamp. Then they are
-  // flushed with that timestamp.
-  std::vector<Record> pending_records_without_timestamp_;
-
-  // All COMM records are buffered and pushed in file order at NotifyEndOfFile.
-  struct BufferedCommRecord {
-    Record record;
-    std::optional<int64_t> timestamp;
-  };
-  std::vector<BufferedCommRecord> buffered_comm_records_;
-
-  // Minimum timestamp seen across all records (for records without timestamps)
-  std::optional<int64_t> min_timestamp_;
+  // Non-timestamped records (e.g. synthesized MMAP, MMAP2, COMM, FORK) are
+  // decoded at tokenization time and applied in file order at
+  // OnPushDataToSorter(), after feature sections (including ID_BUILD_ID) have
+  // been parsed and before any timestamped records are extracted by the sorter.
+  using UntimestampedRecord =
+      std::variant<MmapRecord, Mmap2Record, CommRecord, ForkRecord>;
+  std::vector<UntimestampedRecord> untimestamped_records_;
 
   std::optional<AuxtraceRecord> current_auxtrace_;
   AuxStreamManager aux_manager_;
