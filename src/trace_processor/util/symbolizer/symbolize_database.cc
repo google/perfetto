@@ -75,6 +75,7 @@ constexpr const char* kQueryUnsymbolized =
           spm.build_id != ''
           -- The [[] is *not* a typo: that's how you escape [ inside a glob.
           or spm.name GLOB '[[]kernel.kallsyms]*'
+          or spm.name = '[vdso]'
         )
         and spf.symbol_set_id IS NULL
       group by
@@ -95,7 +96,7 @@ constexpr const char* kQueryUnsymbolized =
 
 // Query to get mappings with empty build IDs and their frame counts.
 // These frames cannot be symbolized because we cannot look up symbols without
-// a build ID.
+// a build ID. The kernel and the vDSO are looked up without one.
 constexpr const char* kQueryMappingsWithoutBuildId =
     R"(
       select spm.name, count(*)
@@ -103,9 +104,23 @@ constexpr const char* kQueryMappingsWithoutBuildId =
       join __intrinsic_stack_profile_mapping spm on spf.mapping = spm.id
       where spm.build_id = ''
         and spm.name NOT GLOB '[[]kernel.kallsyms]*'
+        and spm.name != '[vdso]'
         and spf.symbol_set_id IS NULL
       group by spm.name
     )";
+
+std::optional<std::string> GetKernelBuildId(
+    trace_processor::TraceProcessor* tp) {
+  Iterator it = tp->ExecuteQuery(R"(
+    select build_id
+    from __intrinsic_stack_profile_mapping
+    where name GLOB '[[]kernel.kallsyms]*' and build_id != ''
+    limit 1
+  )");
+  if (it.Next() && it.Get(0).type == trace_processor::SqlValue::kString)
+    return trace_processor::BuildId::FromHex(it.Get(0).AsString()).raw();
+  return std::nullopt;
+}
 
 std::vector<std::pair<std::string, uint32_t>> GetMappingsWithoutBuildId(
     trace_processor::TraceProcessor* tp) {
@@ -442,6 +457,9 @@ std::vector<UnresolvedGroup> GroupUnresolved(const SymbolizerResult& result) {
                             mapping.frame_count, &mapping.attempts};
     if (IsKernelMapping(mapping.mapping_name)) {
       add(UnresolvedReason::kKernel, std::move(entry));
+    } else if (mapping.attempts.empty() && mapping.build_id.empty()) {
+      // A vDSO without a build ID that no symbol source could look up.
+      add(UnresolvedReason::kAnonymous, std::move(entry));
     } else if (mapping.attempts.empty()) {
       add(UnresolvedReason::kNotSearched, std::move(entry));
     } else {
@@ -608,13 +626,14 @@ void FormatSuccessfulMappings(bool colorize,
         mapping_frames += mappings[j].frame_count;
       *out += "    " + DisplayName(mapping.mapping_name) + " (" +
               Frames(mapping_frames) + ")\n";
-      *out +=
-          "      " +
-          Colorize(
-              colorize, kGray,
-              "build ID: " +
-                  trace_processor::BuildId::FromRaw(mapping.build_id).ToHex()) +
-          "\n";
+      if (!mapping.build_id.empty()) {
+        *out += "      " +
+                Colorize(colorize, kGray,
+                         "build ID: " +
+                             trace_processor::BuildId::FromRaw(mapping.build_id)
+                                 .ToHex()) +
+                "\n";
+      }
     }
     if (!mapping.symbol_path.empty()) {
       std::string source = Frames(mapping.frame_count);
@@ -920,7 +939,7 @@ SymbolizerResult SymbolizeDatabase(trace_processor::TraceProcessor* tp,
   if (has_local_paths && !IsLlvmSymbolizerAvailable())
     result.llvm_symbolizer_unavailable = true;
 
-  Symbolizer::Environment env = {GetOsRelease(tp)};
+  Symbolizer::Environment env = {GetOsRelease(tp), GetKernelBuildId(tp)};
   if (!result.llvm_symbolizer_unavailable) {
     if (auto symbolizer = CreateIndexSymbolizer(config); symbolizer)
       SymbolizePendingAddresses(groups, env, symbolizer.get(), &mappings,

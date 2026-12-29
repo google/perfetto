@@ -544,6 +544,25 @@ TEST(LocalSymbolizerTest, KernelFallsBackToKallsymsInBuildIdCache) {
 }
 #endif
 
+// Mirrors /sys/kernel/notes, where the build ID follows other kernel notes.
+TEST(LocalSymbolizerTest, BuildIdFromKernelNotes) {
+  struct {
+    Elf64::Nhdr linux_nhdr = {6, 4, 1};
+    char linux_name[8] = "Linux";
+    uint32_t linux_desc = 0x60900;
+    Elf64::Nhdr gnu_nhdr = {4, 6, NT_GNU_BUILD_ID};
+    char gnu_name[4] = {'G', 'N', 'U', '\0'};
+    char gnu_desc[8] = {'\x12', '\x34', '\x56', '\x78', '\x9a', '\xbc'};
+  } notes;
+  static_assert(sizeof(notes) == 48, "notes must be packed");
+  const char* data = reinterpret_cast<const char*>(&notes);
+
+  EXPECT_EQ(GetBuildIdFromElfNotes(data, sizeof(notes)),
+            std::string("\x12\x34\x56\x78\x9a\xbc"));
+  // The build ID note is cut short.
+  EXPECT_EQ(GetBuildIdFromElfNotes(data, sizeof(notes) - 4), std::nullopt);
+}
+
 }  // namespace
 }  // namespace profiling
 }  // namespace perfetto
