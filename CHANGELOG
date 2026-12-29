@@ -111,6 +111,11 @@ Unreleased:
      group and built from every event whose stacks show what the thread was
      doing, with time the thread spent off-CPU hatched. Area selections on
      it give the flamegraph of those samples.
+   * Reorganized Linux perf counter tracks: per-CPU counters are grouped by
+     event under "Perf counters" (placed after the CPU tracks), and
+     per-thread counters are in a "Perf counters" group of each thread.
+     Event names are shown without perf modifiers, e.g. `cycles` for
+     `cycles/freq=8000/`.
   SDK:
    * Replaced the is_name_static bool on
      PerfettoTe{Named,Counter,State}TrackRegister() and
