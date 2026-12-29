@@ -14,6 +14,20 @@ organised around that question. Two definitions used throughout:
   R8/ProGuard (e.g. `fsd.a`) back to the original identifiers, using the
   `mapping.txt` produced at build time.
 
+## Getting `trace_processor`
+
+Offline symbolization and deobfuscation are performed by the `trace_processor`
+CLI:
+
+```bash
+curl -LO https://get.perfetto.dev/trace_processor
+chmod +x ./trace_processor
+```
+
+This is a thin Python wrapper that fetches and caches the native binary for
+your platform on first use (Windows and other options:
+[Trace Processor](/docs/analysis/trace-processor.md#shell)).
+
 ## Fetch debug files using debuginfod
 
 If you have a trace with native build IDs and access to a debuginfod server,
