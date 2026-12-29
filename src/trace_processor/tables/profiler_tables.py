@@ -545,6 +545,12 @@ PROFILER_SESSION_TABLE = Table(
             cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
+        C(
+            'stack_capture',
+            CppOptional(CppString()),
+            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
+        ),
     ],
     tabledoc=TableDoc(
         doc='''Profiler sessions: one row per data source instance of a
@@ -561,6 +567,19 @@ PROFILER_SESSION_TABLE = Table(
                    "instructions", "count"). NULL if unknown.''',
             'cmdline':
                 '''Command line used to collect the data.''',
+            'stack_capture':
+                '''What the stack of each sample says about the thread at the
+                   sample's timestamp, as declared by the importer:
+                   "periodic" (the thread was running this stack; samples are
+                   taken at regular intervals of time or work), "event" (the
+                   thread was running this stack; samples are taken on some
+                   other event, e.g. page faults) or "switch_out" (the thread
+                   was switched out of the cpu in this stack, and stays in it
+                   until it runs again) or "off_cpu" (the thread was off the
+                   cpu in this stack until the sample's timestamp, for the
+                   sample's timebase counter in nanoseconds, e.g. perf record
+                   --off-cpu). NULL if the stack is not known to describe the
+                   thread at that time.''',
         }))
 
 PROFILER_COUNTER_SET_TABLE = Table(
