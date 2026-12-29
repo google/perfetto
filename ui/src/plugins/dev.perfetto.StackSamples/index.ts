@@ -277,7 +277,12 @@ function computeFlamegraphMetrics(
     } else {
       continue;
     }
-    if (tags.stackSampleSessionId !== undefined) {
+    const sessionList = tags.stackSampleSessionIds;
+    if (Array.isArray(sessionList) && sessionList.length > 0) {
+      const ids = sessionList.map(Number);
+      parts.push(`p.session_id in (${ids.join(', ')})`);
+      for (const id of ids) sessionIds.add(id);
+    } else if (tags.stackSampleSessionId !== undefined) {
       const sessionId = Number(tags.stackSampleSessionId);
       parts.push(`p.session_id = ${sessionId}`);
       sessionIds.add(sessionId);
@@ -577,7 +582,14 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
     // whenever the trace has several kinds of sampling - be it several
     // sessions of this source or several sources - even on tracks which
     // only carry one of them.
-    const labelSessions = flamechartSessions.size > 1 || multiSource;
+    const allSessionIds = new Set<SessionId>();
+    for (const info of byUtid.values()) {
+      for (const id of info.sessionIds) allSessionIds.add(id);
+    }
+    for (const info of byUpid.values()) {
+      for (const id of info.sessionIds) allSessionIds.add(id);
+    }
+    const labelSessions = allSessionIds.size > 1 || multiSource;
 
     const groups = trace.plugins.getPlugin(ProcessThreadGroupsPlugin);
     for (const [upid, {sessionIds}] of byUpid) {
@@ -643,22 +655,45 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
             onDetailsPanelStateChange,
           ),
         );
-        const node = new TrackNode({uri, name, sortOrder: -50});
-        const supported = flamechartSessions.get(sessionId ?? null) ?? false;
-        if (supported) {
-          const childUri = `${uri}/flamechart`;
-          trace.tracks.registerTrack(
-            createCallstackTrack(trace, childUri, trackConfig),
-          );
-          const child = new TrackNode({
-            uri: childUri,
-            name: 'Callstack flamechart',
-          });
-          node.addChildInOrder(child);
-          flamechartNodes.push({utid, node: child});
-        }
-        return node;
+        return new TrackNode({uri, name, sortOrder: -50});
       };
+
+      // One flamechart per thread, nested under its callstacks and built from
+      // every session whose stacks describe what the thread was doing at each
+      // sample. It needs at least one session sampled at regular intervals:
+      // other samples alone are too sparse to show runs.
+      const contributing = sessionIds.filter(
+        (id): id is number => id !== null && flamechartSessions.has(id),
+      );
+      const flamechartSessionIds = contributing.filter(
+        (id) => flamechartSessions.get(id) !== 'off_cpu',
+      );
+      const offCpuSessionIds = contributing.filter(
+        (id) => flamechartSessions.get(id) === 'off_cpu',
+      );
+      let flamechartNode: TrackNode | undefined;
+      if (
+        flamechartSessionIds.some(
+          (id) => flamechartSessions.get(id) === 'periodic',
+        )
+      ) {
+        const uri = `${threadStackSampleTrackUri(config.source, upid, utid)}/flamechart`;
+        trace.tracks.registerTrack(
+          createCallstackTrack(trace, uri, {
+            source: config.source,
+            utid,
+            upid,
+            sessionIds: flamechartSessionIds,
+            offCpuSessionIds,
+          }),
+        );
+        flamechartNode = new TrackNode({
+          uri,
+          name: `${threadPrefix} Callstack flamechart`,
+          sortOrder: -51,
+        });
+        flamechartNodes.push({utid, node: flamechartNode});
+      }
 
       if (sessionIds.length <= 1) {
         const uri = threadStackSampleTrackUri(config.source, upid, utid);
@@ -672,6 +707,7 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
           sessionId,
           `${threadPrefix} ${named('Callstacks', displayTitle, sessionLabel)}`,
         );
+        if (flamechartNode) node.addChildInOrder(flamechartNode);
         groups.getGroupForThread(utid)?.addChildInOrder(node);
         continue;
       }
@@ -697,6 +733,7 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
         isSummary: true,
         sortOrder: -50,
       });
+      if (flamechartNode) summaryNode.addChildInOrder(flamechartNode);
       for (const sessionId of sessionIds) {
         const uri = threadStackSampleTrackUri(
           config.source,
@@ -708,7 +745,11 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
           registerThreadTrack(
             uri,
             sessionId,
-            `${threadPrefix} ${named('Callstacks', displayTitle, this.sessionLabel(sessionId))}`,
+            `${threadPrefix} ${named(
+              'Callstacks',
+              displayTitle,
+              this.sessionLabel(sessionId),
+            )}`,
           ),
         );
       }
@@ -741,27 +782,26 @@ export default class StackSamplesPlugin implements PerfettoPlugin {
     }
   }
 
+  // Returns the stack_capture of each session whose stacks describe what the
+  // thread was doing at each sample's timestamp.
   private async queryFlamechartSessions(
     trace: Trace,
     source: string,
-  ): Promise<Map<SessionId, boolean>> {
-    await trace.engine.query(
-      'include perfetto module std.stack_sample.flamechart;',
-    );
+  ): Promise<Map<number, string>> {
     const result = await trace.engine.query(`
-      select distinct ss.session_id as sessionId,
-        _stack_sample_flamechart_supported(s.timebase_unit) as supported
+      select distinct s.id as sessionId, s.stack_capture as capture
       from stack_sample ss
-      left join stack_sample_session s on s.id = ss.session_id
+      join stack_sample_session s on s.id = ss.session_id
       where ss.source = ${sqlValueToSqliteString(source)}
+        and s.stack_capture is not null
     `);
-    const sessions = new Map<SessionId, boolean>();
+    const sessions = new Map<number, string>();
     for (
-      const it = result.iter({sessionId: NUM_NULL, supported: NUM});
+      const it = result.iter({sessionId: NUM, capture: STR});
       it.valid();
       it.next()
     ) {
-      sessions.set(it.sessionId, it.supported !== 0);
+      sessions.set(it.sessionId, it.capture);
     }
     return sessions;
   }

@@ -41,6 +41,7 @@ describe('stack sample colors', () => {
         source: 'linux.perf',
         utid: 1,
         upid: 1,
+        sessionIds: [],
       });
       track.settings[0]!.update('mapping');
       const instantColor = create.mock.calls[0]![0].colorizer!;
@@ -72,6 +73,7 @@ describe('stack sample colors', () => {
       source: 'linux.perf',
       utid: 1,
       upid: 1,
+      sessionIds: [],
     });
     const attrs = create.mock.calls[0]![0];
     const row = {
@@ -116,11 +118,13 @@ describe('stack sample colors', () => {
       source: 'linux.perf',
       utid: 1,
       upid: 1,
+      sessionIds: [],
     });
     const second = new CallstackTrack(trace, 'second', {
       source: 'linux.perf',
       utid: 2,
       upid: 1,
+      sessionIds: [],
     });
     expect(first.settings[0]!.descriptor).toBe(second.settings[0]!.descriptor);
     first.settings[0]!.update('mapping');

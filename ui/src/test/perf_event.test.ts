@@ -57,7 +57,7 @@ test('perf_event', async () => {
   await pth.step('flamechart mapping colors', async () => {
     const grp = pth.locateTrack('surfaceflinger 558');
     const flamechart = grp
-      .locator('.pf-track[ref$="/Callstack flamechart"]')
+      .locator('.pf-track[ref$=" Callstack flamechart"]')
       .first();
     await flamechart.scrollIntoViewIfNeeded();
     await flamechart.locator('.pf-track__shell').first().hover();
