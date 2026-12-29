@@ -148,6 +148,27 @@ stats::Severity ToStatsSeverity(
   return stats::kDataLoss;
 }
 
+// The stack_sample_session.stack_capture value for a declared StackCapture,
+// or null if the producer didn't declare one.
+const char* StackCaptureName(protos::pbzero::StackSample::StackCapture c) {
+  using StackSample = protos::pbzero::StackSample;
+  switch (c) {
+    case StackSample::STACK_CAPTURE_UNSPECIFIED:
+      return nullptr;
+    case StackSample::STACK_CAPTURE_PERIODIC:
+      return "periodic";
+    case StackSample::STACK_CAPTURE_EVENT:
+      return "event";
+    case StackSample::STACK_CAPTURE_SWITCH_OUT:
+      return "switch_out";
+    case StackSample::STACK_CAPTURE_OFF_CPU:
+      return "off_cpu";
+    case StackSample::STACK_CAPTURE_NONE:
+      return "none";
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 StackSampleModule::StackSampleModule(ProtoImporterModuleContext* module_context,
@@ -206,6 +227,16 @@ std::optional<TrackId> StackSampleModule::InternCounterTrack(
     auto session_row = (*storage->mutable_profiler_session_table())[session_id];
     if (!session_row.timebase_unit().has_value()) {
       session_row.set_timebase_unit(unit_id);
+    }
+  }
+  // So does what its samples' stacks mean.
+  if (is_timebase && desc.has_stack_capture()) {
+    auto session_row = (*storage->mutable_profiler_session_table())[session_id];
+    if (!session_row.stack_capture().has_value()) {
+      if (const char* capture = StackCaptureName(
+              static_cast<StackSample::StackCapture>(desc.stack_capture()))) {
+        session_row.set_stack_capture(storage->InternString(capture));
+      }
     }
   }
 

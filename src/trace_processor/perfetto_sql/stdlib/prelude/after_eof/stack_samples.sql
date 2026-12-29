@@ -44,10 +44,14 @@ SELECT
   s.source,
   s.timebase_unit,
   s.cmdline,
-  coalesce(
-    s.stack_capture,
-    iif(s.timebase_unit IN ('ns', 'cycles', 'instructions'), 'periodic', NULL)
-  ) AS stack_capture
+  CASE
+    WHEN s.stack_capture = 'none'
+    THEN NULL
+    WHEN s.stack_capture IS NOT NULL
+    THEN s.stack_capture
+    WHEN s.timebase_unit IN ('ns', 'cycles', 'instructions')
+    THEN 'periodic'
+  END AS stack_capture
 FROM __intrinsic_profiler_session AS s
 WHERE
   s.id IN (

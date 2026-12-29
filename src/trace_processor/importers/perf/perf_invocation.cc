@@ -104,7 +104,7 @@ const char* StackCapture(const PerfEventAttr& attr) {
       attr.config() == PERF_COUNT_SW_BPF_OUTPUT) {
     // Other BPF output carries arbitrary data: its stack and timestamp can
     // mean anything.
-    return nullptr;
+    return "none";
   }
   const char* unit = TimebaseUnit(attr.attr());
   if (unit && strcmp(unit, "count") != 0) {
@@ -115,12 +115,9 @@ const char* StackCapture(const PerfEventAttr& attr) {
 
 void UpdateStackCapture(TraceProcessorContext* context,
                         const PerfEventAttr& attr) {
-  const char* capture = StackCapture(attr);
   auto row = (*context->storage->mutable_profiler_session_table())
       [attr.perf_session_id()];
-  row.set_stack_capture(capture ? std::make_optional(
-                                      context->storage->InternString(capture))
-                                : std::nullopt);
+  row.set_stack_capture(context->storage->InternString(StackCapture(attr)));
 }
 
 }  // namespace
