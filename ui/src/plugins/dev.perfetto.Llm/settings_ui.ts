@@ -249,7 +249,15 @@ function ProviderEditor(): m.Component<ProviderEditorAttrs> {
                 m('label.pf-llm-field__label', field.label),
                 m(TextInput, {
                   value: provider.credentials[field.key] ?? '',
-                  type: field.secret ? 'password' : 'text',
+                  // Use type="text" + CSS masking instead of type="password" so
+                  // Chrome's password manager doesn't autofill or offer to save
+                  // API keys as site passwords.
+                  type: 'text',
+                  className: field.secret ? 'pf-llm-field__secret' : undefined,
+                  autocomplete: 'off',
+                  autocapitalize: 'off',
+                  autocorrect: 'off',
+                  spellcheck: false,
                   placeholder: field.placeholder ?? '',
                   oninput: (e: Event) =>
                     patchProvider(setting, provider.id, (p) => ({
