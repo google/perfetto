@@ -383,18 +383,19 @@ base::Status PerfDataTokenizer::ProcessRecord(Record record,
     case PERF_RECORD_FORK:
     case PERF_RECORD_EXIT:
     case PERF_RECORD_SAMPLE:
+    case PERF_RECORD_SWITCH:
+    case PERF_RECORD_SWITCH_CPU_WIDE:
+    case PERF_RECORD_LOST:
+    case PERF_RECORD_LOST_SAMPLES:
       MaybePushRecord(std::move(record), byte_offset);
       return base::OkStatus();
 
     default:
+      // Records which carry nothing trace processor imports (e.g. the
+      // FINISHED_ROUND and CPU_MAP bookkeeping records perf writes). This is
+      // not an import error: no data in them is shown anywhere.
       context_->import_logs_tracker->RecordTokenizationLog(
           stats::perf_unknown_record_type, byte_offset,
-          [this, type](ArgsInserter& inserter) {
-            inserter.AddArg(context_->storage->InternString("record_type"),
-                            Variadic::UnsignedInteger(type));
-          });
-      context_->import_logs_tracker->RecordTokenizationLog(
-          stats::perf_record_skipped, byte_offset,
           [this, type](ArgsInserter& inserter) {
             inserter.AddArg(context_->storage->InternString("record_type"),
                             Variadic::UnsignedInteger(type));
@@ -501,8 +502,35 @@ void PerfDataTokenizer::ProcessUntimestampedRecord(Record record,
       // Already handled in ProcessItraceStartRecord.
       return;
 
+    case PERF_RECORD_LOST: {
+      Reader reader(record.payload.copy(), record.session->byte_order());
+      uint64_t id;
+      uint64_t lost;
+      if (!reader.Read(id) || !reader.Read(lost)) {
+        status = base::ErrStatus("Failed to parse PERF_RECORD_LOST");
+      } else {
+        context_->stats_tracker->IncrementStats(stats::perf_records_lost,
+                                                static_cast<int64_t>(lost));
+        return;
+      }
+      break;
+    }
+    case PERF_RECORD_LOST_SAMPLES: {
+      Reader reader(record.payload.copy(), record.session->byte_order());
+      uint64_t lost;
+      if (!reader.Read(lost)) {
+        status = base::ErrStatus("Failed to parse PERF_RECORD_LOST_SAMPLES");
+      } else {
+        context_->stats_tracker->IncrementStats(stats::perf_records_lost,
+                                                static_cast<int64_t>(lost));
+        return;
+      }
+      break;
+    }
     case PERF_RECORD_SAMPLE:
     case PERF_RECORD_EXIT:
+    case PERF_RECORD_SWITCH:
+    case PERF_RECORD_SWITCH_CPU_WIDE:
       status =
           base::ErrStatus("Untimestamped PERF_RECORD with type %" PRIu32, type);
       break;

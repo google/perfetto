@@ -604,6 +604,33 @@ class Simpleperf(TestSuite):
         2000,"[kernel.kallsyms]_text",8192
         '''))
 
+  # Cpu-wide switch records give each thread's state and what each cpu ran.
+  def test_perf_switch_records(self):
+    return DiffTestBlueprint(
+        trace=Path('perf_switch_records.py'),
+        query='''
+        SELECT 'thread_state' AS kind, ts.ts, ts.dur, t.tid, ts.state, ts.cpu
+        FROM thread_state ts
+        JOIN thread t USING (utid)
+        UNION ALL
+        SELECT 'sched', s.ts, s.dur, t.tid, s.end_state, s.cpu
+        FROM sched s
+        JOIN thread t USING (utid)
+        ORDER BY kind, ts, tid;
+        ''',
+        out=Csv('''
+        "kind","ts","dur","tid","state","cpu"
+        "sched",1000,1000,11,"R+",0
+        "sched",2000,1000,12,"S",0
+        "sched",3000,1000,0,"[NULL]",0
+        "sched",4000,-1,11,"[NULL]",0
+        "thread_state",1000,1000,11,"Running",0
+        "thread_state",2000,2000,11,"R+","[NULL]"
+        "thread_state",2000,1000,12,"Running",0
+        "thread_state",3000,-1,12,"S","[NULL]"
+        "thread_state",4000,-1,11,"Running",0
+        '''))
+
   # Bytes after the last section, e.g. from an older recording, are ignored
   # and reported in the import logs.
   def test_perf_trailing_bytes(self):

@@ -774,6 +774,11 @@ namespace perfetto::trace_processor::stats {
   F(perf_record_skipped,                  kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
       "Count of perf.data records of a type trace processor imports which "    \
       "failed to parse. Their data is missing from the trace."),               \
+  F(perf_records_lost,                    kSingle,  kDataLoss, kTrace, Scope::kMachineAndTrace,         \
+      "Count of perf records the kernel dropped because the ring buffer "      \
+      "was full, from PERF_RECORD_LOST and PERF_RECORD_LOST_SAMPLES. Any "     \
+      "recorded thread may be affected. Consider lowering the sampling "       \
+      "frequency or raising perf record's --mmap-pages."),                     \
   F(perf_samples_skipped,                 kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Count of skipped perf samples that otherwise matched the tracing "      \
       "config. This will cause a process to be completely absent from the "    \

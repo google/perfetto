@@ -19,6 +19,9 @@ Unreleased:
      perf.data files, from the vDSO copy in perf's build-id cache or, when
      bundling on the kernel the trace was recorded on, from the running
      kernel's vDSO, as `perf script` does.
+   * Imported the switch records of Linux perf.data files (`perf record
+     --switch-events`) as thread states: Running, R+ when preempted and S
+     otherwise. With `-a`, they also give each CPU's scheduling slices.
    * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
      out Vulkan memory events that change no `vulkan.mem.*` counter, such as
      buffer and image metadata, unmatched destroys and zero-size allocations.

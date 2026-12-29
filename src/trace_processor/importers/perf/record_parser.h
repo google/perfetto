@@ -59,6 +59,9 @@ class RecordParser : public TraceSorter::Sink<Record, RecordParser> {
   base::Status ParseMmap(int64_t trace_ts, Record record);
   base::Status ParseMmap2(int64_t trace_ts, Record record);
   base::Status ParseItraceStart(Record record);
+  base::Status ParseSwitch(int64_t ts, Record record);
+  base::Status ParseLost(Record record);
+  base::Status ParseLostSamples(Record record);
 
   base::Status InternSample(Sample sample);
 
@@ -80,6 +83,17 @@ class RecordParser : public TraceSorter::Sink<Record, RecordParser> {
   MappingTracker* const mapping_tracker_;
   const StringPool::Id linux_perf_source_id_;
   base::FlatHashMap<UniquePid, DummyMemoryMapping*> dummy_mappings_;
+
+  // The cpu slice each cpu is running, built from cpu-wide switch records.
+  struct PendingCpuSlice {
+    uint32_t row;
+    UniqueTid utid;
+  };
+  std::vector<std::optional<PendingCpuSlice>> pending_cpu_slices_;
+
+  const StringId running_string_id_;
+  const StringId runnable_preempted_string_id_;
+  const StringId sleeping_string_id_;
 };
 
 }  // namespace perf_importer
