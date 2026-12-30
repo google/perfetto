@@ -688,6 +688,7 @@ cc_library_shared {
         ":perfetto_src_traced_probes_android_system_property_android_system_property",
         ":perfetto_src_traced_probes_cgroup_android_cgroups",
         ":perfetto_src_traced_probes_cgroup_cgroup",
+        ":perfetto_src_traced_probes_cgroup_cgroup_watcher",
         ":perfetto_src_traced_probes_cgroup_memcg_fields",
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
@@ -2086,6 +2087,7 @@ cc_library_static {
         ":perfetto_src_traced_probes_android_system_property_android_system_property",
         ":perfetto_src_traced_probes_cgroup_android_cgroups",
         ":perfetto_src_traced_probes_cgroup_cgroup",
+        ":perfetto_src_traced_probes_cgroup_cgroup_watcher",
         ":perfetto_src_traced_probes_cgroup_memcg_fields",
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
@@ -2483,6 +2485,7 @@ cc_library_static {
         ":perfetto_src_traced_probes_android_system_property_android_system_property",
         ":perfetto_src_traced_probes_cgroup_android_cgroups",
         ":perfetto_src_traced_probes_cgroup_cgroup",
+        ":perfetto_src_traced_probes_cgroup_cgroup_watcher",
         ":perfetto_src_traced_probes_cgroup_memcg_fields",
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
@@ -3346,6 +3349,7 @@ cc_test {
         ":perfetto_src_traced_probes_android_system_property_android_system_property",
         ":perfetto_src_traced_probes_cgroup_android_cgroups",
         ":perfetto_src_traced_probes_cgroup_cgroup",
+        ":perfetto_src_traced_probes_cgroup_cgroup_watcher",
         ":perfetto_src_traced_probes_cgroup_memcg_fields",
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",
@@ -23221,6 +23225,14 @@ filegroup {
     ],
 }
 
+// GN: //src/traced/probes/cgroup:cgroup_watcher
+filegroup {
+    name: "perfetto_src_traced_probes_cgroup_cgroup_watcher",
+    srcs: [
+        "src/traced/probes/cgroup/cgroup_watcher.cc",
+    ],
+}
+
 // GN: //src/traced/probes/cgroup:memcg_fields
 filegroup {
     name: "perfetto_src_traced_probes_cgroup_memcg_fields",
@@ -23242,6 +23254,7 @@ filegroup {
     name: "perfetto_src_traced_probes_cgroup_unittests",
     srcs: [
         "src/traced/probes/cgroup/android_cgroups_unittest.cc",
+        "src/traced/probes/cgroup/cgroup_watcher_unittest.cc",
         "src/traced/probes/cgroup/memcg_fields_unittest.cc",
         "src/traced/probes/cgroup/memcg_reader_unittest.cc",
     ],
@@ -25464,6 +25477,7 @@ cc_test {
         ":perfetto_src_traced_probes_android_system_property_unittests",
         ":perfetto_src_traced_probes_cgroup_android_cgroups",
         ":perfetto_src_traced_probes_cgroup_cgroup",
+        ":perfetto_src_traced_probes_cgroup_cgroup_watcher",
         ":perfetto_src_traced_probes_cgroup_memcg_fields",
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_cgroup_unittests",
@@ -25965,6 +25979,7 @@ cc_library_static {
         ":perfetto_src_traced_probes_android_system_property_android_system_property",
         ":perfetto_src_traced_probes_cgroup_android_cgroups",
         ":perfetto_src_traced_probes_cgroup_cgroup",
+        ":perfetto_src_traced_probes_cgroup_cgroup_watcher",
         ":perfetto_src_traced_probes_cgroup_memcg_fields",
         ":perfetto_src_traced_probes_cgroup_memcg_reader",
         ":perfetto_src_traced_probes_common_common",

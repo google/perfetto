@@ -3,6 +3,9 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
+   * Added "record_on_events" option to the "linux.cgroup" data source, which
+     records a cgroup's memory values as soon as the kernel reports a memcg
+     event for it (e.g. the cgroup going over its memory.high).
   Trace Processor:
    * Fixed Critical Path (Lite) (`_thread_executing_span_critical_path`) taking
      quadratic time on large traces because SQLite could not build an automatic

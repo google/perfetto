@@ -54,11 +54,22 @@ class CgroupDataSource : public ProbesDataSource {
   // Reads the cgroups, and reposts itself if the config is periodic.
   void Tick();
 
+  // Writes a packet with either all of the cgroups, or only those with events.
+  // Returns false if asked for the cgroups with events, and there were none.
+  bool WriteStats(bool events_only);
+
+  // If the config asks for recording on events: WatchEvents() starts watching
+  // the reader's events fd, and OnEvents() runs when the fd becomes readable.
+  void WatchEvents();
+  void OnEvents();
+
   base::TaskRunner* const task_runner_;
   std::unique_ptr<TraceWriter> writer_;
   // Unset if the config doesn't have a valid memcg_config. The data source is
   // still created, so that it acks start and stop, but records nothing.
   std::optional<MemcgReader> memcg_reader_;
+  // Whether the reader's events fd is registered with |task_runner_|.
+  bool watching_events_ = false;
 
   base::WeakPtrFactory<CgroupDataSource> weak_factory_;  // Keep last.
 };

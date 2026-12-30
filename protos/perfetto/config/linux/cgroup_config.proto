@@ -86,9 +86,36 @@ message MemcgConfig {
   // wrong.
   optional uint32 cache_ttl_ms = 4;
 
-  // TODO(rsavitski): event-driven recording (inotify on memory.events*), either
-  // instead of or together with |poll_period_ms|:
-  // repeated MemcgEvent on_memcg_event = 5;
+  // Which file of a cgroup is watched for the event-driven recording.
+  enum EventFile {
+    EVENT_FILE_UNSPECIFIED = 0;
+    // memory.events.local: events of the cgroup itself, e.g. going over its
+    // own memory.high.
+    EVENT_FILE_MEMORY_EVENTS_LOCAL = 1;
+    // memory.events: events of the cgroup and of its descendants.
+    EVENT_FILE_MEMORY_EVENTS = 2;
+  }
+
+  // Event-driven recording: if set, a cgroup is also recorded as soon as the
+  // kernel reports a memcg event for it (low, high, max, oom, oom_kill, ...),
+  // without waiting for the next poll. Implemented by watching the cgroup's
+  // memory.events.local or memory.events file with inotify.
+  //
+  // Such a recording has the same contents as a poll (the values of |field|,
+  // subject to |cache_ttl_ms|), but only for the cgroups with new events. To
+  // see which event happened, include the event counters in |field| (e.g.
+  // MEMCG_EVENTS_LOCAL_ALL).
+  //
+  // Caveats:
+  // * The cgroups to watch are found by the polling: a cgroup that's created
+  //   between two polls isn't watched until the second one. If
+  //   |poll_period_ms| is unset, only the cgroups that exist when the data
+  //   source starts are watched.
+  // * Rate limited: the cgroups with events are recorded at most once every
+  //   100 ms (at the time of writing). The timestamp is that of the recording,
+  //   which can be later than the kernel's event by up to that much.
+  // * Linux and Android only.
+  optional EventFile record_on_events = 5;
 
   // Filters cgroups in the hierarchy created by android's libprocessgroup.
   //

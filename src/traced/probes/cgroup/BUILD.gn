@@ -47,9 +47,22 @@ source_set("android_cgroups") {
   ]
 }
 
+source_set("cgroup_watcher") {
+  public_deps = [
+    ":android_cgroups",
+    "../../../base",
+  ]
+  deps = [ "../../../../gn:default_deps" ]
+  sources = [
+    "cgroup_watcher.cc",
+    "cgroup_watcher.h",
+  ]
+}
+
 source_set("memcg_reader") {
   public_deps = [
     ":android_cgroups",
+    ":cgroup_watcher",
     ":memcg_fields",
     "../../../protozero",
   ]
@@ -91,6 +104,7 @@ perfetto_unittest_source_set("unittests") {
   testonly = true
   deps = [
     ":android_cgroups",
+    ":cgroup_watcher",
     ":memcg_fields",
     ":memcg_reader",
     "../../../../gn:default_deps",
@@ -104,6 +118,7 @@ perfetto_unittest_source_set("unittests") {
   ]
   sources = [
     "android_cgroups_unittest.cc",
+    "cgroup_watcher_unittest.cc",
     "memcg_fields_unittest.cc",
     "memcg_reader_unittest.cc",
   ]
