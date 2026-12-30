@@ -258,6 +258,40 @@ TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   EXPECT_TRUE(empty_rows->status().ok());
 }
 
+// A statement is priced by what planning expects at its root: a lookup by id
+// finds at most one row and costs less than a filter, which costs less than
+// returning every row.
+TEST_F(PipelineApiTest, EstimatePricesALookupBelowAScan) {
+  dataframe::Dataframe df = MakeSampleDataframe();
+  const dataframe::Dataframe* arg = &df;
+  ExecutionContext ctx{&pool_, nullptr, nullptr, {&arg, &arg + 1}};
+  // Column 4 is the hidden _auto_id.
+  auto estimate = [&](std::optional<uint32_t> equal_col) {
+    std::vector<uint32_t> scan_cols = {0, 4};
+    Builder b;
+    auto [rel, cols] = b.Scan(df, scan_cols);
+    if (equal_col) {
+      rel = b.Where(rel, {MakePredicate(cols[*equal_col].id, core::Eq{},
+                                        {Literal::External(0)})});
+    }
+    std::vector<ColumnId> out_cols = {cols[1].id};
+    base::StatusOr<StatementEstimate> e = b.Finish(rel, out_cols).Estimate(ctx);
+    PERFETTO_CHECK(e.ok());
+    PERFETTO_CHECK(e->rows);
+    return std::move(*e);
+  };
+  StatementEstimate scan = estimate(std::nullopt);
+  StatementEstimate filter = estimate(0);
+  StatementEstimate lookup = estimate(1);
+  EXPECT_EQ(scan.rows->estimated(), 4);
+  EXPECT_EQ(scan.rows->max(), 4);
+  EXPECT_LT(filter.rows->estimated(), 4);
+  EXPECT_GT(filter.rows->max(), 1);
+  EXPECT_LE(lookup.rows->max(), 1);
+  EXPECT_LT(lookup.cost, filter.cost);
+  EXPECT_LT(filter.cost, scan.cost);
+}
+
 TEST_F(PipelineApiTest, StampedSerializationRequiresMatchingPlanKey) {
   dataframe::Dataframe df = MakeSampleDataframe();
   Builder b;

@@ -28,7 +28,10 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/row_estimate.h"
+#include "src/trace_processor/core/common/storage_types.h"
+#include "src/trace_processor/perfetto_sql/pipeline/cost.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
@@ -59,6 +62,11 @@ ColumnId NewPlanColumn(BoundPlan* bound, PlanNodeId node) {
   planned.new_columns.push_back(id);
   planned.new_columns_used++;
   return id;
+}
+
+double ListCost(const std::optional<core::RowModel>& estimate) {
+  return cost::kListSetup +
+         cost::Linear(estimate ? estimate->estimated() : 0, cost::kListPerRow);
 }
 
 void Fail(BoundPlan* bound, base::Status status) {
@@ -204,6 +212,7 @@ class InputPlanner {
     }
     OutputProperties::OpenSort sort = std::move(*rows.open_sort);
     rows.open_sort.reset();
+    rows.cost -= sort.cost;
     std::vector<InputStep>& steps =
         bound_->planned[sort.node].inputs[sort.input].steps;
     // Batches were combined for the sort, which what was planned since assumes.
@@ -231,6 +240,10 @@ class InputPlanner {
       sort.walk = rows.tree->walk;
       rows.tree->walk.reset();
     }
+    rows.ListRows();
+    sort.cost = cost::LogLinear(rows.estimate ? rows.estimate->estimated() : 0,
+                                cost::kSortLogLinearFactor);
+    rows.cost += sort.cost;
     out_.steps.push_back(
         input_step::Sort{keys, !rows.full_batches, std::nullopt, stage_});
     rows.reversible_scan.reset();
@@ -318,7 +331,8 @@ bool OutputProperties::IsArranged(base::Span<const ColumnId> keys,
                                   base::Span<const SortKey> sorted_by) const {
   // Sort keys on group columns are constant within a group, so ignore them.
   std::vector<SortKey> wanted = Without(sorted_by, keys);
-  if (keys.empty() && wanted.empty()) {
+  // At most one row is in every order.
+  if ((keys.empty() && wanted.empty()) || (estimate && estimate->max() <= 1)) {
     return true;
   }
   for (const Arrangement& arrangement : arrangements) {
@@ -448,7 +462,12 @@ double OutputProperties::DistinctValues(ColumnId column) const {
 void OutputProperties::EstimateCondition(ColumnId column,
                                          core::Op op,
                                          base::Span<const Literal> literals) {
-  if (!estimate) {
+  if (!estimate || KeepsEveryRow(column, op)) {
+    return;
+  }
+  const ColumnStats* s = StatsOf(column);
+  if (op.Is<core::IsNull>() && s && s->non_null) {
+    estimate->ApplyZeroRows();
     return;
   }
   core::DuplicateState duplicates =
@@ -467,6 +486,55 @@ void OutputProperties::EstimateCondition(ColumnId column,
   }
 }
 
+void OutputProperties::DropNulls(ColumnId column) {
+  const ColumnStats* s = StatsOf(column);
+  if (estimate && s && !s->non_null) {
+    estimate->ApplyNonEqualityFilter();
+  }
+}
+
+double OutputProperties::ConditionCost(ColumnId column, core::Op op) const {
+  double rows = estimate ? estimate->estimated() : 0;
+  double total = op.Is<core::In>()            ? cost::kInSetup
+                 : op.IsAnyOf<core::NullOp>() ? 0
+                                              : cost::kFixed;
+  const ColumnStats* s = StatsOf(column);
+  double compared = rows;
+  if (!s || !s->non_null) {
+    total += cost::Linear(rows, cost::kNullPruneOrStringFilterPerRow);
+    if (estimate && !op.IsAnyOf<core::NullOp>()) {
+      core::RowModel pruned = *estimate;
+      pruned.ApplyNonEqualityFilter();
+      compared = pruned.estimated();
+    }
+  }
+  std::optional<core::StorageType> type = TypeOf(column).storage();
+  double per_row =
+      op.Is<core::In>() ? cost::kInOrDistinctPerRow
+      : !op.IsAnyOf<core::NullOp>() && type && type->Is<core::String>()
+          ? cost::kNullPruneOrStringFilterPerRow
+          : cost::kLinearFilterPerRow;
+  return total + cost::Linear(compared, per_row);
+}
+
+void OutputProperties::ListRows() {
+  if (!rows_listed) {
+    cost += ListCost(estimate);
+    rows_listed = true;
+  }
+}
+
+double OutputProperties::ReturnCost() const {
+  double total = rows_listed ? cost : cost + ListCost(estimate);
+  return total + cost::Linear(estimate ? estimate->estimated() : 0,
+                              cost::kOutputPerRow);
+}
+
+bool OutputProperties::KeepsEveryRow(ColumnId column, core::Op op) const {
+  const ColumnStats* s = StatsOf(column);
+  return op.Is<core::IsNotNull>() && s && s->non_null;
+}
+
 bool OutputProperties::ShouldMatchPool(const StringPool& pool) const {
   return estimate && estimate->estimated() >= static_cast<double>(pool.size());
 }
@@ -483,7 +551,10 @@ std::optional<core::RowModel> OutputProperties::EstimateGroups(
   for (ColumnId key : keys) {
     double distinct = DistinctValues(key);
     if (distinct <= 0) {
-      return core::RowModel(estimate->max(), estimate->estimated());
+      // As a filter whose selectivity is not known, half the rows are kept.
+      core::RowModel groups_of_unknown(estimate->max(), estimate->estimated());
+      groups_of_unknown.ApplyNonEqualityFilter();
+      return groups_of_unknown;
     }
     groups *= distinct;
   }

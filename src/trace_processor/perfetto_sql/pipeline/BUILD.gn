@@ -50,6 +50,7 @@ source_set("plan") {
     "aggregate.h",
     "catalog.cc",
     "catalog.h",
+    "cost.h",
     "expression.cc",
     "expression.h",
     "iterator.cc",
