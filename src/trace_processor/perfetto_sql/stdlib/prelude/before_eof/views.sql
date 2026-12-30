@@ -34,7 +34,14 @@ CREATE PERFETTO VIEW perf_sample(
   unwind_error STRING,
   -- Distinguishes samples from different profiling streams
   -- (i.e. multiple data sources).
-  perf_session_id JOINID(perf_session.id)
+  perf_session_id JOINID(perf_session.id),
+  -- If PERF_SAMPLE_ADDR was enabled, the virtual memory mapping containing the
+  -- sampled address.
+  sampled_address_mapping_id JOINID(stack_profile_mapping.id),
+  -- Byte offset of the sampled address relative to
+  -- stack_profile_mapping.start. Adding stack_profile_mapping.exact_offset
+  -- (for file-backed mappings) yields the byte offset within the backing file.
+  sampled_address_mapping_offset LONG
 )
 AS
 SELECT
@@ -46,13 +53,13 @@ SELECT
   COALESCE(ec.cpu_mode, 'unknown') AS cpu_mode,
   ps.callsite_id,
   ps.unwind_error,
-  ps.session_id AS perf_session_id
+  ps.session_id AS perf_session_id,
+  ps.sampled_address_mapping_id,
+  ps.sampled_address_mapping_offset
 FROM __intrinsic_profiler_sample AS ps
-LEFT JOIN __intrinsic_profiler_task_context AS tc
-  ON tc.id = ps.task_context_id
+LEFT JOIN __intrinsic_profiler_task_context AS tc ON tc.id = ps.task_context_id
 LEFT JOIN __intrinsic_profiler_execution_context AS ec
   ON ec.id = ps.execution_context_id
-LEFT JOIN __intrinsic_cpu AS c
-  ON c.id = ec.ucpu
+LEFT JOIN __intrinsic_cpu AS c ON c.id = ec.ucpu
 WHERE
   ps.source = 'linux.perf';

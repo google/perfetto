@@ -87,17 +87,16 @@ VirtualMemoryMapping* StackProfileSequenceState::FindOrInsertMapping(
     uint64_t iid) {
   const auto& thread = state->thread_descriptor();
   if (thread.valid()) {
-    return FindOrInsertMappingImpl(
-        state,
-        context_->process_tracker->GetOrCreateProcess(
-            static_cast<uint32_t>(thread.pid())),
-        iid);
+    return FindOrInsertMapping(state,
+                               context_->process_tracker->GetOrCreateProcess(
+                                   static_cast<uint32_t>(thread.pid())),
+                               iid);
   }
 
-  return FindOrInsertMappingImpl(state, std::nullopt, iid);
+  return FindOrInsertMapping(state, std::nullopt, iid);
 }
 
-VirtualMemoryMapping* StackProfileSequenceState::FindOrInsertMappingImpl(
+VirtualMemoryMapping* StackProfileSequenceState::FindOrInsertMapping(
     PacketSequenceStateGeneration* state,
     std::optional<UniquePid> upid,
     uint64_t iid) {
@@ -303,7 +302,7 @@ std::optional<FrameId> StackProfileSequenceState::FindOrInsertFrame(
         function_name, source_file, line_number);
   } else {
     VirtualMemoryMapping* mapping =
-        FindOrInsertMappingImpl(state, upid, decoder->mapping_id());
+        FindOrInsertMapping(state, upid, decoder->mapping_id());
     if (!mapping) {
       return std::nullopt;
     }

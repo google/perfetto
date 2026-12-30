@@ -637,6 +637,9 @@ PROFILER_SAMPLE_TABLE = Table(
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
             sql_access=SqlAccess.HIGH_PERF,
         ),
+        C('sampled_address_mapping_id',
+          CppOptional(CppTableId(STACK_PROFILE_MAPPING_TABLE))),
+        C('sampled_address_mapping_offset', CppOptional(CppInt64())),
     ],
     tabledoc=TableDoc(
         doc='''The generic sampler table: one row per sample from any
@@ -674,6 +677,12 @@ PROFILER_SAMPLE_TABLE = Table(
             'counter_set_id':
                 '''References the set of counter values recorded at this
                    sample point in __intrinsic_profiler_counter_set.''',
+            'sampled_address_mapping_id':
+                '''If PERF_SAMPLE_ADDR was enabled, the virtual memory mapping
+                   in stack_profile_mapping containing the sampled address.''',
+            'sampled_address_mapping_offset':
+                '''Byte offset of the sampled address relative to
+                   stack_profile_mapping.start.''',
         }))
 
 CHROME_STACK_SAMPLE_EXTRAS_TABLE = Table(
