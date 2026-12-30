@@ -183,8 +183,7 @@ template <typename Comparator, typename ValueType, typename DataType>
 }
 
 // As Filter, for an Id column, which stores no values: the value at index `i`
-// is `first_id + i`. The interpreter's indices are rows of the whole column,
-// so it passes 0; a window onto the column passes the row it starts at.
+// is `first_id + i`. A window onto the column passes the row it starts at.
 template <typename Comparator, typename ValueType>
 [[nodiscard]] PERFETTO_ALWAYS_INLINE uint32_t* IdentityFilter(
     uint32_t first_id,
@@ -206,38 +205,6 @@ template <typename Comparator, typename ValueType>
   return o_write;
 }
 
-inline PERFETTO_ALWAYS_INLINE uint32_t* StringFilterEq(
-    const StringPool* string_pool,
-    const StringPool::Id* data,
-    const uint32_t* begin,
-    const uint32_t* end,
-    uint32_t* output,
-    const char* val) {
-  std::optional<StringPool::Id> id = string_pool->GetId(base::StringView(val));
-  if (!id) {
-    return output;
-  }
-  static_assert(sizeof(StringPool::Id) == 4, "Id should be 4 bytes");
-  return Filter(reinterpret_cast<const uint32_t*>(data), begin, end, output,
-                id->raw_id(), std::equal_to<>());
-}
-
-inline PERFETTO_ALWAYS_INLINE uint32_t* StringFilterNe(
-    const StringPool* string_pool,
-    const StringPool::Id* data,
-    const uint32_t* begin,
-    const uint32_t* end,
-    uint32_t* output,
-    const char* val) {
-  std::optional<StringPool::Id> id = string_pool->GetId(base::StringView(val));
-  if (!id) {
-    return output + (end - begin);
-  }
-  static_assert(sizeof(StringPool::Id) == 4, "Id should be 4 bytes");
-  return Filter(reinterpret_cast<const uint32_t*>(data), begin, end, output,
-                id->raw_id(), std::not_equal_to<>());
-}
-
 // Sets in `matches` the small strings of `pool` which `matcher` matches, and
 // returns the id below which it covers them all.
 uint32_t MatchSmallStrings(const util::GlobMatcher& matcher,
@@ -253,15 +220,6 @@ uint32_t* StringFilterGlob(const StringPool* string_pool,
                            const uint32_t* end,
                            uint32_t* output);
 
-// Keeps the strings which the regular expression `pattern` matches part of.
-// Nothing matches a pattern which does not compile.
-uint32_t* StringFilterRegex(const StringPool* string_pool,
-                            const StringPool::Id* data,
-                            const char* pattern,
-                            const uint32_t* begin,
-                            const uint32_t* end,
-                            uint32_t* output);
-
 // Keeps the strings which `regex` matches part of.
 uint32_t* StringFilterRegex(const StringPool* string_pool,
                             const StringPool::Id* data,
@@ -269,29 +227,6 @@ uint32_t* StringFilterRegex(const StringPool* string_pool,
                             const uint32_t* begin,
                             const uint32_t* end,
                             uint32_t* output);
-
-// Applies any string operator: an equality, an ordering, GLOB or REGEXP.
-template <typename Op>
-inline PERFETTO_ALWAYS_INLINE uint32_t* FilterStringCompare(
-    const StringPool* string_pool,
-    const StringPool::Id* data,
-    const uint32_t* begin,
-    const uint32_t* end,
-    uint32_t* output,
-    const char* val) {
-  if constexpr (std::is_same_v<Op, Eq>) {
-    return StringFilterEq(string_pool, data, begin, end, output, val);
-  } else if constexpr (std::is_same_v<Op, Ne>) {
-    return StringFilterNe(string_pool, data, begin, end, output, val);
-  } else if constexpr (std::is_same_v<Op, Glob>) {
-    return StringFilterGlob(string_pool, data, val, begin, end, output);
-  } else if constexpr (std::is_same_v<Op, Regex>) {
-    return StringFilterRegex(string_pool, data, val, begin, end, output);
-  } else {
-    return Filter(data, begin, end, output, NullTermStringView(val),
-                  comparators::StringComparator<Op>{string_pool});
-  }
-}
 
 // BitVector membership filter for FilterIn. O(1) per row.
 // Only applicable to Id/Uint32 columns with dense value ranges.
