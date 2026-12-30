@@ -195,6 +195,26 @@ class Simpleperf(TestSuite):
           "perf_cpu_counter","instructions",0,"[NULL]",2000,5000
         '''))
 
+  # Events in the perf clock become trace time without any clock import
+  # error.
+  def test_perf_clock_no_import_errors(self):
+    return DiffTestBlueprint(
+        trace=Path('perf_system_wide_counters.py'),
+        query='''
+        SELECT
+          (SELECT int_value FROM metadata
+           WHERE name = 'trace_time_clock_id') AS trace_time_clock_id,
+          (SELECT COUNT(*) FROM stats
+           WHERE name GLOB 'clock_sync_*' AND severity != 'info'
+             AND value > 0) AS clock_errors,
+          (SELECT COUNT(*) FROM __intrinsic_trace_import_logs) AS import_logs,
+          (SELECT COUNT(*) FROM counter) AS counters;
+        ''',
+        out=Csv('''
+          "trace_time_clock_id","clock_errors","import_logs","counters"
+          10,0,0,4
+        '''))
+
   # simpleperf report -i perf.data --print-event-count --csv
   # The thread name in this trace changes over time. simpleperf shows samples
   # with the old and new name. Perfetto does not support threads changing names,
