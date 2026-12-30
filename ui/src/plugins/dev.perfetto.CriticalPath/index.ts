@@ -166,7 +166,7 @@ export default class implements PerfettoPlugin {
     //    panel passes the utid explicitly.
     ctx.commands.registerCommand({
       id: CRITICAL_PATH_LITE_CMD,
-      name: 'Critical path lite (selected thread state slice)',
+      name: 'Critical path (selected thread state slice)',
       callback: async (utidArg) => {
         const thdInfo = await getThreadInfoForUtidOrSelection(ctx, utidArg);
         if (thdInfo === undefined) {
@@ -208,7 +208,7 @@ export default class implements PerfettoPlugin {
 
     ctx.commands.registerCommand({
       id: CRITICAL_PATH_CMD,
-      name: 'Critical path (selected thread state slice)',
+      name: 'Critical path with slices (selected thread state slice)',
       callback: async (utidArg) => {
         const thdInfo = await getThreadInfoForUtidOrSelection(ctx, utidArg);
         if (thdInfo === undefined) {
@@ -243,7 +243,7 @@ export default class implements PerfettoPlugin {
 
     ctx.commands.registerCommand({
       id: 'dev.perfetto.CriticalPathLite_AreaSelection',
-      name: 'Critical path lite (over area selection)',
+      name: 'Critical path (over area selection)',
       callback: async () => {
         const trackUtid = getFirstUtidOfSelectionOrVisibleWindow(ctx);
         const window = await getTimeSpanOfSelectionOrVisibleWindow(ctx);
@@ -286,7 +286,7 @@ export default class implements PerfettoPlugin {
 
     ctx.commands.registerCommand({
       id: 'dev.perfetto.CriticalPath_AreaSelection',
-      name: 'Critical path  (over area selection)',
+      name: 'Critical path with slices (over area selection)',
       callback: async () => {
         const trackUtid = getFirstUtidOfSelectionOrVisibleWindow(ctx);
         const window = await getTimeSpanOfSelectionOrVisibleWindow(ctx);
