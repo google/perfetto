@@ -161,9 +161,13 @@ class Source {
   virtual bool GetData(RowBatch& out, OperatorState& state) const = 0;
 
   // The next batch, or null when none are left: `scratch` filled by
-  // GetData(), unless the source has a batch of its own. Valid until the next
+  // GetData(), unless the source has batches of its own. Valid until the next
   // call.
-  virtual RowBatch* Next(RowBatch& scratch, OperatorState& state) const {
+  PERFETTO_ALWAYS_INLINE RowBatch* Next(RowBatch& scratch,
+                                        OperatorState& state) const {
+    if (has_own_batches_) {
+      return NextOwnBatch(state);
+    }
     return GetData(scratch, state) ? &scratch : nullptr;
   }
 
@@ -192,6 +196,11 @@ class Source {
  protected:
   Source() = default;
   ~Source() = default;
+
+  // Set by a source with batches of its own, which Next() then returns from
+  // NextOwnBatch() rather than filling its scratch.
+  bool has_own_batches_ = false;
+  virtual RowBatch* NextOwnBatch(OperatorState& state) const;
 };
 
 // Ends the run of the plan's main pipeline, whose source is `source`, clears

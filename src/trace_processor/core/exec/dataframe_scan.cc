@@ -148,6 +148,33 @@ void DataframeWindows::Init(
   }
 }
 
+bool DataframeWindows::LendRows(base::Span<const uint32_t> rows,
+                                RowBatch& out) {
+  if (rows.empty()) {
+    return false;
+  }
+  uint32_t first = rows.b[0];
+  uint32_t last = rows.e[-1];
+  if (last < first || last - first >= kMaxBatchRows) {
+    return false;
+  }
+  auto count = static_cast<uint32_t>(rows.size());
+  positions_.resize(count);
+  uint32_t prev = first;
+  positions_[0] = 0;
+  for (uint32_t i = 1; i < count; ++i) {
+    uint32_t row = rows.b[i];
+    if (row <= prev) {
+      return false;
+    }
+    positions_[i] = row - first;
+    prev = row;
+  }
+  lent().Fill(first, last - first + 1, out);
+  out.mutable_selection().Keep(positions_.span());
+  return true;
+}
+
 void DataframeWindows::Gather(base::Span<const uint32_t> rows,
                               bool rows_outlive_run,
                               Context& context,
@@ -164,9 +191,13 @@ void DataframeWindows::Gather(base::Span<const uint32_t> rows,
       continue;
     }
     uint32_t width = ValueWidth(view.type());
-    // A buffer a batch still holds is left to it: a fresh one is taken.
-    gathered_buffers_[i] = context.TakeBuffer(width);
-    ColumnChunk& chunk = gathered_buffers_[i].chunk();
+    // A buffer a batch still holds is left to it and a fresh one taken.
+    // Otherwise the last one is refilled, as what it lent is now stale.
+    ColumnBuffer& buffer = gathered_buffers_[i];
+    if (!buffer.unshared()) {
+      buffer = context.TakeBuffer(width);
+    }
+    ColumnChunk& chunk = buffer.chunk();
     const BitVector* kept =
         width == sizeof(uint32_t)
             ? GatherColumn<sizeof(uint32_t)>(view, rows, chunk)
