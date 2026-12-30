@@ -88,6 +88,16 @@ class Dataframe {
                      spec.column_specs.data());
   }
 
+  // Creates empty columns matching `specs`, for builders/deserializers.
+  static std::vector<std::shared_ptr<Column>> CreateColumns(
+      base::Span<const ColumnSpec> specs);
+
+  // Constructs an unfinalized Dataframe from pre-populated `columns`.
+  static Dataframe FromColumns(std::vector<std::string> column_names,
+                               std::vector<std::shared_ptr<Column>> columns,
+                               uint32_t row_count,
+                               StringPool* string_pool);
+
   // Movable
   Dataframe(Dataframe&&) = default;
   // Assignment invalidates any current cursor iteration. Typed cursors can
@@ -326,6 +336,13 @@ class Dataframe {
     }
   }
 
+  // Returns the non-column mutation count (row count, index, or replacement
+  // changes).
+  uint64_t non_column_mutations() const { return non_column_mutations_; }
+
+  // Incremented each time this dataframe is move-assigned from another.
+  uint64_t replacement_generation() const { return replacement_generation_; }
+
   // Returns the nullability of a column at the specified index.
   //
   // DO NOT USE: this function only exists for legacy reasons and should not
@@ -358,15 +375,6 @@ class Dataframe {
   }
 
  private:
-  friend class AdhocDataframeBuilder;
-  friend class TypedCursor;
-  friend class ArrowSerializer;
-  friend base::StatusOr<Dataframe> DeserializeFromArrow(
-      const util::TraceBlobViewReader&,
-      StringPool*,
-      const DataframeSpec&,
-      ArrowSparseColumns);
-
   Dataframe(bool finalized,
             std::vector<std::string> column_names,
             std::vector<std::shared_ptr<Column>> columns,

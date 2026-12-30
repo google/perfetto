@@ -702,7 +702,7 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
   plan->rows = dataframe.row_count();
   uint64_t body_cursor = 0;
   for (uint32_t i = 0; i < dataframe.column_count(); ++i) {
-    const auto& column = *dataframe.columns_[i];
+    const auto& column = dataframe.column(i);
     StorageType type = column.storage.type();
     if (type.Is<core::Id>() && id_column_mode_ == IdColumnMode::kOmit) {
       continue;
@@ -714,7 +714,7 @@ base::Status ArrowSerializer::PlanBody(const Dataframe& dataframe,
     Nullability nullability = column.null_storage.nullability();
     bool nullable = IsNullable(nullability);
     bool sparse = IsSparse(nullability);
-    PreparedColumn prepared{i, dataframe.column_names_[i], nullable, type, 0};
+    PreparedColumn prepared{i, dataframe.column_names()[i], nullable, type, 0};
     int64_t null_count = 0;
     if (nullable) {
       null_count =
@@ -881,7 +881,7 @@ base::StatusOr<size_t> ArrowSerializer::Prepare(const Dataframe& dataframe,
     return base::ErrStatus(
         "Arrow serialization requires a finalized dataframe");
   }
-  if (dataframe.string_pool_ != &pool) {
+  if (dataframe.string_pool() != &pool) {
     return base::ErrStatus("String pool does not belong to dataframe");
   }
 
@@ -1016,7 +1016,7 @@ base::Status ArrowSerializer::WriteBody(const Dataframe& dataframe,
                                         const WriteFn& write) {
   uint32_t rows = dataframe.row_count();
   for (const auto& prepared : prepared_columns_) {
-    const auto& column = *dataframe.columns_[prepared.dataframe_column];
+    const auto& column = dataframe.column(prepared.dataframe_column);
     if (prepared.layout == Layout::kAllNull) {
       continue;
     }
@@ -1055,7 +1055,7 @@ base::Status ArrowSerializer::Write(const Dataframe& dataframe,
                                     const WriteFn& write) {
   if (!prepared_dataframe_ || prepared_dataframe_ != &dataframe ||
       !dataframe.finalized() || prepared_string_pool_ != &pool ||
-      dataframe.string_pool_ != &pool ||
+      dataframe.string_pool() != &pool ||
       prepared_mutations_ != dataframe.mutations()) {
     return base::ErrStatus("Dataframe changed after Arrow Prepare");
   }

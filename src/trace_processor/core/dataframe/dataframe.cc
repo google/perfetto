@@ -72,6 +72,21 @@ uint32_t EstimateDistinct(base::FlatHashMapV2<int64_t, uint32_t>& counts,
 
 }  // namespace
 
+// static
+std::vector<std::shared_ptr<Column>> Dataframe::CreateColumns(
+    base::Span<const ColumnSpec> specs) {
+  return CreateColumnVector(specs.data(), static_cast<uint32_t>(specs.size()));
+}
+
+// static
+Dataframe Dataframe::FromColumns(std::vector<std::string> column_names,
+                                 std::vector<std::shared_ptr<Column>> columns,
+                                 uint32_t row_count,
+                                 StringPool* string_pool) {
+  return Dataframe(/*finalized=*/false, std::move(column_names),
+                   std::move(columns), row_count, string_pool);
+}
+
 Dataframe::Dataframe(StringPool* string_pool,
                      uint32_t column_count,
                      const char* const* column_names,

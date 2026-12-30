@@ -254,15 +254,15 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
         Column{Storage{Storage::Id{static_cast<uint32_t>(row_count)}},
                NullStorage::NonNull{}, IdSorted{}, NoDuplicates{}}));
   }
-  Dataframe dataframe(/*finalized=*/false, std::move(column_names_),
-                      std::move(columns), static_cast<uint32_t>(row_count),
-                      string_pool_);
+  Dataframe dataframe =
+      Dataframe::FromColumns(std::move(column_names_), std::move(columns),
+                             static_cast<uint32_t>(row_count), string_pool_);
   if (analyze_) {
     dataframe.Finalize();
   } else {
     dataframe.FinalizeWithoutStatistics();
   }
-  return dataframe;
+  return std::move(dataframe);
 }
 
 Storage AdhocDataframeBuilder::CreateIntegerStorage(

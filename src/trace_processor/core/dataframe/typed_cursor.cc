@@ -83,9 +83,9 @@ void TypedCursor::NextBatch() {
 }
 
 void TypedCursor::PrepareCursorInternal() {
-  last_execution_generation_ = dataframe_->replacement_generation_;
+  last_execution_generation_ = dataframe_->replacement_generation();
   last_execution_mutation_count_ = GetMutations();
-  prepared_finalized_ = dataframe_->finalized_;
+  prepared_finalized_ = dataframe_->finalized();
 
   // The id column holds each row's index, which the cursor outputs.
   std::optional<uint32_t> id_column;
