@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -34,9 +36,8 @@
 namespace perfetto::trace_processor::core {
 namespace internal {
 
-// The capacity should always be a multiple of this value to ensure proper
-// alignment and memory access patterns.
-inline constexpr size_t kFlexVectorCapacityMultiple = 64;
+// Minimum allocation size in bytes when a FlexVector grows from empty.
+inline constexpr size_t kFlexVectorMinGrowthBytes = 64;
 
 // The growth factor when a FlexVector runs out of capacity. This is set to
 // 1.5x to avoid excessive memory usage while still providing a reasonable
@@ -49,11 +50,18 @@ struct GrownFlexVector {
   uint64_t capacity;
 };
 
+// Allocates a new grown buffer for a FlexVector without copying or freeing the
+// old allocation (used for non-trivially-copyable element types).
+GrownFlexVector AllocFlexVector(uint64_t capacity,
+                                uint64_t min_capacity,
+                                size_t width,
+                                size_t align);
+
 // Grows the FlexVector allocation `data`, which holds `capacity` elements of
 // `width` bytes aligned to `align`. The new capacity is at least `min_capacity`
 // and at least kFlexVectorGrowthFactor times the old one. Copies the first
 // `used_bytes` and frees the old allocation. Not a template, so every
-// FlexVector shares one copy of this code.
+// trivially-copyable FlexVector shares one copy of this code.
 GrownFlexVector GrowFlexVector(void* data,
                                uint64_t used_bytes,
                                uint64_t capacity,
@@ -61,43 +69,24 @@ GrownFlexVector GrowFlexVector(void* data,
                                size_t width,
                                size_t align);
 
+// Allocates exact capacity `count` elements of `width` bytes aligned to
+// `align`, or returns nullptr if `count == 0`.
+void* AllocExactFlexVector(uint64_t count, size_t width, size_t align);
+
 }  // namespace internal
 
 // A dynamically resizable vector with aligned memory allocation.
 //
 // FlexVector provides a vector-like container optimized for
-// performance-critical operations. It offers significant advantages over
-// std::vector:
-// 1. Custom memory alignment guarantees for better SIMD performance
-// 2. No initialization of elements (avoids constructors for better performance)
-// 3. Only works with trivially copyable types for simpler memory management
-// 4. Explicit control over memory growth policies
-//
-// Features:
-// - Automatic capacity growth (doubles in capacity when full)
-// - Memory alignment for efficient SIMD operations
-// - Simple API similar to std::vector but for trivially copyable types only
-//
-// Performance characteristics:
-// - Uses aligned memory for better memory access patterns
-// - Provides fast element access with bounds checking in debug mode
-//
-// Usage example:
-//   auto vec = FlexVector<int>::CreateWithCapacity(8);
-//   for (int i = 0; i < 20; ++i) {
-//     vec.push_back(i);  // Will automatically resize when needed
-//   }
+// performance-critical operations:
+// 1. Custom memory alignment guarantees (64-byte SIMD alignment when >= 64B)
+// 2. No initialization of trivially-default-constructible elements on resize
+// 3. Fast memcpy growth for trivially copyable types, placement-move for others
+// 4. Explicit control over memory growth policies (1.5x, zero-alloc when empty)
 template <typename T>
 class FlexVector {
  public:
-  static constexpr size_t kCapacityMultiple =
-      internal::kFlexVectorCapacityMultiple;
   static constexpr double kGrowthFactor = internal::kFlexVectorGrowthFactor;
-
-  static_assert(std::is_trivially_destructible_v<T>,
-                "FlexVector elements must be trivially destructible");
-  static_assert(std::is_trivially_copyable_v<T>,
-                "FlexVector elements must be trivially copyable");
 
   using value_type = T;
   using size_type = uint64_t;
@@ -109,16 +98,29 @@ class FlexVector {
   using iterator = T*;
   using const_iterator = const T*;
 
-  // Default constructor creates an empty vector.
+  // Default constructor creates an empty vector with no allocation.
   FlexVector() = default;
-  ~FlexVector() = default;
+  ~FlexVector() {
+    DestroyRange(data_, size_);
+    base::AlignedFree(data_);
+  }
+
+  FlexVector(const FlexVector&) = delete;
+  FlexVector& operator=(const FlexVector&) = delete;
 
   // Moving leaves `other` empty, as std::vector does.
   FlexVector(FlexVector&& other) noexcept
-      : slab_(std::move(other.slab_)), size_(std::exchange(other.size_, 0)) {}
+      : data_(std::exchange(other.data_, nullptr)),
+        capacity_(std::exchange(other.capacity_, 0)),
+        size_(std::exchange(other.size_, 0)) {}
   FlexVector& operator=(FlexVector&& other) noexcept {
-    slab_ = std::move(other.slab_);
-    size_ = std::exchange(other.size_, 0);
+    if (this != &other) {
+      DestroyRange(data_, size_);
+      base::AlignedFree(data_);
+      data_ = std::exchange(other.data_, nullptr);
+      capacity_ = std::exchange(other.capacity_, 0);
+      size_ = std::exchange(other.size_, 0);
+    }
     return *this;
   }
 
@@ -134,55 +136,69 @@ class FlexVector {
   static FlexVector<T> CopyOf(base::Span<const T> values) {
     FlexVector<T> v = CreateWithSize(values.size());
     if (!values.empty()) {
-      memcpy(v.data(), values.data(), values.size() * sizeof(T));
+      if constexpr (std::is_trivially_copyable_v<T>) {
+        memcpy(v.data(), values.data(), values.size() * sizeof(T));
+      } else {
+        for (uint64_t i = 0; i < values.size(); ++i) {
+          v.data_[i] = values.b[i];
+        }
+      }
     }
     return v;
   }
 
   // Allocates a new FlexVector with the specified initial capacity.
-  //
-  // capacity: Initial capacity (number of elements).
   static FlexVector<T> CreateWithCapacity(uint64_t capacity) {
-    return FlexVector(base::AlignUp(capacity, kCapacityMultiple), 0);
+    return FlexVector(capacity, 0);
   }
 
-  // Allocates a new FlexVector with the specified initial size. The values
-  // are *not* initialized; this is the main reason why this class exists vs
-  // std::vector.
-  //
-  // size: Initial size (number of elements).
+  // Allocates a new FlexVector with the specified initial size. Trivially
+  // default-constructible values are *not* initialized; this is the main
+  // reason why this class exists vs std::vector.
   static FlexVector<T> CreateWithSize(uint64_t size) {
-    return FlexVector(base::AlignUp(size, kCapacityMultiple), size);
+    return FlexVector(size, size);
   }
 
   // Allocates a new FlexVector with `size` elements, all set to `value`.
-  static FlexVector<T> CreateFilled(uint64_t size, T value) {
-    FlexVector<T> v = CreateWithSize(size);
-    std::fill_n(v.data(), size, value);
+  static FlexVector<T> CreateFilled(uint64_t size, const T& value) {
+    FlexVector<T> v = CreateWithCapacity(size);
+    v.push_back_multiple(value, size);
     return v;
   }
 
-  // Adds `value` to the end of the vector.
-  PERFETTO_ALWAYS_INLINE void push_back(T value) {
-    PERFETTO_DCHECK(capacity() % kCapacityMultiple == 0);
-    PERFETTO_DCHECK(size_ <= capacity());
-    if (PERFETTO_UNLIKELY(size_ == capacity())) {
+  // Constructs an element in-place at the end of the vector.
+  template <typename... Args>
+  PERFETTO_ALWAYS_INLINE T& emplace_back(Args&&... args) {
+    PERFETTO_DCHECK(size_ <= capacity_);
+    if (PERFETTO_UNLIKELY(size_ == capacity_)) {
       GrowTo(size_ + 1);
     }
-    slab_[size_++] = value;
+    T* slot = new (data_ + size_) T(std::forward<Args>(args)...);
+    ++size_;
+    return *slot;
+  }
+
+  // Adds `value` to the end of the vector.
+  PERFETTO_ALWAYS_INLINE void push_back(const T& value) { emplace_back(value); }
+  PERFETTO_ALWAYS_INLINE void push_back(T&& value) {
+    emplace_back(std::move(value));
   }
 
   // Adds `count` elements of `value` to the end of the vector.
-  PERFETTO_ALWAYS_INLINE void push_back_multiple(T value, uint64_t count) {
-    PERFETTO_DCHECK(capacity() % kCapacityMultiple == 0);
-    PERFETTO_DCHECK(size_ <= capacity());
-    if (PERFETTO_UNLIKELY(size_ + count > capacity())) {
+  PERFETTO_ALWAYS_INLINE void push_back_multiple(const T& value,
+                                                 uint64_t count) {
+    PERFETTO_DCHECK(size_ <= capacity_);
+    if (PERFETTO_UNLIKELY(size_ + count > capacity_)) {
       GrowTo(size_ + count);
     }
-    // Filled through a local pointer and size: a store through `slab_` could
+    // Filled through a local pointer and size: a store through `data_` could
     // alias `size_`, which would otherwise be written back every element.
-    T* begin = slab_.data() + size_;
-    std::fill(begin, begin + count, value);
+    T* begin = data_ + size_;
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      std::fill(begin, begin + count, value);
+    } else {
+      std::uninitialized_fill_n(begin, count, value);
+    }
     size_ += count;
   }
 
@@ -190,13 +206,17 @@ class FlexVector {
   void append(base::Span<const T> values) {
     reserve(size_ + values.size());
     if (!values.empty()) {
-      memcpy(data() + size_, values.data(), values.size() * sizeof(T));
+      if constexpr (std::is_trivially_copyable_v<T>) {
+        memcpy(data_ + size_, values.data(), values.size() * sizeof(T));
+      } else {
+        std::uninitialized_copy_n(values.data(), values.size(), data_ + size_);
+      }
     }
     size_ += values.size();
   }
 
   // Replaces the contents with `count` copies of `value`.
-  void assign(uint64_t count, T value) {
+  void assign(uint64_t count, const T& value) {
     clear();
     push_back_multiple(value, count);
   }
@@ -206,113 +226,169 @@ class FlexVector {
   PERFETTO_ALWAYS_INLINE void pop_back() {
     PERFETTO_DCHECK(size_ > 0);
     --size_;
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      data_[size_].~T();
+    }
   }
 
   // Provides indexed access to elements with bounds checking in debug mode.
   PERFETTO_ALWAYS_INLINE T& operator[](uint64_t i) {
     PERFETTO_DCHECK(i < size_);
-    return slab_.data()[i];
+    return data_[i];
   }
 
   PERFETTO_ALWAYS_INLINE const T& operator[](uint64_t i) const {
     PERFETTO_DCHECK(i < size_);
-    return slab_.data()[i];
+    return data_[i];
   }
 
   // Clears the vector, resetting its size to zero.
-  void clear() { size_ = 0; }
+  void clear() {
+    DestroyRange(data_, size_);
+    size_ = 0;
+  }
 
   // Ensures capacity for at least `new_capacity` elements. Growth stays
   // amortized: when reallocating, the capacity at least multiplies by
   // `kGrowthFactor`, so interleaving reserve calls with push_backs cannot
   // degrade to quadratic copying.
   void reserve(uint64_t new_capacity) {
-    if (new_capacity > capacity()) {
+    if (new_capacity > capacity_) {
       GrowTo(new_capacity);
     }
   }
 
-  // Resizes the vector to the specified size. If growing, new elements are
-  // uninitialized. Capacity grows as with reserve().
+  // Resizes the vector to the specified size. If growing, trivially
+  // default-constructible elements are uninitialized; non-trivial elements
+  // are value-initialized.
   void resize(uint64_t new_size) {
-    reserve(new_size);
+    if (new_size < size_) {
+      DestroyRange(data_ + new_size, size_ - new_size);
+    } else if (new_size > size_) {
+      reserve(new_size);
+      if constexpr (!std::is_trivially_copyable_v<T> ||
+                    !std::is_trivially_destructible_v<T>) {
+        std::uninitialized_value_construct_n(data_ + size_, new_size - size_);
+      }
+    }
     size_ = new_size;
   }
 
-  // Shrinks the memory allocated by the vector to be as small as possible while
-  // still maintaining the invariants of the class.
+  // Shrinks the memory allocated by the vector to match its size.
   void shrink_to_fit() {
-    if (base::AlignUp(size_, kCapacityMultiple) == capacity()) {
+    if (size_ == capacity_) {
       return;
     }
     if (size_ == 0) {
-      slab_ = Slab<T>::Alloc(0);
-    } else {
-      Slab<T> new_slab =
-          Slab<T>::Alloc(base::AlignUp(size_, kCapacityMultiple));
-      memcpy(new_slab.data(), slab_.data(), size_ * sizeof(T));
-      slab_ = std::move(new_slab);
+      base::AlignedFree(data_);
+      data_ = nullptr;
+      capacity_ = 0;
+      return;
     }
+    T* new_data = static_cast<T*>(
+        internal::AllocExactFlexVector(size_, sizeof(T), alignof(T)));
+    MoveOrCopyAndDestroy(data_, new_data, size_);
+    base::AlignedFree(data_);
+    data_ = new_data;
+    capacity_ = size_;
   }
 
   // Access to the underlying data and size.
-  PERFETTO_ALWAYS_INLINE T* data() { return slab_.data(); }
-  PERFETTO_ALWAYS_INLINE const T* data() const { return slab_.data(); }
+  PERFETTO_ALWAYS_INLINE T* data() { return data_; }
+  PERFETTO_ALWAYS_INLINE const T* data() const { return data_; }
   PERFETTO_ALWAYS_INLINE uint64_t size() const { return size_; }
-  PERFETTO_ALWAYS_INLINE bool empty() const { return size() == 0; }
+  PERFETTO_ALWAYS_INLINE bool empty() const { return size_ == 0; }
   PERFETTO_ALWAYS_INLINE base::Span<T> mutable_span() {
-    return base::Span<T>(data(), data() + size());
+    return base::Span<T>(data_, data_ + size_);
   }
   PERFETTO_ALWAYS_INLINE base::Span<const T> span() const {
-    return base::Span<const T>(data(), data() + size());
+    return base::Span<const T>(data_, data_ + size_);
   }
   operator base::Span<const T>() const { return span(); }
 
   // Iterators for range-based for loops.
-  PERFETTO_ALWAYS_INLINE const T* begin() const { return slab_.data(); }
-  PERFETTO_ALWAYS_INLINE const T* end() const { return slab_.data() + size_; }
-  PERFETTO_ALWAYS_INLINE T* begin() { return slab_.data(); }
-  PERFETTO_ALWAYS_INLINE T* end() { return slab_.data() + size_; }
+  PERFETTO_ALWAYS_INLINE const T* begin() const { return data_; }
+  PERFETTO_ALWAYS_INLINE const T* end() const { return data_ + size_; }
+  PERFETTO_ALWAYS_INLINE T* begin() { return data_; }
+  PERFETTO_ALWAYS_INLINE T* end() { return data_ + size_; }
 
   PERFETTO_ALWAYS_INLINE const T& back() const {
     PERFETTO_DCHECK(!empty());
-    return slab_.data()[size_ - 1];
+    return data_[size_ - 1];
   }
   PERFETTO_ALWAYS_INLINE T& back() {
     PERFETTO_DCHECK(!empty());
-    return slab_.data()[size_ - 1];
+    return data_[size_ - 1];
   }
 
   // Returns the current capacity (maximum size without reallocation).
-  PERFETTO_ALWAYS_INLINE uint64_t capacity() const { return slab_.size(); }
+  PERFETTO_ALWAYS_INLINE uint64_t capacity() const { return capacity_; }
 
   // Transfers the backing allocation with its logical size. Any spare capacity
   // remains allocated but is no longer part of the returned slab's size.
   Slab<T> TakeSlab() && {
-    slab_.Truncate(size_);
-    size_ = 0;
-    return std::move(slab_);
+    static_assert(std::is_trivially_copyable_v<T> &&
+                  std::is_trivially_destructible_v<T>);
+    capacity_ = 0;
+    return Slab<T>(std::exchange(data_, nullptr), std::exchange(size_, 0));
   }
 
  private:
-  // Constructor used by Alloc.
   explicit FlexVector(uint64_t capacity, uint64_t size)
-      : slab_(Slab<T>::Alloc(capacity)), size_(size) {}
-
-  // Grows the capacity to at least `min_capacity`, and by at least
-  // kGrowthFactor. The work happens in GrowFlexVector(), which every T shares.
-  PERFETTO_NO_INLINE void GrowTo(uint64_t min_capacity) {
-    uint64_t old_capacity = slab_.size();
-    internal::GrownFlexVector grown = internal::GrowFlexVector(
-        slab_.Release(), size_ * sizeof(T), old_capacity, min_capacity,
-        sizeof(T), alignof(T));
-    slab_.Adopt(static_cast<T*>(grown.data), grown.capacity);
+      : data_(static_cast<T*>(
+            internal::AllocExactFlexVector(capacity, sizeof(T), alignof(T)))),
+        capacity_(capacity),
+        size_(size) {
+    if constexpr (!std::is_trivially_copyable_v<T> ||
+                  !std::is_trivially_destructible_v<T>) {
+      std::uninitialized_value_construct_n(data_, size_);
+    }
   }
 
-  // The underlying memory slab.
-  Slab<T> slab_;
+  static void DestroyRange(T* ptr, uint64_t count) {
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      std::destroy_n(ptr, count);
+    } else {
+      base::ignore_result(ptr, count);
+    }
+  }
 
-  // Current number of elements.
+  static void MoveOrCopyAndDestroy(T* src, T* dst, uint64_t count) {
+    if (count == 0) {
+      return;
+    }
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      memcpy(dst, src, count * sizeof(T));
+    } else {
+      for (uint64_t i = 0; i < count; ++i) {
+        new (dst + i) T(std::move(src[i]));
+        src[i].~T();
+      }
+    }
+  }
+
+  // Grows the capacity to at least `min_capacity`, and by at least
+  // kGrowthFactor.
+  PERFETTO_NO_INLINE void GrowTo(uint64_t min_capacity) {
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      internal::GrownFlexVector grown =
+          internal::GrowFlexVector(data_, size_ * sizeof(T), capacity_,
+                                   min_capacity, sizeof(T), alignof(T));
+      data_ = static_cast<T*>(grown.data);
+      capacity_ = grown.capacity;
+    } else {
+      internal::GrownFlexVector grown = internal::AllocFlexVector(
+          capacity_, min_capacity, sizeof(T), alignof(T));
+      T* new_data = static_cast<T*>(grown.data);
+      MoveOrCopyAndDestroy(data_, new_data, size_);
+      base::AlignedFree(data_);
+      data_ = new_data;
+      capacity_ = grown.capacity;
+    }
+  }
+
+  T* data_ = nullptr;
+  uint64_t capacity_ = 0;
   uint64_t size_ = 0;
 };
 

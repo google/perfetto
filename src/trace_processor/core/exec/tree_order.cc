@@ -148,7 +148,7 @@ bool ParentsInOrder(const ColumnView& ids,
                     uint32_t* out) {
   if (!ids.kind().Is<ColumnView::SequenceColumn>() || ids.validity() ||
       !selection.prefix() || ids.start() != start ||
-      parents.kind().Is<ColumnView::VariantColumn>() ||
+      !parents.kind().Is<ColumnView::FlatColumn>() ||
       !parents.type().Is<Uint32>()) {
     return false;
   }
