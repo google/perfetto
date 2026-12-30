@@ -58,11 +58,9 @@ base::StatusOr<std::unique_ptr<PhysicalPlan>> BindAndLower(
     LogicalPlan plan,
     bool require_table_stamp,
     const ExecutionContext& ctx,
-    LoweringContext::SparseOutputs sparse_outputs,
     LoweringContext::SortedOutputs sorted_outputs) {
   LoweringContext lowering;
   lowering.pool = ctx.pool;
-  lowering.sparse_outputs = sparse_outputs;
   lowering.sorted_outputs = sorted_outputs;
   ASSIGN_OR_RETURN(
       BoundPlan bound,
@@ -109,7 +107,6 @@ base::StatusOr<BatchIterator> PreparedStatement::Execute(
     const ExecutionContext& ctx) const& {
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(ClonePlan(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::ExpandSparse{},
                                 LoweringContext::CopySorted{}));
   return BatchIterator(std::move(physical));
 }
@@ -118,7 +115,6 @@ base::StatusOr<BatchIterator> PreparedStatement::Execute(
     const ExecutionContext& ctx) && {
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(std::move(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::ExpandSparse{},
                                 LoweringContext::CopySorted{}));
   return BatchIterator(std::move(physical));
 }
@@ -127,7 +123,6 @@ base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
     const ExecutionContext& ctx) const& {
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(ClonePlan(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::LendSparse{},
                                 LoweringContext::SortedInPlace{}));
   return RowIterator(std::move(physical));
 }
@@ -136,7 +131,6 @@ base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
     const ExecutionContext& ctx) && {
   ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
                    BindAndLower(std::move(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::LendSparse{},
                                 LoweringContext::SortedInPlace{}));
   return RowIterator(std::move(physical));
 }

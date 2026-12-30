@@ -30,7 +30,6 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/exec/assert_type.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/limit.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -51,65 +50,6 @@ void Describe(const LoweredStep& step, ex::StepColumns* out) {
 // them in place.
 bool Holds(const LoweredStep& step) {
   return !std::holds_alternative<ex::Transform*>(step);
-}
-
-// Puts an Expand in front of each step which needs a `sparse` column of the
-// source laid out, as late as it can be: a step reading the column but not
-// sparse, or any operator which does not keep sparse columns, as one holds or
-// rebuilds its batches. The columns still sparse after the steps are expanded
-// for `outputs`, or all of them if it is null, unless `mode` is kLend and
-// `outputs` is known.
-void PlaceExpands(core::ObjectArena& arena,
-                  std::vector<uint32_t> sparse,
-                  const std::vector<uint32_t>* outputs,
-                  LoweringContext::SparseOutputs mode,
-                  std::vector<LoweredStep>* steps) {
-  if (sparse.empty()) {
-    return;
-  }
-  std::vector<LoweredStep> placed;
-  for (LoweredStep& step : *steps) {
-    core::FlexVector<uint32_t> expand;
-    ex::StepColumns columns;
-    Describe(step, &columns);
-    if (Holds(step) && !columns.keeps_sparse) {
-      expand = core::FlexVector<uint32_t>::CopyOf(sparse);
-      sparse.clear();
-    } else {
-      for (auto it = sparse.begin(); it != sparse.end();) {
-        bool reads = std::find(columns.reads.begin(), columns.reads.end(),
-                               *it) != columns.reads.end();
-        bool lent =
-            std::find(columns.reads_sparse.begin(), columns.reads_sparse.end(),
-                      *it) != columns.reads_sparse.end();
-        if (reads && !lent) {
-          expand.push_back(*it);
-          it = sparse.erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
-    if (!expand.empty()) {
-      placed.emplace_back(arena.New<ex::Expand>(std::move(expand)));
-    }
-    placed.push_back(step);
-  }
-  if (outputs && mode.Is<LoweringContext::LendSparse>()) {
-    *steps = std::move(placed);
-    return;
-  }
-  core::FlexVector<uint32_t> expand;
-  for (uint32_t column : sparse) {
-    if (!outputs ||
-        std::find(outputs->begin(), outputs->end(), column) != outputs->end()) {
-      expand.push_back(column);
-    }
-  }
-  if (!expand.empty()) {
-    placed.emplace_back(arena.New<ex::Expand>(std::move(expand)));
-  }
-  *steps = std::move(placed);
 }
 
 // Tells each operator which columns of its input no later step reads, so an
@@ -335,10 +275,6 @@ void Lowering::SetSource(core::exec::Source* source) {
   input_ = source;
 }
 
-void Lowering::SetSparseColumns(std::vector<uint32_t> columns) {
-  sparse_columns_ = std::move(columns);
-}
-
 void Lowering::AddOperator(ex::Transform* step) {
   operators_.emplace_back(step);
 }
@@ -414,8 +350,6 @@ const ex::Pipeline* Lowering::Build(const std::vector<uint32_t>* outputs) {
     }
   }
   core::ObjectArena& arena = plan_->out_->arena_;
-  PlaceExpands(arena, std::move(sparse_columns_), outputs,
-               context().sparse_outputs, &operators_);
   SetUnreadColumns(*source_columns_, outputs, &operators_);
   // Cut at each breaker, which the pipeline so far ends in.
   ex::Pipelines& pipelines = plan_->out_->pipelines_;

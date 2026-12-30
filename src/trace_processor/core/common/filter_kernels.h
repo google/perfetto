@@ -443,20 +443,6 @@ inline PERFETTO_ALWAYS_INLINE void SmallValueEqualRange(
   range.e = in_bounds ? k + 1 : range.b;
 }
 
-// Where the value of row `index` is stored in a sparse chunk, or UINT32_MAX
-// if it is null. `popcount[w]` is the count of set bits before word `w` of
-// `bv`.
-[[nodiscard]] inline PERFETTO_ALWAYS_INLINE uint32_t
-SparseStorageIndex(uint32_t index,
-                   const ChunkBits* bv,
-                   const uint32_t* popcount) {
-  if (!bv->is_set(index)) {
-    return std::numeric_limits<uint32_t>::max();
-  }
-  return static_cast<uint32_t>(popcount[index / 64] +
-                               bv->count_set_bits_until_in_word(index));
-}
-
 // A column of an index, as SearchIndexEqual reads it. Built once by whoever
 // searches the index, rather than for every search.
 struct IndexColumn {

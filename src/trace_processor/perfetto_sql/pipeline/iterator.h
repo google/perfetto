@@ -126,20 +126,6 @@ PERFETTO_NO_INLINE void ReadCellSlow(const core::exec::ColumnView& view,
       }
       cb.OnCell(view.Index(row));
       return;
-    case ColumnView::Kind::GetTypeIndex<ColumnView::SparseColumn>(): {
-      uint32_t idx = view.Index(row);
-      if (!view.validity()->is_set(idx)) {
-        cb.OnCell(nullptr);
-        return;
-      }
-      uint32_t slot = view.validity()->CountSetBitsBefore(idx);
-      if (!view.sparse_data()) {
-        cb.OnCell(slot);
-        return;
-      }
-      DispatchStored(view.type(), view.sparse_data(), slot, pool, cb);
-      return;
-    }
     case ColumnView::Kind::GetTypeIndex<ColumnView::VariantColumn>(): {
       using core::exec::Variant;
       Variant cell = view.At<Variant>(row);

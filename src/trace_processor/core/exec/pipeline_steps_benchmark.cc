@@ -26,7 +26,6 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/assert_type.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -102,15 +101,7 @@ void Run(benchmark::State& state,
   DataframeScan scan({&df.column(kId), &df.column(kParent), &df.column(kValue),
                       &df.column(kSmall)},
                      df.row_count(), direction);
-  // The scan lends parent_id sparse: lay it out before the steps, as lowering
-  // would.
   FlexVector<Pipeline::Step> steps = make();
-  if (!steps.empty() || breaker) {
-    FlexVector<Pipeline::Step> expanded = {
-        arena.New<Expand>(FlexVector<uint32_t>{kParent})};
-    expanded.append(steps);
-    steps = std::move(expanded);
-  }
   const Source* pipeline = arena.New<Pipeline>(scan, std::move(steps));
   if (breaker) {
     uint32_t id =

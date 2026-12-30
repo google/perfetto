@@ -29,7 +29,6 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
@@ -240,9 +239,6 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
                      Forwards{});
   Context context;
   OperatorState* scan_state = scan.MakeState(context);
-  // The scan lends the nullable parents sparse, so they are laid out first.
-  Expand expand({1});
-  OperatorState* expand_state = expand.MakeState(context);
   TreeNumberNodes op(0, 1, "TREE");
   OperatorState* state = op.MakeState(context);
 
@@ -251,7 +247,6 @@ TEST(TreeNumberNodesTest, AScannedIdColumnIsItsOwnNumbering) {
   uint32_t row = 0;
   uint32_t batches = 0;
   while (scan.GetData(in, *scan_state)) {
-    ASSERT_TRUE(expand.Process(in, *expand_state));
     ASSERT_TRUE(test::ProcessCopy(op, in, out, *state));
     std::vector<uint32_t> nodes = test::ReadColumn<uint32_t>(out, 2);
     std::vector<uint32_t> parents = test::ReadColumn<uint32_t>(out, 3);

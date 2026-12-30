@@ -30,7 +30,6 @@
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/assert_type.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/expression.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/functions.h"
@@ -360,10 +359,6 @@ std::string PipelineFormatter::TransformString(const Transform& transform) {
           StepString(program, static_cast<uint32_t>(program.steps.size() - 1));
     }
     return "Filter(" + out + ")";
-  }
-  if (transform.Is<Expand>()) {
-    return "Expand(" + Columns(static_cast<const Expand&>(transform).columns_) +
-           ")";
   }
   if (transform.Is<NullColumn>()) {
     const auto& null = static_cast<const NullColumn&>(transform);

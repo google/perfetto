@@ -39,7 +39,6 @@
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
-#include "src/trace_processor/core/exec/expand.h"
 #include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/pipeline.h"
@@ -262,9 +261,6 @@ class SearchScansDiffTest : public ::testing::Test {
     out.scan = arena_.New<DataframeScan>(std::move(columns), df_->row_count(),
                                          Forwards{});
     FlexVector<Pipeline::Step> steps;
-    if (!sparse.empty()) {
-      steps.push_back(arena_.New<Expand>(std::move(sparse)));
-    }
     if (!conditions.empty()) {
       steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_,
                                          std::vector<ExprProgram>()));
@@ -393,17 +389,6 @@ class SearchScansDiffTest : public ::testing::Test {
       ++sorted_scans_;
     }
     FlexVector<Pipeline::Step> steps;
-    // A scan lends nullable columns sparse; lay them out before anything
-    // reads them, as lowering would.
-    FlexVector<uint32_t> sparse;
-    for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
-      if (!df_->column(i).null_storage.nullability().Is<NonNull>()) {
-        sparse.push_back(i);
-      }
-    }
-    if (!sparse.empty()) {
-      steps.push_back(arena_.New<Expand>(std::move(sparse)));
-    }
     if (!conditions.empty()) {
       steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_,
                                          std::vector<ExprProgram>()));
@@ -599,15 +584,11 @@ TEST_F(SearchScansDiffTest, IndexScanFindsInLists) {
   std::vector<uint32_t> sparse;
   for (uint32_t i = 0; i < df_->column_names().size(); ++i) {
     columns.push_back(&df_->column(i));
-    if (!df_->column(i).null_storage.nullability().Is<NonNull>()) {
-      sparse.push_back(i);
-    }
   }
   // The sorted ids of the rows `scan`, followed by `conditions`, keeps.
   auto ids = [&](const Source& scan, FlexVector<Filter::Condition> conditions,
                  base::Span<const ParamValue> params) {
     FlexVector<Pipeline::Step> steps;
-    steps.push_back(arena_.New<Expand>(FlexVector<uint32_t>::CopyOf(sparse)));
     if (!conditions.empty()) {
       steps.push_back(arena_.New<Filter>(std::move(conditions), &pool_,
                                          std::vector<ExprProgram>()));

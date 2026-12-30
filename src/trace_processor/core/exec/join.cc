@@ -312,8 +312,6 @@ void Join::DescribeColumns(StepColumns* out) const {
   out->keeps = StepColumns::KeepAll{};
   out->added = static_cast<uint32_t>(spec_.outputs.size());
   out->reads = FlexVector<uint32_t>::CopyOf(spec_.probe_keys);
-  // Batches are passed on as they are, so sparse columns needn't be expanded.
-  out->keeps_sparse = true;
 }
 
 OperatorState* Join::MakeState(Context& context) const {

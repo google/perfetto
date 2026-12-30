@@ -18321,7 +18321,6 @@ filegroup {
         "src/trace_processor/core/exec/assert_type.cc",
         "src/trace_processor/core/exec/column_chunk.cc",
         "src/trace_processor/core/exec/dataframe_scan.cc",
-        "src/trace_processor/core/exec/expand.cc",
         "src/trace_processor/core/exec/expression.cc",
         "src/trace_processor/core/exec/filter.cc",
         "src/trace_processor/core/exec/functions.cc",

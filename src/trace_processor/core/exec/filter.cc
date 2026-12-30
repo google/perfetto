@@ -308,34 +308,6 @@ PERFETTO_NO_INLINE Rows KeepGlobMatches(const ColumnView& column,
   return r;
 }
 
-// Copies the values of a sparse `column` at the rows kept, none of which is
-// null, into `values` at each row, and views them as a flat column.
-template <uint32_t kWidth>
-PERFETTO_NO_INLINE std::pair<ColumnView, Rows>
-GatherSparse(const ColumnView& column, Rows r, uint8_t* values) {
-  r = MaybeMaterialize(r);
-  const auto* packed = static_cast<const uint8_t*>(column.sparse_data());
-  // Locals: the bytes written could otherwise alias any of them.
-  const uint32_t* rows = r.rows;
-  uint32_t count = r.count;
-  uint32_t start = column.start();
-  const ChunkBits* validity = column.validity();
-  uint32_t popcount[kChunkSize / 64];
-  validity->PrefixPopcountInto(popcount);
-  for (uint32_t i = 0; i < count; ++i) {
-    uint32_t row = rows[i];
-    uint32_t slot = filter::SparseStorageIndex(start + row, validity, popcount);
-    uint8_t* value = values + uint64_t{row} * kWidth;
-    if (packed) {
-      memcpy(value, packed + uint64_t{slot} * kWidth, kWidth);
-    } else {
-      // A sparse column with no storage holds its slots.
-      memcpy(value, &slot, sizeof(slot));
-    }
-  }
-  return {ColumnView::Reference(column.type(), values), r};
-}
-
 // Writes the values of a sequence at the rows kept into `values` at each row,
 // and views them as a flat column. Contiguous rows stay contiguous, so the
 // comparison can still filter them as a range.
@@ -384,14 +356,7 @@ PERFETTO_NO_INLINE Rows ApplySlow(const ColumnView& lent,
     return r;
   }
   ColumnView column = lent;
-  if (lent.kind().Is<ColumnView::SparseColumn>()) {
-    auto* values = reinterpret_cast<uint8_t*>(sparse_values);
-    auto gathered = ValueWidth(lent.type()) == sizeof(uint32_t)
-                        ? GatherSparse<sizeof(uint32_t)>(lent, r, values)
-                        : GatherSparse<sizeof(uint64_t)>(lent, r, values);
-    column = gathered.first;
-    r = gathered.second;
-  } else if (lent.kind().Is<ColumnView::SequenceColumn>()) {
+  if (lent.kind().Is<ColumnView::SequenceColumn>()) {
     column =
         GatherSequence(lent, r, reinterpret_cast<uint32_t*>(sparse_values));
   }
@@ -416,14 +381,8 @@ Filter::Filter(FlexVector<Condition> conditions,
 
 void Filter::DescribeColumns(StepColumns* out) const {
   DescribeReads(programs_, out);
-  // A column a program reads too is expanded for it.
-  size_t expanded = out->reads.size();
   for (const Condition& condition : conditions_) {
     out->reads.push_back(condition.column);
-    if (std::find(out->reads.begin(), out->reads.begin() + expanded,
-                  condition.column) == out->reads.begin() + expanded) {
-      out->reads_sparse.push_back(condition.column);
-    }
   }
 }
 

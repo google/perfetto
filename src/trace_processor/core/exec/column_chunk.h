@@ -96,11 +96,7 @@ class ColumnView {
   struct SequenceColumn {};
   // `data()` is a Variant array and `type()` is meaningless.
   struct VariantColumn {};
-  // Values only for the rows `validity()` has set, stored in row order: a row's
-  // value is at the count of set bits before it. Only Expand reads one.
-  struct SparseColumn {};
-  using Kind =
-      base::TypeSet<FlatColumn, SequenceColumn, VariantColumn, SparseColumn>;
+  using Kind = base::TypeSet<FlatColumn, SequenceColumn, VariantColumn>;
 
   // How a cell of the view is read, settled when the view is made: a flat
   // column of each type, with or without validity, a sequence with no null
@@ -160,21 +156,6 @@ class ColumnView {
     return view;
   }
 
-  // A sparse column, as a dataframe stores it. `data` is null for an Id
-  // column, whose values are their positions in storage.
-  static ColumnView Sparse(StorageType type,
-                           const void* data,
-                           const ChunkBits* validity,
-                           uint32_t start = 0) {
-    ColumnView view;
-    view.type_ = type;
-    view.kind_ = SparseColumn{};
-    view.data_ = data;
-    view.validity_ = validity;
-    view.start_ = start;
-    return view;
-  }
-
   Kind kind() const { return kind_; }
   Layout layout() const { return layout_; }
   StorageType type() const { return type_; }
@@ -200,7 +181,6 @@ class ColumnView {
     } else {
       PERFETTO_DCHECK(!kind_.Is<SequenceColumn>());
     }
-    PERFETTO_DCHECK(!kind_.Is<SparseColumn>());
     return static_cast<const T*>(data_)[index];
   }
 
@@ -209,22 +189,13 @@ class ColumnView {
     return !validity_ || validity_->is_set(start_ + row);
   }
 
-  // The values the window is onto, one per row. Not for a sparse column.
-  const void* data() const {
-    PERFETTO_DCHECK(!kind_.Is<SparseColumn>());
-    return data_;
-  }
+  // The values the window is onto, one per row.
+  const void* data() const { return data_; }
 
   // The values of a flat or variant column, from the batch's first row.
   template <typename T>
   const T* Values() const {
     return static_cast<const T*>(data()) + start_;
-  }
-
-  // The values of a sparse column.
-  const void* sparse_data() const {
-    PERFETTO_DCHECK(kind_.Is<SparseColumn>());
-    return data_;
   }
 
   // Which stored values are there, or null when they all are.
@@ -276,25 +247,15 @@ struct ColumnShape {
 };
 
 // Whether two batches' views of a column can be combined. A sequence and a
-// stored Uint32 hold the same values: gathering turns one into the other. A
-// sparse chunk and a flat chunk of the same type also represent the same
-// logical column.
+// stored Uint32 hold the same values: gathering turns one into the other.
 inline bool SameLogicalType(const ColumnShape& a, const ColumnShape& b) {
   auto is_uint32 = [](const ColumnShape& shape) {
     return (shape.kind.Is<ColumnView::FlatColumn>() ||
-            shape.kind.Is<ColumnView::SequenceColumn>() ||
-            shape.kind.Is<ColumnView::SparseColumn>()) &&
+            shape.kind.Is<ColumnView::SequenceColumn>()) &&
            shape.type.Is<Uint32>();
   };
   if (is_uint32(a) && is_uint32(b)) {
     return true;
-  }
-  auto is_typed = [](const ColumnShape& shape) {
-    return shape.kind.Is<ColumnView::FlatColumn>() ||
-           shape.kind.Is<ColumnView::SparseColumn>();
-  };
-  if (is_typed(a) && is_typed(b)) {
-    return a.type == b.type;
   }
   return a.kind == b.kind &&
          (a.kind.Is<ColumnView::VariantColumn>() || a.type == b.type);
