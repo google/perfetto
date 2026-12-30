@@ -237,8 +237,7 @@ TEST(SymbolizeDatabaseTest,
   EXPECT_EQ(result.failed_mappings[0].frames_without_symbols, 2u);
   auto summary = FormatSymbolizationSummary(result, false, false);
   EXPECT_THAT(summary,
-              testing::HasSubstr(
-                  "4 of 6 frames symbolized, 2 could not be symbolized"));
+              testing::HasSubstr("4/6 frames symbolized (2 unresolved)"));
   EXPECT_THAT(summary, testing::Not(testing::HasSubstr(first.path())));
   EXPECT_THAT(FormatSymbolizationSummary(result, true, false),
               testing::HasSubstr("binary found, but it has no symbol"));
@@ -267,26 +266,24 @@ TEST(SymbolizeDatabaseTest, MissingSourcesStillCountAllFrames) {
   EXPECT_EQ(result.failed_mappings[0].frame_count, 2u);
   EXPECT_EQ(result.failed_mappings[0].frames_without_symbols, 0u);
   EXPECT_THAT(FormatSymbolizationSummary(result, false, false),
-              testing::HasSubstr(
-                  "0 of 2 frames symbolized, 2 could not be symbolized"));
+              testing::HasSubstr("0/2 frames symbolized (2 unresolved)"));
   // Both reports must tell the reader how to get something searched.
   EXPECT_THAT(FormatSymbolizationSummary(result, false, false),
-              testing::HasSubstr("enable automatic symbol path discovery"));
+              testing::HasSubstr("--no-auto-symbol-paths"));
   std::string verbose = FormatSymbolizationSummary(result, true, false);
-  EXPECT_THAT(verbose, testing::HasSubstr("To fix this:"));
-  EXPECT_THAT(verbose, testing::HasSubstr("pass --symbol-paths"));
-  EXPECT_THAT(verbose,
-              testing::HasSubstr("enable automatic symbol path discovery"));
+  EXPECT_THAT(verbose, testing::HasSubstr("Hints:"));
+  EXPECT_THAT(verbose, testing::HasSubstr("--symbol-paths"));
+  EXPECT_THAT(verbose, testing::HasSubstr("--no-auto-symbol-paths"));
 }
 
 TEST(SymbolizeDatabaseTest, SuccessfulAndEmptySummariesAreVisible) {
   SymbolizerResult result;
   EXPECT_EQ(FormatSymbolizationSummary(result, false, false),
-            "Symbolization: no native frames to symbolize.\n");
+            "Symbolization: no native frames.\n");
   result.successful_mappings.push_back(
       {"lib.so", "build-id", "/symbols/lib.so", 5, {}});
   EXPECT_EQ(FormatSymbolizationSummary(result, false, false),
-            "Symbolization: all 5 frames symbolized.\n");
+            "Symbolization: 5/5 frames symbolized.\n");
   EXPECT_THAT(FormatSymbolizationSummary(result, true, false),
               testing::HasSubstr("/symbols/lib.so"));
 }
@@ -322,15 +319,14 @@ TEST(SymbolizeDatabaseTest, DebuginfodOutcomesAreReportedLikePaths) {
        0});
 
   std::string summary = FormatSymbolizationSummary(result, false, false);
-  EXPECT_THAT(summary, testing::HasSubstr("2 of 5 frames symbolized"));
-  EXPECT_THAT(summary, testing::HasSubstr("  Debuginfod: 1 downloaded, "
-                                          "1 not found on any server, "
+  EXPECT_THAT(summary, testing::HasSubstr("2/5 frames symbolized"));
+  EXPECT_THAT(summary, testing::HasSubstr("  debuginfod: 1 downloaded, "
+                                          "1 not found, "
                                           "1 failed\n"));
-  EXPECT_THAT(summary, testing::HasSubstr("no usable symbols in the searched "
-                                          "paths or servers"));
+  EXPECT_THAT(summary,
+              testing::HasSubstr("symbols not found in paths or debuginfod"));
   EXPECT_THAT(summary, testing::HasSubstr("hint: debuginfod server "
-                                          "http://down.example could not be "
-                                          "reached"));
+                                          "unreachable: http://down.example"));
   EXPECT_THAT(summary, testing::HasSubstr("hint: debuginfod: invalid debug "
                                           "file (http://bad.example)\n"));
   EXPECT_THAT(summary, testing::HasSubstr("hint: debuginfod: The requested "
@@ -351,7 +347,7 @@ TEST(SymbolizeDatabaseTest, DebuginfodOutcomesAreReportedLikePaths) {
 
   result.debuginfod.enabled = false;
   EXPECT_THAT(FormatSymbolizationSummary(result, false, false),
-              testing::HasSubstr("pass --debuginfod"));
+              testing::HasSubstr("--debuginfod"));
 }
 }  // namespace
 }  // namespace perfetto::profiling

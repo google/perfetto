@@ -126,9 +126,7 @@ base::Status TraceToBundle(const std::string& input_file_path,
   if (enrich_result.error ==
       trace_processor::util::EnrichmentError::kExplicitMapsFailed) {
     return base::ErrStatus(
-        "bundle: one or more explicitly-provided ProGuard/R8 maps could not "
-        "be read; see the details above. Refusing to produce a bundle without "
-        "the requested deobfuscation data.");
+        "bundle: failed to read explicit ProGuard/R8 map(s)");
   }
 
   progress.Update("Writing bundle");

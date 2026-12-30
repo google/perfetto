@@ -466,7 +466,7 @@ TEST_F(TraceconvShellBundleTest, BundleFuncgraphWithoutKallsymsGuidesUser) {
   // The user must be pointed at symbolize_ksyms, with the config and doc.
   EXPECT_THAT(stderr_text, HasSubstr("symbolize_ksyms: true"));
   EXPECT_THAT(stderr_text, HasSubstr("function_graph"));
-  EXPECT_THAT(stderr_text, HasSubstr("re-record"));
+  EXPECT_THAT(stderr_text, HasSubstr("Re-record"));
   EXPECT_THAT(stderr_text, HasSubstr("symbolization#ftrace"));
 }
 #endif  // !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
@@ -531,7 +531,7 @@ TEST_F(TraceconvShellBundleTest, BundleUnsymbolizedFramesSucceedsWithWarning) {
   // No symbols were found, so no symbols.pb member is expected.
   EXPECT_FALSE(members.count("symbols.pb"));
 
-  EXPECT_THAT(stderr_text, HasSubstr("could not be symbolized"));
+  EXPECT_THAT(stderr_text, HasSubstr("unresolved"));
   EXPECT_THAT(stderr_text, HasSubstr("--symbol-paths"));
 }
 #endif  // !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
@@ -551,7 +551,7 @@ TEST_F(TraceconvShellBundleTest, BundleNoSymbolPathsConfiguredExplainsFix) {
   ASSERT_EQ(invoker.Run(), 0);
   std::string stderr_text = capture.Get();
 
-  EXPECT_THAT(stderr_text, HasSubstr("no symbol paths were searched"));
+  EXPECT_THAT(stderr_text, HasSubstr("no symbol paths searched"));
   EXPECT_THAT(stderr_text, HasSubstr("--symbol-paths"));
   // PERFETTO_BINARY_PATH is a hidden feature and must not be surfaced in
   // bundle's guidance.
