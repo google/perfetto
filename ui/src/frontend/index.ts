@@ -150,8 +150,10 @@ function setupContentSecurityPolicy() {
     'ws://127.0.0.1:9001', // Ditto, for the websocket RPC.
     'ws://127.0.0.1:9167', // For Web Device Proxy.
   ];
-  if (CSP_WS_PERMISSIVE_PORT.get()) {
-    const route = Router.parseUrl(window.location.href);
+  const route = Router.parseUrl(window.location.href);
+  if (route.args.rpc_base) {
+    rpcPolicy = [window.location.origin];
+  } else if (CSP_WS_PERMISSIVE_PORT.get()) {
     if (/^\d+$/.exec(route.args.rpc_port ?? '')) {
       rpcPolicy = [
         `http://127.0.0.1:${route.args.rpc_port}`,
@@ -544,6 +546,10 @@ function onWindowLoaded() {
 // user what to do in this case.
 function maybeChangeRpcPortFromFragment() {
   const route = Router.parseUrl(window.location.href);
+  if (route.args.rpc_base) {
+    HttpRpcEngine.rpcBase = route.args.rpc_base;
+    return;
+  }
   if (route.args.rpc_port !== undefined) {
     if (!CSP_WS_PERMISSIVE_PORT.get()) {
       showModal({

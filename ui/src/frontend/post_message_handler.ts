@@ -23,6 +23,7 @@ import {parseAppState} from '../core/state_serialization';
 import {BUCKET_NAME, isValidGcsFileName} from '../base/gcs_uploader';
 import {toArrayBuffer} from '../base/utils';
 import {TraceReadableStream} from '../core/trace_stream';
+import {NUM} from '../trace_processor/query_result';
 
 const TRUSTED_ORIGINS_KEY = 'trustedOrigins';
 
@@ -110,6 +111,21 @@ interface PostedScrollToRange {
   timeStart: number;
   timeEnd: number;
   viewPercentage?: number;
+}
+
+interface PostedSelectEventWrapped {
+  perfetto: PostedSelectEvent;
+}
+
+interface PostedSelectEvent {
+  select: {
+    table?: string;
+    ts: number | string;
+    dur?: number | string;
+    timeStart?: number;
+    timeEnd?: number;
+    viewPercentage?: number;
+  };
 }
 
 // Returns whether incoming traces should be opened automatically or should
@@ -259,6 +275,11 @@ export function postMessageHandler(messageEvent: MessageEvent) {
 
   if (messageEvent.data === 'RELOAD-CSS-CONSTANTS') {
     initCssConstants();
+    return;
+  }
+
+  if (isPostedSelectEvent(messageEvent.data)) {
+    selectSqlEventFromMessage(messageEvent.data.perfetto);
     return;
   }
 
@@ -468,6 +489,93 @@ async function scrollToTimeRange(
     }
     setTimeout(scrollToTimeRange, 200, postedScrollToRange, maxAttempts + 1);
   }
+}
+
+const SELECT_TABLES: ReadonlyMap<string, string> = new Map([
+  ['slice', 'slice'],
+  ['sched', 'sched_slice'],
+  ['sched_slice', 'sched_slice'],
+  ['thread_slice', 'thread_slice'],
+  ['thread_state', 'thread_state'],
+  ['android_logs', 'android_logs'],
+  ['counter', 'counter'],
+]);
+
+function parseBigInt(val: number | string | undefined): bigint | undefined {
+  if (val === undefined) return undefined;
+  try {
+    return BigInt(val);
+  } catch {
+    return undefined;
+  }
+}
+
+async function selectSqlEventFromMessage(
+  posted: PostedSelectEvent,
+  maxAttempts = 0,
+) {
+  const app = AppImpl.instance;
+  const trace = app.trace;
+  if (
+    !trace ||
+    app.isLoadingTrace ||
+    trace.tracks.getAllTracks().length === 0
+  ) {
+    if (maxAttempts > _maxScrollToRangeAttempts) {
+      console.warn('Could not select event. Trace viewer not ready.');
+      return;
+    }
+    setTimeout(selectSqlEventFromMessage, 200, posted, maxAttempts + 1);
+    return;
+  }
+
+  const sel = posted.select;
+  const table = SELECT_TABLES.get(sel.table ?? 'slice');
+  const ts = parseBigInt(sel.ts);
+  const dur = parseBigInt(sel.dur);
+  if (table !== undefined && ts !== undefined) {
+    const queries =
+      dur !== undefined
+        ? [
+            `SELECT id FROM ${table} WHERE ts = ${ts} AND dur = ${dur} LIMIT 1`,
+            `SELECT id FROM ${table} WHERE ts = ${ts} LIMIT 1`,
+          ]
+        : [`SELECT id FROM ${table} WHERE ts = ${ts} LIMIT 1`];
+    for (const sql of queries) {
+      try {
+        const res = await trace.engine.query(sql);
+        if (res.numRows() > 0) {
+          const {id} = res.firstRow({id: NUM});
+          await trace.selection.selectSqlEvent(table, id, {
+            scrollToSelection: false,
+            switchToCurrentSelectionTab: true,
+          });
+          trace.selection.scrollToSelection('focus');
+          return;
+        }
+      } catch {
+        // Table may not exist in this trace; fall through.
+      }
+    }
+  }
+
+  if (sel.timeStart !== undefined && sel.timeEnd !== undefined) {
+    trace.scrollTo({
+      time: {
+        start: Time.fromSeconds(sel.timeStart),
+        end: Time.fromSeconds(sel.timeEnd),
+        behavior:
+          sel.viewPercentage !== undefined
+            ? {viewPercentage: sel.viewPercentage}
+            : undefined,
+      },
+    });
+  }
+}
+
+function isPostedSelectEvent(obj: unknown): obj is PostedSelectEventWrapped {
+  const p = (obj as PostedSelectEventWrapped | null)?.perfetto;
+  return typeof p?.select === 'object' && p.select !== null;
 }
 
 function isPostedScrollToRange(

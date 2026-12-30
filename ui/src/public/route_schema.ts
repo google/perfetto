@@ -48,6 +48,15 @@ export const ROUTE_SCHEMA = z
     // the Content Security Policy.
     rpc_port: z.string().regex(/\d+/).optional().catch(undefined),
 
+    // Same-origin RPC proxy base path (e.g. /tp-rpc/<id>).
+    rpc_base: z
+      .string()
+      .refine(
+        (s) => s.startsWith('/') && !s.startsWith('//') && !s.includes('..'),
+      )
+      .optional()
+      .catch(undefined),
+
     // Override the referrer. Useful for scripts such as
     // record_android_trace to record where the trace is coming from.
     referrer: z.string().optional().catch(undefined),

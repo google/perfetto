@@ -330,7 +330,9 @@ export class SelectionManagerImpl implements SelectionManager {
 
   async selectSqlEvent(sqlTableName: string, id: number, opts?: SelectionOpts) {
     const event = await this.resolveSqlEvent(sqlTableName, id);
-    event && this.selectTrackEvent(event.trackUri, event.eventId, opts);
+    if (event) {
+      await this.selectTrackEvent(event.trackUri, event.eventId, opts);
+    }
   }
 
   private setSelection(selection: Selection, opts?: SelectionOpts) {

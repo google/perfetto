@@ -30,6 +30,8 @@ export class HttpRpcEngine extends EngineBase {
   readonly mode = 'HTTP_RPC';
   readonly id: string;
   private requestQueue = new Array<Uint8Array<ArrayBuffer>>();
+  private httpQueue = new Array<Uint8Array<ArrayBuffer>>();
+  private isSendingHttp = false;
   private websocket?: WebSocket;
   private connected = false;
   private disposed = false;
@@ -38,6 +40,8 @@ export class HttpRpcEngine extends EngineBase {
 
   // Can be changed by frontend/index.ts when passing ?rpc_port=1234 .
   static rpcPort = '9001';
+  // Same-origin proxy base path (e.g. /tp-rpc/<id>), set via ?rpc_base=... .
+  static rpcBase = '';
 
   constructor(id: string) {
     super();
@@ -46,8 +50,16 @@ export class HttpRpcEngine extends EngineBase {
 
   rpcSendRequestBytes(data: Uint8Array): void {
     assertIsArrayBufferView(data);
+    if (this.disposed) return;
+    // When talking through a same-origin HTTP proxy (?rpc_base=...), use plain
+    // HTTP POST /rpc instead of WebSocket so reverse proxies that restrict or
+    // break WebSocket upgrades work seamlessly.
+    if (HttpRpcEngine.rpcBase) {
+      this.httpQueue.push(data.slice());
+      void this.drainHttpQueue();
+      return;
+    }
     if (this.websocket === undefined) {
-      if (this.disposed) return;
       const wsUrl = `ws://${HttpRpcEngine.hostAndPort}/websocket`;
       this.websocket = new WebSocket(wsUrl);
       this.websocket.onopen = () => this.onWebsocketConnected();
@@ -63,6 +75,35 @@ export class HttpRpcEngine extends EngineBase {
       this.websocket.send(data);
     } else {
       this.requestQueue.push(data); // onWebsocketConnected() will flush this.
+    }
+  }
+
+  private async drainHttpQueue(): Promise<void> {
+    if (this.isSendingHttp) return;
+    this.isSendingHttp = true;
+    const rpcUrl = `${window.location.origin}${HttpRpcEngine.rpcBase}/rpc`;
+    try {
+      while (!this.disposed && this.httpQueue.length > 0) {
+        const resp = await fetch(rpcUrl, {
+          method: 'POST',
+          body: this.httpQueue.shift()!,
+          cache: 'no-cache',
+          headers: {'Content-Type': 'application/x-protobuf'},
+        }).catch((e) => {
+          if (!this.disposed) super.fail(`HTTP RPC fetch failed: ${e}`);
+          return undefined;
+        });
+        if (!resp) return;
+        if (!resp.ok) {
+          const detail = await resp.text().catch(() => '');
+          super.fail(`HTTP RPC error ${resp.status}: ${detail.slice(0, 200)}`);
+          return;
+        }
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        if (buf.length > 0 && !this.disposed) super.onRpcResponseBytes(buf);
+      }
+    } finally {
+      this.isSendingHttp = false;
     }
   }
 
@@ -111,7 +152,9 @@ export class HttpRpcEngine extends EngineBase {
   }
 
   static async checkConnection(): Promise<HttpRpcState> {
-    const RPC_URL = `http://${HttpRpcEngine.hostAndPort}/`;
+    const RPC_URL = HttpRpcEngine.rpcBase
+      ? `${window.location.origin}${HttpRpcEngine.rpcBase}/`
+      : `http://${HttpRpcEngine.hostAndPort}/`;
     const httpRpcState: HttpRpcState = {connected: false};
     console.info(
       `It's safe to ignore the ERR_CONNECTION_REFUSED on ${RPC_URL} below. ` +
