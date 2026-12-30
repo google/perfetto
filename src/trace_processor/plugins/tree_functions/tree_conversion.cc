@@ -76,10 +76,7 @@ base::StatusOr<dataframe::Dataframe> TreeToDataframe(core::Tree tree,
                                                      StringPool* pool) {
   std::vector<std::string> names = {"_tree_id", "_tree_parent_id"};
   names.insert(names.end(), tree.names.begin(), tree.names.end());
-  dataframe::AdhocDataframeBuilder builder(
-      std::move(names), pool,
-      dataframe::AdhocDataframeBuilder::Options{
-          {}, dataframe::NullabilityType::kDenseNull});
+  dataframe::AdhocDataframeBuilder builder(std::move(names), pool);
 
   bool ok = true;
   for (uint32_t row = 0; row < tree.row_count && ok; ++row) {
@@ -127,8 +124,7 @@ void TreeFromTable::Step(sqlite3_context* ctx,
       col_names.emplace_back(col_name.AsString());
     }
     agg.builder.emplace(std::move(col_names), GetUserData(ctx),
-                        dataframe::AdhocDataframeBuilder::Options{
-                            {}, dataframe::NullabilityType::kDenseNull, false});
+                        dataframe::AdhocDataframeBuilder::Options{{}, false});
   }
   bool ok = true;
   for (uint32_t col = 0; col < argc / 2 && ok; ++col) {
@@ -203,8 +199,7 @@ static base::StatusOr<dataframe::Dataframe> TreeDominatorSummaryImpl(
            dataframe::AdhocColumnType::kInt64,
            dataframe::AdhocColumnType::kInt64,
            dataframe::AdhocColumnType::kInt64,
-           dataframe::AdhocColumnType::kInt64},
-          dataframe::NullabilityType::kDenseNull});
+           dataframe::AdhocColumnType::kInt64}});
 
   uint32_t N = tree.row_count;
   if (N == 0) {

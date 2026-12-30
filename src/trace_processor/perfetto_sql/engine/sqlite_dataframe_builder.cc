@@ -93,9 +93,8 @@ BuildRuntimeDataframeFromSqliteStatement(
     SqliteConnection::PreparedStatement* stmt,
     std::string_view error_context,
     SqliteDataframeBuilderOptions options) {
-  dataframe::RuntimeDataframeBuilder builder(
-      std::move(column_names), pool,
-      {std::move(options.column_types), options.nullability});
+  dataframe::RuntimeDataframeBuilder builder(std::move(column_names), pool,
+                                             {std::move(options.column_types)});
   SqliteValueFetcher fetcher{stmt->sqlite_stmt(), options.blobs_as_null};
   while (!stmt->IsDone()) {
     if (!builder.AddRow(&fetcher)) {

@@ -72,8 +72,7 @@ struct IntervalCreate : public sqlite::Function<IntervalCreate> {
 
     dataframe::AdhocDataframeBuilder builder(
         col_names, GetUserData(ctx)->pool,
-        dataframe::AdhocDataframeBuilder::Options{
-            col_types, dataframe::NullabilityType::kDenseNull});
+        dataframe::AdhocDataframeBuilder::Options{col_types});
 
     if (!starts || !ends || starts->timestamps.empty() ||
         ends->timestamps.empty()) {

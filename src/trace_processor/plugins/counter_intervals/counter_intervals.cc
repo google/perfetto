@@ -94,8 +94,7 @@ struct CounterIntervals : public sqlite::Function<CounterIntervals> {
     };
     dataframe::AdhocDataframeBuilder builder(
         ret_col_names, GetUserData(ctx)->pool,
-        dataframe::AdhocDataframeBuilder::Options{
-            col_types, dataframe::NullabilityType::kSparseNullWithPopcount});
+        dataframe::AdhocDataframeBuilder::Options{col_types});
 
     auto* partitioned_counter =
         sqlite::value::Pointer<perfetto_sql::PartitionedCounter>(

@@ -139,11 +139,10 @@ TEST_F(DataframeBuilderTest, AddRowsWithNulls) {
                                              "non_null", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{String{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Double{}, NonNull{}, Sorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{String{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Double{}, NonNull{}, Sorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
   VerifyData(*df, 7,
              Rows(Row(uint32_t{1}, nullptr, 1.1),
                   Row(nullptr, NullTermStringView{"A"}, 2.2),
@@ -372,10 +371,9 @@ TEST_F(DataframeBuilderTest, InferTypeAfterNull) {
   ASSERT_THAT(spec.column_names, ElementsAre("int_col", "str_col", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{String{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{String{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, BuildIntegerNoDowncast) {
@@ -392,10 +390,9 @@ TEST_F(DataframeBuilderTest, BuildIntegerNoDowncast) {
   ASSERT_THAT(spec.column_names, ElementsAre("col_a", "col_b", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Int64{}, NonNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Int64{}, NonNull{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, BuildAllNullColumn) {
@@ -409,10 +406,9 @@ TEST_F(DataframeBuilderTest, BuildAllNullColumn) {
               ElementsAre("non_null_col", "all_null_col", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}},
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}},
+                  ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, BuildSortStateUnsortedAfterNull) {
@@ -424,9 +420,8 @@ TEST_F(DataframeBuilderTest, BuildSortStateUnsortedAfterNull) {
   ASSERT_THAT(spec.column_names, ElementsAre("sorted_then_null", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, BuildEmptyColumn) {
@@ -440,10 +435,9 @@ TEST_F(DataframeBuilderTest, BuildEmptyColumn) {
               ElementsAre("populated_col", "empty_col", "_auto_id"));
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Uint32{}, NonNull{}, Sorted{}, NoDuplicates{}},
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Uint32{}, NonNull{}, Sorted{}, NoDuplicates{}},
+                  ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, DuplicateState_Int_NoDuplicates_NonNull) {
@@ -490,9 +484,8 @@ TEST_F(DataframeBuilderTest, DuplicateState_Int_NullableBecomesHasDuplicates) {
   auto spec = df.CreateSpec();
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, DuplicateState_Int_HasDuplicates_Nullable) {
@@ -503,9 +496,8 @@ TEST_F(DataframeBuilderTest, DuplicateState_Int_HasDuplicates_Nullable) {
   auto spec = df.CreateSpec();
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Uint32{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Uint32{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, DuplicateState_Double_NoDuplicates_NonNull) {
@@ -541,9 +533,8 @@ TEST_F(DataframeBuilderTest,
   auto spec = df.CreateSpec();
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Double{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Double{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, DuplicateState_Double_HasDuplicates_Nullable) {
@@ -554,9 +545,8 @@ TEST_F(DataframeBuilderTest, DuplicateState_Double_HasDuplicates_Nullable) {
   auto spec = df.CreateSpec();
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{Double{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{Double{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, DuplicateState_String_NoDuplicates_NonNull) {
@@ -592,9 +582,8 @@ TEST_F(DataframeBuilderTest,
   auto spec = df.CreateSpec();
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{String{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{String{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 TEST_F(DataframeBuilderTest, DuplicateState_String_HasDuplicates_Nullable) {
@@ -605,9 +594,8 @@ TEST_F(DataframeBuilderTest, DuplicateState_String_HasDuplicates_Nullable) {
   auto spec = df.CreateSpec();
   ASSERT_THAT(
       spec.column_specs,
-      ElementsAre(
-          ColumnSpec{String{}, SparseNull{}, Unsorted{}, HasDuplicates{}},
-          ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
+      ElementsAre(ColumnSpec{String{}, Nullable{}, Unsorted{}, HasDuplicates{}},
+                  ColumnSpec{Id{}, NonNull{}, IdSorted{}, NoDuplicates{}}));
 }
 
 }  // namespace

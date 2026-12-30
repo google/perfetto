@@ -530,15 +530,13 @@ std::unique_ptr<tables::ExperimentalFlamegraphTable> BuildHeapGraphFlamegraph(
   // Run the frame rows through the shared flamegraph pipeline (the same
   // computation backing __intrinsic_flamegraph) without the virtual-table
   // layer: group by name/map_name and SUM-aggregate the value columns.
-  SqliteDataframeBuilderOptions options;
-  options.nullability = dataframe::NullabilityType::kDenseNull;
   std::vector<std::string> column_names = {
       "id",    "parent_id", "name",        "map_name",
       "count", "size",      "alloc_count", "alloc_size",
   };
   auto builder = BuildRuntimeDataframeFromSqliteStatement(
       pool, std::move(column_names), &execution->stmt,
-      "experimental_flamegraph", std::move(options));
+      "experimental_flamegraph");
   if (!builder.ok()) {
     PERFETTO_ELOG("%s", builder.status().c_message());
     return nullptr;

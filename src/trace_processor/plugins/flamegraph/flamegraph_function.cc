@@ -241,11 +241,9 @@ base::StatusOr<std::unique_ptr<FlamegraphOperator::State>> LoadSource(
     }
   }
 
-  SqliteDataframeBuilderOptions options;
-  options.nullability = dataframe::NullabilityType::kDenseNull;
-  ASSIGN_OR_RETURN(auto builder, BuildRuntimeDataframeFromSqliteStatement(
-                                     context->pool, names, &execution.stmt,
-                                     "flamegraph", std::move(options)));
+  ASSIGN_OR_RETURN(auto builder,
+                   BuildRuntimeDataframeFromSqliteStatement(
+                       context->pool, names, &execution.stmt, "flamegraph"));
   ASSIGN_OR_RETURN(core::Tree tree, core::BuildTree(std::move(builder)));
   auto state = std::make_unique<FlamegraphOperator::State>();
   state->pool = context->pool;

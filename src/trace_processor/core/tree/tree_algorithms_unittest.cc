@@ -58,7 +58,6 @@ TEST(TreeFromDataframeTest, ReordersNullableColumn) {
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id", "value"}, &pool,
                                            options);
 
@@ -92,7 +91,6 @@ TEST(TreeFromDataframeTest, OrdersParentsBeforeChildrenDeterministically) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   const int64_t ids[] = {30, 10, 21, 20, 11, 12};
@@ -121,7 +119,6 @@ TEST(TreeFromDataframeTest, RejectsSelfLoop) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   ASSERT_TRUE(builder.PushNonNull(0, int64_t{1}));
@@ -137,7 +134,6 @@ TEST(TreeFromDataframeTest, RejectsCycle) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   ASSERT_TRUE(builder.PushNonNull(0, int64_t{1}));
@@ -165,7 +161,6 @@ TEST(TreeFromDataframeTest, FindRowIdentityIds) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   // Ids equal their row index, so the index is identity and needs no storage.
@@ -193,7 +188,6 @@ TEST(TreeFromDataframeTest, FindRowDenseIds) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   // A compact non-identity uint32 id range is stored as a direct index
@@ -224,7 +218,6 @@ TEST(TreeFromDataframeTest, FindRowHashIds) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   // Sparse ids, including one beyond uint32, fall back to a hash map.
@@ -254,7 +247,6 @@ TEST(TreeFromDataframeTest, ReorderRebuildsIdIndex) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   // Child rows precede their parents in the input, so the topological reorder
@@ -286,7 +278,6 @@ TEST(TreeFromDataframeTest, RejectsDuplicateIds) {
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, &pool, options);
 
   ASSERT_TRUE(builder.PushNonNull(0, int64_t{2}));

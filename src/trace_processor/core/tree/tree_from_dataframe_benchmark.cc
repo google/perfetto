@@ -64,7 +64,6 @@ dataframe::AdhocDataframeBuilder BuildLongChain(uint32_t rows,
   dataframe::AdhocDataframeBuilder::Options options;
   options.types = {dataframe::AdhocColumnType::kInt64,
                    dataframe::AdhocColumnType::kInt64};
-  options.nullability_type = dataframe::NullabilityType::kDenseNull;
   dataframe::AdhocDataframeBuilder builder({"id", "parent_id"}, pool, options);
   for (uint32_t row = 0; row < rows; ++row) {
     PERFETTO_CHECK(builder.PushNonNull(0, static_cast<int64_t>(row)));

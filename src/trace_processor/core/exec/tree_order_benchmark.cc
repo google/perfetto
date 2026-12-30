@@ -47,7 +47,7 @@ inline constexpr auto kIdColumn = dataframe::CreateTypedDataframeSpec(
                                      IdSorted{},
                                      NoDuplicates{}),
     dataframe::CreateTypedColumnSpec(Uint32{},
-                                     SparseNullWithPopcountAlways{},
+                                     Nullable{},
                                      Unsorted{},
                                      HasDuplicates{}));
 
@@ -60,7 +60,7 @@ inline constexpr auto kScatteredIds = dataframe::CreateTypedDataframeSpec(
                                      Unsorted{},
                                      NoDuplicates{}),
     dataframe::CreateTypedColumnSpec(Uint32{},
-                                     SparseNullWithPopcountAlways{},
+                                     Nullable{},
                                      Unsorted{},
                                      HasDuplicates{}));
 
@@ -170,7 +170,7 @@ inline constexpr auto kTree = dataframe::CreateTypedDataframeSpec(
                                      Unsorted{},
                                      NoDuplicates{}),
     dataframe::CreateTypedColumnSpec(Uint32{},
-                                     SparseNullWithPopcountAlways{},
+                                     Nullable{},
                                      Unsorted{},
                                      HasDuplicates{}));
 

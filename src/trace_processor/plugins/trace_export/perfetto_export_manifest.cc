@@ -61,17 +61,8 @@ const char* NullabilityToString(core::Nullability n) {
   if (n.Is<core::NonNull>()) {
     return "non_null";
   }
-  if (n.Is<core::DenseNull>()) {
-    return "dense_null";
-  }
-  if (n.Is<core::SparseNull>()) {
-    return "sparse_null";
-  }
-  if (n.Is<core::SparseNullWithPopcountAlways>()) {
-    return "sparse_null_popcount_always";
-  }
-  PERFETTO_CHECK(n.Is<core::SparseNullWithPopcountUntilFinalization>());
-  return "sparse_null_popcount_until_finalization";
+  PERFETTO_CHECK(n.Is<core::Nullable>());
+  return "nullable";
 }
 
 const char* SortStateToString(core::SortState s) {
@@ -98,26 +89,20 @@ const char* DuplicateStateToString(core::DuplicateState d) {
 
 enum class NullabilityWireFormat : uint8_t {
   kNonNull,
-  kDenseNull,
-  kSparseNull,
+  kNullable,
   kUnknown,
 };
 
-// The manifest records the full nullability string; for compatibility, the
-// Arrow wire format depends on non-null vs dense nullable (one Arrow column)
-// vs sparse nullable (two Arrow columns: validity and packed values). Changes
-// among sparse popcount strategies share the same wire format and stay
-// compatible.
+// The manifest records the nullability string; for compatibility, all nullable
+// encodings share the same Arrow wire format.
 NullabilityWireFormat NullabilityWireFormatFromString(std::string_view s) {
   if (s == "non_null") {
     return NullabilityWireFormat::kNonNull;
   }
-  if (s == "dense_null") {
-    return NullabilityWireFormat::kDenseNull;
-  }
-  if (s == "sparse_null" || s == "sparse_null_popcount_always" ||
+  if (s == "nullable" || s == "dense_null" || s == "sparse_null" ||
+      s == "sparse_null_popcount_always" ||
       s == "sparse_null_popcount_until_finalization") {
-    return NullabilityWireFormat::kSparseNull;
+    return NullabilityWireFormat::kNullable;
   }
   return NullabilityWireFormat::kUnknown;
 }
