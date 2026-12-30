@@ -122,6 +122,11 @@ class Decompressor {
 
   // The amount of input bytes left unprocessed.
   virtual size_t AvailIn() const = 0;
+
+  // The decompressed size of the frame at the start of the unprocessed input,
+  // if the codec records it there. This comes from the input so it can be
+  // wrong: use it to size buffers, never to trust how much will be written.
+  virtual std::optional<uint64_t> PeekFrameContentSize() const;
 };
 
 // Creates a decompressor for `type`, or nullptr if `type` is kNone or the build

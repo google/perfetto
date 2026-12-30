@@ -29,7 +29,32 @@
 
 namespace perfetto::trace_processor::util {
 
+namespace {
+
+// The buffer to allocate up front for decompressing `len` bytes.
+size_t InitialCapacity(const Decompressor& decompressor, size_t len) {
+  constexpr size_t kMinCapacity = 4096;
+  // A corrupt header can claim any size, so only believe sizes up to this many
+  // times the input. Frames which really are larger go through the grow loop.
+  constexpr uint64_t kMaxTrustedRatio = 64;
+
+  std::optional<uint64_t> content_size = decompressor.PeekFrameContentSize();
+  if (content_size && *content_size / kMaxTrustedRatio <= len &&
+      *content_size <= SIZE_MAX) {
+    return std::max(static_cast<size_t>(*content_size), kMinCapacity);
+  }
+  // Otherwise guess 4x the input (the usual ratio). Guard the *4 against size_t
+  // overflow on 32-bit/Wasm.
+  return std::max(len > SIZE_MAX / 4 ? len : len * 4, kMinCapacity);
+}
+
+}  // namespace
+
 Decompressor::~Decompressor() = default;
+
+std::optional<uint64_t> Decompressor::PeekFrameContentSize() const {
+  return std::nullopt;
+}
 
 bool IsCompressionSupported(CompressionType type) {
   switch (type) {
@@ -79,11 +104,10 @@ std::optional<DecompressedBuffer> DecompressToBuffer(Decompressor& decompressor,
                                                      size_t len,
                                                      FrameMode frame_mode) {
   using ResultCode = Decompressor::ResultCode;
-  // Decompress into one owned buffer sized at 4x the input (the usual ratio) to
-  // avoid a regrow, doubling it if that's not enough. Guard the *4 against
-  // size_t overflow on 32-bit/Wasm; the grow loop covers any under-estimate.
+  // Decompress into one owned buffer, sized to avoid a regrow where possible
+  // and doubled if that's not enough.
   decompressor.Feed(data, len);
-  size_t capacity = std::max<size_t>(len > SIZE_MAX / 4 ? len : len * 4, 4096);
+  size_t capacity = InitialCapacity(decompressor, len);
   std::unique_ptr<uint8_t[]> buffer(new uint8_t[capacity]);
   size_t size = 0;
   for (;;) {

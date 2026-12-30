@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "src/trace_processor/util/decompressor.h"
 
@@ -36,6 +37,7 @@ class ZstdDecompressor : public Decompressor {
   Result ExtractOutput(uint8_t* out, size_t out_capacity) final;
   void Reset() final;
   size_t AvailIn() const final;
+  std::optional<uint64_t> PeekFrameContentSize() const final;
 
  private:
   struct Deleter {
