@@ -254,6 +254,13 @@ class TraceStorage {
     return mutable_table<tables::GpuCounterGroupTable>();
   }
 
+  const tables::GpuCounterWeightTable& gpu_counter_weight_table() const {
+    return table<tables::GpuCounterWeightTable>();
+  }
+  tables::GpuCounterWeightTable* mutable_gpu_counter_weight_table() {
+    return mutable_table<tables::GpuCounterWeightTable>();
+  }
+
   const tables::GpuGraphTable& gpu_graph_table() const {
     return table<tables::GpuGraphTable>();
   }

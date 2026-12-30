@@ -1589,6 +1589,25 @@ GPU_COUNTER_GROUP_TABLE = Table(
                 '''Group description. NULL for legacy enum-based groups.''',
         }))
 
+GPU_COUNTER_WEIGHT_TABLE = Table(
+    python_module=__file__,
+    class_name='GpuCounterWeightTable',
+    sql_name='__intrinsic_gpu_counter_weight',
+    wrapping_sql_view=WrappingSqlView('gpu_counter_weight'),
+    columns=[
+        C('counter_id', CppTableId(COUNTER_TABLE)),
+        C('weight', CppDouble()),
+    ],
+    tabledoc=TableDoc(
+        doc='''Sparse per-sample aggregation weights for GPU counter rows.''',
+        group='Misc',
+        columns={
+            'counter_id':
+                '''Row ID in the counter table that this weight applies to.''',
+            'weight':
+                '''Non-negative aggregation weight for this counter sample.''',
+        }))
+
 GPU_CONTEXT_TABLE = Table(
     python_module=__file__,
     class_name='GpuContextTable',
@@ -1846,6 +1865,7 @@ ALL_TABLES = [
     EXPERIMENTAL_FLAMEGRAPH_TABLE,
     GPU_CONTEXT_TABLE,
     GPU_COUNTER_GROUP_TABLE,
+    GPU_COUNTER_WEIGHT_TABLE,
     GPU_GRAPH_EDGE_TABLE,
     GPU_GRAPH_NODE_TABLE,
     GPU_GRAPH_TABLE,

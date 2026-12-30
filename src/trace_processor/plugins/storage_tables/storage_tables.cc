@@ -119,6 +119,7 @@ class StorageTablesPlugin : public Plugin<StorageTablesPlugin> {
     AddDataframe(out, s->mutable_filedescriptor_table());
     AddDataframe(out, s->mutable_gpu_context_table());
     AddDataframe(out, s->mutable_gpu_counter_group_table());
+    AddDataframe(out, s->mutable_gpu_counter_weight_table(), {{"counter_id"}});
     AddDataframe(out, s->mutable_gpu_graph_edge_table());
     AddDataframe(out, s->mutable_gpu_graph_node_table());
     AddDataframe(out, s->mutable_gpu_graph_table());

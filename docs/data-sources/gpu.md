@@ -120,6 +120,28 @@ FROM gpu_counter_track
 WHERE standard_counter = 'STANDARD_COUNTER_ACTIVE_CYCLES';
 ```
 
+For `VALUE_TYPE_PERCENT` and `VALUE_TYPE_RATIO` counters, each
+[GpuCounterEvent.GpuCounter](/protos/perfetto/trace/gpu/gpu_counter_event.proto)
+sample may also set a non-negative `weight` (such as active cycles or shaded
+fragments for that interval). TraceProcessor stores non-negative finite weights
+(including `0`) sparsely in `gpu_counter_weight` (in module `std.gpu.counters`)
+and records negative or non-finite weights under `gpu_counters_invalid_weight`.
+Join `counter` with `gpu_counter_weight` on
+`counter.id = gpu_counter_weight.counter_id` to compute a weighted average over
+the whole trace. To limit it to a time range, add a `WHERE` filter on `c.ts`:
+
+```sql
+INCLUDE PERFETTO MODULE std.gpu.counters;
+
+SELECT
+  t.name,
+  SUM(c.value * w.weight) / SUM(w.weight) AS weighted_avg
+FROM counter AS c
+JOIN gpu_counter_track AS t ON c.track_id = t.id
+JOIN gpu_counter_weight AS w ON w.counter_id = c.id
+GROUP BY t.id;
+```
+
 ### GPU memory
 
 Total GPU memory usage per process is collected via ftrace:

@@ -126,9 +126,11 @@ class GpuEventParser {
           spec);
   // Pushes a counter sample for a GPU counter, handling both the
   // backwards-looking and forwards-looking conventions (see
-  // GpuCounterSpec.ValueDirection).
+  // GpuCounterSpec.ValueDirection) and storing any valid per-sample weight on
+  // the matching counter row.
   void PushGpuCounterValue(int64_t ts,
                            double value,
+                           std::optional<double> weight,
                            TrackId track_id,
                            bool forwards_looking,
                            std::optional<tables::CounterTable::Id>* last_id);
