@@ -45,6 +45,7 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/plugin/registration.h"
 #include "src/trace_processor/perfetto_sql/engine/connection_catalog.h"
 #include "src/trace_processor/perfetto_sql/engine/created_function.h"
@@ -1260,9 +1261,9 @@ base::Status PerfettoSqlConnection::ExecuteCreateIndex(
     col_idxs.push_back(
         static_cast<uint32_t>(std::distance(df.column_names().begin(), it)));
   }
-  ASSIGN_OR_RETURN(auto index,
-                   state->dataframe->BuildIndex(
-                       col_idxs.data(), col_idxs.data() + col_idxs.size()));
+  ASSIGN_OR_RETURN(auto index, core::dataframe::BuildIndex(
+                                   *state->dataframe, col_idxs.data(),
+                                   col_idxs.data() + col_idxs.size()));
   state->owned_dataframe = std::make_unique<dataframe::Dataframe>(
       state->dataframe->AddIndex(std::move(index)));
   state->dataframe = state->owned_dataframe.get();

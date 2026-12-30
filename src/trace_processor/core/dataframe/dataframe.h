@@ -233,15 +233,6 @@ class Dataframe {
   // Clears the dataframe, removing all rows and resetting the state.
   void Clear();
 
-  // Makes an index which can speed up operations on this table. Note that
-  // this function does *not* actually cause the index to be added or used, it
-  // just returns it. Use `AddIndex` to add the index to the dataframe.
-  //
-  // Note that this index can be added to any dataframe with the same contents
-  // (i.e. copies of this dataframe) not just the one it was created from.
-  base::StatusOr<Index> BuildIndex(const uint32_t* columns_start,
-                                   const uint32_t* columns_end) const;
-
   // Returns a new dataframe identical to this one but with `index` appended
   // to its list of indexes.
   //
@@ -290,6 +281,9 @@ class Dataframe {
   // Returns whether the dataframe has been finalized.
   bool finalized() const { return finalized_; }
 
+  // Holds the strings of the dataframe's string columns.
+  StringPool* string_pool() const { return string_pool_; }
+
   // Returns the column names of the dataframe.
   const std::vector<std::string>& column_names() const { return column_names_; }
 
@@ -298,10 +292,9 @@ class Dataframe {
   const Column& column(uint32_t column) const { return *column_ptrs_[column]; }
 
   // Returns `column` with shared ownership, for readers that must outlive
-  // the dataframe. Only valid on a finalized dataframe as columns are
-  // immutable after that.
+  // the dataframe. On an unfinalized dataframe, callers must not read the
+  // returned column across mutations to the dataframe.
   std::shared_ptr<const Column> shared_column(uint32_t column) const {
-    PERFETTO_DCHECK(finalized_);
     return columns_[column];
   }
   // Returns the type of the values in `column`.

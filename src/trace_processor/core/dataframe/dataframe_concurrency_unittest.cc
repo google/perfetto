@@ -41,6 +41,7 @@
 #include "src/trace_processor/core/dataframe/cursor.h"
 #include "src/trace_processor/core/dataframe/cursor_impl.h"  // IWYU pragma: keep
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/dataframe_test_utils.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/util/concurrency_stress_test_util.h"
@@ -110,7 +111,7 @@ class DataframeConcurrencyTest : public ::testing::Test {
 
     // AddIndex returns a new dataframe; the indexed one is the shared instance.
     uint32_t index_cols[] = {kIntCol};
-    base::StatusOr<Index> index_or = df.BuildIndex(index_cols, index_cols + 1);
+    base::StatusOr<Index> index_or = BuildIndex(df, index_cols, index_cols + 1);
     ASSERT_OK(index_or.status());
     df_ = std::make_unique<Dataframe>(df.AddIndex(std::move(index_or.value())));
     PERFETTO_CHECK(df_->finalized());

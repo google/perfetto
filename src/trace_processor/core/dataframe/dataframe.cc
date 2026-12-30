@@ -34,7 +34,6 @@
 #include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/query_plan.h"
 #include "src/trace_processor/core/dataframe/specs.h"
-#include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/interpreter/bytecode_to_string.h"
 #include "src/trace_processor/core/util/ops.h"
@@ -199,30 +198,6 @@ void Dataframe::Clear() {
   }
   row_count_ = 0;
   ++non_column_mutations_;
-}
-
-base::StatusOr<Index> Dataframe::BuildIndex(const uint32_t* columns_start,
-                                            const uint32_t* columns_end) const {
-  std::vector<uint32_t> cols(columns_start, columns_end);
-  std::vector<SortSpec> sorts;
-  sorts.reserve(cols.size());
-  for (const auto& col : cols) {
-    sorts.push_back(SortSpec{col, SortDirection::kAscending});
-  }
-
-  // Heap allocate to avoid potential stack overflows due to large cursor
-  // object.
-  auto c = std::make_unique<TypedCursor>(this, std::vector<FilterSpec>(),
-                                         std::move(sorts));
-  c->ExecuteUnchecked();
-
-  std::vector<uint32_t> permutation;
-  permutation.reserve(row_count_);
-  for (; !c->Eof(); c->Next()) {
-    permutation.push_back(c->RowIndex());
-  }
-  return Index(std::move(cols),
-               std::make_shared<std::vector<uint32_t>>(std::move(permutation)));
 }
 
 Dataframe Dataframe::AddIndex(Index index) const {

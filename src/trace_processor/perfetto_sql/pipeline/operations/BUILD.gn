@@ -14,8 +14,6 @@
 
 import("../../../../../gn/perfetto.gni")
 
-assert(enable_perfetto_trace_processor_sqlite)
-
 source_set("operations") {
   sources = [
     "interval.cc",
@@ -37,7 +35,7 @@ source_set("operations") {
     "../../../../base",
     "../../../containers",
     "../../../core/common",
-    "../../../core/dataframe",
+    "../../../core/dataframe:storage",
     "../../../core/exec",
     "../../../core/util",
   ]

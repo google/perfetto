@@ -49,6 +49,7 @@
 #include "perfetto/trace_processor/trace_blob.h"
 #include "perfetto/trace_processor/trace_blob_view.h"
 #include "perfetto/trace_processor/trace_processor.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/plugin/plugin.h"
 #include "src/trace_processor/forwarding_trace_parser.h"
 #include "src/trace_processor/importers/android_bugreport/android_dumpstate_event_parser.h"
@@ -625,8 +626,8 @@ base::Status TraceProcessorImpl::NotifyEndOfFile() {
         col_idxs.push_back(
             static_cast<uint32_t>(std::distance(col_names.begin(), it)));
       }
-      auto idx_or = df.dataframe->BuildIndex(col_idxs.data(),
-                                             col_idxs.data() + col_idxs.size());
+      auto idx_or = core::dataframe::BuildIndex(
+          *df.dataframe, col_idxs.data(), col_idxs.data() + col_idxs.size());
       PERFETTO_CHECK(idx_or.ok());
       *df.dataframe = df.dataframe->AddIndex(std::move(*idx_or));
     }

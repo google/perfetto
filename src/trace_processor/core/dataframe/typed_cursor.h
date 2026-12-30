@@ -21,25 +21,27 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "perfetto/base/logging.h"
+#include "perfetto/ext/base/status_or.h"
 #include "perfetto/ext/base/variant.h"
 #include "perfetto/public/compiler.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
-#include "src/trace_processor/core/dataframe/cursor.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/util/slab.h"
+#include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 
 class Dataframe;
 
-// A typed version of `Cursor` which allows typed access and mutation of
-// dataframe cells while iterating over the rows of the dataframe.
+// A typed cursor which allows typed access and mutation of dataframe cells
+// while iterating over the rows of the dataframe.
 class TypedCursor {
  public:
   using FilterValue =
@@ -110,6 +112,8 @@ class TypedCursor {
                     std::move(sort_specs),
                     true) {}
 
+  ~TypedCursor();
+
   TypedCursor(const TypedCursor&) = delete;
   TypedCursor& operator=(const TypedCursor&) = delete;
 
@@ -141,13 +145,7 @@ class TypedCursor {
       uint32_t index,
       const FilterValue* values,
       uint32_t count) {
-    if (PERFETTO_UNLIKELY(NeedsPrepareCursor())) {
-      PrepareCursorInternal();
-    }
-    uint32_t mapped = filter_value_mapping_[index];
-    if (mapped != std::numeric_limits<uint32_t>::max()) {
-      filter_value_list_states_[mapped] = {values, count, 0};
-    }
+    filter_value_list_states_[index] = {values, count, 0};
   }
 
   // Executes the current query plan against the specified filter values and
@@ -155,28 +153,33 @@ class TypedCursor {
   //
   // See `SetFilterValueUnchecked` for details on how to set the filter
   // values.
-  PERFETTO_ALWAYS_INLINE void ExecuteUnchecked();
+  void ExecuteUnchecked();
 
   // Returns the current row index.
   PERFETTO_ALWAYS_INLINE uint32_t RowIndex() const {
-    return cursor_.RowIndex();
+    uint32_t row = kept_ ? kept_[index_] : index_;
+    return ids_ ? ids_[row] : first_id_ + row;
   }
 
   // Advances the cursor to the next row of results.
-  PERFETTO_ALWAYS_INLINE void Next() { cursor_.Next(); }
+  PERFETTO_ALWAYS_INLINE void Next() {
+    if (PERFETTO_UNLIKELY(++index_ == size_)) {
+      NextBatch();
+    }
+  }
 
   // Returns true if the cursor has reached the end of the result set.
-  PERFETTO_ALWAYS_INLINE bool Eof() const { return cursor_.Eof(); }
+  PERFETTO_ALWAYS_INLINE bool Eof() const { return index_ == size_; }
 
   // Resets the cursor to the initial state. This frees any resources the
   // cursor may have allocated and prepares it for a new query execution.
-  void Reset() { PrepareCursorInternal(); }
+  void Reset();
 
   // Calls `Dataframe:GetCellUnchecked` for the current row and specified
   // column.
   template <size_t C, typename D>
   PERFETTO_ALWAYS_INLINE auto GetCellUnchecked(const D&) const {
-    return dataframe_->GetCellUncheckedInternal<C, D>(cursor_.RowIndex());
+    return dataframe_->GetCellUncheckedInternal<C, D>(RowIndex());
   }
 
   // Calls `Dataframe:SetCellUnchecked` for the current row, specified column
@@ -187,7 +190,7 @@ class TypedCursor {
       const typename D::template column_spec<C>::mutate_type& value) {
     PERFETTO_DCHECK(mutable_);
     const_cast<Dataframe*>(dataframe_)
-        ->SetCellUncheckedInternal<C, D>(cursor_.RowIndex(), value);
+        ->SetCellUncheckedInternal<C, D>(RowIndex(), value);
   }
 
  private:
@@ -204,36 +207,35 @@ class TypedCursor {
     filter_values_ = core::Slab<FilterValue>::Alloc(filter_specs_.size());
     filter_value_list_states_ =
         core::Slab<FilterValueListState>::Alloc(filter_specs_.size());
-    filter_value_mapping_ = core::Slab<uint32_t>::Alloc(filter_specs_.size());
     std::fill(filter_values_.begin(), filter_values_.end(), FilterValue{});
     std::fill(filter_value_list_states_.begin(),
               filter_value_list_states_.end(), FilterValueListState{});
-    std::fill(filter_value_mapping_.begin(), filter_value_mapping_.end(),
-              std::numeric_limits<uint32_t>::max());
     uint32_t i = 0;
-    for (const auto& spec : filter_specs_) {
+    for (auto& spec : filter_specs_) {
+      // Each filter compares with the value set at its `source_index`.
+      spec.value_index = spec.source_index;
       mutation_columns_[i++] = spec.col;
     }
     for (const auto& spec : sort_specs_) {
       mutation_columns_[i++] = spec.col;
     }
   }
+
   template <typename C>
   PERFETTO_ALWAYS_INLINE void SetFilterValueInternal(uint32_t index, C value) {
-    if (PERFETTO_UNLIKELY(NeedsPrepareCursor())) {
-      PrepareCursorInternal();
-    }
-    uint32_t mapped = filter_value_mapping_[index];
-    if (mapped != std::numeric_limits<uint32_t>::max()) {
-      filter_values_[mapped] = value;
-    }
+    filter_values_[index] = value;
   }
 
   PERFETTO_NO_INLINE void PrepareCursorInternal();
+  PERFETTO_NO_INLINE void NextBatch();
 
   bool NeedsPrepareCursor() const {
-    return last_execution_generation_ != dataframe_->replacement_generation_ ||
-           last_execution_mutation_count_ != GetMutations();
+    if (PERFETTO_UNLIKELY(last_execution_generation_ !=
+                          dataframe_->replacement_generation_)) {
+      return true;
+    }
+    return PERFETTO_UNLIKELY(!prepared_finalized_ &&
+                             last_execution_mutation_count_ != GetMutations());
   }
 
   uint64_t GetMutations() const {
@@ -247,11 +249,21 @@ class TypedCursor {
   const Dataframe* dataframe_;
   core::Slab<FilterValue> filter_values_;
   core::Slab<FilterValueListState> filter_value_list_states_;
-  core::Slab<uint32_t> filter_value_mapping_;
   std::vector<FilterSpec> filter_specs_;
   std::vector<SortSpec> sort_specs_;
   bool mutable_;
-  Cursor<Fetcher> cursor_;
+  bool prepared_finalized_ = false;
+  std::optional<pipeline::BatchIterator> batches_;
+  pipeline::ParamBindings<Fetcher> params_;
+  // The batch of results being read and the position in it. Row `i` of the
+  // batch is row `kept_[i]` of its columns, or row `i` if `kept_` is null.
+  // Its id is `ids_[row]`, or `first_id_ + row` if `ids_` is null.
+  std::optional<pipeline::Batch> batch_;
+  const uint16_t* kept_ = nullptr;
+  const uint32_t* ids_ = nullptr;
+  uint32_t first_id_ = 0;
+  uint32_t index_ = 0;
+  uint32_t size_ = 0;
 
   core::Slab<uint32_t> mutation_columns_;
   uint64_t last_execution_generation_ = std::numeric_limits<uint64_t>::max();

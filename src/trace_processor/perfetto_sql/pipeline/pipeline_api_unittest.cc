@@ -30,6 +30,7 @@
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/exec/aggregate_function.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/perfetto_sql/pipeline/builder.h"
@@ -196,7 +197,7 @@ TEST_F(PipelineApiTest, BuilderExecuteBatchesAndRowsMatch) {
 TEST_F(PipelineApiTest, UnstampedSerializationRoundTripAndParams) {
   dataframe::Dataframe df = MakeSampleDataframe();
   uint32_t idx_col = 0;
-  auto idx_or = df.BuildIndex(&idx_col, &idx_col + 1);
+  auto idx_or = core::dataframe::BuildIndex(df, &idx_col, &idx_col + 1);
   ASSERT_TRUE(idx_or.ok()) << idx_or.status().message();
   df = df.AddIndex(std::move(*idx_or));
 

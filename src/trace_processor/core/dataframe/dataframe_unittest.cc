@@ -34,6 +34,7 @@
 #include "src/base/test/status_matchers.h"
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/adhoc_dataframe_builder.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/dataframe_test_utils.h"
 #include "src/trace_processor/core/dataframe/logical_plan.h"
 #include "src/trace_processor/core/dataframe/query_plan.h"
@@ -1588,82 +1589,85 @@ TEST(DataframeTest, TypedCursor) {
 
 TEST(DataframeTest, TypedCursorCreatedBeforeDataframeReplacement) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
-      {"value"}, CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
+      {"id", "value"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  TypedCursor cursor(&df, {FilterSpec{0, 0, Eq{}, {}}}, {});
+  TypedCursor cursor(&df, {FilterSpec{1, 0, Eq{}, {}}}, {});
 
   Dataframe replacement = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  replacement.InsertUnchecked(kSpec, int64_t{7});
+  replacement.InsertUnchecked(kSpec, std::monostate(), int64_t{7});
   replacement.Finalize();
   df = std::move(replacement);
 
   cursor.SetFilterValueUnchecked(0, int64_t{7});
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());
-  EXPECT_EQ(cursor.GetCellUnchecked<0>(kSpec), int64_t{7});
+  EXPECT_EQ(cursor.GetCellUnchecked<1>(kSpec), int64_t{7});
   cursor.Next();
   EXPECT_TRUE(cursor.Eof());
 }
 
 TEST(DataframeTest, TypedCursorReplansAfterDataframeReplacement) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
-      {"value"}, CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
+      {"id", "value"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  df.InsertUnchecked(kSpec, int64_t{10});
-  df.InsertUnchecked(kSpec, int64_t{20});
+  df.InsertUnchecked(kSpec, std::monostate(), int64_t{10});
+  df.InsertUnchecked(kSpec, std::monostate(), int64_t{20});
   df.Finalize();
-  TypedCursor filtered(&df, {FilterSpec{0, 0, Eq{}, {}}}, {});
-  TypedCursor sorted(&df, {}, {{0, SortDirection::kAscending}});
+  TypedCursor filtered(&df, {FilterSpec{1, 0, Eq{}, {}}}, {});
+  TypedCursor sorted(&df, {}, {{1, SortDirection::kAscending}});
   filtered.SetFilterValueUnchecked(0, int64_t{10});
   filtered.ExecuteUnchecked();
   ASSERT_FALSE(filtered.Eof());
-  EXPECT_EQ(filtered.GetCellUnchecked<0>(kSpec), int64_t{10});
+  EXPECT_EQ(filtered.GetCellUnchecked<1>(kSpec), int64_t{10});
   sorted.ExecuteUnchecked();
   ASSERT_FALSE(sorted.Eof());
-  EXPECT_EQ(sorted.GetCellUnchecked<0>(kSpec), int64_t{10});
+  EXPECT_EQ(sorted.GetCellUnchecked<1>(kSpec), int64_t{10});
 
   // Same row count and mutation history, but different values and sort order.
   Dataframe replacement = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  replacement.InsertUnchecked(kSpec, int64_t{40});
-  replacement.InsertUnchecked(kSpec, int64_t{30});
+  replacement.InsertUnchecked(kSpec, std::monostate(), int64_t{40});
+  replacement.InsertUnchecked(kSpec, std::monostate(), int64_t{30});
   replacement.Finalize();
   df = std::move(replacement);
 
   filtered.SetFilterValueUnchecked(0, int64_t{30});
   filtered.ExecuteUnchecked();
   ASSERT_FALSE(filtered.Eof());
-  EXPECT_EQ(filtered.GetCellUnchecked<0>(kSpec), int64_t{30});
+  EXPECT_EQ(filtered.GetCellUnchecked<1>(kSpec), int64_t{30});
   filtered.Next();
   EXPECT_TRUE(filtered.Eof());
   sorted.ExecuteUnchecked();
   ASSERT_FALSE(sorted.Eof());
-  EXPECT_EQ(sorted.GetCellUnchecked<0>(kSpec), int64_t{30});
+  EXPECT_EQ(sorted.GetCellUnchecked<1>(kSpec), int64_t{30});
   sorted.Next();
   ASSERT_FALSE(sorted.Eof());
-  EXPECT_EQ(sorted.GetCellUnchecked<0>(kSpec), int64_t{40});
+  EXPECT_EQ(sorted.GetCellUnchecked<1>(kSpec), int64_t{40});
   sorted.Next();
   EXPECT_TRUE(sorted.Eof());
 }
 
 TEST(DataframeTest, TypedCursorReplacementWithRepeatedFilterColumn) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
-      {"value"}, CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
+      {"id", "value"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  df.InsertUnchecked(kSpec, int64_t{10});
-  df.SetCellUnchecked<0>(kSpec, 0, int64_t{20});
+  df.InsertUnchecked(kSpec, std::monostate(), int64_t{10});
+  df.SetCellUnchecked<1>(kSpec, 0, int64_t{20});
   ASSERT_EQ(df.mutations(), uint64_t{2});
   TypedCursor cursor(
-      &df, {FilterSpec{0, 0, Eq{}, {}}, FilterSpec{0, 1, Eq{}, {}}}, {});
+      &df, {FilterSpec{1, 0, Eq{}, {}}, FilterSpec{1, 1, Eq{}, {}}}, {});
   cursor.SetFilterValueUnchecked(0, int64_t{20});
   cursor.SetFilterValueUnchecked(1, int64_t{20});
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());
 
   Dataframe replacement = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  replacement.InsertUnchecked(kSpec, int64_t{30});
+  replacement.InsertUnchecked(kSpec, std::monostate(), int64_t{30});
   ASSERT_EQ(replacement.mutations(), uint64_t{1});
   df = std::move(replacement);
   // Both watched sums are 3: the independent generation must force a replan.
@@ -1672,35 +1676,36 @@ TEST(DataframeTest, TypedCursorReplacementWithRepeatedFilterColumn) {
   cursor.SetFilterValueUnchecked(1, int64_t{30});
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());
-  EXPECT_EQ(cursor.GetCellUnchecked<0>(kSpec), int64_t{30});
+  EXPECT_EQ(cursor.GetCellUnchecked<1>(kSpec), int64_t{30});
 }
 
 TEST(DataframeTest, TypedCursorFilterListAndResetAfterDataframeReplacement) {
   static constexpr auto kSpec = CreateTypedDataframeSpec(
-      {"value"}, CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
+      {"id", "value"}, CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Int64(), NonNull(), Unsorted()));
   StringPool pool;
   Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  df.InsertUnchecked(kSpec, int64_t{10});
+  df.InsertUnchecked(kSpec, std::monostate(), int64_t{10});
   df.Finalize();
-  TypedCursor cursor(&df, {FilterSpec{0, 0, In{}, {}}}, {});
+  TypedCursor cursor(&df, {FilterSpec{1, 0, In{}, {}}}, {});
   TypedCursor::FilterValue value = int64_t{10};
   cursor.SetFilterValueListUnchecked(0, &value, 1);
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());
-  EXPECT_EQ(cursor.GetCellUnchecked<0>(kSpec), int64_t{10});
+  EXPECT_EQ(cursor.GetCellUnchecked<1>(kSpec), int64_t{10});
 
   Dataframe replacement = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  replacement.InsertUnchecked(kSpec, int64_t{30});
+  replacement.InsertUnchecked(kSpec, std::monostate(), int64_t{30});
   replacement.Finalize();
   df = std::move(replacement);
   value = int64_t{30};
   cursor.SetFilterValueListUnchecked(0, &value, 1);
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());
-  EXPECT_EQ(cursor.GetCellUnchecked<0>(kSpec), int64_t{30});
+  EXPECT_EQ(cursor.GetCellUnchecked<1>(kSpec), int64_t{30});
 
   Dataframe next = Dataframe::CreateFromTypedSpec(kSpec, &pool);
-  next.InsertUnchecked(kSpec, int64_t{50});
+  next.InsertUnchecked(kSpec, std::monostate(), int64_t{50});
   next.Finalize();
   df = std::move(next);
   cursor.Reset();
@@ -1708,7 +1713,7 @@ TEST(DataframeTest, TypedCursorFilterListAndResetAfterDataframeReplacement) {
   cursor.SetFilterValueListUnchecked(0, &value, 1);
   cursor.ExecuteUnchecked();
   ASSERT_FALSE(cursor.Eof());
-  EXPECT_EQ(cursor.GetCellUnchecked<0>(kSpec), int64_t{50});
+  EXPECT_EQ(cursor.GetCellUnchecked<1>(kSpec), int64_t{50});
 }
 
 TEST(DataframeTest, TypedCursorSetMultipleTimes) {
@@ -1968,7 +1973,7 @@ TEST(DataframeTest, TypedCursorEqThenInFilterOnMultiColumnIndex) {
   }
   df.Finalize();
   uint32_t cols[] = {1, 2};
-  auto index = df.BuildIndex(cols, cols + 2);
+  auto index = BuildIndex(df, cols, cols + 2);
   ASSERT_TRUE(index.ok());
   df = df.AddIndex(std::move(*index));
 
@@ -1997,6 +2002,78 @@ TEST(DataframeTest, TypedCursorEqThenInFilterOnMultiColumnIndex) {
     }
     EXPECT_THAT(ids, testing::UnorderedElementsAreArray(expected))
         << "list_size=" << list_size;
+  }
+}
+
+TEST(DataframeTest, TypedCursorNullFiltersAndMultiBatchAndSort) {
+  static constexpr auto kSpec = CreateTypedDataframeSpec(
+      {"id", "track", "val"},
+      CreateTypedColumnSpec(Id(), NonNull(), IdSorted()),
+      CreateTypedColumnSpec(Uint32(), NonNull(), Unsorted()),
+      CreateTypedColumnSpec(Int64(), SparseNull(), Unsorted()));
+  StringPool pool;
+  Dataframe df = Dataframe::CreateFromTypedSpec(kSpec, &pool);
+  constexpr uint32_t kRows = 2500;
+  for (uint32_t i = 0; i < kRows; ++i) {
+    std::optional<int64_t> val;
+    if (i % 3 != 0) {
+      val = static_cast<int64_t>(kRows - i);
+    }
+    df.InsertUnchecked(kSpec, std::monostate(), i % 7, val);
+  }
+  df.Finalize();
+  uint32_t idx_col = 1;
+  auto idx_or = BuildIndex(df, &idx_col, &idx_col + 1);
+  ASSERT_OK(idx_or.status());
+  df = df.AddIndex(std::move(*idx_or));
+
+  // An unfiltered scan reads more than one batch.
+  {
+    TypedCursor cursor(&df, {}, {});
+    cursor.ExecuteUnchecked();
+    uint32_t expected = 0;
+    for (; !cursor.Eof(); cursor.Next()) {
+      ASSERT_EQ(cursor.RowIndex(), expected++);
+    }
+    EXPECT_EQ(expected, kRows);
+  }
+
+  // IsNull / IsNotNull across multiple batches.
+  {
+    TypedCursor is_null(&df, {FilterSpec{2, 0, IsNull{}, {}}}, {});
+    is_null.ExecuteUnchecked();
+    uint32_t count = 0;
+    for (; !is_null.Eof(); is_null.Next()) {
+      EXPECT_EQ(is_null.RowIndex() % 3, 0u);
+      ++count;
+    }
+    EXPECT_EQ(count, (kRows + 2) / 3);
+
+    TypedCursor is_not_null(&df, {FilterSpec{2, 0, IsNotNull{}, {}}}, {});
+    is_not_null.ExecuteUnchecked();
+    uint32_t non_null_count = 0;
+    for (; !is_not_null.Eof(); is_not_null.Next()) {
+      EXPECT_NE(is_not_null.RowIndex() % 3, 0u);
+      ++non_null_count;
+    }
+    EXPECT_EQ(non_null_count, kRows - count);
+  }
+
+  // Index lookup combined with descending sort on the sorted id column.
+  {
+    TypedCursor cursor(&df, {FilterSpec{1, 0, Eq{}, {}}},
+                       {SortSpec{0, SortDirection::kDescending}});
+    cursor.SetFilterValueUnchecked(0, uint32_t{3});
+    cursor.ExecuteUnchecked();
+    std::vector<uint32_t> rows;
+    for (; !cursor.Eof(); cursor.Next()) {
+      rows.push_back(cursor.RowIndex());
+    }
+    ASSERT_FALSE(rows.empty());
+    EXPECT_TRUE(std::is_sorted(rows.begin(), rows.end(), std::greater<>()));
+    for (uint32_t r : rows) {
+      EXPECT_EQ(r % 7, 3u);
+    }
   }
 }
 

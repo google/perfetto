@@ -31,6 +31,7 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/dataframe/arrow_internal.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
+#include "src/trace_processor/core/dataframe/dataframe_extensions.h"
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/typed_cursor.h"
 #include "src/trace_processor/util/decompressor.h"
@@ -773,7 +774,7 @@ TEST(ArrowDeserializerTest, ReturnedDataframeSupportsIndexesAndCursors) {
   Dataframe dst = std::move(*dst_or);
 
   uint32_t indexed_column = 1;
-  auto index = dst.BuildIndex(&indexed_column, &indexed_column + 1);
+  auto index = BuildIndex(dst, &indexed_column, &indexed_column + 1);
   ASSERT_OK(index);
   Dataframe indexed = dst.AddIndex(std::move(*index));
   TypedCursor cursor(
