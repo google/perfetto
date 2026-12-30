@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <variant>
@@ -39,6 +40,7 @@
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/util/glob.h"
+#include "src/trace_processor/util/sort.h"
 #include "src/trace_processor/util/sorted_search.h"
 
 namespace perfetto::trace_processor::core::filter {
@@ -210,6 +212,61 @@ base::Span<const uint32_t> SearchIndexEqualOf(
   }
 }
 
+template <typename T, typename N>
+uint32_t* SearchIndexInOf(const IndexColumn& column,
+                          const CastFilterValueListResult& list,
+                          base::Span<const uint32_t> entries,
+                          uint32_t row_count,
+                          uint32_t* out) {
+  const auto* data = static_cast<const typename T::cpp_type*>(column.data);
+  base::Span<uint32_t> dest(out, out + entries.size());
+  if (IndexedFilterInBinarySearch<T, N>(list, entries, data, column.nulls,
+                                        column.popcount, column.pool, dest)) {
+    return dest.e;
+  }
+  if (entries.size() == row_count) {
+    FilterInRangeScan<T, N>(list, Range{0, row_count}, data, column.nulls,
+                            column.popcount, dest);
+    return dest.e;
+  }
+  using HM =
+      StorageType::VariantTypeAtIndex<T,
+                                      CastFilterValueListResult::ValueHashMap>;
+  const auto& hm = base::unchecked_get<HM>(list.hash_map);
+  uint32_t* write = out;
+  for (const uint32_t* it = entries.b; it != entries.e; ++it) {
+    uint32_t si = IndexToStorageIndex<N>(*it, column.nulls, column.popcount);
+    if (si != std::numeric_limits<uint32_t>::max() &&
+        hm.Find(data[si]) != nullptr) {
+      *write++ = *it;
+    }
+  }
+  SortRowIndices(out, write);
+  return write;
+}
+
+template <typename T>
+uint32_t* SearchIndexInOf(const IndexColumn& column,
+                          const CastFilterValueListResult& list,
+                          base::Span<const uint32_t> entries,
+                          uint32_t row_count,
+                          uint32_t* out) {
+  switch (column.nullability.index()) {
+    case Nullability::GetTypeIndex<NonNull>():
+      return SearchIndexInOf<T, NonNull>(column, list, entries, row_count, out);
+    case Nullability::GetTypeIndex<DenseNull>():
+      return SearchIndexInOf<T, DenseNull>(column, list, entries, row_count,
+                                           out);
+    case Nullability::GetTypeIndex<SparseNull>():
+    case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>():
+    case Nullability::GetTypeIndex<SparseNullWithPopcountUntilFinalization>():
+      return SearchIndexInOf<T, SparseNull>(column, list, entries, row_count,
+                                            out);
+    default:
+      PERFETTO_FATAL("Unsupported nullability");
+  }
+}
+
 }  // namespace
 
 Range SearchSorted(const SortedColumn& column,
@@ -255,6 +312,27 @@ base::Span<const uint32_t> SearchIndexEqual(
       return SearchIndexEqualOf<Double>(column, value, entries);
     case StorageType::GetTypeIndex<String>():
       return SearchIndexEqualOf<String>(column, value, entries);
+    default:
+      PERFETTO_FATAL("Unsupported storage type");
+  }
+}
+
+uint32_t* SearchIndexIn(const IndexColumn& column,
+                        const CastFilterValueListResult& list,
+                        base::Span<const uint32_t> entries,
+                        uint32_t row_count,
+                        uint32_t* out) {
+  switch (column.type.index()) {
+    case StorageType::GetTypeIndex<Uint32>():
+      return SearchIndexInOf<Uint32>(column, list, entries, row_count, out);
+    case StorageType::GetTypeIndex<Int32>():
+      return SearchIndexInOf<Int32>(column, list, entries, row_count, out);
+    case StorageType::GetTypeIndex<Int64>():
+      return SearchIndexInOf<Int64>(column, list, entries, row_count, out);
+    case StorageType::GetTypeIndex<Double>():
+      return SearchIndexInOf<Double>(column, list, entries, row_count, out);
+    case StorageType::GetTypeIndex<String>():
+      return SearchIndexInOf<String>(column, list, entries, row_count, out);
     default:
       PERFETTO_FATAL("Unsupported storage type");
   }
@@ -369,7 +447,7 @@ uint32_t* StringFilterRegex(const StringPool* string_pool,
 }
 
 void SortRowIndices(uint32_t* begin, uint32_t* end) {
-  std::sort(begin, end);
+  SortByKey(begin, end, [](uint32_t row) { return row; });
 }
 
 }  // namespace perfetto::trace_processor::core::filter

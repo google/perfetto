@@ -338,10 +338,11 @@ class SortedScan final : public Source {
 };
 
 // Reads the rows of a dataframe which an index finds for equalities on its
-// leading columns, in index order. Each equality narrows the index's entries,
-// and searches of sorted columns then cut them to the range of rows those keep.
-// Any other condition is left to a Filter after the scan. The searches run once
-// per run, on the first GetData(). The columns must be finalized.
+// leading columns, the last of which may be an IN, in index order. Each
+// equality narrows the index's entries, and searches of sorted columns then cut
+// them to the range of rows those keep. Any other condition is left to a Filter
+// after the scan. The searches run once per run, on the first GetData(). The
+// columns must be finalized.
 //
 // A batch of rows in increasing order, as equal keys of an index are, is
 // lent as a window, its sparse columns lent sparse. The rows of any other
@@ -351,11 +352,13 @@ class IndexScan final : public Source {
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
 
-  // = on one of the index's columns, given in index order.
+  // = or IN on one of the index's columns, given in index order.
   struct Equality {
     const dataframe::Column* column = nullptr;
     // Index into the run's params.
     uint32_t param = 0;
+    // Whether this is an IN, whose param is a list. Only the last may be.
+    bool in = false;
   };
 
   // `columns`, `index`'s rows and `pool` must outlive the scan.
@@ -380,6 +383,8 @@ class IndexScan final : public Source {
         NewForState<FlexVector<filter::IndexColumn>>();
     // The entries in the sorted searches' range, when they can't be cut.
     FlexVector<uint32_t>& in_range = NewForRun<FlexVector<uint32_t>>();
+    // The rows an IN keeps, in increasing order.
+    FlexVector<uint32_t>& in_list = NewForRun<FlexVector<uint32_t>>();
     bool searched = false;
   };
 

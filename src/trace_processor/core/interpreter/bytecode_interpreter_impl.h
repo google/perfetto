@@ -479,7 +479,8 @@ inline PERFETTO_ALWAYS_INLINE bool TryIndexedFilterInBinarySearch(
     auto [bv, popcount] = NullsFor(
         state.MaybeReadFromRegister(bytecode.arg<B::null_bv_register>()));
     return filter::IndexedFilterInBinarySearch<T, N>(
-        cast_result, *index, data, bv, popcount, state.string_pool, dest);
+        cast_result, base::Span<const uint32_t>(index->b, index->e), data, bv,
+        popcount, state.string_pool, dest);
   }
 }
 
