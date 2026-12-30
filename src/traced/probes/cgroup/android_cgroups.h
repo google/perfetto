@@ -21,6 +21,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -114,11 +115,22 @@ using AndroidCgroupVisitor =
     std::function<void(const AndroidCgroup& cgroup, const std::string& path)>;
 
 // Walks the group -> uid -> pid directory tree under |root|, calling |visit|
-// for each cgroup that matches any of the |scopes|.
+// for each cgroup that matches any of the |scopes|. If set, |visit_dir| is
+// called for each directory before the walk lists it, i.e. those where a new
+// cgroup could change the outcome.
+//
+// If |only_uid| is set, only walks the part of the tree that can depend on that
+// per-uid cgroup: itself, the per-process cgroups in it, and the top-level one
+// above it.
 void VisitSelectedCgroups(const std::string& root,
                           const std::vector<AndroidCgroupScope>& scopes,
                           const ReadCmdlineFn& read_cmdline,
-                          const AndroidCgroupVisitor& visit);
+                          const AndroidCgroupVisitor& visit,
+                          const AndroidCgroupVisitor& visit_dir = {},
+                          const AndroidCgroup* only_uid = nullptr);
+
+// Parses the uid out of the directory name of a per-uid cgroup ("uid_<uid>").
+std::optional<uint32_t> ParseUidCgroupDirName(std::string_view name);
 
 }  // namespace perfetto
 

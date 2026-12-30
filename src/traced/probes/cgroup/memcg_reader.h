@@ -75,18 +75,29 @@ class MemcgReader {
   // MemcgStats.Cgroup messages into the message returned by |lazy_out|.
   void Read(const LazyOut& lazy_out);
 
-  // Event-driven recording, if the config has an |event_file|: Read() watches
-  // the event file of each cgroup that it finds, and stops watching the
-  // cgroups that it no longer finds.
+  // Event-driven recording, if the config has an |event_file|: Read() and
+  // ReadNewCgroups() watch the event file of each cgroup that they find, and
+  // the directories in which a new cgroup would be in scope. They stop
+  // watching what they no longer find.
   //
-  // An fd to poll for ReadEvents(), or -1 if not recording on events. It
-  // becomes readable when a watched cgroup has an event, but also when a watch
-  // is removed.
+  // There are two fds to poll, both -1 if not recording on events. Each can
+  // also become readable without anything to read, when a watch is removed.
+
+  // Becomes readable when a watched cgroup has an event. See ReadEvents().
   int events_fd() const { return event_watcher_ ? event_watcher_->fd() : -1; }
+
+  // Becomes readable when a cgroup is created or removed in a watched
+  // directory. See ReadNewCgroups().
+  int hierarchy_fd() const { return dir_watcher_ ? dir_watcher_->fd() : -1; }
 
   // Records the watched cgroups whose event file changed since the last call,
   // in the same way as Read(). Returns whether there were any such cgroups.
   bool ReadEvents(const LazyOut& lazy_out);
+
+  // If cgroups were created or removed since the last call: looks at those
+  // parts of the hierarchy like Read() would, but only records the cgroups
+  // that weren't watched yet. Returns whether there was anything to look at.
+  bool ReadNewCgroups(const LazyOut& lazy_out);
 
   const Config& config() const { return config_; }
 
@@ -94,6 +105,15 @@ class MemcgReader {
   // The last recorded values of a cgroup for caching: one per field in
   // |config_.fields|, in field order, or nullopt if not recorded yet.
   using CachedValues = std::vector<std::optional<uint64_t>>;
+
+  // Finds the cgroups in scope, and records either all of them or only the
+  // ones that weren't watched yet. If |uid_cgroup| is set, only looks at the
+  // part of the hierarchy that depends on that per-uid cgroup, at |uid_path|.
+  void Walk(const LazyOut& lazy_out,
+            bool only_new,
+            protos::pbzero::MemcgStats** out,
+            const AndroidCgroup* uid_cgroup = nullptr,
+            const std::string* uid_path = nullptr);
 
   // Reads the files of the cgroup at |path|.
   MemcgValues ReadCgroup(const std::string& path);
@@ -123,6 +143,9 @@ class MemcgReader {
   uint64_t read_count_ = 0;
   // Watches the event files. Unset if not recording on events.
   std::optional<CgroupWatcher> event_watcher_;
+  // Watches the directories in which a new cgroup would be in scope. Separate,
+  // so that the two kinds of events can be handled independently.
+  std::optional<CgroupWatcher> dir_watcher_;
   // Scratch space for reading files, to avoid allocations.
   std::string path_buf_;
   std::string file_buf_;

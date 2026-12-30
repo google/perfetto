@@ -30,8 +30,10 @@
 namespace perfetto {
 namespace {
 
+using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
+using ::testing::UnorderedElementsAre;
 using AndroidScope = protos::gen::MemcgConfig::AndroidScope;
 using Group = AndroidCgroup::Group;
 using Level = AndroidCgroup::Level;
@@ -235,6 +237,96 @@ TEST_F(AndroidCgroupScopeTest, VisitOrderAndIdentity) {
   // single pid, as siblings are visited in no particular order.)
   EXPECT_THAT(visited, ElementsAre("3 1000 579 system/uid_1000/pid_579",
                                    "2 1000 0 system/uid_1000", "1 0 0 system"));
+}
+
+TEST_F(AndroidCgroupScopeTest, VisitsListedDirectories) {
+  auto visit_dirs = [&](const AndroidScope& scope_pb) {
+    std::vector<AndroidCgroupScope> scopes = {
+        *CreateScope(scope_pb, package_app_ids_)};
+    const std::string& root = tree_.path();
+    std::vector<std::string> dirs;
+    VisitSelectedCgroups(
+        root, scopes, read_cmdline_,
+        [&](const AndroidCgroup&, const std::string& path) {
+          // Each directory is visited before the cgroups in it.
+          std::string parent = path.substr(0, path.rfind('/'));
+          if (parent != root) {
+            EXPECT_THAT(dirs, Contains(parent.substr(root.size() + 1)));
+          }
+        },
+        [&](const AndroidCgroup& dir, const std::string& path) {
+          // The directory of a top-level or of a per-uid cgroup.
+          bool is_uid_dir = path.find("/uid_") != std::string::npos;
+          EXPECT_EQ(dir.level,
+                    is_uid_dir ? Level::LEVEL_UID : Level::LEVEL_TOP);
+          dirs.push_back(path.substr(root.size() + 1));
+        });
+    return dirs;
+  };
+  // Only the directories where a new cgroup could be in scope.
+  EXPECT_THAT(visit_dirs(MakeGroupScope({AndroidScope::LEVEL_TOP}, {})),
+              IsEmpty());
+  EXPECT_THAT(visit_dirs(MakeScope({AndroidScope::LEVEL_UID})),
+              UnorderedElementsAre("apps", "system"));
+  EXPECT_THAT(
+      visit_dirs(MakeScope({AndroidScope::LEVEL_PID})),
+      UnorderedElementsAre("apps", "apps/uid_10001", "apps/uid_10002", "system",
+                           "system/uid_0", "system/uid_1000"));
+  EXPECT_THAT(visit_dirs(MakeScope({AndroidScope::LEVEL_PID}, {10001})),
+              UnorderedElementsAre("apps", "apps/uid_10001", "system"));
+}
+
+TEST_F(AndroidCgroupScopeTest, VisitOfUid) {
+  auto visit_uid = [&](const std::vector<AndroidScope>& scope_pbs, Group group,
+                       uint32_t uid) {
+    std::vector<AndroidCgroupScope> scopes;
+    for (const AndroidScope& scope_pb : scope_pbs)
+      scopes.push_back(*CreateScope(scope_pb, package_app_ids_));
+    const std::string& root = tree_.path();
+    std::vector<std::string> paths;
+    const AndroidCgroup only_uid{Level::LEVEL_UID, group, uid};
+    VisitSelectedCgroups(
+        root, scopes, read_cmdline_,
+        [&](const AndroidCgroup&, const std::string& path) {
+          paths.push_back(path.substr(root.size() + 1));
+        },
+        [&](const AndroidCgroup&, const std::string& path) {
+          paths.push_back("dir:" + path.substr(root.size() + 1));
+        },
+        &only_uid);
+    return paths;
+  };
+  // Only that uid's part of what the whole walk visits. That includes the
+  // top-level cgroup, if selected by a scope that matches the uid.
+  AndroidScope all_levels =
+      MakeScope({AndroidScope::LEVEL_TOP, AndroidScope::LEVEL_UID,
+                 AndroidScope::LEVEL_PID});
+  EXPECT_THAT(
+      visit_uid({all_levels}, Group::GROUP_APPS, 10001),
+      UnorderedElementsAre("dir:apps/uid_10001", "apps/uid_10001/pid_100",
+                           "apps/uid_10001/pid_101", "apps/uid_10001", "apps"));
+  EXPECT_THAT(visit_uid({MakeScope({AndroidScope::LEVEL_UID})},
+                        Group::GROUP_SYSTEM, 1000),
+              ElementsAre("system/uid_1000"));
+  EXPECT_THAT(visit_uid({MakeScope({AndroidScope::LEVEL_TOP}, {10001})},
+                        Group::GROUP_APPS, 10001),
+              ElementsAre("apps"));
+  // A uid that the scopes don't select.
+  EXPECT_THAT(visit_uid({MakeScope({AndroidScope::LEVEL_PID}, {10001})},
+                        Group::GROUP_APPS, 10002),
+              IsEmpty());
+  // A uid without a cgroup.
+  EXPECT_THAT(visit_uid({MakeScope({AndroidScope::LEVEL_PID})},
+                        Group::GROUP_APPS, 12345),
+              IsEmpty());
+  // Nor is the top-level cgroup selected because of it.
+  EXPECT_THAT(visit_uid({MakeScope({AndroidScope::LEVEL_TOP}, {12345})},
+                        Group::GROUP_APPS, 12345),
+              IsEmpty());
+
+  EXPECT_EQ(ParseUidCgroupDirName("uid_10001"), 10001u);
+  EXPECT_EQ(ParseUidCgroupDirName("pid_10001"), std::nullopt);
+  EXPECT_EQ(ParseUidCgroupDirName("uid_"), std::nullopt);
 }
 
 TEST_F(AndroidCgroupScopeTest, IgnoresOtherDirectories) {
