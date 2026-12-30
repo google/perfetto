@@ -17,6 +17,7 @@
 #include "src/profiling/perf/perf_producer.h"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <utility>
@@ -1114,16 +1115,21 @@ void PerfProducer::EmitCounterOnlySample(DataSourceState& ds,
   }
 }
 
-void PerfProducer::PostEmitSample(DataSourceInstanceID ds_id,
-                                  CompletedSample sample) {
-  // hack: c++11 lambdas can't be moved into, so stash the sample on the heap.
-  CompletedSample* raw_sample = new CompletedSample(std::move(sample));
+void PerfProducer::PostEmitSamples(
+    std::vector<std::pair<DataSourceInstanceID, CompletedSample>> samples) {
+  if (samples.empty())
+    return;
+  // std::function requires copyable callables; wrap the move-only vector in a
+  // shared_ptr so it is freed even if the task runner drops pending tasks.
   auto weak_this = weak_factory_.GetWeakPtr();
-  task_runner_->PostTask([weak_this, ds_id, raw_sample] {
-    if (weak_this)
-      weak_this->EmitSample(ds_id, std::move(*raw_sample));
-    delete raw_sample;
-  });
+  task_runner_->PostTask(
+      [weak_this,
+       batch = std::make_shared<decltype(samples)>(std::move(samples))] {
+        if (!weak_this)
+          return;
+        for (auto& [ds_id, sample] : *batch)
+          weak_this->EmitSample(ds_id, std::move(sample));
+      });
 }
 
 void PerfProducer::EmitSample(DataSourceInstanceID ds_id,

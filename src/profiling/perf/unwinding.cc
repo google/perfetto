@@ -228,6 +228,9 @@ base::FlatSet<DataSourceInstanceID> Unwinder::ConsumeAndUnwindReadySamples() {
   if (read_view.read_pos == read_view.write_pos)
     return pending_sample_sources;
 
+  std::vector<std::pair<DataSourceInstanceID, CompletedSample>>
+      completed_samples;
+
   // Walk the queue.
   for (auto read_pos = read_view.read_pos; read_pos < read_view.write_pos;
        read_pos++) {
@@ -320,10 +323,14 @@ base::FlatSet<DataSourceInstanceID> Unwinder::ConsumeAndUnwindReadySamples() {
 
       PERFETTO_METATRACE_COUNTER(TAG_PRODUCER, PROFILER_UNWIND_CURRENT_PID, 0);
 
-      delegate_->PostEmitSample(entry.data_source_id,
-                                std::move(unwound_sample));
+      completed_samples.emplace_back(entry.data_source_id,
+                                     std::move(unwound_sample));
       entry = UnwindEntry::Invalid();
       DecrementEnqueuedFootprint(sampled_stack_bytes);
+      if (completed_samples.size() >= kMaxEmitBatchSize) {
+        delegate_->PostEmitSamples(std::move(completed_samples));
+        completed_samples.clear();
+      }
       continue;
     }
   }
@@ -337,6 +344,9 @@ base::FlatSet<DataSourceInstanceID> Unwinder::ConsumeAndUnwindReadySamples() {
   }
   if (new_read_pos != read_view.read_pos)
     unwind_queue_.CommitNewReadPosition(new_read_pos);
+
+  if (!completed_samples.empty())
+    delegate_->PostEmitSamples(std::move(completed_samples));
 
   PERFETTO_METATRACE_COUNTER(
       TAG_PRODUCER, PROFILER_UNWIND_QUEUE_SZ,

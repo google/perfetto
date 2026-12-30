@@ -21,6 +21,8 @@
 #include <condition_variable>
 #include <map>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <linux/perf_event.h>
 
@@ -61,24 +63,22 @@ constexpr static uint32_t kUnwindQueueCapacity = 1024;
 //
 // This class should not be instantiated directly, use the |UnwinderHandle|
 // below instead.
-//
-// TODO(rsavitski): while the inputs to the unwinder are batched as a result of
-// the reader posting a wakeup only after consuming a batch of kernel samples,
-// the Unwinder might be staggering wakeups for the producer thread by posting a
-// task every time a sample has been unwound. Evaluate how bad these wakeups are
-// in practice, and consider also implementing a batching strategy for the
-// unwinder->serialization handoff (which isn't very latency-sensitive).
 class Unwinder {
  public:
   friend class UnwinderHandle;
+
+  // Cap per-task emit batches to bound transient memory and producer-thread
+  // emission latency during large queue passes.
+  static constexpr size_t kMaxEmitBatchSize = 64;
 
   enum class UnwindMode { kUnwindStack, kFramePointer, kKernelFramePointer };
 
   // Callbacks from the unwinder to the primary producer thread.
   class Delegate {
    public:
-    virtual void PostEmitSample(DataSourceInstanceID ds_id,
-                                CompletedSample sample) = 0;
+    virtual void PostEmitSamples(
+        std::vector<std::pair<DataSourceInstanceID, CompletedSample>>
+            samples) = 0;
     virtual void PostEmitUnwinderSkippedSample(DataSourceInstanceID ds_id,
                                                ParsedSample sample) = 0;
     virtual void PostFinishDataSourceStop(DataSourceInstanceID ds_id) = 0;

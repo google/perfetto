@@ -21,6 +21,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "perfetto/base/task_runner.h"
 #include "perfetto/ext/base/scoped_file.h"
@@ -87,8 +89,9 @@ class PerfProducer : public Producer,
                          base::ScopedFile mem_fd) override;
 
   // Unwinder::Delegate impl (callbacks from unwinder):
-  void PostEmitSample(DataSourceInstanceID ds_id,
-                      CompletedSample sample) override;
+  void PostEmitSamples(
+      std::vector<std::pair<DataSourceInstanceID, CompletedSample>> samples)
+      override;
   void PostEmitUnwinderSkippedSample(DataSourceInstanceID ds_id,
                                      ParsedSample sample) override;
   void PostFinishDataSourceStop(DataSourceInstanceID ds_id) override;

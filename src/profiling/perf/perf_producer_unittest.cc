@@ -17,14 +17,24 @@
 #include "src/profiling/perf/perf_producer.h"
 
 #include <stdint.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "perfetto/base/logging.h"
+#include "src/profiling/perf/unwinding.h"
 #include "test/gtest_and_gmock.h"
 
 namespace perfetto {
 namespace profiling {
 namespace {
+
+using ::testing::ElementsAre;
+using ::testing::Pair;
 
 bool ShouldReject(pid_t pid,
                   std::string cmdline,
@@ -195,6 +205,119 @@ TEST(TargetFilterTest, AdditionalCmdlines) {
   EXPECT_EQ(extra_cmds.count("/bin/echo"), 1u);
   EXPECT_EQ(extra_cmds.count("/bin/cat"), 1u);
   EXPECT_EQ(extra_cmds.count("/bin/top"), 0u);
+}
+
+class FakeUnwinderDelegate : public Unwinder::Delegate {
+ public:
+  void PostEmitSamples(
+      std::vector<std::pair<DataSourceInstanceID, CompletedSample>> samples)
+      override {
+    std::lock_guard<std::mutex> lock(mu_);
+    stops_before_batch_.push_back(stopped_count_);
+    auto& batch = batches_.emplace_back();
+    for (const auto& [ds_id, sample] : samples)
+      batch.emplace_back(ds_id, sample.common.timestamp);
+  }
+  void PostEmitUnwinderSkippedSample(DataSourceInstanceID,
+                                     ParsedSample) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++skipped_count_;
+  }
+  void PostFinishDataSourceStop(DataSourceInstanceID) override {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      ++stopped_count_;
+    }
+    cv_.notify_all();
+  }
+  void WaitForStops(size_t count) {
+    std::unique_lock<std::mutex> lock(mu_);
+    ASSERT_TRUE(cv_.wait_for(lock, std::chrono::seconds(5),
+                             [&] { return stopped_count_ >= count; }));
+  }
+
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::vector<std::vector<std::pair<DataSourceInstanceID, uint64_t>>> batches_;
+  std::vector<size_t> stops_before_batch_;
+  size_t skipped_count_ = 0;
+  size_t stopped_count_ = 0;
+};
+
+void EnqueueSample(UnwindQueue<UnwindEntry, kUnwindQueueCapacity>* queue,
+                   DataSourceInstanceID ds_id,
+                   pid_t pid,
+                   uint64_t ts) {
+  ParsedSample sample;
+  sample.common.pid = pid;
+  sample.common.timestamp = ts;
+  WriteView view = queue->BeginWrite();
+  ASSERT_TRUE(view.valid);
+  queue->at(view.write_pos) = UnwindEntry{ds_id, std::move(sample)};
+  queue->CommitWrite();
+}
+
+TEST(UnwinderTest, BatchesCompletedSamplesInOrderBeforeStop) {
+  FakeUnwinderDelegate delegate;
+  {
+    UnwinderHandle unwinder(&delegate);
+    constexpr auto kMode = Unwinder::UnwindMode::kUnwindStack;
+    unwinder->PostStartDataSource(1, /*kernel_frames=*/false, kMode);
+    unwinder->PostStartDataSource(2, /*kernel_frames=*/false, kMode);
+    unwinder->PostRecordNoUserspaceProcess(1, 10);
+    unwinder->PostRecordNoUserspaceProcess(2, 20);
+    EnqueueSample(&unwinder->unwind_queue(), 1, 10, 100);
+    EnqueueSample(&unwinder->unwind_queue(), 2, 20, 200);
+    EnqueueSample(&unwinder->unwind_queue(), 1, 10, 300);
+    unwinder->PostInitiateDataSourceStop(1);
+    unwinder->PostInitiateDataSourceStop(2);
+    delegate.WaitForStops(2);
+  }
+  EXPECT_THAT(
+      delegate.batches_,
+      ElementsAre(ElementsAre(Pair(1u, 100u), Pair(2u, 200u), Pair(1u, 300u))));
+  EXPECT_THAT(delegate.stops_before_batch_, ElementsAre(0u));
+}
+
+TEST(UnwinderTest, NoEmitWhenNoReadySamples) {
+  FakeUnwinderDelegate delegate;
+  {
+    UnwinderHandle unwinder(&delegate);
+    constexpr auto kMode = Unwinder::UnwindMode::kUnwindStack;
+    // Empty queue pass.
+    unwinder->PostStartDataSource(1, /*kernel_frames=*/false, kMode);
+    unwinder->PostInitiateDataSourceStop(1);
+    delegate.WaitForStops(1);
+    // Non-empty queue with only skipped/deferred samples; DS 3 fences the pass.
+    unwinder->PostStartDataSource(2, /*kernel_frames=*/false, kMode);
+    unwinder->PostStartDataSource(3, /*kernel_frames=*/false, kMode);
+    unwinder->PostRecordTimedOutProcDescriptors(2, 10);
+    EnqueueSample(&unwinder->unwind_queue(), 2, 10, 100);
+    EnqueueSample(&unwinder->unwind_queue(), 2, 20, 200);
+    unwinder->PostInitiateDataSourceStop(3);
+    delegate.WaitForStops(2);
+  }
+  EXPECT_TRUE(delegate.batches_.empty());
+  EXPECT_EQ(delegate.skipped_count_, 1u);
+}
+
+TEST(UnwinderTest, SplitsBatchesAtMaxEmitBatchSize) {
+  FakeUnwinderDelegate delegate;
+  constexpr size_t kTotal = Unwinder::kMaxEmitBatchSize + 1;
+  {
+    UnwinderHandle unwinder(&delegate);
+    unwinder->PostStartDataSource(1, /*kernel_frames=*/false,
+                                  Unwinder::UnwindMode::kUnwindStack);
+    unwinder->PostRecordNoUserspaceProcess(1, 10);
+    for (size_t i = 0; i < kTotal; ++i)
+      EnqueueSample(&unwinder->unwind_queue(), 1, 10, 100 + i);
+    unwinder->PostInitiateDataSourceStop(1);
+    delegate.WaitForStops(1);
+  }
+  ASSERT_EQ(delegate.batches_.size(), 2u);
+  EXPECT_EQ(delegate.batches_[0].size(), Unwinder::kMaxEmitBatchSize);
+  EXPECT_THAT(delegate.batches_[1], ElementsAre(Pair(1u, 100u + kTotal - 1)));
+  EXPECT_THAT(delegate.stops_before_batch_, ElementsAre(0u, 0u));
 }
 
 }  // namespace
