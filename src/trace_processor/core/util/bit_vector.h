@@ -91,34 +91,6 @@ struct BitVector {
     return BitVector(std::move(words), size);
   }
 
-  // Allocates a new BitVector of `size` bits from a packed bitmap of
-  // ceil(size / 8) bytes holding bit i at byte i / 8, bit i % 8. This is the
-  // layout of the words below, so the bitmap is taken verbatim.
-  static BitVector CreateFromBitmap(const uint8_t* bitmap, uint64_t size) {
-    if (size == 0) {
-      return {};
-    }
-    auto words =
-        FlexVector<Word>::CreateWithSize((size + kWordBits - 1) / kWordBits);
-    size_t bitmap_bytes = static_cast<size_t>((size + 7u) / 8u);
-    size_t word_bytes = words.size() * sizeof(Word);
-#if PERFETTO_IS_LITTLE_ENDIAN()
-    memcpy(words.data(), bitmap, bitmap_bytes);
-    memset(reinterpret_cast<uint8_t*>(words.data()) + bitmap_bytes, 0,
-           word_bytes - bitmap_bytes);
-#else
-    memset(words.data(), 0, word_bytes);
-    for (size_t i = 0; i < bitmap_bytes; ++i) {
-      words[i / 8u] |= static_cast<uint64_t>(bitmap[i]) << (8u * (i % 8u));
-    }
-#endif
-    // Bits past `size` are unspecified in the source bitmap.
-    if (size % kWordBits != 0u) {
-      words.back() &= (Word{1} << (size % kWordBits)) - 1;
-    }
-    return BitVector(std::move(words), size);
-  }
-
   // Takes |words|, holding bit i at bit i % 64 of word i / 64, as a BitVector
   // of |size| bits.
   static BitVector CreateFromWords(FlexVector<uint64_t> words, uint64_t size) {
@@ -130,6 +102,7 @@ struct BitVector {
   }
 
   // The words holding the bits, bit i at bit i % 64 of word i / 64.
+  Word* data() { return words_.data(); }
   const Word* data() const { return words_.data(); }
 
   // Returns word |i| in little-endian byte order.
@@ -254,38 +227,7 @@ struct BitVector {
     return static_cast<uint64_t>(PERFETTO_POPCOUNT(words_[i / 64ull]));
   }
 
-  // Filters a sequence by keeping only elements whose bit is set (or not set).
-  //
-  // This function takes a source array and copies elements to a target array
-  // only if the corresponding bit in the BitVector matches the desired state.
-  //
-  // invert: If true, copies elements where the bit is NOT set.
-  // source_begin: Pointer to the start of the source array.
-  // source_end: Pointer to the end of the source array.
-  // target: Pointer to the target array where filtered items will be stored.
-  // Returns a pointer to the end of the written data in the target array.
-  template <bool invert = false>
-  [[nodiscard]] PERFETTO_ALWAYS_INLINE uint32_t* PackLeft(
-      const uint32_t* source_begin,
-      const uint32_t* source_end,
-      uint32_t* target) const {
-    uint32_t* out = target;
-    for (const uint32_t* s = source_begin; s != source_end; ++s) {
-      bool res = (words_[*s / 64ull] >> (*s % 64ull)) & 1ull;
-      if constexpr (invert) {
-        res = !res;
-      }
-      *out = *s;
-      out += res;
-    }
-    return out;
-  }
-
   // Computes the prefix sum of set bits for each 64-bit word.
-  //
-  // This creates an array where each element contains the count of set bits
-  // in all preceding 64-bit words, useful for various bit-manipulation
-  // algorithms.
   //
   // Returns a Slab containing the prefix sum counts.
   PERFETTO_ALWAYS_INLINE Slab<uint32_t> PrefixPopcount() const {
@@ -294,7 +236,6 @@ struct BitVector {
     return res;
   }
 
-  // Same as PrefixPopcount but returns a FlexVector instead of a Slab.
   PERFETTO_ALWAYS_INLINE FlexVector<uint32_t> PrefixPopcountFlexVector() const {
     auto res = FlexVector<uint32_t>::CreateWithSize((size_ + 63ull) / 64ull);
     ComputePrefixPopcount(res.data());
@@ -310,111 +251,6 @@ struct BitVector {
         FlexVector<Word>::CreateWithSize((size_ + kWordBits - 1) / kWordBits);
     memcpy(words.data(), words_.data(), words.size() * sizeof(Word));
     return BitVector(std::move(words), size_);
-  }
-
-  // Gathers only the bits at positions where |keep| is set into a dense
-  // result of size popcount(keep). Equivalent to:
-  //   result[j] = this[i]  for each i where keep[i] is set (j = 0,1,2,...)
-  //
-  // Both vectors must have the same size. Uses PEXT per word with bit
-  // packing across word boundaries.
-  //
-  // The && qualifier allows reusing the existing words_ buffer in-place.
-  BitVector Compact(const BitVector& keep) && { return CompactInPlace(keep); }
-
-  // Sets bits [at, at + count) to `value`.
-  void FillBits(uint64_t at, uint64_t count, bool value) {
-    PERFETTO_DCHECK(at + count <= size_);
-    if (count == 0) {
-      return;
-    }
-    constexpr uint64_t kAll = std::numeric_limits<uint64_t>::max();
-    uint64_t end = at + count;
-    uint64_t first = at / 64;
-    uint64_t last = (end - 1) / 64;
-    uint64_t head = kAll << (at % 64);
-    uint64_t tail = kAll >> (63 - ((end - 1) % 64));
-    if (first == last) {
-      head &= tail;
-      tail = 0;
-    }
-    uint64_t* words = words_.data();
-    size_t whole = (last > first) ? ((last - first - 1) * sizeof(uint64_t)) : 0;
-    if (value) {
-      words[first] |= head;
-      memset(&words[first + 1], 0xFF, whole);
-      words[last] |= tail;
-    } else {
-      words[first] &= ~head;
-      memset(&words[first + 1], 0, whole);
-      words[last] &= ~tail;
-    }
-  }
-
-  // ORs `src` bits [from, from + count) into bits [at, at + count), so the
-  // range has to start clear to be a copy rather than a merge.
-  void OrBitsFrom(uint64_t at,
-                  const BitVector& src,
-                  uint64_t from,
-                  uint64_t count) {
-    ForEachSourceChunk(
-        at, src, from, count,
-        [this](uint64_t a, uint64_t word, uint64_t n) { OrBits(a, word, n); });
-  }
-
-  // Set bits [0, count) to, or AND them with, `src` bits from `from`, which
-  // must start a word. Faster than AndBitsFrom as whole words are read, but the
-  // bits of the last word from `count` on may change too.
-  void CopyWordsFrom(const BitVector& src, uint64_t from, uint64_t count) {
-    PERFETTO_DCHECK(from % 64 == 0 && count <= size_ &&
-                    from + count <= src.size_);
-    memcpy(words_.data(), src.words_.data() + from / 64,
-           ((count + 63) / 64) * sizeof(uint64_t));
-  }
-  void AndWordsFrom(const BitVector& src, uint64_t from, uint64_t count) {
-    PERFETTO_DCHECK(from % 64 == 0 && count <= size_ &&
-                    from + count <= src.size_);
-    uint64_t* words = words_.data();
-    const uint64_t* src_words = src.words_.data() + from / 64;
-    uint64_t n = (count + 63) / 64;
-    for (uint64_t i = 0; i < n; ++i) {
-      words[i] &= src_words[i];
-    }
-  }
-
-  // ANDs `src` bits [from, from + count) into bits [at, at + count).
-  void AndBitsFrom(uint64_t at,
-                   const BitVector& src,
-                   uint64_t from,
-                   uint64_t count) {
-    ForEachSourceChunk(
-        at, src, from, count,
-        [this](uint64_t a, uint64_t word, uint64_t n) { AndBits(a, word, n); });
-  }
-
-  // ORs the low `n` bits of `word`, whose other bits are clear, into bits
-  // [at, at + n).
-  PERFETTO_ALWAYS_INLINE void OrBits(uint64_t at, uint64_t word, uint64_t n) {
-    PERFETTO_DCHECK(n <= 64 && at + n <= size_);
-    PERFETTO_DCHECK(n == 64 || (word >> n) == 0);
-    uint64_t shift = at % 64;
-    words_[at / 64] |= word << shift;
-    if (shift && shift + n > 64) {
-      words_[at / 64 + 1] |= word >> (64 - shift);
-    }
-  }
-
-  // ANDs the low `n` bits of `word`, whose other bits are clear, into bits
-  // [at, at + n).
-  PERFETTO_ALWAYS_INLINE void AndBits(uint64_t at, uint64_t word, uint64_t n) {
-    PERFETTO_DCHECK(n <= 64 && at + n <= size_);
-    PERFETTO_DCHECK(n == 64 || (word >> n) == 0);
-    uint64_t cleared = LowBits(n) & ~word;
-    uint64_t shift = at % 64;
-    words_[at / 64] &= ~(cleared << shift);
-    if (shift && shift + n > 64) {
-      words_[at / 64 + 1] &= ~(cleared >> (64 - shift));
-    }
   }
 
   // Clears all bits in the vector, resetting it to an empty state.
@@ -466,79 +302,7 @@ struct BitVector {
   // Returns the number of bits the vector can hold without allocating.
   uint64_t capacity() const { return words_.capacity() * kWordBits; }
 
-  // Reads `n` (1..=64) bits starting at `bit`, packed at the bottom of the
-  // returned word.
-  uint64_t ReadBits(uint64_t bit, uint64_t n) const {
-    uint64_t shift = bit % 64;
-    uint64_t value = words_[bit / 64] >> shift;
-    if (shift != 0 && shift + n > 64) {
-      value |= words_[bit / 64 + 1] << (64 - shift);
-    }
-    return value & LowBits(n);
-  }
-
-  // Whether the `count` bits starting at `bit` are all set.
-  bool AllSet(uint64_t bit, uint64_t count) const {
-    for (uint64_t done = 0; done < count; done += 64) {
-      uint64_t n = std::min<uint64_t>(count - done, 64);
-      uint64_t all_set = std::numeric_limits<uint64_t>::max() >> (64 - n);
-      if (ReadBits(bit + done, n) != all_set) {
-        return false;
-      }
-    }
-    return true;
-  }
-
  private:
-  // Calls `fn(at, word, n)` for `src` bits [from, from + count) in chunks which
-  // each fall in one destination word, so each word is written once.
-  template <typename Fn>
-  void ForEachSourceChunk(uint64_t at,
-                          const BitVector& src,
-                          uint64_t from,
-                          uint64_t count,
-                          Fn fn) {
-    PERFETTO_DCHECK(at + count <= size_);
-    PERFETTO_DCHECK(from + count <= src.size_);
-    for (uint64_t done = 0; done < count;) {
-      uint64_t n = std::min(count - done, 64 - (at + done) % 64);
-      fn(at + done, src.ReadBits(from + done, n), n);
-      done += n;
-    }
-  }
-
-  // Packs bits in-place using PEXT, reusing the existing words_ buffer.
-  BitVector CompactInPlace(const BitVector& keep) {
-    PERFETTO_DCHECK(size_ == keep.size_);
-
-    const uint64_t* cur_word = words_.data();
-    const uint64_t* end_word = words_.data() + words_.size();
-    const uint64_t* cur_mask = keep.words_.data();
-
-    uint32_t out_word_bits = 0;
-    uint64_t* out_word = words_.data();
-    uint32_t total_kept = 0;
-    for (; cur_word != end_word; ++cur_word, ++cur_mask) {
-      uint64_t ext = base::Pext64(*cur_word, *cur_mask);
-
-      *out_word = out_word_bits == 0 ? ext : *out_word | (ext << out_word_bits);
-
-      auto popcount = static_cast<uint32_t>(PERFETTO_POPCOUNT(*cur_mask));
-      out_word_bits += popcount;
-      total_kept += popcount;
-
-      bool spillover = out_word_bits > 64;
-      out_word += out_word_bits >= 64;
-      out_word_bits %= 64;
-
-      if (spillover) {
-        *out_word = ext >> (popcount - out_word_bits);
-      }
-    }
-    resize(total_kept);
-    return std::move(*this);
-  }
-
   // Constructor used by Alloc.
   explicit BitVector(FlexVector<Word> data, uint64_t size)
       : words_(std::move(data)), size_(size) {}
@@ -557,6 +321,116 @@ struct BitVector {
 
   // Number of bits in the vector.
   uint64_t size_ = 0;
+};
+
+// Fixed 2048-bit (32-word) bitmap for one columnar chunk.
+// Invariant: bits at indices >= the chunk's logical length are always 0.
+struct ChunkBits {
+  static constexpr uint32_t kBits = 2048;
+  static constexpr uint32_t kWords = kBits / 64;
+
+  static ChunkBits CreateWithSize(uint32_t count, bool value = false) {
+    ChunkBits out;
+    if (value && count > 0) {
+      out.FillBits(0, count, true);
+    }
+    return out;
+  }
+
+  static ChunkBits CreateFromBitmap(const uint8_t* bitmap, uint32_t count);
+
+  PERFETTO_ALWAYS_INLINE bool is_set(uint64_t i) const {
+    PERFETTO_DCHECK(i < kBits);
+    return (words_[i >> 6] >> (i & 63)) & 1ull;
+  }
+  PERFETTO_ALWAYS_INLINE void set(uint64_t i) {
+    PERFETTO_DCHECK(i < kBits);
+    words_[i >> 6] |= 1ull << (i & 63);
+  }
+  PERFETTO_ALWAYS_INLINE void clear(uint64_t i) {
+    PERFETTO_DCHECK(i < kBits);
+    words_[i >> 6] &= ~(1ull << (i & 63));
+  }
+  PERFETTO_ALWAYS_INLINE void set_if(uint64_t i, bool v) {
+    PERFETTO_DCHECK(i < kBits);
+    words_[i >> 6] |= uint64_t{v} << (i & 63);
+  }
+  PERFETTO_ALWAYS_INLINE void change(uint64_t i, bool v) {
+    PERFETTO_DCHECK(i < kBits);
+    uint64_t bit = 1ull << (i & 63);
+    words_[i >> 6] = (words_[i >> 6] & ~bit) | (v ? bit : 0ull);
+  }
+  PERFETTO_ALWAYS_INLINE void ClearAllBits() {
+    memset(words_, 0, sizeof(words_));
+  }
+  void EndRun(uint64_t) { ClearAllBits(); }
+
+  PERFETTO_ALWAYS_INLINE uint32_t
+  count_set_bits_until_in_word(uint32_t i) const {
+    uint64_t mask = (1ull << (i & 63)) - 1;
+    return static_cast<uint32_t>(PERFETTO_POPCOUNT(words_[i >> 6] & mask));
+  }
+
+  uint32_t CountSetBits() const;
+  uint32_t CountSetBitsBefore(uint32_t bit) const;
+  bool AnyBitSet() const;
+  void PrefixPopcountInto(uint32_t* out) const;
+
+  void FillBits(uint32_t at, uint32_t count, bool value);
+
+  PERFETTO_ALWAYS_INLINE void OrBits(uint32_t at, uint64_t word, uint32_t n) {
+    PERFETTO_DCHECK(n <= 64 && at + n <= kBits);
+    PERFETTO_DCHECK(n == 64 || (word >> n) == 0);
+    uint32_t shift = at & 63;
+    words_[at >> 6] |= word << shift;
+    if (shift && shift + n > 64) {
+      words_[(at >> 6) + 1] |= word >> (64 - shift);
+    }
+  }
+
+  PERFETTO_ALWAYS_INLINE void AndBits(uint32_t at, uint64_t word, uint32_t n) {
+    PERFETTO_DCHECK(n <= 64 && at + n <= kBits);
+    PERFETTO_DCHECK(n == 64 || (word >> n) == 0);
+    uint64_t cleared = (n == 64 ? ~0ull : ((1ull << n) - 1)) & ~word;
+    uint32_t shift = at & 63;
+    words_[at >> 6] &= ~(cleared << shift);
+    if (shift && shift + n > 64) {
+      words_[(at >> 6) + 1] &= ~(cleared >> (64 - shift));
+    }
+  }
+
+  void OrBitsFrom(uint32_t at,
+                  const ChunkBits& src,
+                  uint32_t from,
+                  uint32_t count);
+  void AndBitsFrom(uint32_t at,
+                   const ChunkBits& src,
+                   uint32_t from,
+                   uint32_t count);
+  void CopyWordsFrom(const ChunkBits& src, uint32_t from, uint32_t count);
+  void AndWordsFrom(const ChunkBits& src, uint32_t from, uint32_t count);
+  uint64_t ReadBits(uint32_t bit, uint32_t n) const;
+  bool AllSet(uint32_t bit, uint32_t count) const;
+
+  const uint64_t* data() const { return words_; }
+  uint64_t* data() { return words_; }
+  uint64_t GetLEWord(size_t w) const { return base::HostToLE(words_[w]); }
+
+ private:
+  uint64_t words_[kWords] = {};
+};
+
+// Where one 2048-row chunk's values of a column live: row `row` of the chunk
+// is the value and validity bit at `start + row`. Shared by Dataframe columns
+// (start = 0, or chunk << kChunkBits for Id) and RowStore batches.
+struct GatherSource {
+  // Null for a sequence/Id chunk, whose value is where it would be stored.
+  const void* data = nullptr;
+  // Null when every value is present.
+  const ChunkBits* validity = nullptr;
+  uint32_t start = 0;
+  // Whether `data` stores only non-null rows (indexed by CountSetBitsBefore).
+  bool sparse = false;
 };
 
 }  // namespace perfetto::trace_processor::core

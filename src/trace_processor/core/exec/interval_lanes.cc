@@ -326,7 +326,6 @@ OpResult IntervalsFromEvents::Execute(const RowBatch& in,
     }
     if (!event) {
       if (!nulls) {
-        chunk.SizeValidity();
         chunk.validity.FillBits(0, kMaxBatchRows, true);
         nulls = true;
       }
@@ -443,7 +442,6 @@ bool IntervalKeyOverlapping::Process(RowBatch& batch,
   s.lane = span_lane;
 
   if (skipped) {
-    chunk.SizeValidity();
     for (uint32_t row = 0; row < count; ++row) {
       uint32_t batch_row = selection[row];
       chunk.validity.change(batch_row, keys[batch_row] != kNoKey);

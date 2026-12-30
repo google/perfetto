@@ -46,7 +46,7 @@ const ColumnBuffer& Context::NullBuffer() {
     ColumnChunk& chunk = nulls_.chunk();
     memset(chunk.Values<uint8_t>(), 0,
            kMaxBatchRows * ColumnChunk::kMaxValueSize);
-    chunk.validity = BitVector::CreateWithSize(kMaxBatchRows, false);
+    chunk.validity.ClearAllBits();
   }
   return nulls_;
 }

@@ -142,7 +142,7 @@ void RowStore::Hold(const RowBatch& in) {
       sources_[c].push_back({nullptr, nullptr, 0});
       continue;
     }
-    sources_[c].push_back(GatherSource::Of(column));
+    sources_[c].push_back(GatherSourceOf(column));
     if (column.validity()) {
       nullable_[c] = true;
     }
@@ -293,27 +293,20 @@ uint32_t RowStore::Gather(RowBatch* out,
   if (!kept && ViewIfRun(out, rows.data(), count)) {
     return count;
   }
-  // The positions in `rows` of the rows to gather.
-  std::array<uint16_t, kMaxBatchRows> prefix_rows;
+  // The positions in `rows` of the rows to gather (null means 0..kept_count-1).
   uint32_t kept_count = kept ? kept->size() : count;
-  const uint16_t* kept_rows;
-  if (kept && !kept->prefix()) {
-    kept_rows = kept->indices();
-  } else {
-    PERFETTO_VECTORIZE_LOOP_ONCE
-    for (uint32_t i = 0; i < kept_count; ++i) {
-      prefix_rows[i] = static_cast<uint16_t>(i);
-    }
-    kept_rows = prefix_rows.data();
-  }
+  const uint16_t* kept_rows =
+      (kept && !kept->prefix()) ? kept->indices() : nullptr;
   // Look up each row's place once, rather than once per column. While every
   // row so far is in the dense run, a row is its own place and there's
   // nothing to look up.
   std::array<uint32_t, kMaxBatchRows> found;
   const uint32_t* places = rows.data();
   if (!places_.empty()) {
+    Selection::Local sel{kept_rows};
     for (uint32_t i = 0; i < kept_count; ++i) {
-      found[kept_rows[i]] = PlaceOf(rows[kept_rows[i]]);
+      uint32_t r = sel[i];
+      found[r] = PlaceOf(rows[r]);
     }
     places = found.data();
   }

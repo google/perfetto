@@ -94,7 +94,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
   {
     GroupTable table;
     std::vector<int64_t> keys = {0, 0, 0, 4};
-    BitVector valid = BitVector::CreateWithSize(4, true);
+    ChunkBits valid = ChunkBits::CreateWithSize(4, true);
     valid.clear(1);
     valid.clear(2);
     EXPECT_THAT(Groups(table,
@@ -139,7 +139,7 @@ TEST(GroupTableTest, WhichKeysAgree) {
 TEST(GroupTableTest, ZeroAfterNullInEarlierBatch) {
   GroupTable table;
   std::vector<int64_t> keys = {0, 5};
-  BitVector valid = BitVector::CreateWithSize(2, true);
+  ChunkBits valid = ChunkBits::CreateWithSize(2, true);
   valid.clear(0);
   EXPECT_THAT(
       Groups(table,
@@ -161,7 +161,7 @@ TEST(GroupTableTest, NullsAcrossWords) {
     constexpr uint32_t kCount = 130;
     std::vector<int64_t> ints(kCount);
     std::vector<StringPool::Id> ids(kCount);
-    BitVector valid = BitVector::CreateWithSize(kCount, true);
+    ChunkBits valid = ChunkBits::CreateWithSize(kCount, true);
     for (uint32_t i = 0; i < kCount; ++i) {
       ints[i] = i + 1;
       ids[i] = StringPool::Id::Raw(i + 1);
@@ -225,13 +225,13 @@ TEST(GroupTableTest, FindAddsNoGroup) {
     // A null key finds the null group only if the table holds one.
     GroupTable table;
     std::vector<int64_t> keys = {0, 5};
-    BitVector valid = BitVector::CreateWithSize(2, true);
+    ChunkBits valid = ChunkBits::CreateWithSize(2, true);
     valid.clear(0);
     Groups(table,
            {ColumnView::Reference(StorageType{Int64{}}, keys.data(), &valid)},
            2, /*create=*/true);
     std::vector<int64_t> probe = {0, 0, 5};
-    BitVector probe_valid = BitVector::CreateWithSize(3, true);
+    ChunkBits probe_valid = ChunkBits::CreateWithSize(3, true);
     probe_valid.clear(1);
     EXPECT_THAT(Groups(table,
                        {ColumnView::Reference(StorageType{Int64{}},
@@ -323,7 +323,7 @@ TEST(DistinctTest, RowsAreEqualOnlyIfEveryColumnIs) {
 // -0.0.
 TEST(DistinctTest, NullsAreOneValueAndZeroesAreEqual) {
   std::vector<double> values = {0.0, 0.0, -0.0, 1.5, 0.0};
-  BitVector valid = BitVector::CreateWithSize(5);
+  ChunkBits valid = ChunkBits::CreateWithSize(5);
   valid.set(1);
   valid.set(2);
   valid.set(3);
@@ -431,10 +431,10 @@ TEST(HashAggregateTest, FoldsGroupsInTheOrderFirstSeen) {
   // Two batches of (key, value). In the second, both columns are nullable.
   std::vector<int64_t> keys = {3, 1, 3, 2, 0, 1, 0};
   std::vector<int64_t> values = {10, 20, 30, 40, 50, 60, 70};
-  BitVector key_valid = BitVector::CreateWithSize(7, true);
+  ChunkBits key_valid = ChunkBits::CreateWithSize(7, true);
   key_valid.clear(4);
   key_valid.clear(6);
-  BitVector value_valid = BitVector::CreateWithSize(7, true);
+  ChunkBits value_valid = ChunkBits::CreateWithSize(7, true);
   value_valid.clear(3);
   value_valid.clear(5);
   RowBatch in[2];
@@ -476,7 +476,7 @@ TEST(HashAggregateTest, NoKeysFoldsEachBatchAtOnce) {
   // Two batches of one nullable column, with rows 1 and 5 null.
   constexpr int64_t kHalf = std::numeric_limits<int64_t>::max() / 2;
   std::vector<int64_t> values = {-7, 5, kHalf, 0, -kHalf, 9, 3};
-  BitVector valid = BitVector::CreateWithSize(7, true);
+  ChunkBits valid = ChunkBits::CreateWithSize(7, true);
   valid.clear(1);
   valid.clear(5);
   RowBatch in[2];
@@ -508,10 +508,10 @@ TEST(HashAggregateTest, ArgMaxTakesTheArgOfTheFirstLargestValue) {
   std::vector<int64_t> keys = {1, 2, 1, 2, 1, 2, 3, 4};
   std::vector<int64_t> values = {5, 7, 9, 0, 9, 7, 0, 3};
   std::vector<int64_t> args = {100, 200, 101, 201, 102, 202, 300, 400};
-  BitVector value_valid = BitVector::CreateWithSize(8, true);
+  ChunkBits value_valid = ChunkBits::CreateWithSize(8, true);
   value_valid.clear(3);
   value_valid.clear(6);
-  BitVector arg_valid = BitVector::CreateWithSize(8, true);
+  ChunkBits arg_valid = ChunkBits::CreateWithSize(8, true);
   arg_valid.clear(7);
   RowBatch in[2];
   for (uint32_t i = 0; i < 2; ++i) {
@@ -544,7 +544,7 @@ TEST(HashAggregateTest, PercentileRoundsDownToAValue) {
   // null.
   std::vector<int64_t> keys = {1, 1, 2, 1, 1, 1, 2, 1};
   std::vector<int64_t> values = {50, 10, 0, 0, 30, 20, 0, 40};
-  BitVector valid = BitVector::CreateWithSize(8, true);
+  ChunkBits valid = ChunkBits::CreateWithSize(8, true);
   valid.clear(2);
   valid.clear(3);
   valid.clear(6);

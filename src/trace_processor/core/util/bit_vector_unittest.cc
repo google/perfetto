@@ -248,55 +248,6 @@ TEST(BitVectorTest, SetBitsUntilInWord) {
             2u);  // Bits 64 and 70 counted in this word
 }
 
-// Test the PackLeft method
-TEST(BitVectorTest, PackLeftMethod) {
-  BitVector bits;
-
-  // First initialize bits (since CreateWithCapacity only sets capacity)
-  for (size_t i = 0; i < 20; ++i) {
-    bits.push_back(false);
-  }
-
-  // Set every other bit
-  for (size_t i = 0; i < 20; i += 2) {
-    bits.set(i);
-  }
-
-  // Create source array with indices 0-19
-  uint32_t source[20];
-  for (uint32_t i = 0; i < 20; ++i) {
-    source[i] = i;
-  }
-
-  // Create target array
-  uint32_t target[20] = {0};
-
-  // Filter with default behavior (keep set bits)
-  uint32_t* end = bits.PackLeft(source, source + 20, target);
-
-  // Should keep 10 elements (those with even indices where bits are set)
-  EXPECT_EQ(end - target, 10);
-
-  // Check the filtered values
-  for (size_t i = 0; i < 10; ++i) {
-    EXPECT_EQ(target[i], i * 2);
-  }
-
-  // Reset target
-  std::fill_n(target, 20, 0);
-
-  // Filter with inverted behavior (keep unset bits)
-  end = bits.PackLeft<true>(source, source + 20, target);
-
-  // Should keep 10 elements (those with odd indices where bits are not set)
-  EXPECT_EQ(end - target, 10);
-
-  // Check the filtered values
-  for (size_t i = 0; i < 10; ++i) {
-    EXPECT_EQ(target[i], i * 2 + 1);
-  }
-}
-
 // Test the PrefixPopcount method
 TEST(BitVectorTest, PrefixPopcountMethod) {
   BitVector bits;
@@ -518,104 +469,22 @@ TEST(BitVectorTest, ResizeAcrossWordBoundary) {
   }
 }
 
-// Helper: build a BitVector from a string of '0' and '1' characters.
-BitVector BvFromStr(const char* s) {
-  BitVector bv;
-  for (; *s; ++s) {
-    bv.push_back(*s == '1');
-  }
-  return bv;
-}
-
-// Helper: convert a BitVector to a string of '0' and '1' characters.
-std::string BvToStr(const BitVector& bv) {
-  std::string s;
-  for (uint64_t i = 0; i < bv.size(); ++i) {
-    s += bv.is_set(i) ? '1' : '0';
-  }
-  return s;
-}
-
-TEST(BitVectorTest, CompactEmpty) {
-  auto bv = BvFromStr("");
-  auto keep = BvFromStr("");
-  auto result = std::move(bv).Compact(keep);
-  EXPECT_EQ(result.size(), 0u);
-}
-
-TEST(BitVectorTest, CompactKeepAll) {
-  auto bv = BvFromStr("10110");
-  auto keep = BvFromStr("11111");
-  EXPECT_EQ(BvToStr(std::move(bv).Compact(keep)), "10110");
-}
-
-TEST(BitVectorTest, CompactKeepNone) {
-  auto bv = BvFromStr("10110");
-  auto keep = BvFromStr("00000");
-  auto result = std::move(bv).Compact(keep);
-  EXPECT_EQ(result.size(), 0u);
-}
-
-TEST(BitVectorTest, CompactKeepSome) {
-  // bv:   1 0 1 1 0
-  // keep: 1 0 0 1 1
-  // kept positions: 0, 3, 4 → values: 1, 1, 0
-  auto bv = BvFromStr("10110");
-  auto keep = BvFromStr("10011");
-  EXPECT_EQ(BvToStr(std::move(bv).Compact(keep)), "110");
-}
-
-TEST(BitVectorTest, CompactKeepFirst) {
-  auto bv = BvFromStr("10110");
-  auto keep = BvFromStr("10000");
-  EXPECT_EQ(BvToStr(std::move(bv).Compact(keep)), "1");
-}
-
-TEST(BitVectorTest, CompactKeepLast) {
-  auto bv = BvFromStr("10111");
-  auto keep = BvFromStr("00001");
-  EXPECT_EQ(BvToStr(std::move(bv).Compact(keep)), "1");
-}
-
-TEST(BitVectorTest, CompactSingleWord) {
-  // 64-bit word, keep every other bit.
-  auto bv = BitVector::CreateWithSize(64, false);
-  auto keep = BitVector::CreateWithSize(64, false);
-  // bv: bits 0,2,4,...,62 are set (even positions)
-  // keep: bits 0,1,2,...,31 are set (first half)
-  for (uint32_t i = 0; i < 64; i += 2) {
-    bv.set(i);
-  }
-  for (uint32_t i = 0; i < 32; ++i) {
-    keep.set(i);
-  }
-  // Kept positions 0..31. At even positions bv=1, at odd bv=0.
-  // Result should be 16 bits: alternating 1,0,1,0,...
-  auto result = std::move(bv).Compact(keep);
-  EXPECT_EQ(result.size(), 32u);
-  for (uint32_t i = 0; i < 32; ++i) {
-    EXPECT_EQ(result.is_set(i), (i % 2 == 0)) << "bit " << i;
-  }
-}
-
 // Every alignment of source and destination against the word boundary, and a
 // count long enough to span several words.
-TEST(BitVectorTest, OrBitsFromEveryAlignment) {
-  constexpr uint64_t kSize = 400;
-  BitVector src = BitVector::CreateWithSize(kSize);
-  for (uint64_t i = 0; i < kSize; ++i) {
+TEST(ChunkBitsTest, OrBitsFromEveryAlignment) {
+  constexpr uint32_t kSize = 400;
+  ChunkBits src = ChunkBits::CreateWithSize(kSize);
+  for (uint32_t i = 0; i < kSize; ++i) {
     if (i % 7 == 0 || i % 11 == 3) {
       src.set(i);
     }
   }
-  for (uint64_t from : {uint64_t{0}, uint64_t{1}, uint64_t{63}, uint64_t{64},
-                        uint64_t{65}, uint64_t{130}}) {
-    for (uint64_t at : {uint64_t{0}, uint64_t{1}, uint64_t{63}, uint64_t{64},
-                        uint64_t{65}, uint64_t{130}}) {
-      uint64_t count = kSize - std::max(from, at);
-      BitVector dst = BitVector::CreateWithSize(kSize);
+  for (uint32_t from : {0u, 1u, 63u, 64u, 65u, 130u}) {
+    for (uint32_t at : {0u, 1u, 63u, 64u, 65u, 130u}) {
+      uint32_t count = kSize - std::max(from, at);
+      ChunkBits dst = ChunkBits::CreateWithSize(kSize);
       dst.OrBitsFrom(at, src, from, count);
-      for (uint64_t i = 0; i < kSize; ++i) {
+      for (uint32_t i = 0; i < kSize; ++i) {
         bool expected = i >= at && i < at + count && src.is_set(from + i - at);
         EXPECT_EQ(dst.is_set(i), expected)
             << "from=" << from << " at=" << at << " bit=" << i;
@@ -624,16 +493,16 @@ TEST(BitVectorTest, OrBitsFromEveryAlignment) {
   }
 }
 
-TEST(BitVectorTest, CopyAndAndWordsFrom) {
-  BitVector x = BitVector::CreateWithSize(300);
-  BitVector y = BitVector::CreateWithSize(300);
+TEST(ChunkBitsTest, CopyAndAndWordsFrom) {
+  ChunkBits x = ChunkBits::CreateWithSize(300);
+  ChunkBits y = ChunkBits::CreateWithSize(300);
   for (uint32_t i = 0; i < 300; ++i) {
     x.change(i, i % 3 == 0);
     y.change(i, i % 5 == 0);
   }
   for (uint32_t from : {0u, 64u, 128u}) {
     for (uint32_t count : {0u, 1u, 63u, 64u, 65u, 100u, 172u}) {
-      BitVector dst = BitVector::CreateWithSize(200);
+      ChunkBits dst = ChunkBits::CreateWithSize(200);
       dst.CopyWordsFrom(x, from, count);
       dst.AndWordsFrom(y, from, count);
       for (uint32_t i = 0; i < count; ++i) {
@@ -644,9 +513,9 @@ TEST(BitVectorTest, CopyAndAndWordsFrom) {
   }
 }
 
-TEST(BitVectorTest, OrBitsFromMergesRatherThanOverwrites) {
-  BitVector src = BitVector::CreateWithSize(64);
-  BitVector dst = BitVector::CreateWithSize(64);
+TEST(ChunkBitsTest, OrBitsFromMergesRatherThanOverwrites) {
+  ChunkBits src = ChunkBits::CreateWithSize(64);
+  ChunkBits dst = ChunkBits::CreateWithSize(64);
   src.set(1);
   dst.set(2);
   dst.OrBitsFrom(0, src, 0, 64);
@@ -654,37 +523,34 @@ TEST(BitVectorTest, OrBitsFromMergesRatherThanOverwrites) {
   EXPECT_TRUE(dst.is_set(2));
 }
 
-TEST(BitVectorTest, OrBitsFromNothing) {
-  BitVector src = BitVector::CreateWithSize(64, true);
-  BitVector dst = BitVector::CreateWithSize(64);
+TEST(ChunkBitsTest, OrBitsFromNothing) {
+  ChunkBits src = ChunkBits::CreateWithSize(64, true);
+  ChunkBits dst = ChunkBits::CreateWithSize(64);
   dst.OrBitsFrom(0, src, 0, 0);
   EXPECT_EQ(dst.CountSetBits(), 0u);
 }
 
 // Every alignment of source and destination, over a destination with bits
 // both set and clear, so that both the AND and what it leaves alone show.
-TEST(BitVectorTest, AndBitsFromEveryAlignment) {
-  constexpr uint64_t kSize = 400;
-  BitVector src = BitVector::CreateWithSize(kSize);
-  for (uint64_t i = 0; i < kSize; ++i) {
+TEST(ChunkBitsTest, AndBitsFromEveryAlignment) {
+  constexpr uint32_t kSize = 400;
+  ChunkBits src = ChunkBits::CreateWithSize(kSize);
+  for (uint32_t i = 0; i < kSize; ++i) {
     if (i % 7 == 0 || i % 11 == 3) {
       src.set(i);
     }
   }
-  for (uint64_t from : {uint64_t{0}, uint64_t{1}, uint64_t{63}, uint64_t{64},
-                        uint64_t{65}, uint64_t{130}}) {
-    for (uint64_t at : {uint64_t{0}, uint64_t{1}, uint64_t{63}, uint64_t{64},
-                        uint64_t{65}, uint64_t{130}}) {
-      for (uint64_t count : {uint64_t{0}, uint64_t{1}, uint64_t{70},
-                             kSize - std::max(from, at)}) {
-        BitVector dst = BitVector::CreateWithSize(kSize);
-        for (uint64_t i = 0; i < kSize; ++i) {
+  for (uint32_t from : {0u, 1u, 63u, 64u, 65u, 130u}) {
+    for (uint32_t at : {0u, 1u, 63u, 64u, 65u, 130u}) {
+      for (uint32_t count : {0u, 1u, 70u, kSize - std::max(from, at)}) {
+        ChunkBits dst = ChunkBits::CreateWithSize(kSize);
+        for (uint32_t i = 0; i < kSize; ++i) {
           if (i % 3 != 0) {
             dst.set(i);
           }
         }
         dst.AndBitsFrom(at, src, from, count);
-        for (uint64_t i = 0; i < kSize; ++i) {
+        for (uint32_t i = 0; i < kSize; ++i) {
           bool before = i % 3 != 0;
           bool in_range = i >= at && i < at + count;
           bool expected =
@@ -698,20 +564,17 @@ TEST(BitVectorTest, AndBitsFromEveryAlignment) {
   }
 }
 
-TEST(BitVectorTest, FillBitsEveryAlignment) {
-  constexpr uint64_t kSize = 300;
+TEST(ChunkBitsTest, FillBitsEveryAlignment) {
+  constexpr uint32_t kSize = 300;
   for (bool value : {true, false}) {
-    for (uint64_t at : {uint64_t{0}, uint64_t{1}, uint64_t{63}, uint64_t{64},
-                        uint64_t{65}, uint64_t{130}}) {
-      for (uint64_t count :
-           {uint64_t{0}, uint64_t{1}, uint64_t{2}, uint64_t{63}, uint64_t{64},
-            uint64_t{65}, uint64_t{128}, kSize - at}) {
+    for (uint32_t at : {0u, 1u, 63u, 64u, 65u, 130u}) {
+      for (uint32_t count : {0u, 1u, 2u, 63u, 64u, 65u, 128u, kSize - at}) {
         if (at + count > kSize) {
           continue;
         }
-        BitVector bv = BitVector::CreateWithSize(kSize, !value);
+        ChunkBits bv = ChunkBits::CreateWithSize(kSize, !value);
         bv.FillBits(at, count, value);
-        for (uint64_t i = 0; i < kSize; ++i) {
+        for (uint32_t i = 0; i < kSize; ++i) {
           bool inside = i >= at && i < at + count;
           EXPECT_EQ(bv.is_set(i), inside ? value : !value)
               << "value=" << value << " at=" << at << " count=" << count
@@ -722,108 +585,12 @@ TEST(BitVectorTest, FillBitsEveryAlignment) {
   }
 }
 
-TEST(BitVectorTest, CompactCrossWordBoundary) {
-  // 128 bits: set bits at positions 63 and 64 (word boundary).
-  // Keep only those two positions.
-  auto bv = BitVector::CreateWithSize(128, false);
-  auto keep = BitVector::CreateWithSize(128, false);
-  bv.set(63);
-  bv.set(64);
-  keep.set(63);
-  keep.set(64);
-  auto result = std::move(bv).Compact(keep);
-  EXPECT_EQ(result.size(), 2u);
-  EXPECT_TRUE(result.is_set(0));
-  EXPECT_TRUE(result.is_set(1));
-}
-
-TEST(BitVectorTest, CompactWordBoundarySpillover) {
-  // Create a scenario where PEXT output from one word spills into the next
-  // output word. 128 bits, keep all 64 bits of first word (fills output word
-  // completely) plus some from second word.
-  auto bv = BitVector::CreateWithSize(128, true);  // all 1s
-  auto keep = BitVector::CreateWithSize(128, false);
-  // Keep all 64 bits of first word.
-  for (uint32_t i = 0; i < 64; ++i) {
-    keep.set(i);
-  }
-  // Keep 10 bits of second word.
-  for (uint32_t i = 64; i < 74; ++i) {
-    keep.set(i);
-  }
-  auto result = std::move(bv).Compact(keep);
-  EXPECT_EQ(result.size(), 74u);
-  // All kept bits were 1, so result should be all 1s.
-  for (uint32_t i = 0; i < 74; ++i) {
-    EXPECT_TRUE(result.is_set(i)) << "bit " << i;
-  }
-}
-
-TEST(BitVectorTest, CompactLargeAlternating) {
-  // 256 bits: bv has all bits set, keep has alternating bits.
-  // Result should be 128 bits, all set.
-  auto bv = BitVector::CreateWithSize(256, true);
-  auto keep = BitVector::CreateWithSize(256, false);
-  for (uint32_t i = 0; i < 256; i += 2) {
-    keep.set(i);
-  }
-  auto result = std::move(bv).Compact(keep);
-  EXPECT_EQ(result.size(), 128u);
-  for (uint32_t i = 0; i < 128; ++i) {
-    EXPECT_TRUE(result.is_set(i)) << "bit " << i;
-  }
-}
-
-TEST(BitVectorTest, CompactLargeSelectPattern) {
-  // 200 bits. bv = alternating 1010..., keep = every 3rd bit.
-  // Verify against naive reference implementation.
-  auto bv = BitVector::CreateWithSize(200, false);
-  auto keep = BitVector::CreateWithSize(200, false);
-  for (uint32_t i = 0; i < 200; i += 2) {
-    bv.set(i);
-  }
-  for (uint32_t i = 0; i < 200; i += 3) {
-    keep.set(i);
-  }
-
-  // Naive reference: collect bv[i] for each i where keep[i] is set.
-  std::vector<bool> expected;
-  for (uint32_t i = 0; i < 200; ++i) {
-    if (keep.is_set(i)) {
-      expected.push_back(bv.is_set(i));
-    }
-  }
-
-  auto result = std::move(bv).Compact(keep);
-  ASSERT_EQ(result.size(), static_cast<uint64_t>(expected.size()));
-  for (uint32_t i = 0; i < expected.size(); ++i) {
-    EXPECT_EQ(result.is_set(i), expected[i]) << "bit " << i;
-  }
-}
-
-TEST(BitVectorTest, CompactNonAlignedSize) {
-  // Size that doesn't align to 64: 100 bits.
-  auto bv = BitVector::CreateWithSize(100, false);
-  auto keep = BitVector::CreateWithSize(100, false);
-  // Set bits 0, 50, 99 in bv.
-  bv.set(0);
-  bv.set(50);
-  bv.set(99);
-  // Keep bits 0, 50, 60, 99.
-  keep.set(0);
-  keep.set(50);
-  keep.set(60);
-  keep.set(99);
-  // Expected: bv[0]=1, bv[50]=1, bv[60]=0, bv[99]=1 → "1101"
-  EXPECT_EQ(BvToStr(std::move(bv).Compact(keep)), "1101");
-}
-
-TEST(BitVectorTest, AllSet) {
-  BitVector bv = BitVector::CreateWithSize(200, true);
+TEST(ChunkBitsTest, AllSet) {
+  ChunkBits bv = ChunkBits::CreateWithSize(200, true);
   EXPECT_TRUE(bv.AllSet(0, 200));
   EXPECT_TRUE(bv.AllSet(37, 0));
-  for (uint64_t clear : {0u, 36u, 63u, 64u, 127u, 128u, 199u}) {
-    BitVector one = BitVector::CreateWithSize(200, true);
+  for (uint32_t clear : {0u, 36u, 63u, 64u, 127u, 128u, 199u}) {
+    ChunkBits one = ChunkBits::CreateWithSize(200, true);
     one.clear(clear);
     EXPECT_FALSE(one.AllSet(0, 200)) << clear;
     EXPECT_FALSE(one.AllSet(clear, 1)) << clear;

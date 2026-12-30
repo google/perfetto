@@ -97,8 +97,7 @@ class ColumnView {
   // `data()` is a Variant array and `type()` is meaningless.
   struct VariantColumn {};
   // Values only for the rows `validity()` has set, stored in row order: a row's
-  // value is at the count of set bits before it (see popcount()). Only Expand
-  // reads one.
+  // value is at the count of set bits before it. Only Expand reads one.
   struct SparseColumn {};
   using Kind =
       base::TypeSet<FlatColumn, SequenceColumn, VariantColumn, SparseColumn>;
@@ -127,7 +126,7 @@ class ColumnView {
   // Uint32, and one with no storage is a Sequence().
   static ColumnView Reference(StorageType type,
                               const void* data,
-                              const BitVector* validity = nullptr,
+                              const ChunkBits* validity = nullptr,
                               uint32_t start = 0) {
     PERFETTO_DCHECK(!type.Is<Id>());
     ColumnView view;
@@ -142,7 +141,7 @@ class ColumnView {
 
   // A Uint32 column whose value at each row is where it would be stored, as a
   // dataframe's id column is. `validity` is null when no row is null.
-  static ColumnView Sequence(const BitVector* validity, uint32_t start) {
+  static ColumnView Sequence(const ChunkBits* validity, uint32_t start) {
     ColumnView view;
     view.type_ = Uint32{};
     view.kind_ = SequenceColumn{};
@@ -162,18 +161,17 @@ class ColumnView {
   }
 
   // A sparse column, as a dataframe stores it. `data` is null for an Id
-  // column, whose values are their positions in storage. `popcount[w]` is how
-  // many bits of `validity` are set before word `w`.
+  // column, whose values are their positions in storage.
   static ColumnView Sparse(StorageType type,
                            const void* data,
-                           const BitVector* validity,
-                           const uint32_t* popcount) {
+                           const ChunkBits* validity,
+                           uint32_t start = 0) {
     ColumnView view;
     view.type_ = type;
     view.kind_ = SparseColumn{};
     view.data_ = data;
     view.validity_ = validity;
-    view.popcount_ = popcount;
+    view.start_ = start;
     return view;
   }
 
@@ -223,15 +221,14 @@ class ColumnView {
     return static_cast<const T*>(data()) + start_;
   }
 
-  // The values of a sparse column, and its popcount.
+  // The values of a sparse column.
   const void* sparse_data() const {
     PERFETTO_DCHECK(kind_.Is<SparseColumn>());
     return data_;
   }
-  const uint32_t* popcount() const { return popcount_; }
 
   // Which stored values are there, or null when they all are.
-  const BitVector* validity() const { return validity_; }
+  const ChunkBits* validity() const { return validity_; }
 
  private:
   static Layout FlatLayout(StorageType type, bool nullable) {
@@ -256,8 +253,7 @@ class ColumnView {
   StorageType type_{Uint32{}};
   uint32_t start_ = 0;
   const void* data_ = nullptr;
-  const BitVector* validity_ = nullptr;
-  const uint32_t* popcount_ = nullptr;
+  const ChunkBits* validity_ = nullptr;
 };
 
 // Whether `column` is a flat column of type `Tag`, which is what
@@ -280,21 +276,33 @@ struct ColumnShape {
 };
 
 // Whether two batches' views of a column can be combined. A sequence and a
-// stored Uint32 hold the same values: gathering turns one into the other.
+// stored Uint32 hold the same values: gathering turns one into the other. A
+// sparse chunk and a flat chunk of the same type also represent the same
+// logical column.
 inline bool SameLogicalType(const ColumnShape& a, const ColumnShape& b) {
   auto is_uint32 = [](const ColumnShape& shape) {
     return (shape.kind.Is<ColumnView::FlatColumn>() ||
-            shape.kind.Is<ColumnView::SequenceColumn>()) &&
+            shape.kind.Is<ColumnView::SequenceColumn>() ||
+            shape.kind.Is<ColumnView::SparseColumn>()) &&
            shape.type.Is<Uint32>();
   };
   if (is_uint32(a) && is_uint32(b)) {
     return true;
+  }
+  auto is_typed = [](const ColumnShape& shape) {
+    return shape.kind.Is<ColumnView::FlatColumn>() ||
+           shape.kind.Is<ColumnView::SparseColumn>();
+  };
+  if (is_typed(a) && is_typed(b)) {
+    return a.type == b.type;
   }
   return a.kind == b.kind &&
          (a.kind.Is<ColumnView::VariantColumn>() || a.type == b.type);
 }
 
 inline constexpr uint32_t kMaxBatchRows = 2048;
+static_assert(kMaxBatchRows == kChunkSize,
+              "Executor batch size must match storage chunk size");
 
 // Which rows of a batch are kept, in the order they are read: the first of
 // them, or some by index, none twice. Every column of a batch has the same
@@ -402,20 +410,9 @@ inline constexpr uint32_t kPlaceRowBits = 11;
 inline constexpr uint32_t kPlaceRowMask = (1u << kPlaceRowBits) - 1;
 static_assert(kMaxBatchRows == (1u << kPlaceRowBits));
 
-// Where one batch's values of a column are, as a ColumnView has them, flat
-// enough to be copied into an array: row `row` of the batch is the value and
-// the bit at `start + row`.
-struct GatherSource {
-  static GatherSource Of(const ColumnView& view) {
-    return {view.data(), view.validity(), view.start()};
-  }
-
-  // Null for a sequence, whose value is where it would be stored.
-  const void* data;
-  // Null when every value is there.
-  const BitVector* validity;
-  uint32_t start;
-};
+inline GatherSource GatherSourceOf(const ColumnView& view) {
+  return {view.data(), view.validity(), view.start(), false};
+}
 
 // kMaxBatchRows rows of one column: the buffer matching the column's type,
 // plus which of its rows hold a value.
@@ -424,17 +421,18 @@ struct ColumnChunk {
   // BufferPool): allocated with the buffer, and reused, never reallocated, by
   // every column of that width which takes it after.
   Slab<uint8_t> storage;
-  BitVector validity;
+  ChunkBits validity;
 
   // Copies the rows `batch` keeps of its `column` into this chunk from
   // `offset`, preserving value bits and nulls.
   void CopyFrom(const RowBatch& batch, uint32_t column, uint32_t offset);
 
-  // For each row r in `kept`, copies the value stored at `places[r]` in
-  // `sources` into row r of this chunk. Rows below `count` that aren't in
-  // `kept` are left unspecified. All sources have the type of `like`, so the
-  // value width is dispatched on once. `nullable` says whether any source has
-  // nulls, and `sequence` whether any is a sequence.
+  // For each row r in `kept` (or 0..`kept_count`-1 when `kept` is null),
+  // copies the value stored at `places[r]` in `sources` into row r of this
+  // chunk. Rows below `count` that aren't in `kept` are left unspecified. All
+  // sources have the type of `like`, so the value width is dispatched on once.
+  // `nullable` says whether any source has nulls, `sequence` whether any is a
+  // sequence, and `sparse` whether sources store values only for non-null rows.
   void Gather(const ColumnView& like,
               const GatherSource* sources,
               const uint32_t* places,
@@ -442,17 +440,17 @@ struct ColumnChunk {
               uint32_t kept_count,
               uint32_t count,
               bool nullable,
-              bool sequence);
+              bool sequence,
+              bool sparse = false);
 
   // Copies the first `count` of `data`, present where `present` says if not
   // null, into this chunk, and views them.
   template <typename T>
-  ColumnView Fill(const T* data, const BitVector* present, uint32_t count) {
+  ColumnView Fill(const T* data, const ChunkBits* present, uint32_t count) {
     T* copy = Values<T>();
     memcpy(copy, data, count * sizeof(T));
-    const BitVector* kept = nullptr;
+    const ChunkBits* kept = nullptr;
     if (present) {
-      SizeValidity();
       validity.FillBits(0, count, false);
       validity.OrBitsFrom(0, *present, 0, count);
       kept = &validity;
@@ -464,13 +462,6 @@ struct ColumnChunk {
   // Views the populated chunk with the source's representation. A sequence
   // becomes stored Uint32 values. The chunk must outlive the view.
   ColumnView View(const ColumnView& source, bool nullable) const;
-
-  // Gives the validity kMaxBatchRows bits, which it then keeps.
-  void SizeValidity() {
-    if (PERFETTO_UNLIKELY(validity.size() != kMaxBatchRows)) {
-      GrowValidity();
-    }
-  }
 
   // The chunk's kMaxBatchRows values of T. The chunk's buffer must have been
   // taken for values at least as wide as T.
@@ -488,9 +479,6 @@ struct ColumnChunk {
 
   // The size of the largest type a chunk holds.
   static constexpr size_t kMaxValueSize = sizeof(Variant);
-
- private:
-  PERFETTO_NO_INLINE void GrowValidity();
 };
 
 class BufferPool;

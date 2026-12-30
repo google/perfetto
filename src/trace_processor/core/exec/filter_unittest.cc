@@ -193,7 +193,7 @@ class FilterTest : public ::testing::Test {
 
   StringPool pool_;
   int64_t numbers_[5] = {10, 20, 0, 40, 50};
-  BitVector validity_ = BitVector::CreateWithSize(5);
+  ChunkBits validity_ = ChunkBits::CreateWithSize(5);
   std::vector<StringPool::Id> strings_;
   RowBatch batch_;
 };
@@ -362,7 +362,7 @@ TEST(FilterIdTest, ComparesIdsByWhereTheyAre) {
 TEST(FilterInTest, KeepsTheRowsWhoseValueIsListed) {
   StringPool pool;
   int64_t numbers[] = {10, 20, 0, 40, 50};
-  auto validity = BitVector::CreateWithSize(5);
+  auto validity = ChunkBits::CreateWithSize(5);
   std::vector<StringPool::Id> strings;
   for (uint32_t i = 0; i < 5; ++i) {
     if (i != 2) {
@@ -437,7 +437,8 @@ TEST(FilterNullTest, FindsTheOnlyNullOfABatch) {
   std::vector<int64_t> ids(kRows);
   std::iota(ids.begin(), ids.end(), 0);
   auto kept = [&](Op op, uint32_t null_at) {
-    BitVector validity = BitVector::CreateWithSize(strings.size(), true);
+    ChunkBits validity =
+        ChunkBits::CreateWithSize(static_cast<uint32_t>(strings.size()), true);
     validity.clear(null_at);
     Filter filter({{0, op, 0}}, &pool, {});
     Context context;
@@ -483,7 +484,7 @@ TEST(FilterNullTest, DenseNullDropsMatchingNullSlots) {
   StringPool::Id strings[] = {a, a, b, StringPool::Id::Null(), a};
   int64_t numbers[] = {0, 0, 10, 10, 20};
   int64_t ids[] = {0, 1, 2, 3, 4};
-  BitVector validity = BitVector::CreateWithSize(5, true);
+  ChunkBits validity = ChunkBits::CreateWithSize(5, true);
   validity.clear(1);
   validity.clear(3);
 
@@ -580,8 +581,8 @@ class FilterProgramTest : public ::testing::Test {
   StringPool pool_;
   int64_t a_[6] = {};
   int64_t b_[6] = {};
-  BitVector a_valid_ = BitVector::CreateWithSize(6);
-  BitVector b_valid_ = BitVector::CreateWithSize(6);
+  ChunkBits a_valid_ = ChunkBits::CreateWithSize(6);
+  ChunkBits b_valid_ = ChunkBits::CreateWithSize(6);
   RowBatch batch_;
   std::string error_;
 };

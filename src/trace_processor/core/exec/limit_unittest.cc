@@ -159,7 +159,7 @@ TEST(LimitPerTest, GroupsAgreeOnEveryColumnAndNullsAreOneGroup) {
   StringPool::Id a = pool.InternString("a");
   StringPool::Id b = pool.InternString("b");
   std::vector<int64_t> ints = {1, 1, 1, 0, 0, 1};
-  BitVector valid = BitVector::CreateWithSize(6);
+  ChunkBits valid = ChunkBits::CreateWithSize(6);
   for (uint32_t i : {0u, 1u, 2u, 5u}) {
     valid.set(i);
   }
@@ -296,7 +296,7 @@ TEST(TopKTest, OutputsTheFirstRowsOfADescendingInput) {
 struct Column {
   StorageType type;
   const void* data;
-  const BitVector* validity = nullptr;
+  const std::vector<ChunkBits>* validity = nullptr;
 };
 
 // Adds to `ids` the ids `breaker` outputs from `rows` rows of an id column
@@ -311,8 +311,12 @@ bool RunBatchesInto(const Breaker* breaker,
     RowBatch& batch = batches[i];
     batch.AddBorrowedColumn(ColumnView::Sequence(nullptr, at));
     for (const Column& column : columns) {
+      const auto* bytes = static_cast<const uint8_t*>(column.data) +
+                          uint64_t{at} * ValueWidth(column.type);
+      const ChunkBits* validity =
+          column.validity ? &(*column.validity)[i] : nullptr;
       batch.AddBorrowedColumn(
-          ColumnView::Reference(column.type, column.data, column.validity, at));
+          ColumnView::Reference(column.type, bytes, validity));
     }
     batch.SetRowCount(std::min(kMaxBatchRows, rows - at));
     in.push_back(&batch);
@@ -339,13 +343,18 @@ std::vector<uint32_t> RunBatches(const Breaker* breaker,
 // Strings, a few of them null, with many ties.
 std::vector<StringPool::Id> Strings(StringPool& pool,
                                     uint32_t rows,
-                                    BitVector* valid) {
+                                    std::vector<ChunkBits>* valid) {
   std::vector<StringPool::Id> strings(rows);
-  *valid = BitVector::CreateWithSize(rows, true);
+  uint32_t chunks = (rows + kMaxBatchRows - 1) / kMaxBatchRows;
+  valid->assign(chunks, {});
+  for (uint32_t c = 0; c < chunks; ++c) {
+    uint32_t len = std::min(kMaxBatchRows, rows - c * kMaxBatchRows);
+    (*valid)[c] = ChunkBits::CreateWithSize(len, true);
+  }
   for (uint32_t i = 0; i < rows; ++i) {
     if (i % 97 == 5) {
       strings[i] = StringPool::Id::Null();
-      valid->clear(i);
+      (*valid)[i / kMaxBatchRows].clear(i % kMaxBatchRows);
       continue;
     }
     strings[i] = pool.InternString(
@@ -360,7 +369,7 @@ TEST(TopKTest, OutputsTheFirstStrings) {
   ObjectArena arena;
   StringPool pool;
   constexpr uint32_t kRows = kMaxBatchRows * 3;
-  BitVector valid;
+  std::vector<ChunkBits> valid;
   std::vector<StringPool::Id> strings = Strings(pool, kRows, &valid);
   std::vector<Column> columns = {
       {StorageType{String{}}, strings.data(), &valid}};
@@ -382,7 +391,7 @@ TEST(TopKTest, OutputsTheFirstRowsByStringAndNumberKeys) {
   ObjectArena arena;
   StringPool pool;
   constexpr uint32_t kRows = kMaxBatchRows * 6;
-  BitVector valid;
+  std::vector<ChunkBits> valid;
   std::vector<StringPool::Id> strings = Strings(pool, kRows, &valid);
   std::vector<int64_t> numbers(kRows);
   for (uint32_t i = 0; i < kRows; ++i) {

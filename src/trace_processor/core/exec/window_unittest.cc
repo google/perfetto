@@ -95,7 +95,7 @@ TEST(WindowTest, ShiftsWithinPartitionsAcrossBatches) {
     };
     for (uint32_t at = 0; at < kRows; at += kMaxBatchRows) {
       uint32_t count = std::min(kMaxBatchRows, kRows - at);
-      auto batch_valid = BitVector::CreateWithSize(count);
+      auto batch_valid = ChunkBits::CreateWithSize(count);
       for (uint32_t i = 0; i < count; ++i) {
         batch_valid.change(i, valid.is_set(at + i));
       }
@@ -201,7 +201,7 @@ TEST(WindowTest, AggregatesUpToEachTieAcrossBatches) {
       uint32_t count = std::min(kMaxBatchRows, kRows - at);
       std::vector<int64_t> values, ties;
       std::vector<uint32_t> groups, odd;
-      auto valid = BitVector::CreateWithSize(count);
+      auto valid = ChunkBits::CreateWithSize(count);
       for (uint32_t i = 0; i < count; ++i) {
         values.push_back(at + i);
         groups.push_back(group_of(at + i));

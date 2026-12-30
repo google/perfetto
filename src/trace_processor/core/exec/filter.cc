@@ -90,7 +90,7 @@ Rows KeepVariantNulls(const ColumnView& column, bool nulls, Rows r) {
 
 // Keeps the rows of a flat column with `validity` from `start` which are null
 // if `nulls`, or which are not otherwise.
-Rows KeepFlatNulls(const BitVector& validity,
+Rows KeepFlatNulls(const ChunkBits& validity,
                    uint32_t start,
                    bool nulls,
                    Rows r) {
@@ -118,7 +118,7 @@ PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
   if (column.kind().Is<ColumnView::VariantColumn>()) {
     return KeepVariantNulls(column, nulls, r);
   }
-  if (const BitVector* validity = column.validity()) {
+  if (const ChunkBits* validity = column.validity()) {
     return KeepFlatNulls(*validity, column.start(), nulls, r);
   }
   r.count = nulls ? 0 : r.count;
@@ -131,7 +131,7 @@ PERFETTO_NO_INLINE Rows KeepNulls(const ColumnView& column,
 PERFETTO_ALWAYS_INLINE inline Rows KeepNonNullFlat(const ColumnView& column,
                                                    Rows r) {
   PERFETTO_DCHECK(!r.contiguous);
-  const BitVector* validity = column.validity();
+  const ChunkBits* validity = column.validity();
   uint32_t start = column.start();
   uint32_t* rows = r.rows;
   uint32_t count = r.count;
@@ -319,12 +319,12 @@ GatherSparse(const ColumnView& column, Rows r, uint8_t* values) {
   const uint32_t* rows = r.rows;
   uint32_t count = r.count;
   uint32_t start = column.start();
-  const BitVector* validity = column.validity();
-  const uint32_t* popcount = column.popcount();
+  const ChunkBits* validity = column.validity();
+  uint32_t popcount[kChunkSize / 64];
+  validity->PrefixPopcountInto(popcount);
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t row = rows[i];
-    uint32_t slot = filter::IndexToStorageIndex<SparseNull>(start + row,
-                                                            validity, popcount);
+    uint32_t slot = filter::SparseStorageIndex(start + row, validity, popcount);
     uint8_t* value = values + uint64_t{row} * kWidth;
     if (packed) {
       memcpy(value, packed + uint64_t{slot} * kWidth, kWidth);

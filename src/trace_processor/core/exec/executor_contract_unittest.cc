@@ -75,11 +75,13 @@ TEST(ExecutorContractTest, SelectionsMatchScalarRows) {
   for (uint32_t size : {1u, 2u, 17u, 2048u}) {
     for (uint32_t trial = 0; trial < 32; ++trial) {
       SCOPED_TRACE(testing::Message() << "size=" << size << " trial=" << trial);
-      // Windows onto twice the rows, starting anywhere in the first half.
-      std::vector<int64_t> values(size * 2), computed(size);
+      // Windows onto up to twice the rows (capped at kChunkSize), starting
+      // anywhere before the window.
+      uint32_t buf_size = std::min(size * 2, kChunkSize);
+      std::vector<int64_t> values(buf_size), computed(size);
       std::vector<uint32_t> kept;
-      auto valid = BitVector::CreateWithSize(size * 2);
-      for (uint32_t i = 0; i < size * 2; ++i) {
+      auto valid = ChunkBits::CreateWithSize(buf_size);
+      for (uint32_t i = 0; i < buf_size; ++i) {
         values[i] = 100 + i;
         if (random() % 3)
           valid.set(i);
@@ -89,7 +91,9 @@ TEST(ExecutorContractTest, SelectionsMatchScalarRows) {
         if (random() % 2)
           kept.push_back(i);
       }
-      uint32_t start = static_cast<uint32_t>(random() % size);
+      uint32_t start = buf_size > size
+                           ? static_cast<uint32_t>(random() % (buf_size - size))
+                           : 0u;
       RowBatch batch;
       batch.AddBorrowedColumn(ColumnView::Sequence(nullptr, start));
       batch.AddBorrowedColumn(ColumnView::Reference(
@@ -153,7 +157,7 @@ TEST(ExecutorContractTest, FragmentedGatherPreservesRowSpacesAndMixedValidity) {
     in.AddBorrowedColumn(original);
     ColumnBuffer local = context.TakeBuffer(sizeof(int64_t));
     ColumnChunk& chunk = local.chunk();
-    chunk.validity = BitVector::CreateWithSize(129);
+    chunk.validity.ClearAllBits();
     for (uint32_t r = 0; r < 129; ++r) {
       chunk.Values<int64_t>()[r] = batch * 1000 + r;
       if (r % 3)

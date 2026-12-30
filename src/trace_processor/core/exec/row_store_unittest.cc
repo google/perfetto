@@ -98,7 +98,7 @@ TEST(RowStoreTest, RetainsNonNullBatchesWhenLaterBatchesAreNullable) {
   Fill(&batch, values, 0, kMaxBatchRows);
   ASSERT_TRUE(store.Append(batch, context).ok());
 
-  BitVector validity = BitVector::CreateWithSize(1);
+  ChunkBits validity = ChunkBits::CreateWithSize(1);
   int64_t null_value = 0;
   batch.Reset();
   batch.AddBorrowedColumn(
@@ -173,7 +173,7 @@ TEST(RowStoreTest, GathersAcrossBatchesWithAndWithoutNulls) {
   ASSERT_TRUE(store.Append(batch, context).ok());
 
   std::vector<int64_t> more = {100, 200, 300};
-  BitVector validity = BitVector::CreateWithSize(3);
+  ChunkBits validity = ChunkBits::CreateWithSize(3);
   validity.set(1);
   batch.Reset();
   batch.AddBorrowedColumn(

@@ -133,7 +133,7 @@ TEST(AssertTypeTest, AValueTheTypeCannotHoldIsReported) {
 
 TEST(AssertTypeTest, WideningASelectedFlatColumnRemapsValidity) {
   std::vector<uint32_t> values = {7, 8, 9};
-  BitVector validity = BitVector::CreateWithSize(3);
+  ChunkBits validity = ChunkBits::CreateWithSize(3);
   validity.set(1);
   Context context;
   AssertType op(0, AssertTypeTarget{Int64{}}, "a");

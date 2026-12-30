@@ -120,7 +120,7 @@ base::Status ReadKeys(const ColumnView& column,
   } else {
     return base::ErrStatus("an id cannot be a float");
   }
-  const BitVector* validity = column.validity();
+  const ChunkBits* validity = column.validity();
   if (!validity) {
     return base::OkStatus();
   }
@@ -153,7 +153,7 @@ bool ParentsInOrder(const ColumnView& ids,
     return false;
   }
   const auto* data = static_cast<const uint32_t*>(parents.data());
-  const BitVector* validity = parents.validity();
+  const ChunkBits* validity = parents.validity();
   uint32_t first = parents.start();
   uint32_t count = selection.size();
   for (uint32_t i = 0; i < count; ++i) {

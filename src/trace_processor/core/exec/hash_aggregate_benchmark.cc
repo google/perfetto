@@ -160,7 +160,7 @@ void Run(benchmark::State& state,
   std::shuffle(order.begin(), order.end(), std::mt19937(1));
   // The key column, then the columns to sum.
   std::vector<int64_t> columns[4];
-  BitVector quarter = BitVector::CreateWithSize(rows);
+  ChunkBits quarter = ChunkBits::CreateWithSize(rows);
   for (uint32_t i = 0; i < rows; ++i) {
     uint32_t hash = order[i] * 2654435761u;
     columns[0].push_back(hash % distinct);

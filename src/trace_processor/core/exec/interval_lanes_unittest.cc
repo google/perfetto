@@ -49,7 +49,8 @@ RowBatch Batch(Context& context,
                std::initializer_list<int64_t> dur,
                std::initializer_list<int64_t> keys,
                std::initializer_list<uint32_t> groups) {
-  BitVector valid = BitVector::CreateWithSize(dur.size(), true);
+  ChunkBits valid =
+      ChunkBits::CreateWithSize(static_cast<uint32_t>(dur.size()), true);
   for (uint32_t i = 0; i < dur.size(); ++i) {
     if (dur.begin()[i] == kNull) {
       valid.clear(i);
@@ -214,8 +215,8 @@ Output RunOp(const IntervalsFromEvents& op,
         static_cast<uint32_t>(std::min<size_t>(chunk, input.size() - at));
     std::vector<int64_t> ts(count), key(count), close(count);
     std::vector<uint32_t> group(count);
-    auto ts_valid = BitVector::CreateWithSize(count);
-    auto close_valid = BitVector::CreateWithSize(count);
+    auto ts_valid = ChunkBits::CreateWithSize(count);
+    auto close_valid = ChunkBits::CreateWithSize(count);
     for (uint32_t row = 0; row < count; ++row) {
       const Event& e = input[at + row];
       ts_valid.change(row, e.ts.has_value());
@@ -322,14 +323,14 @@ class IntervalKeyOverlappingTest : public ::testing::Test {
       std::vector<int64_t> ts;
       std::vector<int64_t> dur;
       std::vector<uint32_t> lanes;
-      BitVector has_ts;
-      BitVector has_dur;
+      ChunkBits has_ts;
+      ChunkBits has_dur;
       for (size_t i = at; i < at + count; ++i) {
         ts.push_back(rows[i].ts.value_or(0));
         dur.push_back(rows[i].dur.value_or(0));
         lanes.push_back(rows[i].lane);
-        has_ts.push_back(rows[i].ts.has_value());
-        has_dur.push_back(rows[i].dur.has_value());
+        has_ts.set_if(i - at, rows[i].ts.has_value());
+        has_dur.set_if(i - at, rows[i].dur.has_value());
       }
       RowBatch batch;
       test::AddCopy(context_, base::MakeSpan(ts), &has_ts, &batch);
@@ -537,7 +538,7 @@ std::vector<Row> RunFill(
         static_cast<uint32_t>(std::min<size_t>(chunk, input.size() - at));
     std::vector<int64_t> ts(count), dur(count), key(count), value(count);
     std::vector<uint32_t> group(count);
-    auto ts_valid = BitVector::CreateWithSize(count);
+    auto ts_valid = ChunkBits::CreateWithSize(count);
     for (uint32_t row = 0; row < count; ++row) {
       const auto& r = input[at + row];
       ts_valid.change(row, r[0].has_value());
