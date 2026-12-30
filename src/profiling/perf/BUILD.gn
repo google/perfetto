@@ -162,5 +162,6 @@ source_set("producer_unittests") {
     "frame_pointer_unwinder_unittest.cc",
     "perf_producer_unittest.cc",
     "unwind_queue_unittest.cc",
+    "unwinding_unittest.cc",
   ]
 }

@@ -546,13 +546,16 @@ std::vector<FrameData> Unwinder::SymbolizeKernelSuppliedUserFrames(
 
   // Use libunwindstack's canonical helper to compute |rel_pc| (handling
   // |load_bias|, |elf_offset|, and architecture-specific PC adjustment for
-  // return addresses), and to populate |map_info|. This is the same path the
-  // libunwindstack/FP unwinders rely on for emission, just driven directly
-  // by the IPs the kernel returned.
+  // return addresses), and to populate |map_info|. The first IP is where the
+  // thread was interrupted rather than a return address, so it must not be
+  // adjusted.
   // TODO(rsavitski): add vdso redirect and remove fd_mem.
+  bool is_leaf = true;
   for (; it != sample.kernel_ips.end(); ++it) {
     ret.emplace_back(user_state->BuildFrameFromPc(*it, CurrentCpuArch(),
-                                                  /*resolve_names=*/false));
+                                                  /*resolve_names=*/false,
+                                                  /*adjust_pc=*/!is_leaf));
+    is_leaf = false;
   }
   return ret;
 }

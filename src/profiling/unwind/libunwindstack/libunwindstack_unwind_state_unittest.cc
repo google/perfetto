@@ -127,6 +127,45 @@ TEST(LibunwindstackUnwindStateTest, BuildFrameFromPc) {
   EXPECT_EQ(frame3.map_info->map_name, orig_map_name);
 }
 
+TEST(LibunwindstackUnwindStateTest, BuildFrameFromPcWithoutAdjustment) {
+  base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
+  base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));
+  ASSERT_TRUE(maps_fd);
+  ASSERT_TRUE(mem_fd);
+
+  auto state =
+      ProcessUnwindState::Create(std::move(maps_fd), std::move(mem_fd));
+  ASSERT_NE(state, nullptr);
+
+  // The first byte of a function: adjusting this pc moves it out of the
+  // function.
+  uint64_t function_start =
+      reinterpret_cast<uint64_t>(&DummyTargetFunctionForUnwindTest);
+  FrameData frame =
+      state->BuildFrameFromPc(function_start, CurrentCpuArch(),
+                              /*resolve_names=*/true, /*adjust_pc=*/false);
+  EXPECT_EQ(frame.pc, function_start);
+  EXPECT_EQ(frame.function_name, "DummyTargetFunctionForUnwindTest");
+  EXPECT_EQ(frame.symbol_status, SymbolStatus::kResolved);
+  ASSERT_NE(frame.map_info, nullptr);
+
+  FrameData adjusted =
+      state->BuildFrameFromPc(function_start, CurrentCpuArch(),
+                              /*resolve_names=*/true, /*adjust_pc=*/true);
+  EXPECT_EQ(adjusted.pc, function_start - 1);
+  EXPECT_EQ(adjusted.rel_pc, frame.rel_pc - 1);
+  EXPECT_NE(adjusted.function_name, "DummyTargetFunctionForUnwindTest");
+
+  // An address that is guaranteed not to be mapped (below mmap_min_addr).
+  constexpr uint64_t kUnmappedPc = 0x1000;
+  FrameData unmapped =
+      state->BuildFrameFromPc(kUnmappedPc, CurrentCpuArch(),
+                              /*resolve_names=*/true, /*adjust_pc=*/false);
+  EXPECT_EQ(unmapped.map_info, nullptr);
+  EXPECT_EQ(unmapped.pc, kUnmappedPc);
+  EXPECT_EQ(unmapped.rel_pc, kUnmappedPc);
+}
+
 TEST(LibunwindstackUnwindStateTest, UnwindReusesOutFrames) {
   base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
   base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));

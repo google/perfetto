@@ -124,6 +124,15 @@ class Unwinder {
         increment, std::memory_order_relaxed);
   }
 
+  // Returns frames for the userspace portion of the kernel-supplied callchain
+  // (i.e. the section after the PERF_CONTEXT_USER marker). Only relevant when
+  // sampling with |UnwindMode::kKernelFramePointer|. Returns an empty vector
+  // for kernel threads (no user section) or if |user_state| is null.
+  // Public for testing.
+  static std::vector<FrameData> SymbolizeKernelSuppliedUserFrames(
+      const ParsedSample& sample,
+      ProcessUnwindState* user_state);
+
  private:
   struct ProcessState {
     // kInitial: unwinder waiting for more info on the process (proc-fds, their
@@ -195,14 +204,6 @@ class Unwinder {
 
   // Returns symbolized kernel frames from the kernel-supplied callchain.
   std::vector<FrameData> SymbolizeKernelCallchain(const ParsedSample& sample);
-
-  // Returns frames for the userspace portion of the kernel-supplied callchain
-  // (i.e. the section after the PERF_CONTEXT_USER marker). Only relevant when
-  // sampling with |UnwindMode::kKernelFramePointer|. Returns an empty vector
-  // for kernel threads (no user section) or if |user_state| is null.
-  std::vector<FrameData> SymbolizeKernelSuppliedUserFrames(
-      const ParsedSample& sample,
-      ProcessUnwindState* user_state);
 
   // Marks the data source as shutting down at the unwinding stage. It is known
   // that no new samples for this source will be pushed into the queue, but we

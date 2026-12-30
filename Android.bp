@@ -17115,6 +17115,7 @@ filegroup {
         "src/profiling/perf/frame_pointer_unwinder_unittest.cc",
         "src/profiling/perf/perf_producer_unittest.cc",
         "src/profiling/perf/unwind_queue_unittest.cc",
+        "src/profiling/perf/unwinding_unittest.cc",
     ],
 }
 
