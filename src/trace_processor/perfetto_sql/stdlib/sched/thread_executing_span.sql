@@ -129,16 +129,6 @@ WHERE
 GROUP BY
   utid;
 
--- Similar to |_sleep_state| but finds the first sleep state in a thread.
-CREATE PERFETTO TABLE _first_sleep_state AS
-SELECT min(s.id) AS id, s.ts, s.dur, s.state, s.blocked_function, s.utid
-FROM _sleep_state AS s
-JOIN _runnable_state AS r
-  ON s.utid = r.utid
-  AND (s.ts + s.dur = r.ts)
-GROUP BY
-  s.utid;
-
 --
 -- Finds all neighbouring ('Sleeping', 'Runnable') thread_states pairs from the same thread.
 -- More succintly, pairs of S[n-1]-R[n] where R is woken by a process context and S is an
@@ -180,9 +170,7 @@ WITH
       s.ts AS prev_end_ts,
       is_irq
     FROM _runnable_state AS r
-    JOIN _sleep_state AS s
-      ON s.utid = r.utid
-      AND (s.ts + s.dur = r.ts)
+    JOIN _sleep_state AS s ON s.utid = r.utid AND (s.ts + s.dur = r.ts)
     UNION ALL
     SELECT
       NULL AS state,
@@ -195,8 +183,6 @@ WITH
       NULL AS prev_end_ts,
       is_irq
     FROM _first_runnable_state AS r
-    LEFT JOIN _first_sleep_state AS s
-      ON s.utid = r.utid
   )
 SELECT all_wakeups.*, thread_end.end_ts AS thread_end_ts
 FROM all_wakeups
@@ -400,7 +386,7 @@ CREATE PERFETTO MACRO _critical_path_by_roots(
 RETURNS TableOrSubQuery
 AS (
   WITH
-    _frames AS (
+    _frames AS MATERIALIZED (
       SELECT
         *
       FROM _critical_path_with_depth_by_roots!($_roots_table, $_node_table)
@@ -458,7 +444,10 @@ AS (
     ),
     _intervals AS (
       SELECT
-        row_number() OVER (ORDER BY ts) AS id,
+        -- Cast to INT so the column has INTEGER affinity instead of NONE;
+        -- otherwise SQLite cannot build an automatic index when joining
+        -- `_intervals.id = ii.id_1` against `_interval_intersect!`.
+        cast_int!(row_number() OVER (ORDER BY ts)) AS id,
         ts,
         dur,
         utid AS root_utid
@@ -466,7 +455,7 @@ AS (
     ),
     _critical_path AS (
       SELECT
-        row_number() OVER (ORDER BY ts) AS id,
+        cast_int!(row_number() OVER (ORDER BY ts)) AS id,
         root_id,
         id AS cr_id,
         ts,
@@ -475,7 +464,7 @@ AS (
       _intervals_to_roots!($_intervals_table, $_node_table),
       _nodes)
     ),
-    _span AS (
+    _span AS MATERIALIZED (
       SELECT
         _root_nodes.utid AS root_utid,
         _nodes.utid,
