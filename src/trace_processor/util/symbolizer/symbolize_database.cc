@@ -335,9 +335,8 @@ std::string Mappings(size_t count) {
 }
 
 std::string LlvmSymbolizerUnavailableMessage() {
-  return "llvm-symbolizer could not be run, so no symbols were read from "
-         "native binaries. Install LLVM (e.g. 'apt install llvm' or "
-         "'brew install llvm') and make sure llvm-symbolizer is on the PATH.\n";
+  return "llvm-symbolizer not found on PATH; install LLVM (e.g. 'apt install "
+         "llvm' or 'brew install llvm').\n";
 }
 
 bool IsKernelMapping(const std::string& name) {
@@ -391,18 +390,18 @@ struct UnresolvedGroup {
 std::string ReasonText(UnresolvedReason reason, bool llvm_unavailable) {
   switch (reason) {
     case UnresolvedReason::kNotSearched:
-      return llvm_unavailable ? "llvm-symbolizer could not be run"
-                              : "no symbol paths were searched";
+      return llvm_unavailable ? "llvm-symbolizer not found"
+                              : "no symbol paths searched";
     case UnresolvedReason::kBinaryNotFound:
-      return "no binary with a matching build ID in the searched paths";
+      return "symbols not found";
     case UnresolvedReason::kNoSymbolForAddress:
-      return "binary found, but it has no symbol for the address";
+      return "binary found, no symbol for address";
     case UnresolvedReason::kKernel:
-      return "kernel frames, no vmlinux in the searched paths";
+      return "kernel frames (no vmlinux found)";
     case UnresolvedReason::kNoBuildId:
-      return "no build ID recorded, so symbols cannot be looked up";
+      return "no build ID recorded";
     case UnresolvedReason::kAnonymous:
-      return "no backing file (JIT, anonymous or [vdso]-style mappings)";
+      return "no backing file (JIT/anonymous/[vdso])";
     case UnresolvedReason::kMax:
       break;
   }
@@ -490,14 +489,12 @@ bool AnyMapping(const std::vector<UnresolvedGroup>& groups,
 }
 
 void FormatEnableDiscoveryAdvice(bool colorize, std::string* out) {
-  *out += "    " + Colorize(colorize, kBold, "Otherwise,") +
-          " enable automatic symbol path discovery to search the usual "
-          "locations.\n";
+  *out += "    " + Colorize(colorize, kBold, "Auto-discovery:") +
+          " remove --no-auto-symbol-paths\n";
 }
 
-// Advice for frames whose binaries were not searched for, or were searched
-// for but not usable, split by where the reader gets their binaries from
-// rather than by platform.
+// Concise pointers for obtaining missing symbols, linking to the docs for
+// details.
 void FormatFixAdvice(bool colorize,
                      bool llvm_unavailable,
                      bool debuginfod_enabled,
@@ -520,44 +517,37 @@ void FormatFixAdvice(bool colorize,
   bool linux_distro = AnyMapping(groups, kNative, IsLinuxDistroMapping);
   bool android = AnyMapping(groups, kNative, IsAndroidPlatformMapping);
 
-  *out += "  " + Colorize(colorize, kBoldCyan, "To fix this:") + "\n";
-  *out += "    " +
-          Colorize(colorize, kBold, "If you build these binaries yourself,") +
-          " pass --symbol-paths DIR1,DIR2,... pointing at the unstripped "
-          "build outputs";
-  *out += kernel ? " or vmlinux.\n" : ".\n";
-  *out += "    " + Colorize(colorize, kBold, "If they come from your OS,") +
-          " install its debug symbols";
-  if (!linux_distro && !kernel && !android) {
-    *out += "; see https://perfetto.dev/docs/learning-more/symbolization\n";
-    if (not_searched)
-      FormatEnableDiscoveryAdvice(colorize, out);
-    return;
-  }
-  *out += ":\n";
+  *out += "  " + Colorize(colorize, kBoldCyan, "Hints:") + "\n";
+  *out += "    " + Colorize(colorize, kBold, "Local builds:") +
+          " --symbol-paths DIR1,DIR2,... (unstripped binaries" +
+          (kernel ? " or vmlinux)\n" : ")\n");
   if (linux_distro || kernel) {
-    *out += "      " + Colorize(colorize, kBold, "Debian/Ubuntu:") +
+    *out += "    " + Colorize(colorize, kBold, "Debian/Ubuntu:") +
             " sudo apt install <package>-dbgsym";
     if (kernel)
-      *out += ", kernel: linux-image-$(uname -r)-dbg";
-    *out += "\n      " + Colorize(colorize, kBold, "Fedora:") +
+      *out += " (kernel: linux-image-$(uname -r)-dbg)";
+    *out += "\n    " + Colorize(colorize, kBold, "Fedora:") +
             " sudo dnf debuginfo-install <package>";
     if (kernel)
-      *out += ", kernel: sudo dnf debuginfo-install kernel";
+      *out += " (kernel: sudo dnf debuginfo-install kernel)";
     *out += '\n';
     if (!debuginfod_enabled) {
-      *out += "      " + Colorize(colorize, kBold, "Any distro:") +
-              " pass --debuginfod to fetch them from its debuginfod server "
-              "(DEBUGINFOD_URLS)\n";
+      *out += "    " + Colorize(colorize, kBold, "Debuginfod:") +
+              " --debuginfod (fetches symbols via DEBUGINFOD_URLS)\n";
     }
   }
   if (android) {
-    *out += "      " + Colorize(colorize, kBold, "Android:") +
-            " use the symbols directory of the matching platform build "
-            "(ANDROID_PRODUCT_OUT/symbols)\n";
+    *out += "    " + Colorize(colorize, kBold, "Android:") +
+            " ANDROID_PRODUCT_OUT/symbols\n";
   }
   if (not_searched)
     FormatEnableDiscoveryAdvice(colorize, out);
+  *out += "  " +
+          Colorize(colorize, kGray,
+                   "Docs: "
+                   "https://perfetto.dev/docs/learning-more/"
+                   "symbolization#obtaining-debug-symbols") +
+          "\n";
 }
 
 // A file that exists but is unusable, or a server that did not answer, is the
@@ -763,37 +753,33 @@ void FormatUnresolvedSummary(bool colorize,
           groups[static_cast<size_t>(UnresolvedReason::kNoSymbolForAddress)];
       frame_count += stripped.frame_count;
       collect(stripped);
-      reason = debuginfod.enabled
-                   ? "no usable symbols in the searched paths or servers"
-                   : "no usable symbols in the searched paths";
+      reason = debuginfod.enabled ? "symbols not found in paths or debuginfod"
+                                  : "symbols not found";
     }
     if (frame_count == 0)
       continue;
-    *out += "  " + Colorize(colorize, kYellow, Frames(frame_count)) + " from " +
-            Mappings(mapping_count + names.size()) + ": " + reason + "\n";
+    *out += "  " + Colorize(colorize, kYellow, Frames(frame_count)) + " (" +
+            Mappings(mapping_count + names.size()) + "): " + reason + "\n";
     size_t shown = std::min(names.size(), kMaxInlineMappings);
     for (size_t i = 0; i < shown; ++i)
       *out += "    " + names[i] + "\n";
     if (shown < names.size()) {
-      *out += "    " +
-              Colorize(
-                  colorize, kGray,
-                  "... and " + std::to_string(names.size() - shown) + " more") +
-              "\n";
+      *out +=
+          "    " +
+          Colorize(colorize, kGray,
+                   "... +" + std::to_string(names.size() - shown) + " more") +
+          "\n";
     }
     if (group.reason == UnresolvedReason::kNotSearched && !llvm_unavailable) {
       *out += "    " + Colorize(colorize, kBoldCyan, "hint:") +
-              " pass --symbol-paths DIR1,DIR2,... or enable automatic symbol "
-              "path discovery\n";
+              " pass --symbol-paths or remove --no-auto-symbol-paths\n";
     } else if (group.reason == UnresolvedReason::kNoBuildId) {
       *out += "    " + Colorize(colorize, kBoldCyan, "hint:") +
-              " rebuild with build IDs (linker flag -Wl,--build-id) and "
-              "re-record the trace\n";
+              " link with -Wl,--build-id and re-record\n";
     } else if (group.reason == UnresolvedReason::kBinaryNotFound) {
       for (const auto& server : debuginfod.unreachable_servers) {
         *out += "    " + Colorize(colorize, kBoldCyan, "hint:") +
-                " debuginfod server " + server +
-                " could not be reached; check the URL and your network\n";
+                " debuginfod server unreachable: " + server + "\n";
       }
       FormatDebuginfodFailureHints(colorize, groups, out);
     }
@@ -813,14 +799,13 @@ void FormatDebuginfod(bool colorize,
   if (stats.cache_hits)
     parts.push_back(std::to_string(stats.cache_hits) + " from cache");
   if (stats.not_found)
-    parts.push_back(std::to_string(stats.not_found) +
-                    " not found on any server");
+    parts.push_back(std::to_string(stats.not_found) + " not found");
   if (stats.failed)
     parts.push_back(std::to_string(stats.failed) + " failed");
   if (parts.empty())
     return;
   *out += "  " +
-          Colorize(colorize, kGray, "Debuginfod: " + base::Join(parts, ", ")) +
+          Colorize(colorize, kGray, "debuginfod: " + base::Join(parts, ", ")) +
           "\n";
 }
 
@@ -992,21 +977,21 @@ std::string FormatSymbolizationSummary(const SymbolizerResult& result,
 
   std::string summary = Colorize(colorize, kBold, "Symbolization:") + " ";
   if (total == 0) {
-    summary += "no native frames to symbolize.\n";
+    summary += "no native frames.\n";
     return summary;
   }
   if (unresolved == 0) {
-    summary +=
-        Colorize(colorize, kGreen, "all " + Frames(resolved) + " symbolized") +
-        ".\n";
+    summary += Colorize(colorize, kGreen,
+                        std::to_string(resolved) + "/" +
+                            std::to_string(resolved) + " frames symbolized") +
+               ".\n";
   } else {
-    std::string done =
-        std::to_string(resolved) + " of " + Frames(total) + " symbolized";
-    summary +=
-        (resolved ? Colorize(colorize, kGreen, done) : done) + ", " +
-        Colorize(colorize, kYellow,
-                 std::to_string(unresolved) + " could not be symbolized") +
-        ".\n";
+    std::string done = std::to_string(resolved) + "/" + std::to_string(total) +
+                       " frames symbolized";
+    summary += (resolved ? Colorize(colorize, kGreen, done) : done) + " (" +
+               Colorize(colorize, kYellow,
+                        std::to_string(unresolved) + " unresolved") +
+               ").\n";
   }
   if (result.llvm_symbolizer_unavailable)
     summary += Colorize(colorize, kYellow, LlvmSymbolizerUnavailableMessage());
@@ -1030,8 +1015,7 @@ std::string FormatSymbolizationSummary(const SymbolizerResult& result,
   FormatFixAdvice(colorize, result.llvm_symbolizer_unavailable,
                   result.debuginfod.enabled, groups, &summary);
   summary += Colorize(colorize, kGray,
-                      "Run with --verbose to see build IDs and every path "
-                      "searched.") +
+                      "Run with --verbose for build IDs and searched paths.") +
              "\n";
   return summary;
 }

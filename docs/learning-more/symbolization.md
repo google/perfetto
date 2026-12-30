@@ -1,18 +1,13 @@
 # Symbolization and deobfuscation
 
-This document describes how to turn raw instruction addresses and obfuscated
-Java/Kotlin names in a collected trace into human-readable function names,
-source locations, and class/method names.
+This page covers how to turn raw instruction addresses and obfuscated
+Java/Kotlin names in a trace into function names, source locations, and
+original class/method names.
 
-The right approach depends on **what kind of trace you have**, so this page is
-organised around that question. Two definitions used throughout:
-
-- **Symbolization**: mapping native instruction addresses back to function
-  names, source files, and line numbers, using the unstripped ELF binaries (or
-  equivalent Breakpad symbol files) that were loaded in the profiled process.
-- **Deobfuscation**: mapping the obfuscated Java/Kotlin names emitted by
-  R8/ProGuard (e.g. `fsd.a`) back to the original identifiers, using the
-  `mapping.txt` produced at build time.
+- **Symbolization** resolves native instruction addresses using unstripped ELF
+  binaries or Breakpad symbol files.
+- **Deobfuscation** resolves R8/ProGuard-obfuscated Java/Kotlin names (e.g.
+  `fsd.a`) using the build's `mapping.txt`.
 
 ## Getting `trace_processor`
 
@@ -28,104 +23,65 @@ This is a thin Python wrapper that fetches and caches the native binary for
 your platform on first use (Windows and other options:
 [Trace Processor](/docs/analysis/trace-processor.md#shell)).
 
-## Fetch debug files using debuginfod
-
-If you have a trace with native build IDs and access to a debuginfod server,
-you can create a symbolized bundle without supplying local binaries. Install
-`curl` and `llvm-symbolizer`, then run:
-
-```sh
-trace_processor bundle --debuginfod \
-  --debuginfod-urls "https://your-debuginfod-server.example" \
-  input.pftrace output.tar
-```
-
-If `DEBUGINFOD_URLS` is already configured, only `--debuginfod` is needed.
-Open the resulting bundle in the UI. Check the reported unresolved-frame count;
-use `--verbose` to investigate unsuccessful lookups. Downloads are cached for
-later runs. Use `--debuginfod-cache-path PATH` to choose a different cache.
-
-See the [CLI reference](/docs/reference/trace-processor-cli.md#debuginfod) for
-precedence, timeouts, cache layout, and output controls.
-
 ## Which workflow do you need? {#which-workflow}
 
-Match your trace to one of the categories below and follow the link. Picking the
-wrong workflow is the most common reason symbols "don't work". The key rule of
-thumb: **userspace** symbols are resolved offline on the host (`trace_processor
-bundle`), while **kernel** symbols are always resolved at record time on the
-device (Perfetto never stores absolute kernel addresses, to avoid disclosing
+Userspace symbols are resolved offline on the host (`trace_processor bundle`).
+Kernel symbols are always resolved on-device at record time because Perfetto
+never stores absolute kernel addresses (to avoid leaking
 [KASLR](https://en.wikipedia.org/wiki/Address_space_layout_randomization)).
 
-| Your trace contains&hellip; | Examples | What you need |
+| Trace content | Examples | Approach |
 | --- | --- | --- |
-| **Callstacks** | Native heap profiler, `traced_perf` / Linux perf CPU sampling, ART heap dumps | [Symbolization & deobfuscation](#callstacks). Userspace frames are resolved offline (`trace_processor bundle`); kernel frames are symbolized on-device automatically. |
-| **Kernel ftrace events** | `function_graph` tracing, `sched_blocked_reason`, kprobes | [Record-time `symbolize_ksyms`](#ftrace). These addresses **cannot** be symbolized after the fact. |
-| **Userspace event names** | atrace slice names, ART method tracing | [Not currently supported](#userspace-event-names) for offline deobfuscation; emit readable names at instrumentation time. |
+| Callstacks | Native heap profiler, `traced_perf` / Linux `perf`, ART heap dumps | [Offline symbolization & deobfuscation](#callstacks) for userspace frames; [kernel callstack frames](#callstack-kernel-frames) are symbolized on-device. |
+| Kernel ftrace events | `function_graph`, `sched_blocked_reason`, kprobes | [Record-time `symbolize_ksyms`](#ftrace). Cannot be resolved offline. |
+| Userspace event names | atrace slice names, ART method tracing | [Not supported offline](#userspace-event-names); emit readable names at instrumentation time. |
 
 ## Callstacks: symbolization and deobfuscation {#callstacks}
 
-This applies to any data source that captures callstacks: the native heap
-profiler, the perf-based CPU profiler (`traced_perf` and imported Linux `perf`
-data), and the ART allocation profiler.
-
-These data sources record raw **userspace** instruction addresses (and, on
-Android, obfuscated Java/Kotlin frames), which you resolve on the host **after
-recording** with the steps below. You do **not** need to re-record to get
-userspace symbols or deobfuscated names, as long as you still have the matching
-binaries and mapping files.
-
-Callstacks can also contain **kernel** frames, which are handled differently; see
-[Kernel frames in callstacks](#callstack-kernel-frames) at the end of this
-section.
+Native heap profiles, `traced_perf` / Linux `perf` CPU profiles, and ART
+allocation profiles record raw userspace instruction addresses (and obfuscated
+Java/Kotlin frames on Android). These can be resolved after recording as long
+as you have the matching unstripped binaries or `mapping.txt` files.
 
 ### {#option-1-traceconv-bundle} Option 1: `trace_processor bundle` (recommended)
 
-`trace_processor bundle` is a one-shot command that takes a trace and produces an
-**enriched trace**: the original trace plus all the symbol and deobfuscation
-data needed to analyse it, packaged together in a single file.
+`trace_processor bundle` packages the original trace together with native
+symbols and Java/Kotlin deobfuscation data into a single file:
 
 ```bash
 trace_processor bundle input.perfetto-trace enriched-trace
 ```
 
-The enriched trace can be opened in the [Perfetto UI](https://ui.perfetto.dev)
-or in `trace_processor_shell` like any other trace, with symbols and
-deobfuscated names already applied.
-
-NOTE: As an implementation detail, the enriched trace is currently packaged as a
-TAR archive containing the original trace, native symbol packets, and
-Java/Kotlin deobfuscation packets. The UI and `trace_processor_shell` read this
-format transparently, so you normally don't need to unpack it yourself.
+Open the output directly in the [Perfetto UI](https://ui.perfetto.dev) or
+`trace_processor_shell` like any other trace. Internally it is a TAR archive
+containing the trace plus symbol/deobfuscation packets, which both tools read
+transparently.
 
 **Requirements:**
 
-- `llvm-symbolizer` on `$PATH` for native symbolization to produce function
-  names and line numbers (`sudo apt install llvm` on Debian/Ubuntu).
-- Input and output must be file paths; stdin/stdout are not supported.
-- Matching unstripped binaries / Breakpad symbols on disk (Build IDs must match
-  what was recorded on device).
+- `llvm-symbolizer` on `$PATH` for native symbolization (`sudo apt install llvm`
+  on Debian/Ubuntu, `brew install llvm` on macOS).
+- File paths for both input and output (stdin/stdout are not supported).
+- Matching unstripped binaries or Breakpad symbol files (Build IDs must match
+  the recorded trace).
 - For Java/Kotlin: the `mapping.txt` produced by the build that ran on the
   device.
 
 #### Automatic path discovery
 
-The main advantage over
-[Option 2](#option-2-legacy-traceconv-symbolize-deobfuscate) is that `bundle`
-looks for symbols and mapping files in all the obvious places without
-configuration. It searches:
+By default, `bundle` searches:
 
-- The AOSP build output (`$ANDROID_PRODUCT_OUT/symbols`) when running inside a
-  `lunch`-ed AOSP checkout.
-- Standard system debug directories (`$HOME/.debug`, `/usr/lib/debug`).
-- Absolute library paths recorded in the trace's `stack_profile_mapping` (useful
-  when profiling on the same machine you are analysing on).
-- The standard Android Gradle project layout for ProGuard/R8 mapping files
-  (`./app/build/outputs/mapping/<variant>/mapping.txt`).
+- `$ANDROID_PRODUCT_OUT/symbols` (in a `lunch`-ed AOSP checkout)
+- `$HOME/.debug` and `/usr/lib/debug`
+- Absolute library paths recorded in `stack_profile_mapping` (useful when
+  analyzing on the same machine that recorded the trace)
+- `./app/build/outputs/mapping/<variant>/mapping.txt` (standard Android Gradle
+  layout)
 
 #### Supplementing discovery with flags
 
-When auto-discovery isn't enough:
+Pass `--symbol-paths` for additional native symbol directories and
+`--proguard-map` for Java/Kotlin mapping files:
 
 ```bash
 trace_processor bundle \
@@ -135,63 +91,90 @@ trace_processor bundle \
   input.perfetto-trace enriched-trace
 ```
 
-Point `--symbol-paths` at directories containing the matching unstripped
-binaries or native debug files, for example your build's symbols directory.
-Bundle searches recursively and matches build IDs, so you do not need to
-recreate the device's directory layout. Pass Java/Kotlin `mapping.txt` files
-separately with `--proguard-map`.
+`--symbol-paths` searches directories recursively and matches by Build ID, so
+the directory layout does not need to match the target device.
 
-Use `--verbose` to diagnose missing symbols. To disable automatic discovery,
-add `--no-auto-symbol-paths` and `--no-auto-proguard-maps`. Native paths from
-`PERFETTO_BINARY_PATH` still apply; unset that variable to restrict lookup to
-`--symbol-paths`.
+Use `--verbose` to see Build IDs and every path tried. Pass
+`--no-auto-symbol-paths` and `--no-auto-proguard-maps` to disable automatic
+discovery (`PERFETTO_BINARY_PATH` is still honored if set).
 
-See the [bundle command reference](/docs/reference/trace-processor-cli.md#subcommand-bundle)
-for option semantics, color controls, output replacement, and exit status.
+See the [bundle CLI reference](/docs/reference/trace-processor-cli.md#subcommand-bundle)
+for all options and exit codes.
+
+#### Fetching debug files with debuginfod {#fetch-debug-files-using-debuginfod}
+
+If you have `curl` and `llvm-symbolizer` installed and access to a debuginfod
+server, pass `--debuginfod` to fetch missing debug files on demand:
+
+```bash
+trace_processor bundle --debuginfod \
+  --debuginfod-urls "https://your-debuginfod-server.example" \
+  input.pftrace output.tar
+```
+
+If `DEBUGINFOD_URLS` is already set in your environment, `--debuginfod` alone
+is enough. Downloads are cached locally (override with
+`--debuginfod-cache-path PATH`). See the
+[debuginfod CLI reference](/docs/reference/trace-processor-cli.md#debuginfod)
+for precedence, timeouts, and cache layout.
+
+### Obtaining debug symbols {#obtaining-debug-symbols}
+
+- **Local builds:** Compile with debug info (`-g`) and a Build ID
+  (`-Wl,--build-id`, enabled by default on most Linux toolchains), then point
+  `--symbol-paths` at the unstripped build outputs.
+- **Debian / Ubuntu:** Find the package owning a binary with
+  `dpkg -S /path/to/binary` and install its debug package:
+  ```bash
+  sudo apt install <package>-dbgsym
+  # For kernel frames:
+  sudo apt install linux-image-$(uname -r)-dbg
+  ```
+  These install into `/usr/lib/debug`, which `bundle` searches automatically.
+  (You may need the `ddebs` repository enabled; see the
+  [Ubuntu](https://ubuntu.com/server/docs/debug-symbol-packages) or
+  [Debian](https://wiki.debian.org/AutomaticDebugPackages) guides.)
+- **Fedora / RHEL:** Find the package with `rpm -qf /path/to/binary`, then run:
+  ```bash
+  sudo dnf debuginfo-install <package>
+  # For kernel frames:
+  sudo dnf debuginfo-install kernel
+  ```
+- **Arch Linux and other distros with debuginfod:** Most modern Linux distros
+  host debuginfo on a [debuginfod](https://sourceware.org/elfutils/Debuginfod.html)
+  server (e.g. `https://debuginfod.archlinux.org`,
+  `https://debuginfod.fedoraproject.org`, `https://debuginfod.ubuntu.com`).
+  Pass `--debuginfod` with `DEBUGINFOD_URLS` or `--debuginfod-urls`.
+- **Android platform builds:** Run `bundle` inside a `lunch`-ed AOSP checkout
+  (auto-discovers `$ANDROID_PRODUCT_OUT/symbols`), or pass `--symbol-paths`.
 
 ### {#option-2-legacy-traceconv-symbolize-deobfuscate} Option 2: Legacy `trace_processor util symbolize` / `util deobfuscate`
 
-NOTE: This flow is kept for backwards compatibility with existing scripts and
-CI pipelines that already depend on it. For new usage, always prefer
-[Option 1](#option-1-traceconv-bundle) &mdash; it is simpler, has
-auto-discovery, and works on non-Perfetto trace formats.
+NOTE: Kept for backwards compatibility with existing scripts. Prefer
+[Option 1](#option-1-traceconv-bundle) for new workflows.
 
-The older `trace_processor util symbolize` and `trace_processor util
-deobfuscate` subcommands
-produce standalone symbol and deobfuscation files driven entirely by
-environment variables, which must then be concatenated onto the trace by
-hand.
+These subcommands emit standalone serialized `TracePacket` files driven by
+environment variables, which must be concatenated onto a Perfetto protobuf
+trace by hand.
 
 #### Native symbolization
-
-All tools (`trace_processor`, the `heap_profile` script)
-honour the `PERFETTO_BINARY_PATH` environment variable:
-
-```bash
-PERFETTO_BINARY_PATH=somedir tools/heap_profile android --name ${NAME}
-```
-
-To produce a standalone symbol file for a trace you already collected:
 
 ```bash
 PERFETTO_BINARY_PATH=somedir trace_processor util symbolize raw-trace > symbols
 ```
 
-Alternatively, set `PERFETTO_SYMBOLIZER_MODE=index` and the symbolizer will
-recursively index the directory for ELF files by Build ID, so filenames do not
-need to match.
+Set `PERFETTO_SYMBOLIZER_MODE=index` to recursively index the directory by
+Build ID instead of matching filenames. `tools/heap_profile` also honors
+`PERFETTO_BINARY_PATH` and concatenates the result automatically:
+
+```bash
+PERFETTO_BINARY_PATH=somedir tools/heap_profile android --name ${NAME}
+```
 
 #### Java/Kotlin deobfuscation
 
-Provide ProGuard/R8 maps via `PERFETTO_PROGUARD_MAP`, using the format
+Set `PERFETTO_PROGUARD_MAP` to
 `packagename=map_filename[:packagename=map_filename...]`:
-
-```bash
-PERFETTO_PROGUARD_MAP=com.example.pkg1=foo.txt:com.example.pkg2=bar.txt \
-  ./tools/heap_profile android -n com.example.app
-```
-
-To produce a standalone deobfuscation file for an existing trace:
 
 ```bash
 PERFETTO_PROGUARD_MAP=com.example.pkg=proguard_map.txt \
@@ -200,57 +183,39 @@ PERFETTO_PROGUARD_MAP=com.example.pkg=proguard_map.txt \
 
 #### Attaching the output to a trace
 
-Both `symbols` and `deobfuscation_map` above are serialized `TracePacket`
-protos, so for a **Perfetto protobuf trace** you can simply concatenate them:
+For Perfetto protobuf traces, concatenate the packets onto the trace:
 
 ```bash
-cat ${TRACE} symbols > symbolized-trace
-cat ${TRACE} deobfuscation_map > deobfuscated-trace
-# or both:
 cat ${TRACE} symbols deobfuscation_map > enriched-trace
 ```
 
-The `tools/heap_profile` script does this automatically in its output directory
-when `PERFETTO_BINARY_PATH` is set.
-
-**Limitations:**
-
-- The concatenation trick **only works for Perfetto protobuf traces**. Other
-  trace formats (Chrome JSON, systrace, Firefox profile, etc.) cannot have
-  `TracePacket` bytes appended this way. For those formats, use
-  [Option 1](#option-1-traceconv-bundle) and load the symbols via
-  `trace_processor_shell`.
-- You must manage `PERFETTO_BINARY_PATH` / `PERFETTO_PROGUARD_MAP` by hand; none
-  of the auto-discovery from Option 1 applies.
+This only works for Perfetto protobuf traces (not Chrome JSON, systrace, or
+Firefox profiles) and does not use `bundle`'s automatic path discovery.
 
 ### Merged classes {#merged-classes}
 
-Optimizing and obfuscating an app (for example, with R8) can merge several
-classes into one. When the deobfuscation mapping records which classes were
-merged, Perfetto marks the resulting classes in heap dumps as potentially
-merged (`heap_graph_class.potentially_merged`) and shows a warning next to them
-in the UI; see
-[Heap Dump Explorer](/docs/visualization/heap-dump-explorer.md#merged-classes).
-
-If the mapping doesn't record merged classes, Perfetto can't tell which classes
-were merged, so it flags every renamed class instead. For example, R8 records
-merged classes in `com.android.tools.r8.mergedClasses` comments starting with
-mapping format 2.4; older R8 mapping files don't.
+R8 optimization can merge multiple classes into one. When the mapping file
+records merged classes (via `com.android.tools.r8.mergedClasses` comments in
+mapping format 2.4+), Perfetto marks them with
+`heap_graph_class.potentially_merged` and flags them in the UI (see
+[Heap Dump Explorer](/docs/visualization/heap-dump-explorer.md#merged-classes)).
+Older mapping files without this metadata cause all renamed classes to be
+flagged instead.
 
 ### Symbol lookup order
 
-For each native mapping in the trace, the symbolizer looks for a file with
-matching Build ID. For each search path `P`, it tries (in order):
+For each native mapping and each search path `P`, the symbolizer checks (in
+order) and uses the first file whose Build ID matches the trace:
 
-1. Absolute path of the library file relative to `P`.
-2. Same, with `base.apk!` stripped from the filename.
-3. Basename of the library file relative to `P`.
-4. Basename, with `base.apk!` stripped.
-5. `P/.build-id/<first 2 hex digits>/<rest>.debug` (the standard
-   [Fedora Build ID layout](https://fedoraproject.org/wiki/RolandMcGrath/BuildID#Find_files_by_build_ID)).
+1. `P/<absolute-path>`
+2. Same, with `base.apk!` stripped
+3. `P/<basename>`
+4. Same, with `base.apk!` stripped
+5. `P/.build-id/<first 2 hex digits>/<rest>.debug`
+   ([Fedora Build ID layout](https://fedoraproject.org/wiki/RolandMcGrath/BuildID#Find_files_by_build_ID))
 
-For example, `/system/lib/base.apk!foo.so` with build id `abcd1234...` is looked
-up under a symbol path `P` at:
+For example, `/system/lib/base.apk!foo.so` with Build ID `abcd1234...` is
+checked at:
 
 1. `P/system/lib/base.apk!foo.so`
 2. `P/system/lib/foo.so`
@@ -258,76 +223,45 @@ up under a symbol path `P` at:
 4. `P/foo.so`
 5. `P/.build-id/ab/cd1234...debug`
 
-The first file with a matching Build ID wins. If the Build ID on disk differs
-from the one recorded in the trace, the file is skipped.
+Files with a mismatched Build ID are skipped.
 
 ### Using symbolization/deobfuscation from a C++ library
 
-There is currently **no stable public C++ API** for performing symbolization or
-deobfuscation in-process. The underlying implementation exists (`TraceToBundle`
-in `src/traceconv/trace_to_bundle.h`, backed by `EnrichTrace` in
-`src/trace_processor/util/trace_enrichment/trace_enrichment.h`), but it lives
-under `src/` rather than `include/` and is not part of the public API surface.
+There is no stable public C++ API for in-process symbolization or
+deobfuscation (`TraceToBundle` in `src/traceconv/trace_to_bundle.h` and
+`EnrichTrace` in `src/trace_processor/util/trace_enrichment/trace_enrichment.h`
+are internal). Upvote [GitHub issue #5534](https://github.com/google/perfetto/issues/5534)
+if you need a public API.
 
-If you need this, please +1 on
-[GitHub issue #5534](https://github.com/google/perfetto/issues/5534) so we can
-gauge demand and prioritise.
+### Troubleshooting {#troubleshooting}
 
-### Troubleshooting
+`trace_processor bundle` still writes a bundle containing the original trace
+when some frames cannot be symbolized, so check stderr even on a zero exit
+code. It exits non-zero only on hard errors (unreadable input, unwritable
+output, or an unreadable explicit `--proguard-map`).
 
-`trace_processor bundle` always produces a bundle containing at least the
-original trace. When it cannot add all the enrichment it wants, it prints a
-summary of what is missing and how to fix it, then still exits successfully
-&mdash; so check the output of the command even when it succeeds. It exits
-non-zero only for genuine failures (unreadable input, unwritable output, or
-an explicitly-provided `--proguard-map` that cannot be read).
+Common stderr messages:
 
-Common messages and what they mean:
+- **`N frames (M mappings): symbols not found`** (or **`symbols not found in
+  paths or debuginfod`**): no binary with a matching Build ID (or only a
+  stripped binary) was found. See [Obtaining debug symbols](#obtaining-debug-symbols)
+  and re-run with `--verbose` to inspect Build IDs and searched paths.
+- **`N frames (M mappings): kernel frames (no vmlinux found)`**: install your
+  distro's kernel debug package or point `--symbol-paths` at your `vmlinux`.
+- **`N frames (M mappings): no build ID recorded`**: rebuild with
+  `-Wl,--build-id` and re-record.
+- **`N frames (M mappings): no backing file (JIT/anonymous/[vdso])`**: memory
+  mappings with no backing binary cannot be symbolized offline.
+- **`Kernel symbols: function_graph events have raw hex addresses ...`**:
+  re-record with `symbolize_ksyms: true` (see [Kernel ftrace events](#ftrace)).
+- **`no symbol paths searched`**: `--no-auto-symbol-paths` was set with no
+  `--symbol-paths`. Pass `--symbol-paths` or drop `--no-auto-symbol-paths`.
+- **`bundle: cannot create ...`**: the output path could not be created (check
+  parent directory and permissions).
 
-- **`N frames from M mappings: no usable symbols in the searched paths`**,
-  followed by the mapping names: the tool searched the auto-discovered paths
-  (plus any `--symbol-paths` you gave) but found no binary with a matching
-  Build ID for those mappings, or only a stripped one. The `To fix this`
-  block below it depends on where the binaries come from. If you build them
-  yourself, point `--symbol-paths` at the unstripped build outputs. If they
-  come from your OS, install its debug symbols: `apt install <package>-dbgsym`
-  on Debian/Ubuntu (find the package with `dpkg -S <path>`), `dnf
-  debuginfo-install <package>` on Fedora (`rpm -qf <path>`), both of which
-  install to `/usr/lib/debug` where they are found automatically; on Android,
-  the `symbols` directory of the matching platform build. Re-run with
-  `--verbose` to see the Build IDs and every path that was tried.
+#### Checking a missing library with `--verbose`
 
-- **`N frames from M mappings: kernel frames, no vmlinux in the searched
-  paths`**: install the kernel debug package (`linux-image-$(uname -r)-dbg`
-  on Debian/Ubuntu, `dnf debuginfo-install kernel` on Fedora) or point
-  `--symbol-paths` at the `vmlinux` from your kernel build.
-
-- **`N frames from M mappings: no build ID recorded, so symbols cannot be
-  looked up`**: the trace's mappings have no Build ID, so symbols cannot be
-  matched even with the right binaries. Rebuild the binaries with Build IDs
-  (linker flag `-Wl,--build-id`) and re-record.
-
-- **`N frames from M mappings: no backing file to read symbols from (JIT,
-  anonymous or [vdso]-style mappings)`**: these frames come from memory with
-  no binary behind it. Nothing offline can name them.
-
-- **`Kernel function names: this trace contains function_graph events ...`**:
-  the trace contains kernel addresses from `function_graph` (or similar
-  ftrace events) recorded **without** `symbolize_ksyms`. These cannot be
-  symbolized offline; re-record with `symbolize_ksyms: true`. See
-  [Kernel ftrace events](#ftrace).
-
-- **`no symbol paths were searched`**: automatic discovery was disabled
-  (`--no-auto-symbol-paths`) and no explicit paths were given. Pass
-  `--symbol-paths` with the directories to search.
-
-- **`cannot create output file ...`**: the output path could not be created
-  (e.g. the parent directory does not exist or is not writable). Check the
-  path.
-
-#### Could not find library
-
-When symbolizing a profile with `--verbose` you may see messages like:
+With `--verbose`, unresolved mappings list their Build ID and every path tried:
 
 ```text
   Could not symbolize 12 frames from 1 mapping:
@@ -336,101 +270,60 @@ When symbolizing a profile with `--verbose` you may see messages like:
       no binary with a matching build ID in:
         /path/to/symbols/somelib.so (file not found)
 
-  To fix this:
-    If you build these binaries yourself, pass --symbol-paths DIR1,DIR2,... pointing at the unstripped build outputs.
-    If they come from your OS, install its debug symbols; see https://perfetto.dev/docs/learning-more/symbolization
+  Hints:
+    Local builds: --symbol-paths DIR1,DIR2,... (unstripped binaries)
+  Docs: https://perfetto.dev/docs/learning-more/symbolization#obtaining-debug-symbols
 ```
 
-Check that `somelib.so` exists somewhere under one of the search paths
-(`--symbol-paths` or an auto-discovered location). Then
-compare the Build ID on disk to the one reported in the message using
-`readelf -n /path/to/somelib.so`. If they do not match, the copy on disk is a
-different build than the one on device and cannot be used.
-
-Re-running `trace_processor bundle` with `--verbose` prints every path tried, which
-usually makes it clear whether the file was missing entirely or found with the
-wrong Build ID.
+Compare the reported Build ID against the binary on disk using
+`readelf -n /path/to/somelib.so`. If they differ, the file on disk is from a
+different build than the one recorded on device.
 
 ### Kernel frames in callstacks {#callstack-kernel-frames}
 
-A sampled callstack can include **kernel** frames (e.g. perf sampling with
-`callstack_sampling { kernel_frames: true }`). Unlike the userspace frames above,
-these are symbolized **automatically on the device at record time** from
-`/proc/kallsyms` &mdash; the offline tools in this section do not touch them.
-
-For kernel frames to be named, the recording must be able to read
-`/proc/kallsyms`, which requires running as root or lowering `kptr_restrict`:
+Kernel frames inside sampled callstacks (`callstack_sampling { kernel_frames: true }`)
+are symbolized on-device at record time from `/proc/kallsyms`, not offline.
+This requires running as root or lowering `kptr_restrict`:
 
 ```bash
 echo 0 | sudo tee /proc/sys/kernel/kptr_restrict
 ```
 
-If kernel frames show as hex addresses, this is a record-time permissions issue
-and you have to re-record. This is the same KASLR constraint as for
-[kernel ftrace events](#ftrace) below, but note the two use different
-mechanisms: callstack kernel frames do **not** use the `symbolize_ksyms` ftrace
-option &mdash; that flag only affects ftrace events.
+If kernel frames appear as hex addresses, re-record with access to
+`/proc/kallsyms`. Note that `symbolize_ksyms` in `ftrace_config` does not apply
+to perf callstack kernel frames.
 
 ## Kernel ftrace events: `symbolize_ksyms` {#ftrace}
 
-If you are doing **system tracing** and seeing raw hexadecimal addresses where
-you expected kernel function names &mdash; for example in
-[function graph tracing](/docs/data-sources/funcgraph.md), in the
-`blocked_function` field of an uninterruptible-sleep
-[scheduling blockage](/docs/case-studies/scheduling-blockages.md), or in kprobe
-events &mdash; the fix is **not** offline symbolization.
-
-These kernel addresses are resolved **at record time** by enabling
-`symbolize_ksyms` in the ftrace config:
+Kernel addresses in ftrace events ([function graph tracing](/docs/data-sources/funcgraph.md),
+`blocked_function` in [scheduling blockages](/docs/case-studies/scheduling-blockages.md),
+kprobes) are resolved at record time by setting `symbolize_ksyms: true`:
 
 ```protobuf
 data_sources: {
-    config {
-        name: "linux.ftrace"
-        ftrace_config {
-            symbolize_ksyms: true
-            # ... your ftrace_events / function_graph config ...
-        }
+  config {
+    name: "linux.ftrace"
+    ftrace_config {
+      symbolize_ksyms: true
+      # ... your ftrace_events / function_graph config ...
     }
+  }
 }
 ```
 
-This reads `/proc/kallsyms` on the device and embeds the (mangled) symbol map in
-the trace. It requires that either `traced_probes` runs as root or
-`kptr_restrict` has been lowered manually.
-
-WARNING: `trace_processor bundle` and the offline symbolizers above **cannot** recover
-kernel symbols. Perfetto deliberately does not store absolute kernel addresses
-in the trace, because doing so would defeat
-[KASLR](https://en.wikipedia.org/wiki/Address_space_layout_randomization) and
-disclose the kernel memory layout. The symbol names are mangled on device so
-this works without leaking absolute addresses. If you forgot to set
-`symbolize_ksyms`, you have to re-record.
-
-This flag applies only to ftrace **events**. Kernel frames captured inside
-sampled callstacks are handled separately; see
-[Kernel frames in callstacks](#callstack-kernel-frames).
+This reads `/proc/kallsyms` on-device (requires root or `kptr_restrict=0`) and
+embeds a mangled symbol map in the trace without leaking absolute KASLR
+addresses. If `symbolize_ksyms` was not enabled during recording, these
+addresses cannot be recovered offline and you must re-record.
 
 ## Userspace event names: atrace and ART method tracing {#userspace-event-names}
 
-Some data sources record human-readable **name strings** rather than addresses
-or stack frames. When those strings are obfuscated (e.g. an R8-obfuscated class
-name), there is **no offline mechanism to deobfuscate them** &mdash; the name
-must be emitted in a readable form at instrumentation time. This is distinct from
-the Java/Kotlin **stack-frame** deobfuscation in
-[the callstacks section](#callstacks), which applies only to heap dumps and
-sampled callstacks.
+Offline deobfuscation only applies to stack frames and heap dumps. Event name
+strings recorded verbatim in the trace are not deobfuscated offline:
 
-This affects two cases today:
+- **[atrace](/docs/data-sources/atrace.md) / `TRACE_EVENT` slice names**
+- **ART method tracing** method names
 
-- **atrace / userspace slice names**: [atrace](/docs/data-sources/atrace.md)
-  slice names (and other strings that ended up in a `TRACE_EVENT` literal) are
-  recorded verbatim. There is no post-hoc mapping step.
-- **ART method tracing**: the method names captured by ART method tracing are not
-  run through the ProGuard/R8 deobfuscation path, so obfuscated builds will show
-  obfuscated method names.
-
-A `mapping.txt`-based deobfuscation path for these is in principle possible but
-not currently implemented. Support is under discussion; see
-[GitHub issue #6391](https://github.com/google/perfetto/issues/6391) for context
-and to register interest.
+Emit readable names at instrumentation time if needed. Offline `mapping.txt`
+support for these is tracked in
+[GitHub issue #6391](https://github.com/google/perfetto/issues/6391).
