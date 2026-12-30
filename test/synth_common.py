@@ -768,7 +768,8 @@ class Trace(object):
                                            jank_type,
                                            prediction_type,
                                            jank_severity_type=None,
-                                           jank_score=0):
+                                           jank_score=0,
+                                           is_buffer=None):
     packet = self.add_packet()
     packet.timestamp = ts
     event = packet.Extensions[
@@ -791,6 +792,8 @@ class Trace(object):
         event.jank_severity_type = jank_severity_type
       event.prediction_type = prediction_type
       event.jank_severity_score = jank_score
+      if is_buffer is not None:
+        event.is_buffer = is_buffer
 
   def add_frame_end_event(self, ts, cookie):
     packet = self.add_packet()

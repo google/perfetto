@@ -1,0 +1,110 @@
+android_jank_cuj {
+  cuj {
+    id: 1
+    name: "OOPR_CUJ"
+    process {
+      name: "com.android.systemui"
+      uid: 10001
+      pid: 1000
+      android_user_id: 0
+      is_kernel_task: false
+    }
+    ts: 10000000
+    dur: 163000000
+    frame {
+      frame_number: 1
+      vsync: 10
+      ts: 10000000
+      dur: 3000000
+      app_missed: false
+      sf_missed: false
+      dur_expected: 16000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+      jank_score: 0.0
+    }
+    frame {
+      frame_number: 2
+      vsync: 20
+      ts: 30000000
+      dur: 3000000
+      app_missed: false
+      sf_missed: false
+      dur_expected: 16000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+      jank_score: 0.0
+    }
+    frame {
+      frame_number: 3
+      vsync: 40
+      ts: 70000000
+      dur: 19000000
+      app_missed: true
+      sf_missed: false
+      dur_expected: 16000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+      jank_score: 1.0
+    }
+    frame {
+      frame_number: 4
+      vsync: 80
+      ts: 150000000
+      dur: 4000000
+      app_missed: false
+      sf_missed: false
+      dur_expected: 16000000
+      sf_callback_missed: false
+      hwui_callback_missed: false
+      jank_score: 0.0
+    }
+    counter_metrics {
+      sf_callback_missed_frames: 0
+      hwui_callback_missed_frames: 0
+    }
+    timeline_metrics {
+      total_frames: 9
+      missed_frames: 1
+      missed_app_frames: 1
+      missed_sf_frames: 0
+      frame_dur_max: 42000000
+      frame_dur_avg: 13333333
+      frame_dur_p50: 3000000
+      frame_dur_p90: 42000000
+      frame_dur_p95: 42000000
+      frame_dur_p99: 42000000
+      frame_dur_ms_p50: 3.0
+      frame_dur_ms_p90: 42.0
+      frame_dur_ms_p95: 42.0
+      frame_dur_ms_p99: 42.0
+      sf_callback_missed_frames: 0
+      hwui_callback_missed_frames: 0
+      weighted_missed_app_frames: 1.0
+      weighted_missed_sf_frames: 0.0
+      weighted_missed_frames: 1.0
+    }
+    trace_metrics {
+      total_frames: 4
+      missed_frames: 1
+      missed_app_frames: 1
+      missed_sf_frames: 0
+      frame_dur_max: 19000000
+      frame_dur_avg: 7250000
+      frame_dur_p50: 3500000
+      frame_dur_p90: 14500000
+      frame_dur_p95: 16749999
+      frame_dur_p99: 18549999
+      frame_dur_ms_p50: 3.5
+      frame_dur_ms_p90: 14.500000000000004
+      frame_dur_ms_p95: 16.749999999999993
+      frame_dur_ms_p99: 18.549999999999997
+      sf_callback_missed_frames: 0
+      hwui_callback_missed_frames: 0
+      weighted_missed_app_frames: 1.0
+      weighted_missed_sf_frames: 0.0
+      weighted_missed_frames: 1.0
+    }
+    layer_name: "TX - NotificationShade#77"
+  }
+}

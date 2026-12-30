@@ -14,7 +14,7 @@
 # limitations under the License.
 
 from python.generators.diff_tests.testing import Path
-from python.generators.diff_tests.testing import Csv, TextProto
+from python.generators.diff_tests.testing import Csv, Metric, TextProto
 from python.generators.diff_tests.testing import DiffTestBlueprint
 from python.generators.diff_tests.testing import TestSuite
 
@@ -331,6 +331,33 @@ class Frames(TestSuite):
         "name","state","total_frames","missed_app_frames","missed_sf_frames","layer_name"
         "J<STALE_BEGIN_VSYNC>","completed",2,0,0,"TX - Task=1#0(MirrorRoot)#2281"
         """))
+
+  # An app using out-of-process rendering (OOPR) records DrawFrames on the UI
+  # thread with no RenderThread or GPU completion fence. Only frames for which
+  # the CUJ layer submitted new content are counted.
+  def test_android_jank_cuj_frame_oopr(self):
+    return DiffTestBlueprint(
+        trace=Path('jank_cuj_oopr.py'),
+        query="""
+        INCLUDE PERFETTO MODULE android.cujs.frames;
+
+        SELECT vsync, gpu_fence_count, drew_anything, app_missed, sf_missed
+        FROM _android_jank_cuj_frame
+        ORDER BY vsync;
+        """,
+        out=Csv("""
+        "vsync","gpu_fence_count","drew_anything","app_missed","sf_missed"
+        10,0,1,0,0
+        20,0,1,0,0
+        40,0,1,1,0
+        80,0,1,0,0
+        """))
+
+  def test_android_jank_cuj_metric_oopr(self):
+    return DiffTestBlueprint(
+        trace=Path('jank_cuj_oopr.py'),
+        query=Metric('android_jank_cuj'),
+        out=Path('jank_cuj_oopr.out'))
 
   def test_android_frames_layers_fallback_no_cross_join(self):
     return DiffTestBlueprint(
