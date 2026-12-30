@@ -1,89 +1,113 @@
 # Trace Analysis Overview
 
-This page is the entrypoint to the world of trace analysis with Perfetto. It
-provides an overview of the different tools and concepts you can use to extract
-meaningful information from traces, guiding you from interactive exploration to
-large-scale automated analysis.
+Looking at a trace on a timeline is a good way to understand what happened in
+that one trace. It doesn't work as well for questions like "how long does this
+function usually take?" or "did this get slower in the last release?". For
+these, you want to treat the trace as data and query it.
 
-## The Challenge: Making Sense of Raw Traces
+This page explains how trace analysis works in Perfetto and which tools to use,
+depending on what you are trying to do.
 
-Events in a trace are optimized for fast, low-overhead recording. Therefore,
-traces need significant data processing to extract meaningful information from
-them. This is compounded by the number of legacy formats which are still in use
-and need to be supported in trace analysis tools.
+## How it works
 
-## The Solution: The Trace Processor and PerfettoSQL
+Traces are designed to be fast to record, not easy to analyze. A Perfetto trace
+is a long list of low-level events, such as "thread 123 started running on CPU
+2", and other trace formats all have their own way of representing these.
 
-At the heart of all trace analysis in Perfetto is the **Trace Processor**, a C++
-library that solves this complexity. It does the heavy lifting of parsing,
-structuring, and querying trace data.
+**Trace Processor** is the library which makes sense of this. It parses the
+trace, whether it's in Perfetto's own format or
+[one of the others we support](/docs/getting-started/other-formats.md), and
+turns it into a set of tables. For example, the `slice` table has a row for
+every slice and the `sched` table has a row for every time a thread ran on a
+CPU.
 
-The Trace Processor abstracts away the underlying trace format and exposes the
-data through **PerfettoSQL**, a dialect of SQL that allows you to query the
-contents of your traces as if they were a database.
+You query these tables using **PerfettoSQL**, which is SQL with some additions
+for working with traces. It comes with a **standard library** of tables, views
+and functions for common things like CPU usage, memory and app startups, so you
+often don't need to work with the raw tables at all.
 
-The Trace Processor is responsible for:
+All the tools below are built on Trace Processor, including the Perfetto UI.
+This means you can write a query in one of them and use it in any of the others.
 
-- **Parsing traces**: Ingesting a wide variety of trace formats, including
-  Perfetto, ftrace, and Chrome JSON.
-- **Structuring data**: Massaging the raw trace data into a structured format.
-- **Exposing a query interface**: Providing a PerfettoSQL interface for querying
-  the structured data.
-- **Bundling the standard library**: Including the PerfettoSQL standard library
-  for out-of-the-box analysis.
+## From one trace to many
 
-## The Trace Analysis Workflow
+Most analysis starts with somebody looking at a single trace and ends up as a
+script or a dashboard. As an example, say your app feels slow and you want to
+know which slices on its main thread are taking the most time.
 
-Perfetto offers a flexible set of tools that build on each other to support
-different analysis needs. The typical workflow progresses from broad,
-interactive exploration to narrow, automated analysis.
+### Exploring a trace
 
-1.  **Interactive Exploration**: Start by exploring your trace interactively
-    using the Perfetto UI or the `trace_processor` shell. This is ideal for
-    ad-hoc investigations, debugging, and getting a feel for the data in your
-    trace.
+Start by opening the trace in the [Perfetto UI](https://ui.perfetto.dev) and
+running a query in the "Query (SQL)" tab:
 
-2.  **Programmatic Analysis**: Once you have a better understanding of your
-    trace, you can automate your queries and build more complex analysis
-    pipelines using the Trace Processor libraries for Python and C++.
+```sql
+INCLUDE PERFETTO MODULE slices.with_context;
 
-3.  **Large-Scale Analysis**: For building robust, automated analysis pipelines,
-    Trace Summarization is the recommended approach. It allows you to define a
-    stable, structured output for your analysis, making it perfect for
-    performance monitoring and regression detection at scale.
+SELECT name, COUNT(*) AS count, SUM(dur) / 1e6 AS total_ms
+FROM thread_slice
+WHERE process_name = 'com.example.myapp' AND is_main_thread
+GROUP BY name
+ORDER BY total_ms DESC
+LIMIT 10;
+```
 
-## Where to Go Next
+You can change the query and run it again until it shows you what you need. You
+can also show the results on the timeline as [debug tracks](debug-tracks.md).
 
-### Learn the Language: PerfettoSQL
+If you prefer the command line, the
+[Trace Processor shell](/docs/getting-started/command-line-analysis.md) runs the
+same queries. If you don't want to write SQL, try the
+[Data Explorer](/docs/visualization/data-explorer.md) in the UI.
 
-Before diving into the tools, it's helpful to have a foundational understanding
-of PerfettoSQL.
+### Writing a script
 
-- **[Getting Started with PerfettoSQL](perfetto-sql-getting-started.md)**: Learn
-  the core concepts of PerfettoSQL and how to write queries.
-- **[PerfettoSQL Syntax](perfetto-sql-syntax.md)**: Learn about the SQL syntax
-  supported by Perfetto, including special features for creating functions,
-  tables, and views.
-- **[Standard Library](stdlib-docs.autogen)**: Explore the rich set of modules
-  available in the standard library for analyzing common scenarios like CPU
-  usage, memory, and power.
+Once you have a query which you want to run regularly or whose results you want
+to plot, use the [Python API](trace-processor-python.md). This gives you the
+results as a Pandas DataFrame:
 
-### Explore the Tools
+```python
+from perfetto.trace_processor import TraceProcessor
 
-Once you're comfortable with the basics of PerfettoSQL, you can explore the
-different ways to use the Trace Processor.
+QUERY = """..."""  # The query from above.
 
-- **[Trace Processor (C++)](trace-processor.md)**: Learn how to use the
-  interactive shell and the underlying C++ library.
-- **[Trace Processor (Python)](trace-processor-python.md)**: Leverage the Python
-  API to combine trace analysis with the rich data science and visualization
-  ecosystem.
+with TraceProcessor(trace='trace.pftrace') as tp:
+  df = tp.query(QUERY).as_pandas_dataframe()
+```
 
-### Automate Your Analysis
+If you want to do this from C++ instead, you can embed the
+[Trace Processor library](trace-processor.md) in your program.
 
-For large-scale or automated analysis, Trace Summarization is the recommended
-approach.
+### Analyzing many traces
 
-- **[Trace Summarization](trace-summary.md)**: Learn how to define and run
-  summaries to generate consistent, structured protobuf outputs from your
-  traces.
+A single trace might not be representative. If you have a set of traces, e.g.
+from a benchmark or from different devices,
+[Batch Trace Processor](batch-trace-processor.md) runs a query on all of them at
+once:
+
+```python
+import glob
+from perfetto.batch_trace_processor.api import BatchTraceProcessor
+
+with BatchTraceProcessor(glob.glob('traces/*.pftrace')) as btp:
+  df = btp.query_and_flatten(QUERY)
+```
+
+### Tracking metrics over time
+
+If you are building something longer lived, like a dashboard or a system which
+detects regressions, use [Trace Summarization](trace-summary.md). You write a
+spec describing your metrics and get the results as a protobuf which always has
+the same structure, so your tools don't need to change every time a query does.
+
+## Where to go next
+
+If you're new to PerfettoSQL, start with
+[Getting Started with PerfettoSQL](perfetto-sql-getting-started.md). It explains
+the main tables and how to query them. After that:
+
+- [Standard Library](stdlib-docs.autogen) lists all the modules you can use.
+  It's worth looking here before writing a complicated query yourself.
+- [PerfettoSQL Syntax](perfetto-sql-syntax.md) covers what PerfettoSQL adds to
+  normal SQL, such as creating your own functions, tables and views.
+- [Analyzing Android Traces](/docs/getting-started/android-trace-analysis.md)
+  has example queries for common problems on Android.

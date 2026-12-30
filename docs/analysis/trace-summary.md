@@ -1,46 +1,28 @@
 # Trace Summarization
 
-This guide explains how to use Perfetto's trace summarization feature to extract
-structured, actionable data from your traces.
+Trace summarization computes metrics from a trace and returns them in a fixed
+format.
 
 ## Why Use Trace Summarization?
 
-PerfettoSQL is a powerful tool for interactively exploring traces. You can write
-any query you want, and the results are immediately available. However, this
-flexibility presents a challenge for automation and large-scale analysis. The
-output of a `SELECT` statement has an arbitrary schema (column names and types),
-which can change from one query to the next. This makes it difficult to build
-generic tools, dashboards, or regression-detection systems that consume this
-data, as they cannot rely on a stable data structure.
+If you are looking at a single trace, writing SQL queries is usually enough. If
+you are building a dashboard or looking for regressions, this gets awkward
+because every query returns different columns.
 
-**Trace summarization solves this problem.** It provides a way to define a
-stable, structured schema for the data you want to extract from a trace. Instead
-of producing arbitrary tables, it generates a consistent protobuf message
-([`TraceSummary`](https://source.chromium.org/chromium/chromium/src/+/main:third_party/perfetto/protos/perfetto/trace_summary/file.proto;l=53?q=tracesummaryspec))
-that is easy for tools to parse and process.
-
-This is especially powerful for **cross-trace analysis**. By running the same
-summary specification across hundreds or thousands of traces, you can reliably
-aggregate the results to track performance metrics over time, compare different
-versions of your application, and automatically detect regressions.
-
-In short, use trace summarization when you need to:
-
-- Extract data for automated tooling.
-- Ensure a stable output schema for your analysis.
-- Perform large-scale, cross-trace analysis.
+With trace summarization, you write a spec saying which metrics you want and the
+result is always the same protobuf message
+([`TraceSummary`](https://source.chromium.org/chromium/chromium/src/+/main:third_party/perfetto/protos/perfetto/trace_summary/file.proto;l=53?q=tracesummaryspec)).
+You can run the same spec on many traces and process all of the results in the
+same way.
 
 ## Using Summaries with the Standard Library
 
-The easiest way to get started is by using the modules in the
+The easiest way to write a spec is to use a table from the
 [PerfettoSQL Standard Library](/docs/analysis/stdlib-docs.autogen).
 
-Let's walk through an example. Suppose we want to compute the average memory
-usage (specifically, RSS + Swap) for each process in a trace. The
-`linux.memory.process` module already provides a table,
-`memory_rss_and_swap_per_process`, that is perfect for this.
-
-We can define a `TraceSummarySpec` to compute this metric:
+For example, the `linux.memory.process` module has a table called
+`memory_rss_and_swap_per_process`. This `TraceSummarySpec` uses it to compute
+the average memory usage (RSS + Swap) of each process:
 
 ```protobuf
 // spec.textproto
@@ -65,8 +47,7 @@ metric_spec {
 }
 ```
 
-To run this, save the above content as `spec.textproto` and use your preferred
-tool.
+Save this as `spec.textproto` and run it:
 
 <?tabs>
 
@@ -98,18 +79,14 @@ trace_processor_shell summarize \
 
 ## Reducing Duplication with Templates
 
-Often, you'll want to compute several related metrics that share the same
-underlying query and dimensions. For example, for a given process, you might
-want to know the minimum, maximum, and average memory usage.
-
-Instead of writing a separate `metric_spec` for each, which would involve
-repeating the same `query` and `dimensions` blocks, you can use a
+If you want several metrics from the same query, e.g. the minimum, maximum and
+average memory usage of a process, use a
 [`TraceMetricV2TemplateSpec`](/protos/perfetto/trace_summary/v2_metric.proto).
-This is more concise, less error-prone, and more performant as the underlying
-query is only run once.
+This saves you from repeating the `query` and `dimensions` for each metric, and
+it's also faster because the query only runs once.
 
-Let's extend our memory example to calculate the min, max, and duration-weighted
-average of RSS+Swap for each process.
+This template computes the minimum, maximum and duration-weighted average of
+RSS+Swap for each process:
 
 ```protobuf
 // spec.textproto
@@ -146,14 +123,13 @@ metric_template_spec {
 }
 ```
 
-This single template generates three metrics:
+It creates three metrics:
 
 - `memory_per_process_min_rss_and_swap`
 - `memory_per_process_max_rss_and_swap`
 - `memory_per_process_avg_rss_and_swap`
 
-You can then run this, requesting any or all of the generated metrics, as shown
-below.
+You can compute any or all of them:
 
 <?tabs>
 
@@ -189,18 +165,12 @@ trace_processor_shell summarize \
 
 ## Adding Units and Polarity
 
-To make automated analysis and visualization of metrics more powerful, you can
-add units and polarity (i.e., whether a higher or lower value is better) to your
-metrics.
+You can also say what unit a metric is in and whether higher or lower values are
+better (its polarity). Tools which read the summary can use this, e.g. to decide
+whether a change is a regression.
 
-This is done by using the `value_column_specs` field in a
-`TraceMetricV2TemplateSpec` instead of the simpler `value_columns`. This allows
-you to specify a `unit` and `polarity` for each metric generated by the
-template.
-
-Let's adapt our previous memory example to include this information. We'll
-specify that the memory values are in `BYTES` and that a lower value is
-better.
+To do this, use `value_column_specs` instead of `value_columns`. Here is the
+same example, with the values in `BYTES` and lower being better:
 
 ```protobuf
 // spec.textproto
@@ -249,25 +219,19 @@ metric_template_spec {
 }
 ```
 
-This will add the specified `unit` and `polarity` to the `TraceMetricV2Spec` of
-each generated metric, making the output richer and more useful for automated
-tooling.
+The `unit` and `polarity` are included in the `TraceMetricV2Spec` of each metric
+in the output.
 
 ## Using Summaries with Custom SQL Modules
 
-While the standard library is powerful, you will often need to analyze custom
-events specific to your application. You can achieve this by writing your own
-SQL modules and loading them into Trace Processor.
+To compute metrics from your own events, you can write your own SQL modules and
+load them into Trace Processor. A SQL package is a directory containing `.sql`
+files, each of which becomes a module.
 
-A SQL package is simply a directory containing `.sql` files. This directory can
-be loaded into Trace Processor, and its files become available as modules.
+For example, say your app has slices named `game_frame` and you want the
+average, minimum and maximum duration of a frame.
 
-Let's say you have custom slices named `game_frame` and you want to calculate
-the average, minimum, and maximum frame duration.
-
-**1. Create your custom SQL module:**
-
-Create a directory structure like this:
+First, create this directory structure:
 
 ```
 my_sql_modules/
@@ -275,7 +239,7 @@ my_sql_modules/
     └── metrics.sql
 ```
 
-Inside `metrics.sql`, define a view that calculates the frame stats:
+In `metrics.sql`, create a view which computes the durations:
 
 ```sql
 -- my_sql_modules/my_game/metrics.sql
@@ -290,12 +254,7 @@ WHERE name = 'game_frame'
 GROUP BY 1;
 ```
 
-**2. Use a template in your summary spec:**
-
-Again, we can use a `TraceMetricV2TemplateSpec` to generate these related
-metrics from a single, shared configuration.
-
-Create a `spec.textproto` that references your custom module and view:
+Then create a `spec.textproto` with a template which uses the view:
 
 ```protobuf
 // spec.textproto
@@ -317,16 +276,13 @@ metric_template_spec {
 }
 ```
 
-**3. Run the summary with your custom package:**
-
-You can now compute the summary using either the Python API or the command-line
-shell, telling Trace Processor where to find your custom package.
+Finally, compute the summary, passing the path to your package:
 
 <?tabs>
 
 TAB: Python API
 
-Use the `add_sql_packages` argument in the `TraceProcessorConfig`.
+Use the `add_sql_packages` argument of `TraceProcessorConfig`:
 
 ```python
 from perfetto.trace_processor import TraceProcessor, TraceProcessorConfig
@@ -356,8 +312,8 @@ with TraceProcessor(trace='my_trace.pftrace', config=config) as tp:
 
 TAB: Command-line shell
 
-Use the global `--add-sql-package` flag. You can list the metrics explicitly
-or use the `all` keyword.
+Use the `--add-sql-package` flag. You can list the metrics or use `all` to
+compute all of them.
 
 ```bash
 trace_processor_shell summarize \
@@ -372,21 +328,16 @@ trace_processor_shell summarize \
 
 ### Column Transformations
 
-The `select_columns` field provides a powerful way to manipulate the columns of
-your query result. You can rename columns and perform transformations using SQL
-expressions.
+Use `select_columns` to rename columns or transform them with SQL expressions.
+Each `SelectColumn` has two fields:
 
-Each `SelectColumn` message has two fields:
-
--   `column_name_or_expression`: The name of a column from the source or a SQL
-    expression.
--   `alias`: The new name for the column.
+- `column_name_or_expression`: the name of a column or a SQL expression.
+- `alias`: the new name for the column.
 
 #### Example: Renaming and Transforming Columns
 
-This example shows how to select the `ts` and `dur` columns from the `slice`
-table, rename `ts` to `timestamp`, and create a new column `dur_ms` by
-converting `dur` from nanoseconds to milliseconds.
+This renames `ts` to `timestamp` and adds a `dur_ms` column by converting `dur`
+from nanoseconds to milliseconds:
 
 ```protobuf
 query: {
@@ -398,7 +349,7 @@ query: {
     alias: "timestamp"
   }
   select_columns: {
-    column_name_or_expression: "dur / 1000"
+    column_name_or_expression: "dur / 1000000"
     alias: "dur_ms"
   }
 }
@@ -406,27 +357,18 @@ query: {
 
 ### Analyzing Time Intervals with `interval_intersect`
 
-A common analysis pattern is to analyze data from one source (e.g., CPU usage)
-within specific time windows from another (e.g., a "Critical User Journey"
-slice). The `interval_intersect` query makes this easy.
+Use `interval_intersect` to only look at data from certain periods of time, e.g.
+the CPU usage of a thread during a "Critical User Journey" (CUJ) or the memory
+usage of a process while the user is scrolling.
 
-It works by taking a `base` query and one or more `interval` queries. The result
-includes only the rows from the `base` query that overlap in time with at least
-one row from _each_ of the `interval` queries.
-
-**Use Cases:**
-
-- Calculate CPU usage of specific threads during defined CUJ periods.
-- Analyze memory consumption of a process during a user interaction (defined by
-  a slice).
-- Find system events that occur only when multiple conditions are simultaneously
-  true (e.g., "app in foreground" AND "scrolling activity").
+It takes a `base` query and one or more `interval` queries. The result contains
+the rows from `base` which overlap with at least one row from _each_ of the
+`interval` queries.
 
 #### Example: CPU Time during a Specific CUJ Slice
 
-This example demonstrates using `interval_intersect` to find total CPU time for
-thread `bar` within the duration of any "baz\_\*" slice from the "system_server"
-process.
+This computes the total CPU time of the thread `bar` during any "baz\_\*" slice
+from the "system_server" process:
 
 ```protobuf
 // In a metric_spec with id: "bar_cpu_time_during_baz_cujs"
@@ -465,19 +407,14 @@ query: {
 
 ### Composing Queries with `dependencies`
 
-The `dependencies` field in the `Sql` source allows you to build complex
-queries by composing them from other structured queries. This is especially
-useful for breaking down a complex analysis into smaller, reusable parts.
+If your query is written in SQL, you can use the results of other structured
+queries in it with the `dependencies` field. Give each dependency an `alias` and
+use this in the SQL as if it were a table.
 
-Each dependency is given an `alias`, which is a string that can be used in the
-SQL query to refer to the result of the dependency. The SQL query can then
-use this alias as if it were a table.
+#### Example: Joining slices with tracks
 
-#### Example: Joining CPU data with CUJ slices
-
-This example shows how to use `dependencies` to join CPU scheduling data
-with CUJ slices. We define two dependencies, one for the CPU data and one for
-the CUJ slices, and then join them in the main SQL query.
+This joins the `slice` and `track` tables, with each one defined as a
+dependency:
 
 ```protobuf
 query: {
@@ -509,16 +446,11 @@ query: {
 
 ### Adding Trace-Wide Metadata
 
-You can add key-value metadata to your summary to provide context for the
-metrics, such as the device model or OS version. This is especially useful when
-analyzing multiple traces, as it allows you to group or filter results based on
-this metadata.
+You can add key-value metadata to a summary, such as the device model or OS
+version. This is useful for grouping or filtering the results when you have many
+traces.
 
-The metadata is computed alongside any metrics you request in the same run.
-
-**1. Define the metadata query in your spec:**
-
-This query must return "key" and "value" columns.
+First, add a query to your spec which returns "key" and "value" columns:
 
 ```protobuf
 // In spec.textproto, alongside your metric_spec definitions
@@ -532,10 +464,7 @@ query {
 }
 ```
 
-**2. Run the summary with both metrics and metadata:**
-
-When you run the summary, you specify both the metrics you want to compute and
-the query to use for metadata.
+Then, when you compute the summary, specify this query as well as the metrics:
 
 <?tabs>
 
@@ -556,9 +485,9 @@ TAB: Command-line shell
 Use both `--metrics-v2` and `--metadata-query`:
 
 ```bash
-trace_processor_shell summarize \\
-  --metrics-v2 game_frame_avg_duration_ns \\
-  --metadata-query device_info_query \\
+trace_processor_shell summarize \
+  --metrics-v2 game_frame_avg_duration_ns \
+  --metadata-query device_info_query \
   my_trace.pftrace spec.textproto
 ```
 
@@ -566,21 +495,16 @@ trace_processor_shell summarize \\
 
 ### Output Format
 
-The result of a summary is a `TraceSummary` protobuf message. This message
-contains a `metric_bundles` field, which is a list of `TraceMetricV2Bundle`
-messages.
+The output is a `TraceSummary` protobuf message. Its `metric_bundles` field is a
+list of `TraceMetricV2Bundle` messages, each containing the results for one or
+more metrics.
 
-Each bundle can contain the results for one or more metrics that were computed
-together. Using a `TraceMetricV2TemplateSpec` is the most common way to create a
-bundle. All metrics generated from a single template are automatically placed in
-the same bundle, sharing the same `specs` and `row` structure. This is highly
-efficient as the dimension values, which are often repetitive, are only written
-once per row.
+All the metrics from a template are in the same bundle and share the same rows,
+so the dimensions are only written once per row.
 
 #### Example Output
 
-For the `memory_per_process` template example, the output `TraceSummary` would
-contain a `TraceMetricV2Bundle` like this:
+For the `memory_per_process` template above, the output looks like this:
 
 ```protobuf
 # In TraceSummary's metric_bundles field:
@@ -624,47 +548,32 @@ metric_bundles {
 
 ## Comparison with the Legacy Metrics System
 
-Perfetto previously had a different system for computing metrics, often referred
-to as "v1 metrics." Trace summarization is the successor to this system,
-designed to be more robust and easier to use.
+Trace summarization replaces Perfetto's previous metrics system, often called
+"v1 metrics".
 
-Here are the key differences:
-
-- **Output Schema**: The legacy system required users to define their own output
-  protobuf schemas. This was powerful but had a steep learning curve and led to
-  inconsistent, hard-to-maintain outputs. Trace summarization uses a single,
-  well-defined output proto (`TraceSummary`), ensuring that all summaries are
-  structured consistently.
-- **Ease of Use**: With trace summarization, you do not need to write or manage
-  any `.proto` files for the output. You only need to define _what_ data to
-  compute (the query) and its _shape_ (dimensions and value). Perfetto handles
-  the rest.
-- **Flexibility vs. Tooling**: While the legacy system offered more flexibility
-  in the output structure, this came at the cost of toolability. The
-  standardized output of trace summarization makes it far easier to build
-  reliable, long-term tools for analysis, visualization, and regression
-  tracking.
+With v1 metrics, you had to write your own protobuf schema for the output of
+each metric. This was flexible, but it was hard to learn and meant that tools
+couldn't handle metrics in a generic way. With trace summarization, the output
+is always a `TraceSummary` and you only need to write the query and say which
+columns are the dimensions and values.
 
 ## Extending
 
-The message `ValueColumnSpec` permits vendor extensions, such as to support 
-configuring how to aggregate across traces in a dashboard.
+You can add vendor extensions to the `ValueColumnSpec` message, e.g. to
+configure how a dashboard should aggregate a metric across traces.
 
-We recommend this is only used for levels "above" Perfetto, i.e. not to 
-configure how metrics are produced from a single trace.
+We recommend only using these for tools built on top of Perfetto, not for
+changing how a metric is computed from a single trace.
 
 ## Reference
 
 ### Running Summaries
 
-You can compute summaries using different Perfetto tools.
-
 <?tabs>
 
 TAB: Python API
 
-For programmatic workflows, use the `trace_summary` method of the
-`TraceProcessor` class.
+Use the `trace_summary` method of the `TraceProcessor` class:
 
 ```python
 from perfetto.trace_processor import TraceProcessor
@@ -681,7 +590,7 @@ summary_proto = tp.trace_summary(
 print(summary_proto)
 ```
 
-The `trace_summary` method takes the following arguments:
+It takes the following arguments:
 
 - **`specs`**: A list of `TraceSummarySpec` definitions (as text or bytes).
 - **`metric_ids`**: An optional list of metric IDs to compute. If `None`, all
@@ -691,31 +600,30 @@ The `trace_summary` method takes the following arguments:
 
 TAB: Command-line shell
 
-The `trace_processor_shell` exposes summaries via the `summarize` subcommand.
-The trace file is the first positional argument; spec files follow as
-additional positionals.
+Use the `summarize` subcommand. The first positional argument is the trace and
+the rest are spec files.
 
 - **Run specific metrics by ID:** Provide a comma-separated list of metric IDs
   using the `--metrics-v2` flag.
   ```bash
-  trace_processor_shell summarize \\
-    --metrics-v2 METRIC_ID_1,METRIC_ID_2 \\
+  trace_processor_shell summarize \
+    --metrics-v2 METRIC_ID_1,METRIC_ID_2 \
     TRACE_FILE YOUR_SPEC_FILE
   ```
 - **Run all metrics defined in the spec:** Use the keyword `all`.
   ```bash
-  trace_processor_shell summarize \\
-    --metrics-v2 all \\
+  trace_processor_shell summarize \
+    --metrics-v2 all \
     TRACE_FILE YOUR_SPEC_FILE
   ```
 - **Output Format:** Control the output format with `--format`.
   - `text`: Human-readable text protobuf (default).
   - `binary`: Binary protobuf.
 
-NOTE: The classic `--summary --summary-spec FILE --summary-metrics-v2 IDS
---summary-format FORMAT` invocation is still supported and produces identical
-output. See [Trace Processor → Subcommand interface](/docs/reference/trace-processor-cli.md#subcommands)
-for details on the new CLI.
+NOTE: The older `--summary --summary-spec FILE --summary-metrics-v2 IDS
+--summary-format FORMAT` flags still work and produce the same output. See the
+[Trace Processor reference](/docs/reference/trace-processor-cli.md#subcommands)
+for more details.
 
 </tabs?>
 
@@ -755,13 +663,9 @@ Defines a single metric.
 
 ### [`TraceMetricV2TemplateSpec`](/protos/perfetto/trace_summary/v2_metric.proto)
 
-Defines a template for generating multiple, related metrics from a single,
-shared configuration. This is useful for reducing duplication when you have
-several metrics that share the same query and dimensions.
-
-Using a template automatically bundles the generated metrics into a single
-[`TraceMetricV2Bundle`](/protos/perfetto/trace_summary/v2_metric.proto) in the
-output.
+Defines several metrics which share the same query and dimensions. The results
+are in a single
+[`TraceMetricV2Bundle`](/protos/perfetto/trace_summary/v2_metric.proto).
 
 - **`id_prefix` (string)**: A prefix for the IDs of all generated metrics.
 - **`dimensions` (repeated string)**: The shared dimensions for all metrics.
@@ -786,13 +690,12 @@ Contains the results for one or more metrics which are bundled together.
 
 ### [`PerfettoSqlStructuredQuery`](/protos/perfetto/perfetto_sql/structured_query.proto)
 
-The `PerfettoSqlStructuredQuery` message provides a structured way to define
-PerfettoSQL queries. It is built by defining a data `source` and then optionally
-applying `filters`, `group_by` operations, and `select_columns` transformations.
+A structured way to define a PerfettoSQL query. It has a source and, optionally,
+`filters`, `group_by` and `select_columns`.
 
 #### Query Sources
 
-A query's source can be one of the following:
+The source can be one of the following:
 
 - **`table`**: A PerfettoSQL table or view.
 - **`sql`**: An arbitrary SQL `SELECT` statement.
@@ -804,7 +707,7 @@ A query's source can be one of the following:
 
 #### Query Operations
 
-These operations are applied sequentially to the data from the source:
+These are applied to the source in order:
 
 - **`filters`**: A list of conditions to filter rows.
 - **`group_by`**: Groups rows and applies aggregate functions.
@@ -812,7 +715,7 @@ These operations are applied sequentially to the data from the source:
 
 #### Aggregation Operators
 
-The `group_by` operation allows you to use the following aggregate functions:
+You can use these aggregate functions in `group_by`:
 
 | Operator                 | Description                                                                                                                                            |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -833,7 +736,7 @@ The `group_by` operation allows you to use the following aggregate functions:
 
 ##### Example: Calculating the 99th Percentile
 
-This example shows how to calculate the 99th percentile of the `dur` column from the `slice` table.
+This computes the 99th percentile of the `dur` column in the `slice` table:
 
 ```protobuf
 query: {
