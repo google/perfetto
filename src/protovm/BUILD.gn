@@ -91,6 +91,37 @@ perfetto_unittest_source_set("unittests") {
   ]
 }
 
+perfetto_fuzzer_test("protovm_fuzzer") {
+  testonly = true
+  sources = [
+    "test/protovm_fuzzer.cc",
+    "test/protovm_fuzzer_common.h",
+  ]
+  deps = [
+    ":protovm",
+    "../../gn:default_deps",
+    "../base",
+    "../protozero",
+  ]
+}
+
+perfetto_fuzzer_test("protovm_structured_fuzzer") {
+  testonly = true
+  sources = [
+    "test/protovm_fuzzer_common.h",
+    "test/protovm_structured_fuzzer.cc",
+    "test/utils.cc",
+    "test/utils.h",
+  ]
+  deps = [
+    ":protovm",
+    "../../gn:default_deps",
+    "../../protos/perfetto/trace:zero",
+    "../base",
+    "../protozero",
+  ]
+}
+
 # Tests that need files from test/data/ (downloaded by tools/test_data). Kept
 # out of :unittests because embedders (e.g. Chromium) run perfetto_unittests
 # without that data.
