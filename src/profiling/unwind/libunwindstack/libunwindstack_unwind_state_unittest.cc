@@ -127,6 +127,43 @@ TEST(LibunwindstackUnwindStateTest, BuildFrameFromPc) {
   EXPECT_EQ(frame3.map_info->map_name, orig_map_name);
 }
 
+TEST(LibunwindstackUnwindStateTest, FindMapping) {
+  base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
+  base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));
+  ASSERT_TRUE(maps_fd);
+  ASSERT_TRUE(mem_fd);
+
+  auto state =
+      ProcessUnwindState::Create(std::move(maps_fd), std::move(mem_fd));
+  ASSERT_NE(state, nullptr);
+
+  uint64_t target_pc =
+      reinterpret_cast<uint64_t>(&DummyTargetFunctionForUnwindTest) + 2;
+
+  auto raw = state->FindMapping(target_pc, CurrentCpuArch(),
+                                /*resolve_elf=*/false);
+  ASSERT_NE(raw, nullptr);
+  EXPECT_FALSE(raw->map_name.empty());
+  EXPECT_EQ(raw->map_load_bias, 0u);
+  EXPECT_TRUE(raw->build_id.empty());
+
+  // Upgrading a raw entry in place yields the same pointer as BuildFrameFromPc.
+  auto elf = state->FindMapping(target_pc, CurrentCpuArch(),
+                                /*resolve_elf=*/true);
+  ASSERT_NE(elf, nullptr);
+  EXPECT_NE(raw.get(), elf.get());
+  FrameData frame = state->BuildFrameFromPc(target_pc, CurrentCpuArch(),
+                                            /*resolve_names=*/false);
+  ASSERT_NE(frame.map_info, nullptr);
+  EXPECT_EQ(elf.get(), frame.map_info.get());
+
+  EXPECT_TRUE(state->ReparseMapsOnly());
+  auto after_reparse = state->FindMapping(target_pc, CurrentCpuArch(),
+                                          /*resolve_elf=*/true);
+  ASSERT_NE(after_reparse, nullptr);
+  EXPECT_NE(elf.get(), after_reparse.get());
+}
+
 TEST(LibunwindstackUnwindStateTest, UnwindReusesOutFrames) {
   base::ScopedFile maps_fd(base::OpenFile("/proc/self/maps", O_RDONLY));
   base::ScopedFile mem_fd(base::OpenFile("/proc/self/mem", O_RDONLY));

@@ -4877,14 +4877,16 @@ class PerfEventConfig(_message.Message):
     UNWIND_FRAME_POINTER: PerfEventConfig.UnwindMode
     UNWIND_KERNEL_FRAME_POINTER: PerfEventConfig.UnwindMode
     class CallstackSampling(_message.Message):
-        __slots__ = ("scope", "kernel_frames", "user_frames")
+        __slots__ = ("scope", "kernel_frames", "user_frames", "sample_address")
         SCOPE_FIELD_NUMBER: _ClassVar[int]
         KERNEL_FRAMES_FIELD_NUMBER: _ClassVar[int]
         USER_FRAMES_FIELD_NUMBER: _ClassVar[int]
+        SAMPLE_ADDRESS_FIELD_NUMBER: _ClassVar[int]
         scope: PerfEventConfig.Scope
         kernel_frames: bool
         user_frames: PerfEventConfig.UnwindMode
-        def __init__(self, scope: _Optional[_Union[PerfEventConfig.Scope, _Mapping]] = ..., kernel_frames: bool = ..., user_frames: _Optional[_Union[PerfEventConfig.UnwindMode, str]] = ...) -> None: ...
+        sample_address: bool
+        def __init__(self, scope: _Optional[_Union[PerfEventConfig.Scope, _Mapping]] = ..., kernel_frames: bool = ..., user_frames: _Optional[_Union[PerfEventConfig.UnwindMode, str]] = ..., sample_address: bool = ...) -> None: ...
     class Scope(_message.Message):
         __slots__ = ("target_pid", "target_cmdline", "exclude_pid", "exclude_cmdline", "additional_cmdline_count", "process_shard_count")
         TARGET_PID_FIELD_NUMBER: _ClassVar[int]
@@ -19440,7 +19442,7 @@ class Profiling(_message.Message):
     def __init__(self) -> None: ...
 
 class PerfSample(_message.Message):
-    __slots__ = ("cpu", "pid", "tid", "cpu_mode", "timebase_count", "follower_counts", "callstack_iid", "unwind_error", "kernel_records_lost", "sample_skipped_reason", "producer_event")
+    __slots__ = ("cpu", "pid", "tid", "cpu_mode", "timebase_count", "follower_counts", "callstack_iid", "unwind_error", "kernel_records_lost", "sample_skipped_reason", "producer_event", "sampled_address_mapping_iid", "sampled_address_mapping_offset")
     class SampleSkipReason(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         PROFILER_SKIP_UNKNOWN: _ClassVar[PerfSample.SampleSkipReason]
@@ -19475,6 +19477,8 @@ class PerfSample(_message.Message):
     KERNEL_RECORDS_LOST_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_SKIPPED_REASON_FIELD_NUMBER: _ClassVar[int]
     PRODUCER_EVENT_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_ADDRESS_MAPPING_IID_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_ADDRESS_MAPPING_OFFSET_FIELD_NUMBER: _ClassVar[int]
     cpu: int
     pid: int
     tid: int
@@ -19486,7 +19490,9 @@ class PerfSample(_message.Message):
     kernel_records_lost: int
     sample_skipped_reason: PerfSample.SampleSkipReason
     producer_event: PerfSample.ProducerEvent
-    def __init__(self, cpu: _Optional[int] = ..., pid: _Optional[int] = ..., tid: _Optional[int] = ..., cpu_mode: _Optional[_Union[Profiling.CpuMode, str]] = ..., timebase_count: _Optional[int] = ..., follower_counts: _Optional[_Iterable[int]] = ..., callstack_iid: _Optional[int] = ..., unwind_error: _Optional[_Union[Profiling.StackUnwindError, str]] = ..., kernel_records_lost: _Optional[int] = ..., sample_skipped_reason: _Optional[_Union[PerfSample.SampleSkipReason, str]] = ..., producer_event: _Optional[_Union[PerfSample.ProducerEvent, _Mapping]] = ...) -> None: ...
+    sampled_address_mapping_iid: int
+    sampled_address_mapping_offset: int
+    def __init__(self, cpu: _Optional[int] = ..., pid: _Optional[int] = ..., tid: _Optional[int] = ..., cpu_mode: _Optional[_Union[Profiling.CpuMode, str]] = ..., timebase_count: _Optional[int] = ..., follower_counts: _Optional[_Iterable[int]] = ..., callstack_iid: _Optional[int] = ..., unwind_error: _Optional[_Union[Profiling.StackUnwindError, str]] = ..., kernel_records_lost: _Optional[int] = ..., sample_skipped_reason: _Optional[_Union[PerfSample.SampleSkipReason, str]] = ..., producer_event: _Optional[_Union[PerfSample.ProducerEvent, _Mapping]] = ..., sampled_address_mapping_iid: _Optional[int] = ..., sampled_address_mapping_offset: _Optional[int] = ...) -> None: ...
 
 class PerfSampleDefaults(_message.Message):
     __slots__ = ("timebase", "followers", "process_shard_count", "chosen_process_shard")

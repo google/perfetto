@@ -139,6 +139,8 @@ class GlobalCallstackTrie {
   GlobalCallstackTrie(GlobalCallstackTrie&&) = delete;
   GlobalCallstackTrie& operator=(GlobalCallstackTrie&&) = delete;
 
+  Interned<Mapping> InternMapping(const UnwoundMapping& mapping);
+
   Interned<Frame> InternCodeLocation(const FrameData& loc,
                                      const std::string& build_id);
 
@@ -161,6 +163,8 @@ class GlobalCallstackTrie {
 
  private:
   Node* GetOrCreateChild(Node* self, const Interned<Frame>& loc);
+  Interned<Mapping> InternMapping(const UnwoundMapping* map_info,
+                                  const std::string& build_id);
 
   Interned<Frame> MakeRootFrame();
 

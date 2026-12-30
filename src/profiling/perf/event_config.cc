@@ -508,7 +508,7 @@ std::optional<EventConfig> EventConfig::CreatePolling(
   return EventConfig(
       raw_ds_config, pe, std::move(pe_followers), std::move(timebase_event),
       std::move(followers), RecordingMode::kPolling,
-      /*kernel_frames=*/false,
+      /*kernel_frames=*/false, /*sample_address=*/false,
       /*unwind_mode=*/protos::gen::PerfEventConfig::UNWIND_SKIP,
       /*target_filter=*/{}, /*ring_buffer_pages=*/0, poll_period_ms,
       /*samples_per_tick_limit=*/1, /*remote_descriptor_timeout_ms=*/0,
@@ -540,6 +540,7 @@ std::optional<EventConfig> EventConfig::CreateSampling(
 
   // Callstack sampling.
   bool kernel_frames = false;
+  bool sample_address = false;
   // Disable user_frames by default.
   auto unwind_mode = protos::gen::PerfEventConfig::UNWIND_SKIP;
 
@@ -565,6 +566,7 @@ std::optional<EventConfig> EventConfig::CreateSampling(
     // Kernel callstacks.
     kernel_frames = pb_config.callstack_sampling().kernel_frames() ||
                     pb_config.kernel_frames();
+    sample_address = pb_config.callstack_sampling().sample_address();
   }
 
   // Ring buffer options.
@@ -640,6 +642,9 @@ std::optional<EventConfig> EventConfig::CreateSampling(
 
   // What the samples will contain.
   pe.sample_type = PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_READ;
+  if (sample_address) {
+    pe.sample_type |= PERF_SAMPLE_ADDR;
+  }
   // PERF_SAMPLE_TIME:
   pe.clockid = ToClockId(pb_config.timebase().timestamp_clock());
   pe.use_clockid = true;
@@ -698,10 +703,10 @@ std::optional<EventConfig> EventConfig::CreateSampling(
   return EventConfig(
       raw_ds_config, pe, std::move(pe_followers), std::move(timebase_event),
       std::move(followers), RecordingMode::kSampling, kernel_frames,
-      unwind_mode, std::move(target_filter), ring_buffer_pages.value(),
-      read_tick_period_ms, samples_per_tick_limit, remote_descriptor_timeout_ms,
-      unwind_state_clear_period_ms, max_enqueued_footprint_bytes,
-      pb_config.target_installed_by());
+      sample_address, unwind_mode, std::move(target_filter),
+      ring_buffer_pages.value(), read_tick_period_ms, samples_per_tick_limit,
+      remote_descriptor_timeout_ms, unwind_state_clear_period_ms,
+      max_enqueued_footprint_bytes, pb_config.target_installed_by());
 }
 
 // static
@@ -728,6 +733,7 @@ EventConfig::EventConfig(const DataSourceConfig& raw_ds_config,
                          std::vector<PerfCounter> follower_events,
                          RecordingMode recording_mode,
                          bool kernel_frames,
+                         bool sample_address,
                          protos::gen::PerfEventConfig::UnwindMode unwind_mode,
                          TargetFilter target_filter,
                          uint32_t ring_buffer_pages,
@@ -743,6 +749,7 @@ EventConfig::EventConfig(const DataSourceConfig& raw_ds_config,
       follower_events_(std::move(follower_events)),
       recording_mode_(recording_mode),
       kernel_frames_(kernel_frames),
+      sample_address_(sample_address),
       unwind_mode_(unwind_mode),
       target_filter_(std::move(target_filter)),
       ring_buffer_pages_(ring_buffer_pages),

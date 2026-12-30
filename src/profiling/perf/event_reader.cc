@@ -380,10 +380,17 @@ std::optional<ParsedSample> EventReader::ReadUntilSample(
 // therefore it is already known.
 ParsedSample EventReader::ParseSampleRecord(uint32_t cpu,
                                             const char* record_start) {
-  if (event_attr_.sample_type &
-      (~uint64_t(PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_STACK_USER |
-                 PERF_SAMPLE_REGS_USER | PERF_SAMPLE_CALLCHAIN |
-                 PERF_SAMPLE_READ))) {
+  return ParseSampleRecord(cpu, event_attr_, record_start);
+}
+
+// static
+ParsedSample EventReader::ParseSampleRecord(uint32_t cpu,
+                                            const perf_event_attr& event_attr,
+                                            const char* record_start) {
+  if (event_attr.sample_type &
+      (~uint64_t(PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_ADDR |
+                 PERF_SAMPLE_STACK_USER | PERF_SAMPLE_REGS_USER |
+                 PERF_SAMPLE_CALLCHAIN | PERF_SAMPLE_READ))) {
     PERFETTO_FATAL("Unsupported sampling option");
   }
 
@@ -398,7 +405,7 @@ ParsedSample EventReader::ParseSampleRecord(uint32_t cpu,
   // |attr.sample_type| flag.
   const char* parse_pos = record_start + sizeof(perf_event_header);
 
-  if (event_attr_.sample_type & PERF_SAMPLE_TID) {
+  if (event_attr.sample_type & PERF_SAMPLE_TID) {
     uint32_t pid = 0;
     uint32_t tid = 0;
     parse_pos = ReadValue(&pid, parse_pos);
@@ -407,12 +414,16 @@ ParsedSample EventReader::ParseSampleRecord(uint32_t cpu,
     sample.common.tid = static_cast<pid_t>(tid);
   }
 
-  if (event_attr_.sample_type & PERF_SAMPLE_TIME) {
+  if (event_attr.sample_type & PERF_SAMPLE_TIME) {
     parse_pos = ReadValue(&sample.common.timestamp, parse_pos);
   }
 
-  if (event_attr_.sample_type & PERF_SAMPLE_READ) {
-    if (event_attr_.read_format & PERF_FORMAT_GROUP) {
+  if (event_attr.sample_type & PERF_SAMPLE_ADDR) {
+    parse_pos = ReadValue(&sample.common.addr, parse_pos);
+  }
+
+  if (event_attr.sample_type & PERF_SAMPLE_READ) {
+    if (event_attr.read_format & PERF_FORMAT_GROUP) {
       // When PERF_FORMAT_GROUP is specified, the record starts with the number
       // of events it contains followed by the events. The event list always
       // starts with the value of the timebase.
@@ -431,7 +442,7 @@ ParsedSample EventReader::ParseSampleRecord(uint32_t cpu,
     }
   }
 
-  if (event_attr_.sample_type & PERF_SAMPLE_CALLCHAIN) {
+  if (event_attr.sample_type & PERF_SAMPLE_CALLCHAIN) {
     uint64_t chain_len = 0;
     parse_pos = ReadValue(&chain_len, parse_pos);
     sample.kernel_ips.resize(static_cast<size_t>(chain_len));
@@ -439,12 +450,12 @@ ParsedSample EventReader::ParseSampleRecord(uint32_t cpu,
                                      static_cast<size_t>(chain_len));
   }
 
-  if (event_attr_.sample_type & PERF_SAMPLE_REGS_USER) {
+  if (event_attr.sample_type & PERF_SAMPLE_REGS_USER) {
     // Can be empty, e.g. if we sampled a kernel thread.
     sample.regs = ReadPerfUserRegsData(&parse_pos);
   }
 
-  if (event_attr_.sample_type & PERF_SAMPLE_STACK_USER) {
+  if (event_attr.sample_type & PERF_SAMPLE_STACK_USER) {
     // Maximum possible sampled stack size for this sample. Can be lower than
     // the requested size if there wasn't enough room in the sample (which is
     // limited to 64k).

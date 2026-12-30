@@ -16,6 +16,7 @@
 
 #include "src/profiling/unwind/libunwindstack/libunwindstack_unwind_state.h"
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <cinttypes>
@@ -145,6 +146,19 @@ size_t FDMemory::Read(uint64_t addr, void* dst, size_t size) {
 FDMaps::FDMaps(base::ScopedFile fd) : fd_(std::move(fd)) {}
 
 bool FDMaps::Parse() {
+  return ParseInto(&maps_);
+}
+
+bool FDMaps::Reparse() {
+  std::vector<std::shared_ptr<unwindstack::MapInfo>> new_maps;
+  if (!ParseInto(&new_maps) || new_maps.empty())
+    return false;
+  maps_.swap(new_maps);
+  return true;
+}
+
+bool FDMaps::ParseInto(
+    std::vector<std::shared_ptr<unwindstack::MapInfo>>* out) {
   // If the process has already exited, lseek or ReadFileDescriptor will
   // return false.
   if (lseek(*fd_, 0, SEEK_SET) == -1)
@@ -168,9 +182,9 @@ bool FDMaps::Parse() {
         if (name != mapinfo.name) {
           name = unwindstack::SharedString(mapinfo.name);
         }
-        maps_.emplace_back(unwindstack::MapInfo::Create(
+        out->emplace_back(unwindstack::MapInfo::Create(
             prev_map, mapinfo.start, mapinfo.end, mapinfo.pgoff, flags, name));
-        prev_map = maps_.back();
+        prev_map = out->back();
       });
 }
 
@@ -228,6 +242,13 @@ void LibunwindstackProcessState::ReparseMaps() {
   metadata_.ReparseMaps();
 }
 
+bool LibunwindstackProcessState::ReparseMapsOnly() {
+  if (!metadata_.fd_maps.Reparse())
+    return false;
+  mapping_cache_.Clear();
+  return true;
+}
+
 void LibunwindstackProcessState::ResetMaps() {
   // Reassign instead of Clear() to release backing bucket arrays, since
   // ResetMaps() is used by periodic memory reclamation.
@@ -283,22 +304,49 @@ inline UnwindErrorCode FromLibunwindStackErrorCode(unwindstack::ErrorCode e) {
 }  // namespace
 
 const std::shared_ptr<const UnwoundMapping>&
-LibunwindstackProcessState::WrapMapping(unwindstack::MapInfo* map_info) {
-  if (auto* found = mapping_cache_.Find(map_info))
-    return *found;
+LibunwindstackProcessState::WrapMapping(unwindstack::MapInfo* map_info,
+                                        bool resolve_elf) {
+  CachedMapping* found = mapping_cache_.Find(map_info);
+  if (found != nullptr && (!resolve_elf || found->elf_resolved))
+    return found->mapping;
   auto wrapped = std::make_shared<UnwoundMapping>();
-  wrapped->map_name = map_info->GetFullName();
   wrapped->map_start = map_info->start();
   wrapped->map_end = map_info->end();
   wrapped->map_offset = map_info->offset();
-  wrapped->map_start_offset = map_info->elf_start_offset();
-  wrapped->map_load_bias = map_info->GetLoadBias();
-  if (!map_info->name().empty() &&
-      !(map_info->flags() & unwindstack::MAPS_FLAGS_DEVICE_MAP)) {
-    wrapped->build_id =
-        std::string(static_cast<std::string_view>(map_info->GetBuildID()));
+  if (resolve_elf) {
+    wrapped->map_name = map_info->GetFullName();
+    wrapped->map_start_offset = map_info->elf_start_offset();
+    wrapped->map_load_bias = map_info->GetLoadBias();
+    if (!map_info->name().empty() &&
+        !(map_info->flags() & unwindstack::MAPS_FLAGS_DEVICE_MAP)) {
+      wrapped->build_id =
+          std::string(static_cast<std::string_view>(map_info->GetBuildID()));
+    }
+  } else {
+    wrapped->map_name =
+        std::string(static_cast<std::string_view>(map_info->name()));
   }
-  return *mapping_cache_.Insert(map_info, std::move(wrapped)).first;
+  if (found != nullptr) {
+    *found = CachedMapping{std::move(wrapped), resolve_elf};
+    return found->mapping;
+  }
+  return mapping_cache_
+      .Insert(map_info, CachedMapping{std::move(wrapped), resolve_elf})
+      .first->mapping;
+}
+
+std::shared_ptr<const UnwoundMapping> LibunwindstackProcessState::FindMapping(
+    uint64_t addr,
+    CpuArch arch,
+    bool resolve_elf) {
+  std::shared_ptr<unwindstack::MapInfo> map_info = metadata_.fd_maps.Find(addr);
+  if (map_info == nullptr)
+    return nullptr;
+  bool load_elf = resolve_elf && (map_info->flags() & PROT_EXEC);
+  if (load_elf) {
+    map_info->GetElf(metadata_.fd_mem, ToLibUnwindstackArch(arch));
+  }
+  return WrapMapping(map_info.get(), load_elf);
 }
 
 FrameData LibunwindstackProcessState::BuildFrameFromPc(uint64_t pc,

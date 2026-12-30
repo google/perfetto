@@ -3436,6 +3436,18 @@ message PerfEventConfig {
     // as the most common default (this defaulting is only applicable if the
     // outer CallstackSampling message is explicitly set).
     optional UnwindMode user_frames = 3;
+
+    // If true, requests the sampled data or faulting virtual address from the
+    // kernel (PERF_SAMPLE_ADDR) and resolves it against the target process's
+    // /proc/<pid>/maps virtual memory mappings, populating
+    // |sampled_address_mapping_iid| and |sampled_address_mapping_offset| on
+    // |PerfSample|. Useful with page-fault counters (e.g. SW_PAGE_FAULTS_MAJ)
+    // or hardware data-address events to identify the accessed mapping and
+    // byte offset. Note that a file-backed VMA path alone does not distinguish
+    // a storage read from a copy-on-write swap-in. Can be combined with
+    // |user_frames: UNWIND_SKIP| to resolve mappings without sampling or
+    // unwinding userspace stacks.
+    optional bool sample_address = 4;
   }
 
   message Scope {
@@ -18101,6 +18113,19 @@ message PerfSample {
     }
   }
   optional ProducerEvent producer_event = 19;
+
+  // If |PerfEventConfig.CallstackSampling.sample_address| was set and the
+  // sampled virtual address (PERF_SAMPLE_ADDR) resolved to a mapping in the
+  // target process's /proc/<pid>/maps, references the |InternedData.mappings|
+  // entry containing that address.
+  optional uint64 sampled_address_mapping_iid = 20;
+
+  // Byte offset of the sampled virtual address relative to the start of the
+  // mapping referenced by |sampled_address_mapping_iid|
+  // (i.e. sample_addr - mapping.start). Adding |Mapping.exact_offset| yields
+  // the byte offset within the backing file. Unlike |Frame.rel_pc|, this does
+  // not include |Mapping.load_bias| or |Mapping.start_offset|.
+  optional uint64 sampled_address_mapping_offset = 21;
 }
 
 // Submessage for TracePacketDefaults.

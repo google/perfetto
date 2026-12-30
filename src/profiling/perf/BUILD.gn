@@ -153,14 +153,21 @@ source_set("producer_unittests") {
     "../../../protos/perfetto/common:cpp",
     "../../../protos/perfetto/config:cpp",
     "../../../protos/perfetto/config/profiling:cpp",
+    "../../../protos/perfetto/trace:cpp",
     "../../../protos/perfetto/trace:zero",
+    "../../../protos/perfetto/trace/interned_data:cpp",
+    "../../../protos/perfetto/trace/profiling:cpp",
     "../../../src/protozero",
     "../../base",
+    "../../base:test_support",
+    "../../tracing/core:test_support",
   ]
   sources = [
     "event_config_unittest.cc",
+    "event_reader_unittest.cc",
     "frame_pointer_unwinder_unittest.cc",
     "perf_producer_unittest.cc",
     "unwind_queue_unittest.cc",
+    "unwinding_unittest.cc",
   ]
 }

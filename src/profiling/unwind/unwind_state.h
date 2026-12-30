@@ -69,6 +69,12 @@ class ProcessUnwindState {
                                      CpuArch arch,
                                      bool resolve_names) = 0;
 
+  // Looks up the mapping containing |addr| without unwinding. Reads ELF
+  // metadata (build ID, load bias) only when |resolve_elf| is true and the
+  // mapping is executable.
+  virtual std::shared_ptr<const UnwoundMapping>
+  FindMapping(uint64_t addr, CpuArch arch, bool resolve_elf) = 0;
+
   // Backend-specific DWARF unwinding for the process. Populates |out_frames|
   // ordered leaf to root, clearing existing entries while retaining vector
   // capacity so callers can reuse buffers across samples.
@@ -79,6 +85,9 @@ class ProcessUnwindState {
   virtual ~ProcessUnwindState();
 
   virtual void ReparseMaps() = 0;
+  // Reparses /proc/<pid>/maps without clearing JIT/DEX debug caches, keeping
+  // existing maps if reparsing fails or returns empty.
+  virtual bool ReparseMapsOnly() = 0;
   virtual void ResetMaps() = 0;
 };
 

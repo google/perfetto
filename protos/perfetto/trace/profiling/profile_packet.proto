@@ -380,6 +380,19 @@ message PerfSample {
     }
   }
   optional ProducerEvent producer_event = 19;
+
+  // If |PerfEventConfig.CallstackSampling.sample_address| was set and the
+  // sampled virtual address (PERF_SAMPLE_ADDR) resolved to a mapping in the
+  // target process's /proc/<pid>/maps, references the |InternedData.mappings|
+  // entry containing that address.
+  optional uint64 sampled_address_mapping_iid = 20;
+
+  // Byte offset of the sampled virtual address relative to the start of the
+  // mapping referenced by |sampled_address_mapping_iid|
+  // (i.e. sample_addr - mapping.start). Adding |Mapping.exact_offset| yields
+  // the byte offset within the backing file. Unlike |Frame.rel_pc|, this does
+  // not include |Mapping.load_bias| or |Mapping.start_offset|.
+  optional uint64 sampled_address_mapping_offset = 21;
 }
 
 // Submessage for TracePacketDefaults.

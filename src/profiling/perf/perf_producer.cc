@@ -47,6 +47,7 @@
 #include "src/profiling/perf/event_config.h"
 #include "src/profiling/perf/event_reader.h"
 #include "src/profiling/smaps/smaps_data_source.h"
+#include "src/profiling/unwind/cpu_registers.h"
 
 #include "protos/perfetto/common/builtin_clock.pbzero.h"
 #include "protos/perfetto/common/perf_events.pbzero.h"
@@ -280,29 +281,17 @@ Unwinder::UnwindMode ToUnwinderMode(
     protos::gen::PerfEventConfig::UnwindMode pb_mode) {
   using Pb = protos::gen::PerfEventConfig;
   switch (pb_mode) {
+    case Pb::UNWIND_SKIP:
+      return Unwinder::UnwindMode::kSkip;
     case Pb::UNWIND_FRAME_POINTER:
       return Unwinder::UnwindMode::kFramePointer;
     case Pb::UNWIND_KERNEL_FRAME_POINTER:
       return Unwinder::UnwindMode::kKernelFramePointer;
     case Pb::UNWIND_UNKNOWN:
-    case Pb::UNWIND_SKIP:
     case Pb::UNWIND_DWARF:
       return Unwinder::UnwindMode::kUnwindStack;
   }
   return Unwinder::UnwindMode::kUnwindStack;  // unreachable; pacify -Wreturn
-}
-
-// Returns true if this sample is for a kernel thread:
-// * if we're performing unwinding in this profiler, then we requested
-//   userspace registers in the samples. No registers means it's a kernel
-//   thread.
-// * if the kernel is unwinding userspace, look for a PERF_CONTEXT_USER marker
-//   in the callchain as that mode doesn't sample userspace registers.
-bool LooksLikeKernelThread(const ParsedSample& sample,
-                           const EventConfig& event_config) {
-  if (event_config.kernel_unwinds_user_frames())
-    return !CallchainHasUserSection(sample.kernel_ips);
-  return !sample.regs;
 }
 
 protos::pbzero::Profiling::CpuMode ToCpuModeEnum(uint16_t perf_cpu_mode) {
@@ -364,6 +353,34 @@ protos::pbzero::Profiling::StackUnwindError ToProtoEnum(
 }
 
 }  // namespace
+
+// Returns true if this sample is for a kernel thread:
+// * for userspace unwinding, no sampled userspace regs means a kthread.
+// * for kernel frame-pointer unwinding, check for PERF_CONTEXT_USER.
+// * for UNWIND_SKIP + sample_address (no regs), pid <= 0 is a kthread,
+//   user-mode or userspace-VA samples prove userspace, and otherwise fall back
+//   to checking /proc/<pid>/cmdline (treating exited/unreadable as kthread to
+//   avoid proc-fd timeouts).
+// static
+bool PerfProducer::LooksLikeKernelThread(
+    const ParsedSample& sample,
+    const EventConfig& event_config,
+    std::function<bool(pid_t, std::string*)> read_proc_cmdline) {
+  if (event_config.kernel_unwinds_user_frames())
+    return !CallchainHasUserSection(sample.kernel_ips);
+  if (!event_config.user_frames() && event_config.sample_address()) {
+    if (sample.common.pid <= 0)
+      return true;
+    if (sample.common.cpu_mode == PERF_RECORD_MISC_USER ||
+        UntagUserspaceAddress(sample.common.addr, CurrentCpuArch())
+            .has_value()) {
+      return false;
+    }
+    std::string cmdline;
+    return !read_proc_cmdline(sample.common.pid, &cmdline) || cmdline.empty();
+  }
+  return !sample.regs;
+}
 
 // static
 bool PerfProducer::ShouldRejectDueToFilter(
@@ -762,6 +779,7 @@ void PerfProducer::ClearIncrementalState(
 
     // Forget which incremental state we've emitted before.
     ds.interning_output.ClearHistory();
+    ds.retained_sampled_mappings.clear();
     InterningOutputTracker::WriteFixedInterningsPacket(
         ds.trace_writer.get(),
         protos::pbzero::TracePacket::SEQ_NEEDS_INCREMENTAL_STATE);
@@ -865,12 +883,12 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
     // Counter-only mode: skip the unwinding stage, serialise the sample
     // immediately.
     const EventConfig& event_config = ds.event_config;
-    if (!event_config.sample_callstacks()) {
+    if (!event_config.sample_callstacks() && !event_config.sample_address()) {
       EmitCounterOnlySample(ds, sample->common, /*has_process_context=*/true);
       continue;
     }
 
-    // Sampling either or both of userspace and kernel callstacks.
+    // Sampling either or both of callstacks and sampled virtual addresses.
     pid_t pid = sample->common.pid;
     auto& process_state = ds.process_states[pid];  // insert if new
 
@@ -909,7 +927,8 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
 
       // Kernel threads (which have no userspace state) are never relevant if
       // we're not recording kernel callchains.
-      bool is_kthread = LooksLikeKernelThread(*sample, event_config);
+      bool is_kthread = LooksLikeKernelThread(
+          *sample, event_config, glob_aware::ReadProcCmdlineForPID);
       if (is_kthread && !event_config.kernel_frames()) {
         process_state = ProcessTrackingStatus::kRejected;
         EmitSkippedSample(ds_id, std::move(sample.value()),
@@ -932,7 +951,7 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
       }
 
       // At this point, sampled process is known to be of interest.
-      if (!is_kthread && event_config.user_frames()) {
+      if (!is_kthread && event_config.needs_proc_descriptors()) {
         // Start resolving the proc-fds. Response is async.
         process_state = ProcessTrackingStatus::kFdsResolving;
         InitiateDescriptorLookup(ds_id, pid,
@@ -940,7 +959,8 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
         // note: fallthrough
       } else {
         // Either a kernel thread (no need to obtain proc-fds), or a userspace
-        // process but we're not recording userspace callstacks.
+        // process when neither userspace unwinding nor sampled-address
+        // resolution is enabled.
         process_state = ProcessTrackingStatus::kAccepted;
         unwinding_worker_->PostRecordNoUserspaceProcess(ds_id, pid);
         // note: fallthrough
@@ -950,10 +970,10 @@ bool PerfProducer::ReadAndParsePerCpuBuffer(EventReader* reader,
     PERFETTO_CHECK(process_state == ProcessTrackingStatus::kAccepted ||
                    process_state == ProcessTrackingStatus::kFdsResolving);
 
-    // If we're only interested in the kernel callchains, then userspace
-    // process samples are relevant only if they were sampled during kernel
-    // context.
-    if (!event_config.user_frames() &&
+    // If we're only interested in the kernel callchains (and not resolving
+    // sampled addresses against userspace VMAs), then userspace process samples
+    // are relevant only if they were sampled during kernel context.
+    if (!event_config.needs_proc_descriptors() &&
         sample->common.cpu_mode == PERF_RECORD_MISC_USER) {
       PERFETTO_DLOG("Skipping usermode sample for kernel-only config");
       EmitCounterOnlySample(ds, sample->common, /*has_process_context=*/true);
@@ -1136,19 +1156,33 @@ void PerfProducer::EmitSample(DataSourceInstanceID ds_id,
   }
   DataSourceState& ds = ds_it->second;
 
-  // intern callsite
-  GlobalCallstackTrie::Node* callstack_root =
-      callstack_trie_.CreateCallsite(sample.frames, sample.build_ids);
-  uint64_t callstack_iid = callstack_root->id();
-
   // start packet, timestamp domain defaults to monotonic_raw
   auto packet = StartTracePacket(ds.trace_writer.get());
   packet->set_timestamp(sample.common.timestamp);
 
   // write new interning data (if any)
-  protos::pbzero::InternedData* interned_out = packet->set_interned_data();
-  ds.interning_output.WriteCallstack(callstack_root, &callstack_trie_,
-                                     interned_out);
+  protos::pbzero::InternedData* interned_out = nullptr;
+  std::optional<uint64_t> callstack_iid;
+  if (ds.event_config.sample_callstacks()) {
+    GlobalCallstackTrie::Node* callstack_root =
+        callstack_trie_.CreateCallsite(sample.frames, sample.build_ids);
+    callstack_iid = callstack_root->id();
+    interned_out = packet->set_interned_data();
+    ds.interning_output.WriteCallstack(callstack_root, &callstack_trie_,
+                                       interned_out);
+  }
+  std::optional<uint64_t> sampled_address_mapping_iid;
+  if (sample.sampled_address.has_value() &&
+      sample.sampled_address->mapping != nullptr) {
+    if (!interned_out) {
+      interned_out = packet->set_interned_data();
+    }
+    Interned<Mapping> sampled_map =
+        callstack_trie_.InternMapping(*sample.sampled_address->mapping);
+    ds.interning_output.WriteMap(sampled_map, interned_out);
+    sampled_address_mapping_iid = sampled_map.id();
+    ds.retained_sampled_mappings.insert(std::move(sampled_map));
+  }
 
   // write the sample itself
   auto* perf_sample = packet->set_perf_sample();
@@ -1161,9 +1195,16 @@ void PerfProducer::EmitSample(DataSourceInstanceID ds_id,
     perf_sample->add_follower_counts(follower_count);
   }
 
-  perf_sample->set_callstack_iid(callstack_iid);
+  if (callstack_iid.has_value()) {
+    perf_sample->set_callstack_iid(*callstack_iid);
+  }
   if (sample.unwind_error != UnwindErrorCode::kNone) {
     perf_sample->set_unwind_error(ToProtoEnum(sample.unwind_error));
+  }
+  if (sampled_address_mapping_iid.has_value()) {
+    perf_sample->set_sampled_address_mapping_iid(*sampled_address_mapping_iid);
+    perf_sample->set_sampled_address_mapping_offset(
+        sample.sampled_address->mapping_offset);
   }
 }
 

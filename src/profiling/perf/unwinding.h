@@ -26,6 +26,7 @@
 
 #include "perfetto/base/flat_set.h"
 #include "perfetto/base/logging.h"
+#include "perfetto/base/time.h"
 #include "perfetto/ext/base/lock_free_task_runner.h"
 #include "perfetto/ext/base/thread_checker.h"
 #include "perfetto/ext/tracing/core/basic_types.h"
@@ -72,7 +73,12 @@ class Unwinder {
  public:
   friend class UnwinderHandle;
 
-  enum class UnwindMode { kUnwindStack, kFramePointer, kKernelFramePointer };
+  enum class UnwindMode {
+    kSkip,
+    kUnwindStack,
+    kFramePointer,
+    kKernelFramePointer,
+  };
 
   // Callbacks from the unwinder to the primary producer thread.
   class Delegate {
@@ -125,6 +131,8 @@ class Unwinder {
   }
 
  private:
+  friend struct UnwinderForTesting;
+
   struct ProcessState {
     // kInitial: unwinder waiting for more info on the process (proc-fds, their
     //           lookup expiration, or that there is no need for them).
@@ -138,6 +146,9 @@ class Unwinder {
     Status status = Status::kInitial;
     // Present iff status == kFdsResolved.
     std::unique_ptr<ProcessUnwindState> unwind_state;
+    // Monotonic time of the last missed sampled-address lookup after a reparse
+    // (for cooldown). Zero when no cooldown is active.
+    base::TimeMillis last_maps_reparse_time{0};
     // Used to distinguish first-time unwinding attempts for a process, for
     // logging purposes.
     bool attempted_unwinding = false;
@@ -190,6 +201,7 @@ class Unwinder {
 
   CompletedSample UnwindSample(const ParsedSample& sample,
                                ProcessUnwindState* opt_user_state,
+                               base::TimeMillis* last_maps_reparse_time,
                                bool pid_unwound_before,
                                UnwindMode unwind_mode);
 
@@ -203,6 +215,16 @@ class Unwinder {
   std::vector<FrameData> SymbolizeKernelSuppliedUserFrames(
       const ParsedSample& sample,
       ProcessUnwindState* user_state);
+
+  // Resolves PERF_SAMPLE_ADDR against cached /proc/<pid>/maps (with a bounded
+  // reparse cooldown on miss).
+  static std::optional<ResolvedAddress> ResolveSampledAddress(
+      uint64_t addr,
+      CpuArch arch,
+      ProcessUnwindState* unwind_state,
+      base::TimeMillis* last_maps_reparse_time,
+      bool already_reparsed,
+      bool resolve_elf);
 
   // Marks the data source as shutting down at the unwinding stage. It is known
   // that no new samples for this source will be pushed into the queue, but we
