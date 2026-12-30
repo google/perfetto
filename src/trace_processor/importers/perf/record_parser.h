@@ -73,8 +73,6 @@ class RecordParser : public TraceSorter::Sink<Record, RecordParser> {
       const std::vector<Sample::Frame>& callchain,
       bool adjust_pc);
 
-  UniquePid GetUpid(const CommonMmapRecordFields& fields) const;
-
   DummyMemoryMapping* GetDummyMapping(UniquePid upid);
 
   TraceProcessorContext* const context_;
