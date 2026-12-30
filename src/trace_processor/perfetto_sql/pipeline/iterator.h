@@ -52,12 +52,25 @@ namespace internal {
 struct BatchState;
 struct RowState;
 
+// Out of line, taking a temporary callback by value, so the common path
+// saves no registers and puts nothing on the stack.
+template <typename Callback>
+PERFETTO_NO_INLINE void EmitLargeString(const StringPool* pool,
+                                        StringPool::Id id,
+                                        Callback cb) {
+  cb.OnCell(pool->Get(id));
+}
+
 template <typename Callback>
 PERFETTO_ALWAYS_INLINE void EmitString(const StringPool* pool,
                                        StringPool::Id id,
-                                       Callback& cb) {
+                                       Callback&& cb) {
   if (id.is_null()) {
     cb.OnCell(nullptr);
+    return;
+  }
+  if (PERFETTO_UNLIKELY(id.is_large_string())) {
+    EmitLargeString<Callback>(pool, id, std::forward<Callback>(cb));
     return;
   }
   cb.OnCell(pool->Get(id));
@@ -92,7 +105,7 @@ PERFETTO_ALWAYS_INLINE void DispatchStored(core::StorageType type,
 }
 
 template <typename Callback>
-PERFETTO_ALWAYS_INLINE void ReadCell(const core::exec::ColumnView& view,
+PERFETTO_NO_INLINE void ReadCellSlow(const core::exec::ColumnView& view,
                                      uint32_t row,
                                      const StringPool* pool,
                                      Callback&& cb) {
@@ -151,6 +164,73 @@ PERFETTO_ALWAYS_INLINE void ReadCell(const core::exec::ColumnView& view,
     default:
       PERFETTO_FATAL("Unreachable");
   }
+}
+
+// Emits the `T` stored at `idx` of `view`, or null if it holds none.
+template <typename T, typename Callback>
+PERFETTO_ALWAYS_INLINE void EmitIfValid(const core::exec::ColumnView& view,
+                                        size_t idx,
+                                        Callback& cb) {
+  if (!view.validity()->is_set(idx)) {
+    cb.OnCell(nullptr);
+    return;
+  }
+  cb.OnCell(static_cast<const T*>(view.data())[idx]);
+}
+
+template <typename Callback>
+PERFETTO_ALWAYS_INLINE void ReadCell(const core::exec::ColumnView& view,
+                                     uint32_t row,
+                                     const StringPool* pool,
+                                     Callback&& cb) {
+  using Layout = core::exec::ColumnView::Layout;
+  // Widened before the add so indexing needs no zero-extension.
+  size_t idx = size_t{view.start()} + row;
+  switch (view.layout()) {
+    case Layout::kUint32:
+      cb.OnCell(static_cast<const uint32_t*>(view.data())[idx]);
+      return;
+    case Layout::kInt32:
+      cb.OnCell(static_cast<const int32_t*>(view.data())[idx]);
+      return;
+    case Layout::kInt64:
+      cb.OnCell(static_cast<const int64_t*>(view.data())[idx]);
+      return;
+    case Layout::kDouble:
+      cb.OnCell(static_cast<const double*>(view.data())[idx]);
+      return;
+    case Layout::kString:
+      EmitString(pool, static_cast<const StringPool::Id*>(view.data())[idx],
+                 std::forward<Callback>(cb));
+      return;
+    case Layout::kNullableUint32:
+      EmitIfValid<uint32_t>(view, idx, cb);
+      return;
+    case Layout::kNullableInt32:
+      EmitIfValid<int32_t>(view, idx, cb);
+      return;
+    case Layout::kNullableInt64:
+      EmitIfValid<int64_t>(view, idx, cb);
+      return;
+    case Layout::kNullableDouble:
+      EmitIfValid<double>(view, idx, cb);
+      return;
+    case Layout::kNullableString:
+      if (!view.validity()->is_set(idx)) {
+        cb.OnCell(nullptr);
+        return;
+      }
+      EmitString(pool, static_cast<const StringPool::Id*>(view.data())[idx],
+                 std::forward<Callback>(cb));
+      return;
+    case Layout::kSequence:
+      cb.OnCell(static_cast<uint32_t>(idx));
+      return;
+    case Layout::kOther:
+      ReadCellSlow<Callback>(view, row, pool, std::forward<Callback>(cb));
+      return;
+  }
+  PERFETTO_ASSUME(false);
 }
 
 struct BoundParamSpec {
@@ -398,6 +478,8 @@ class RowIterator {
   PERFETTO_ALWAYS_INLINE bool Open(BoundParams params) {
     return cursor_->Open(params.params_);
   }
+  // Ends the run, giving back what it held, until the next Open().
+  void Close() { cursor_->Close(); }
 
   // Moves to the next row. Returns false on EOF or error.
   PERFETTO_ALWAYS_INLINE bool Next() { return cursor_->Next(); }
@@ -418,10 +500,21 @@ class RowIterator {
   template <typename Callback>
   PERFETTO_ALWAYS_INLINE void Cell(uint32_t output_col,
                                    Callback&& callback) const {
-    PERFETTO_DCHECK(!cursor_->eof());
     PERFETTO_DCHECK(output_col < column_indices_.size());
-    internal::ReadCell(cursor_->batch().column(column_indices_[output_col]),
-                       cursor_->batch_row(), pool_,
+    BatchCell(column_indices_[output_col], std::forward<Callback>(callback));
+  }
+
+  // The column of the batches which holds `output_col`.
+  uint32_t batch_column(uint32_t output_col) const {
+    return column_indices_[output_col];
+  }
+
+  // As Cell(), for the column of the batches `batch_col` (see batch_column()).
+  template <typename Callback>
+  PERFETTO_ALWAYS_INLINE void BatchCell(uint32_t batch_col,
+                                        Callback&& callback) const {
+    PERFETTO_DCHECK(!cursor_->eof());
+    internal::ReadCell(cursor_->column(batch_col), cursor_->batch_row(), pool_,
                        std::forward<Callback>(callback));
   }
 
