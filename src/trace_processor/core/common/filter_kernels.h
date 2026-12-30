@@ -44,7 +44,6 @@
 #include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/range.h"
 #include "src/trace_processor/util/glob.h"
-#include "src/trace_processor/util/sorted_search.h"
 
 // Keeping the rows of a column which compare true with a value already cast
 // to the column's type (see filter_value_cast.h), by testing each row or by
@@ -383,8 +382,9 @@ inline constexpr bool kCheapCompare =
 // Built once by whoever searches the column, rather than for every search.
 struct SortedColumn {
   StorageType type{Id{}};
-  // The column's storage. Unused for an Id column, whose row is its value.
-  const void* data = nullptr;
+  // The column's chunk pointers (each chunk holds kChunkSize rows, except
+  // possibly the last). Unused for an Id column, whose row is its value.
+  const void* const* chunks = nullptr;
   // Holds the column's strings.
   const StringPool* pool = nullptr;
 };
@@ -421,15 +421,9 @@ inline PERFETTO_ALWAYS_INLINE void IdBound(uint32_t val,
 
 // Narrows `range` to the rows whose value equals `val`, in a Uint32 column
 // sorted by SetId: the rows of a value start at the row of that number.
-inline PERFETTO_ALWAYS_INLINE void
-SetIdSortedEqualRange(const uint32_t* storage, uint32_t val, Range& range) {
-  const auto* start =
-      std::clamp(storage + val, storage + range.b, storage + range.e);
-  range.b = static_cast<uint32_t>(start - storage);
-  const uint32_t* it = GallopingPartitionPoint(
-      start, storage + range.e, [val](uint32_t v) { return v == val; });
-  range.e = static_cast<uint32_t>(it - storage);
-}
+void SetIdSortedEqualRange(const uint32_t* const* chunks,
+                           uint32_t val,
+                           Range& range);
 
 // Narrows `range` to the row whose value is `val`, in a column whose values
 // are distinct and small, stored as the set bits of `bv`: the row of a value
@@ -447,73 +441,6 @@ inline PERFETTO_ALWAYS_INLINE void SmallValueEqualRange(
   bool in_bounds = range.b <= k && k < range.e;
   range.b = in_bounds ? k : range.e;
   range.e = in_bounds ? k + 1 : range.b;
-}
-
-// Where the value of row `index` is stored in a column of nullability N, or
-// UINT32_MAX if it is null. `bv` marks the rows with values; `popcount`, the
-// count of set bits before each of its words, is read for SparseNull only.
-template <typename N>
-[[nodiscard]] inline PERFETTO_ALWAYS_INLINE uint32_t
-IndexToStorageIndex(uint32_t index,
-                    const BitVector* bv,
-                    const uint32_t* popcount) {
-  if constexpr (std::is_same_v<N, NonNull>) {
-    base::ignore_result(bv, popcount);
-    return index;
-  } else if constexpr (std::is_same_v<N, SparseNull>) {
-    if (!bv->is_set(index)) {
-      // Null values are always less than non-null values.
-      return std::numeric_limits<uint32_t>::max();
-    }
-    return static_cast<uint32_t>(popcount[index / 64] +
-                                 bv->count_set_bits_until_in_word(index));
-  } else if constexpr (std::is_same_v<N, DenseNull>) {
-    base::ignore_result(popcount);
-    return bv->is_set(index) ? index : std::numeric_limits<uint32_t>::max();
-  } else {
-    static_assert(std::is_same_v<N, NonNull>, "Unsupported type");
-  }
-}
-
-// Binary-searches a sorted index for all entries whose resolved storage
-// value equals |target|. Returns the [lb, ub) range of matching index
-// entries.
-//
-// |target| should be a NullTermStringView for String columns (i.e. a
-// pre-resolved string_pool->Get result) or the raw value for other types.
-// This avoids repeated string_pool->Get calls inside the comparators.
-template <typename T, typename N, typename Resolved>
-inline PERFETTO_ALWAYS_INLINE std::pair<const uint32_t*, const uint32_t*>
-IndexEqualRange(const uint32_t* begin,
-                const uint32_t* end,
-                const Resolved& target,
-                const typename T::cpp_type* data,
-                const BitVector* bv,
-                const uint32_t* popcount,
-                const StringPool* string_pool) {
-  auto* lb = LowerBound<kCheapCompare<T>>(
-      begin, end, target, [&](uint32_t idx, const Resolved&) {
-        uint32_t si = IndexToStorageIndex<N>(idx, bv, popcount);
-        if (si == std::numeric_limits<uint32_t>::max())
-          return true;
-        if constexpr (std::is_same_v<T, String>) {
-          return string_pool->Get(data[si]) < target;
-        } else {
-          return data[si] < target;
-        }
-      });
-  auto* ub = UpperBound<kCheapCompare<T>>(
-      lb, end, target, [&](const Resolved&, uint32_t idx) {
-        uint32_t si = IndexToStorageIndex<N>(idx, bv, popcount);
-        if (si == std::numeric_limits<uint32_t>::max())
-          return false;
-        if constexpr (std::is_same_v<T, String>) {
-          return target < string_pool->Get(data[si]);
-        } else {
-          return target < data[si];
-        }
-      });
-  return {lb, ub};
 }
 
 // Where the value of row `index` is stored in a sparse chunk, or UINT32_MAX
@@ -536,12 +463,8 @@ struct IndexColumn {
   // Any but Id.
   StorageType type{Uint32{}};
   Nullability nullability{NonNull{}};
-  // The column's storage, which rows hold a value, and the bits set before
-  // each word of those, read only for a column storing no value for its
-  // nulls.
-  const void* data = nullptr;
-  const BitVector* nulls = nullptr;
-  const uint32_t* popcount = nullptr;
+  // Per-chunk data, validity, and sparsity descriptors.
+  const GatherSource* sources = nullptr;
   // Holds the column's strings.
   const StringPool* pool = nullptr;
 };
@@ -564,90 +487,6 @@ uint32_t* SearchIndexIn(const IndexColumn& column,
                         base::Span<const uint32_t> entries,
                         uint32_t row_count,
                         uint32_t* out);
-
-// Sorts row indices ascending. Compiled once, in filter_kernels.cc, so every
-// column type and null mode shares it.
-void SortRowIndices(uint32_t* begin, uint32_t* end);
-
-// The rows of an IN found by binary-searching a sorted index for each of its
-// values, written to `dest` in increasing order. Returns false, writing
-// nothing, if the list is empty or too long for searching to beat a scan.
-//
-// TODO(lalitm): since the index is sorted, galloping search could replace
-// a LowerBound per value for better locality.
-template <typename T, typename N>
-[[nodiscard]] inline PERFETTO_ALWAYS_INLINE bool IndexedFilterInBinarySearch(
-    const CastFilterValueListResult& cast_result,
-    base::Span<const uint32_t> index,
-    const typename T::cpp_type* data,
-    const BitVector* bv,
-    const uint32_t* popcount,
-    const StringPool* string_pool,
-    base::Span<uint32_t>& dest) {
-  using VL =
-      StorageType::VariantTypeAtIndex<T, CastFilterValueListResult::ValueList>;
-  const VL& vl = base::unchecked_get<VL>(cast_result.value_list);
-  if (vl.empty() || vl.size() > kFilterInIndexedBinarySearchThreshold) {
-    return false;
-  }
-  uint32_t* write = dest.b;
-  for (const auto& cmp_val : vl) {
-    // For String columns, resolve StringPool::Id to NullTermStringView
-    // once per value to avoid repeated lookups in the comparators.
-    std::pair<const uint32_t*, const uint32_t*> range;
-    if constexpr (std::is_same_v<T, String>) {
-      auto target = string_pool->Get(cmp_val);
-      range = IndexEqualRange<T, N>(index.b, index.e, target, data, bv,
-                                    popcount, string_pool);
-    } else {
-      range = IndexEqualRange<T, N>(index.b, index.e, cmp_val, data, bv,
-                                    popcount, string_pool);
-    }
-    auto n = static_cast<size_t>(range.second - range.first);
-    memcpy(write, range.first, n * sizeof(uint32_t));
-    write += n;
-  }
-  dest.e = write;
-
-  // Binary search produces output in key order. Sort by raw index.
-  SortRowIndices(dest.b, dest.e);
-  return true;
-}
-
-// The rows of `range` whose value is in an IN's list, written to `dest`,
-// testing each against the list's hash map.
-template <typename T, typename N>
-inline PERFETTO_ALWAYS_INLINE void FilterInRangeScan(
-    const CastFilterValueListResult& cast_result,
-    Range range,
-    const typename T::cpp_type* data,
-    const BitVector* bv,
-    const uint32_t* popcount,
-    base::Span<uint32_t>& dest) {
-  using HM =
-      StorageType::VariantTypeAtIndex<T,
-                                      CastFilterValueListResult::ValueHashMap>;
-  // |data| is unused for Id columns (the storage index IS the value).
-  base::ignore_result(data);
-  const auto& hm = base::unchecked_get<HM>(cast_result.hash_map);
-  uint32_t* write = dest.b;
-  for (uint32_t i = range.b; i < range.e; ++i) {
-    uint32_t si = IndexToStorageIndex<N>(i, bv, popcount);
-    if (si == std::numeric_limits<uint32_t>::max()) {
-      continue;
-    }
-    if constexpr (std::is_same_v<T, Id>) {
-      if (hm.Find(CastFilterValueResult::Id{si}) != nullptr) {
-        *write++ = i;
-      }
-    } else {
-      if (hm.Find(data[si]) != nullptr) {
-        *write++ = i;
-      }
-    }
-  }
-  dest.e = write;
-}
 
 // Copies the rows of `source` which lie in `range` to `out`, in order,
 // returning the end of those written. `out` may be `source.b`.

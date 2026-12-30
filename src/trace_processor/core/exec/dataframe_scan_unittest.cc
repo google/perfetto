@@ -105,17 +105,10 @@ inline constexpr auto kAllTypes = dataframe::CreateTypedDataframeSpec(
     dataframe::CreateTypedColumnSpec(Double{}, NonNull{}, Unsorted{}),
     dataframe::CreateTypedColumnSpec(String{}, NonNull{}, Unsorted{}));
 
-inline constexpr auto kSparseId = dataframe::CreateTypedDataframeSpec(
-    {"id"},
-    dataframe::CreateTypedColumnSpec(Id{},
-                                     SparseNull{},
-                                     Unsorted{},
-                                     NoDuplicates{}));
-
 inline constexpr auto kDenseId = dataframe::CreateTypedDataframeSpec(
     {"id"},
     dataframe::CreateTypedColumnSpec(Id{},
-                                     DenseNull{},
+                                     Nullable{},
                                      Unsorted{},
                                      NoDuplicates{}));
 
@@ -158,28 +151,6 @@ TEST_F(DataframeScanTest, ReadsEveryStorageType) {
 }
 
 TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
-  dataframe::Dataframe sparse =
-      dataframe::Dataframe::CreateFromTypedSpec(kSparseId, &pool_);
-  sparse.InsertUnchecked(kSparseId,
-                         std::optional<std::monostate>{std::monostate{}});
-  sparse.InsertUnchecked(kSparseId, std::optional<std::monostate>{});
-  sparse.InsertUnchecked(kSparseId,
-                         std::optional<std::monostate>{std::monostate{}});
-  sparse.Finalize();
-
-  DataframeScan sparse_scan({&sparse.column(0)}, sparse.row_count(),
-                            Forwards{});
-  OperatorState* sparse_state = sparse_scan.MakeState(context_);
-  RowBatch batch;
-  ASSERT_TRUE(sparse_scan.GetData(batch, *sparse_state));
-  EXPECT_TRUE(batch.column(0).kind().Is<ColumnView::SparseColumn>());
-  ExpandSparse(batch);
-  EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
-  EXPECT_THAT(test::ReadNullableColumn<uint32_t>(batch, 0),
-              ::testing::ElementsAre(::testing::Optional(0u),
-                                     ::testing::Eq(std::nullopt),
-                                     ::testing::Optional(1u)));
-
   dataframe::Dataframe dense =
       dataframe::Dataframe::CreateFromTypedSpec(kDenseId, &pool_);
   dense.InsertUnchecked(kDenseId,
@@ -191,6 +162,7 @@ TEST_F(DataframeScanTest, PreservesNullableIdSemantics) {
 
   DataframeScan dense_scan({&dense.column(0)}, dense.row_count(), Forwards{});
   OperatorState* dense_state = dense_scan.MakeState(context_);
+  RowBatch batch;
   ASSERT_TRUE(dense_scan.GetData(batch, *dense_state));
   EXPECT_TRUE(batch.column(0).kind().Is<ColumnView::SequenceColumn>());
   EXPECT_TRUE(batch.column(0).type().Is<Uint32>());
@@ -218,8 +190,8 @@ TEST_F(DataframeScanTest, IndexScanCopiesScatteredRowsIntoOneBatch) {
   auto index = dataframe::BuildIndex(*built, &k, &k + 1);
   ASSERT_TRUE(index.ok());
   dataframe::Dataframe df = built->AddIndex(std::move(*index));
-  ASSERT_TRUE(df.column(1).null_storage.nullability().Is<SparseNull>() ||
-              df.column(1).null_storage.nullability().Is<DenseNull>());
+  ASSERT_TRUE(df.column(1).null_storage.nullability().Is<Nullable>() ||
+              df.column(1).null_storage.nullability().Is<Nullable>());
 
   IndexScan scan({&df.column(0), &df.column(1)}, df.indexes()[0],
                  {{&df.column(0), 0}}, {}, &pool_);

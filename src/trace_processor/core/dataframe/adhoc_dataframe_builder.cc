@@ -39,23 +39,37 @@
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 namespace {
 
-// The number of values collected in `storage`.
-size_t CollectedSize(const Storage& storage) {
-  switch (storage.type().index()) {
-    case StorageType::GetTypeIndex<Int64>():
-      return storage.unchecked_get<Int64>().size();
-    case StorageType::GetTypeIndex<Double>():
-      return storage.unchecked_get<Double>().size();
-    case StorageType::GetTypeIndex<String>():
-      return storage.unchecked_get<String>().size();
-    default:
-      PERFETTO_FATAL("Unexpected storage type");
+template <typename T>
+bool IsRangeFullyRepresentableByType(int64_t min, int64_t max) {
+  // The <= for max is intentional because we're checking representability
+  // of min/max, not looping or similar.
+  PERFETTO_DCHECK(min <= max);
+  return min >= std::numeric_limits<T>::min() &&
+         max <= std::numeric_limits<T>::max();
+}
+
+template <typename T>
+PERFETTO_NO_INLINE internal::ChunkedStorage<T> DowncastFromInt64(
+    const Storage::Int64& data,
+    uint32_t row_count) {
+  internal::ChunkedStorage<T> res;
+  uint32_t remaining = row_count;
+  for (uint32_t c = 0; c < data.chunk_count(); ++c) {
+    uint32_t len = std::min(kChunkSize, remaining);
+    res.ResizeChunk(c, len);
+    const int64_t* src = data.chunk_data(c);
+    T* dst = res.chunk_data(c);
+    for (uint32_t i = 0; i < len; ++i) {
+      PERFETTO_DCHECK(IsRangeFullyRepresentableByType<T>(src[i], src[i]));
+      dst[i] = static_cast<T>(src[i]);
+    }
+    remaining -= len;
   }
+  return res;
 }
 
 }  // namespace
@@ -71,17 +85,16 @@ AdhocDataframeBuilder::AdhocDataframeBuilder(std::vector<std::string> names,
                   options.types.size() == names.size());
   for (uint32_t i = 0; i < names.size(); ++i) {
     ColumnState state;
-    state.nullability_type = options.nullability_type;
     if (!options.types.empty()) {
       switch (options.types[i]) {
         case ColumnType::kInt64:
-          state.storage = Storage{core::FlexVector<int64_t>()};
+          state.storage = Storage{Storage::Int64{}};
           break;
         case ColumnType::kDouble:
-          state.storage = Storage{core::FlexVector<double>()};
+          state.storage = Storage{Storage::Double{}};
           break;
         case ColumnType::kString:
-          state.storage = Storage{core::FlexVector<StringPool::Id>()};
+          state.storage = Storage{Storage::String{}};
           break;
       }
     }
@@ -94,18 +107,17 @@ AdhocDataframeBuilder::AdhocDataframeBuilder(std::vector<std::string> names,
 
 void AdhocDataframeBuilder::AddPlaceholderValue(uint32_t col, uint32_t count) {
   auto& state = column_states_[col];
-  if (!state.storage) {
-    // Column type hasn't been determined yet - nothing to push.
-    return;
+  if (state.storage) {
+    if (state.storage->type().Is<Int64>()) {
+      state.storage->unchecked_get<Int64>().Fill(state.row_count, 0, count);
+    } else if (state.storage->type().Is<Double>()) {
+      state.storage->unchecked_get<Double>().Fill(state.row_count, 0.0, count);
+    } else if (state.storage->type().Is<String>()) {
+      state.storage->unchecked_get<String>().Fill(
+          state.row_count, StringPool::Id::Null(), count);
+    }
   }
-  if (state.storage->type().Is<Int64>()) {
-    state.storage->unchecked_get<Int64>().push_back_multiple(0, count);
-  } else if (state.storage->type().Is<Double>()) {
-    state.storage->unchecked_get<Double>().push_back_multiple(0.0, count);
-  } else if (state.storage->type().Is<String>()) {
-    state.storage->unchecked_get<String>().push_back_multiple(
-        StringPool::Id::Null(), count);
-  }
+  state.row_count += count;
 }
 
 base::StatusOr<std::vector<AdhocDataframeBuilder::RawColumn>>
@@ -122,6 +134,7 @@ AdhocDataframeBuilder::BuildRaw() && {
     if (state.null_overlay) {
       rc.null_bv = std::move(*state.null_overlay);
     }
+    rc.row_count = state.row_count;
     raw_columns.push_back(std::move(rc));
   }
   return std::move(raw_columns);
@@ -133,111 +146,118 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
   std::vector<std::shared_ptr<Column>> columns;
   for (uint32_t i = 0; i < column_names_.size(); ++i) {
     auto& state = column_states_[i];
-    size_t non_null_row_count;
+    uint32_t current_row_count = state.row_count;
+    NullStorage null_storage =
+        state.null_overlay
+            ? NullStorage{NullStorage::Nullable{std::move(*state.null_overlay)}}
+            : NullStorage{NullStorage::NonNull{}};
+    bool is_nullable = null_storage.nullability().Is<Nullable>();
+    std::shared_ptr<Column> col;
     if (!state.storage) {
-      non_null_row_count = 0;
-      columns.emplace_back(std::make_shared<Column>(Column{
-          Storage{core::FlexVector<uint32_t>()},
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+      Storage::Uint32 empty;
+      if (current_row_count > 0) {
+        empty.ResizeChunk((current_row_count - 1) >> kChunkBits, 0);
+      }
+      col = std::make_shared<Column>(Column{
+          Storage{std::move(empty)},
+          std::move(null_storage),
           Unsorted{},
           HasDuplicates{},
-      }));
+      });
+      col->InitSources(current_row_count);
+      for (GatherSource& s : col->sources) {
+        s.sparse = true;
+      }
     } else if (!analyze_) {
-      non_null_row_count = CollectedSize(*state.storage);
-      columns.emplace_back(std::make_shared<Column>(Column{
+      col = std::make_shared<Column>(Column{
           std::move(*state.storage),
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          std::move(null_storage),
           Unsorted{},
           HasDuplicates{},
-      }));
+      });
+      col->InitSources(current_row_count);
+      col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<Int64>()) {
       auto& data = state.storage->unchecked_get<Int64>();
-      non_null_row_count = data.size();
       duplicate_bit_vector_.clear();
 
       IntegerColumnSummary summary;
-      summary.is_id_sorted = data.empty() || data[0] == 0;
-      summary.is_setid_sorted = data.empty() || data[0] == 0;
+      summary.is_id_sorted = current_row_count == 0 || data[0] == 0;
+      summary.is_setid_sorted = current_row_count == 0 || data[0] == 0;
       summary.is_sorted = true;
-      summary.min = data.empty() ? 0 : data[0];
-      summary.max = data.empty() ? 0 : data[0];
-      summary.has_duplicates =
-          data.empty() ? false : CheckDuplicate(data[0], data.size());
-      summary.is_nullable = state.null_overlay.has_value();
-      for (uint32_t j = 1; j < data.size(); ++j) {
-        summary.is_id_sorted = summary.is_id_sorted && (data[j] == j);
+      summary.min = current_row_count == 0 ? 0 : data[0];
+      summary.max = current_row_count == 0 ? 0 : data[0];
+      summary.has_duplicates = current_row_count == 0
+                                   ? false
+                                   : CheckDuplicate(data[0], current_row_count);
+      summary.is_nullable = is_nullable;
+      for (uint32_t j = 1; j < current_row_count; ++j) {
+        int64_t v = data[j];
+        summary.is_id_sorted = summary.is_id_sorted && (v == j);
         summary.is_setid_sorted =
-            summary.is_setid_sorted && (data[j] == data[j - 1] || data[j] == j);
-        summary.is_sorted = summary.is_sorted && data[j - 1] <= data[j];
-        summary.min = std::min(summary.min, data[j]);
-        summary.max = std::max(summary.max, data[j]);
+            summary.is_setid_sorted && (v == data[j - 1] || v == j);
+        summary.is_sorted = summary.is_sorted && data[j - 1] <= v;
+        summary.min = std::min(summary.min, v);
+        summary.max = std::max(summary.max, v);
         summary.has_duplicates =
-            summary.has_duplicates || CheckDuplicate(data[j], data.size());
+            summary.has_duplicates || CheckDuplicate(v, current_row_count);
       }
-      auto integer = CreateIntegerStorage(std::move(data), summary);
+      Storage integer =
+          CreateIntegerStorage(std::move(data), current_row_count, summary);
       SpecializedStorage specialized_storage =
-          GetSpecializedStorage(integer, summary);
-      columns.emplace_back(std::make_shared<Column>(Column{
+          GetSpecializedStorage(integer, current_row_count, summary);
+      col = std::make_shared<Column>(Column{
           std::move(integer),
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
+          std::move(null_storage),
           GetIntegerSortStateFromProperties(summary),
           summary.is_nullable || summary.has_duplicates
               ? DuplicateState{HasDuplicates{}}
               : DuplicateState{NoDuplicates{}},
           std::move(specialized_storage),
-      }));
+      });
+      col->InitSources(current_row_count);
+      col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<Double>()) {
       auto& data = state.storage->unchecked_get<Double>();
-      non_null_row_count = data.size();
-
-      bool is_nullable = state.null_overlay.has_value();
-      bool is_sorted = true;
-      for (uint32_t j = 1; j < data.size(); ++j) {
-        is_sorted = is_sorted && data[j - 1] <= data[j];
+      bool is_sorted = !is_nullable;
+      for (uint32_t j = 1; is_sorted && j < current_row_count; ++j) {
+        is_sorted = data[j - 1] <= data[j];
       }
-      columns.emplace_back(std::make_shared<Column>(Column{
-          Storage{std::move(data)},
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
-          is_sorted && !is_nullable ? SortState{Sorted{}}
-                                    : SortState{Unsorted{}},
+      col = std::make_shared<Column>(Column{
+          std::move(*state.storage),
+          std::move(null_storage),
+          is_sorted ? SortState{Sorted{}} : SortState{Unsorted{}},
           HasDuplicates{},
-      }));
+      });
+      col->InitSources(current_row_count);
+      col->CompactSparseChunks(current_row_count);
     } else if (state.storage->type().Is<String>()) {
       auto& data = state.storage->unchecked_get<String>();
-      non_null_row_count = data.size();
-
-      bool is_nullable = state.null_overlay.has_value();
-      bool is_sorted = true;
-      if (!data.empty()) {
+      bool is_sorted = !is_nullable;
+      if (is_sorted && current_row_count > 0) {
         NullTermStringView prev = string_pool_->Get(data[0]);
-        for (uint32_t j = 1; j < data.size(); ++j) {
+        for (uint32_t j = 1; j < current_row_count; ++j) {
           NullTermStringView curr = string_pool_->Get(data[j]);
           is_sorted = is_sorted && prev <= curr;
           prev = curr;
         }
       }
-      columns.emplace_back(std::make_shared<Column>(Column{
-          Storage{std::move(data)},
-          CreateNullStorageFromBitvector(std::move(state.null_overlay),
-                                         state.nullability_type),
-          is_sorted && !is_nullable ? SortState{Sorted{}}
-                                    : SortState{Unsorted{}},
+      col = std::make_shared<Column>(Column{
+          std::move(*state.storage),
+          std::move(null_storage),
+          is_sorted ? SortState{Sorted{}} : SortState{Unsorted{}},
           HasDuplicates{},
-      }));
+      });
+      col->InitSources(current_row_count);
+      col->CompactSparseChunks(current_row_count);
     } else {
       PERFETTO_FATAL("Unexpected storage type in column %u", i);
     }
-    uint64_t current_row_count =
-        state.null_overlay ? state.null_overlay->size() : non_null_row_count;
+    columns.emplace_back(std::move(col));
     if (row_count != std::numeric_limits<uint64_t>::max() &&
         current_row_count != row_count) {
       return base::ErrStatus(
-          "Row count mismatch in column '%s'. Expected %" PRIu64
-          ", got %" PRIu64 ".",
+          "Row count mismatch in column '%s'. Expected %" PRIu64 ", got %u.",
           column_names_[i].c_str(), row_count, current_row_count);
     }
     row_count = current_row_count;
@@ -266,47 +286,22 @@ base::StatusOr<Dataframe> AdhocDataframeBuilder::Build() && {
 }
 
 Storage AdhocDataframeBuilder::CreateIntegerStorage(
-    core::FlexVector<int64_t> data,
+    Storage::Int64 data,
+    uint32_t row_count,
     const IntegerColumnSummary& summary) {
   // TODO(lalitm): `!summary.is_nullable` is an unnecesarily strong condition
   // but we impose it as query planning assumes that id columns never have an
   // index added to them.
   if (summary.is_id_sorted && !summary.is_nullable) {
-    return Storage{Storage::Id{static_cast<uint32_t>(data.size())}};
+    return Storage{Storage::Id{row_count}};
   }
   if (IsRangeFullyRepresentableByType<uint32_t>(summary.min, summary.max)) {
-    return Storage{Storage::Uint32{DowncastFromInt64<uint32_t>(data)}};
+    return Storage{DowncastFromInt64<uint32_t>(data, row_count)};
   }
   if (IsRangeFullyRepresentableByType<int32_t>(summary.min, summary.max)) {
-    return Storage{Storage::Int32{DowncastFromInt64<int32_t>(data)}};
+    return Storage{DowncastFromInt64<int32_t>(data, row_count)};
   }
-  return Storage{Storage::Int64{std::move(data)}};
-}
-
-NullStorage AdhocDataframeBuilder::CreateNullStorageFromBitvector(
-    std::optional<core::BitVector> bit_vector,
-    NullabilityType nullability_type) {
-  if (bit_vector) {
-    if (nullability_type == NullabilityType::kDenseNull) {
-      return NullStorage{NullStorage::DenseNull{*std::move(bit_vector)}};
-    }
-    if (nullability_type == NullabilityType::kSparseNullWithPopcount) {
-      // Compute prefix popcount for sparse null to enable GetCell support.
-      auto prefix_popcount = bit_vector->PrefixPopcountFlexVector();
-      return NullStorage{
-          NullStorage::SparseNull{
-              *std::move(bit_vector),
-              std::move(prefix_popcount),
-          },
-          SparseNullWithPopcountAlways{},
-      };
-    }
-    return NullStorage{NullStorage::SparseNull{
-        *std::move(bit_vector),
-        {},
-    }};
-  }
-  return NullStorage{NullStorage::NonNull{}};
+  return Storage{std::move(data)};
 }
 
 SortState AdhocDataframeBuilder::GetIntegerSortStateFromProperties(
@@ -331,6 +326,7 @@ SortState AdhocDataframeBuilder::GetIntegerSortStateFromProperties(
 
 SpecializedStorage AdhocDataframeBuilder::GetSpecializedStorage(
     const Storage& storage,
+    uint32_t row_count,
     const IntegerColumnSummary& summary) {
   // If we're already sorted or setid_sorted, we don't need specialized
   // storage.
@@ -345,8 +341,8 @@ SpecializedStorage AdhocDataframeBuilder::GetSpecializedStorage(
 
     // For memory reasons, we only use small value eq if the ratio between
     // the maximum value and the number of values is "small enough".
-    if (static_cast<uint32_t>(summary.max) < 16 * vec.size()) {
-      return BuildSmallValueEq(vec);
+    if (static_cast<uint32_t>(summary.max) < 16 * row_count) {
+      return BuildSmallValueEq(vec, row_count);
     }
   }
   // Otherwise, we cannot use specialized storage.
@@ -354,32 +350,27 @@ SpecializedStorage AdhocDataframeBuilder::GetSpecializedStorage(
 }
 
 SpecializedStorage::SmallValueEq AdhocDataframeBuilder::BuildSmallValueEq(
-    const core::FlexVector<uint32_t>& data) {
+    const Storage::Uint32& data,
+    uint32_t row_count) {
+  uint32_t max_val = row_count == 0 ? 0 : data[row_count - 1] + 1;
   SpecializedStorage::SmallValueEq offset_bv{
-      core::BitVector::CreateWithSize(data.empty() ? 0 : data.back() + 1,
-                                      false),
+      core::BitVector::CreateWithSize(max_val, false),
       {},
   };
-  for (uint32_t i : data) {
-    offset_bv.bit_vector.set(i);
+  for (uint32_t c = 0; c < data.chunk_count(); ++c) {
+    const uint32_t* ptr = data.chunk_data(c);
+    uint32_t len = std::min(kChunkSize, row_count - (c << kChunkBits));
+    for (uint32_t i = 0; i < len; ++i) {
+      offset_bv.bit_vector.set(ptr[i]);
+    }
   }
   offset_bv.prefix_popcount = offset_bv.bit_vector.PrefixPopcount();
   return offset_bv;
 }
 
 void AdhocDataframeBuilder::EnsureNullOverlayExists(ColumnState& state) {
-  uint64_t row_count = 0;
-  if (state.storage) {
-    if (state.storage->type().Is<Int64>()) {
-      row_count = state.storage->unchecked_get<Int64>().size();
-    } else if (state.storage->type().Is<Double>()) {
-      row_count = state.storage->unchecked_get<Double>().size();
-    } else if (state.storage->type().Is<String>()) {
-      row_count = state.storage->unchecked_get<String>().size();
-    }
-  }
   state.null_overlay =
-      core::BitVector::CreateWithSize(static_cast<uint32_t>(row_count), true);
+      internal::ChunkedBits::CreateWithSize(state.row_count, true);
 }
 
 const char* AdhocDataframeBuilder::ToString(

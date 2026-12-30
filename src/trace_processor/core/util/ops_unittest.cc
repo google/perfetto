@@ -81,12 +81,20 @@ TEST(OpsTest, GatherNullableRowsInPlace) {
 TEST(OpsTest, EstimateDistinctCount) {
   base::FlatHashMapV2<int64_t, uint32_t> counts;
   const int32_t values[] = {1, 2, 1, 3};
-  EXPECT_EQ(EstimateDistinctCount(&counts, base::MakeSpan(values)), 3u);
+  GatherSource val_src{values, nullptr, 0, false};
+  EXPECT_EQ(
+      EstimateDistinctCount<int32_t>(
+          &counts, base::Span<const GatherSource>(&val_src, &val_src + 1), 4u),
+      3u);
 
   const StringPool::Id strings[] = {
       StringPool::Id::Raw(1), StringPool::Id::Raw(2), StringPool::Id::Raw(1),
       StringPool::Id::Raw(2)};
-  EXPECT_EQ(EstimateDistinctCount(&counts, base::MakeSpan(strings)), 2u);
+  GatherSource str_src{strings, nullptr, 0, false};
+  EXPECT_EQ(
+      EstimateDistinctCount<StringPool::Id>(
+          &counts, base::Span<const GatherSource>(&str_src, &str_src + 1), 4u),
+      2u);
 }
 
 TEST(OpsTest, SortRowLayoutStably) {

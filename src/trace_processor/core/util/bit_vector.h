@@ -236,12 +236,6 @@ struct BitVector {
     return res;
   }
 
-  PERFETTO_ALWAYS_INLINE FlexVector<uint32_t> PrefixPopcountFlexVector() const {
-    auto res = FlexVector<uint32_t>::CreateWithSize((size_ + 63ull) / 64ull);
-    ComputePrefixPopcount(res.data());
-    return res;
-  }
-
   // Creates a deep copy of this BitVector using word-level memcpy.
   BitVector Clone() const {
     if (size_ == 0) {

@@ -41,27 +41,26 @@ namespace {
 // Only computed for HasDuplicates columns: unique columns select at most one
 // row regardless, and the planner already handles them exactly.
 uint32_t EstimateDistinct(base::FlatHashMapV2<int64_t, uint32_t>& counts,
-                          const Column& c) {
+                          const Column& c,
+                          uint32_t row_count) {
   if (!c.duplicate_state.Is<HasDuplicates>()) {
     return 0;
   }
+  base::Span<const GatherSource> sources(c.sources.data(),
+                                         c.sources.data() + c.sources.size());
   switch (c.storage.type().index()) {
-    case StorageType::GetTypeIndex<Uint32>(): {
-      const auto& values = c.storage.unchecked_get<Uint32>();
-      return core::ops::EstimateDistinctCount(&counts, values.span());
-    }
-    case StorageType::GetTypeIndex<Int32>(): {
-      const auto& values = c.storage.unchecked_get<Int32>();
-      return core::ops::EstimateDistinctCount(&counts, values.span());
-    }
-    case StorageType::GetTypeIndex<Int64>(): {
-      const auto& values = c.storage.unchecked_get<Int64>();
-      return core::ops::EstimateDistinctCount(&counts, values.span());
-    }
-    case StorageType::GetTypeIndex<String>(): {
-      const auto& values = c.storage.unchecked_get<String>();
-      return core::ops::EstimateDistinctCount(&counts, values.span());
-    }
+    case StorageType::GetTypeIndex<Uint32>():
+      return core::ops::EstimateDistinctCount<uint32_t>(&counts, sources,
+                                                        row_count);
+    case StorageType::GetTypeIndex<Int32>():
+      return core::ops::EstimateDistinctCount<int32_t>(&counts, sources,
+                                                       row_count);
+    case StorageType::GetTypeIndex<Int64>():
+      return core::ops::EstimateDistinctCount<int64_t>(&counts, sources,
+                                                       row_count);
+    case StorageType::GetTypeIndex<String>():
+      return core::ops::EstimateDistinctCount<StringPool::Id>(&counts, sources,
+                                                              row_count);
     case StorageType::GetTypeIndex<Double>():
     case StorageType::GetTypeIndex<Id>():
       return 0;
@@ -113,6 +112,12 @@ Dataframe::Dataframe(bool finalized,
   }
   if (finalized) {
     Finalize();
+  } else if (row_count_ > 0) {
+    for (const auto& col : columns_) {
+      if (col->sources.empty()) {
+        col->InitSources(row_count_);
+      }
+    }
   }
 }
 
@@ -126,6 +131,8 @@ Dataframe& Dataframe::operator=(Dataframe&& other) noexcept {
   column_ptrs_ = std::move(other.column_ptrs_);
   indexes_ = std::move(other.indexes_);
   row_count_ = other.row_count_;
+  row_capacity_ = other.row_capacity_;
+  other.row_capacity_ = 0;
   string_pool_ = other.string_pool_;
   non_column_mutations_ = previous_mutations + 1;
   finalized_ = other.finalized_;
@@ -143,47 +150,18 @@ Dataframe& Dataframe::operator=(const Dataframe& other) {
 void Dataframe::Clear() {
   PERFETTO_DCHECK(!finalized_);
   for (const auto& c : columns_) {
-    switch (c->storage.type().index()) {
-      case StorageType::GetTypeIndex<Uint32>():
-        c->storage.unchecked_get<Uint32>().clear();
-        break;
-      case StorageType::GetTypeIndex<Int32>():
-        c->storage.unchecked_get<Int32>().clear();
-        break;
-      case StorageType::GetTypeIndex<Int64>():
-        c->storage.unchecked_get<Int64>().clear();
-        break;
-      case StorageType::GetTypeIndex<Double>():
-        c->storage.unchecked_get<Double>().clear();
-        break;
-      case StorageType::GetTypeIndex<String>():
-        c->storage.unchecked_get<String>().clear();
-        break;
-      case StorageType::GetTypeIndex<Id>():
-        c->storage.unchecked_get<Id>().size = 0;
-        break;
-      default:
-        PERFETTO_FATAL("Invalid storage type");
+    if (c->storage.type().Is<Id>()) {
+      c->storage.unchecked_get<Id>().size = 0;
+    } else {
+      c->storage.VisitChunked([](auto& s) { s.clear(); });
     }
-    switch (c->null_storage.nullability().index()) {
-      case Nullability::GetTypeIndex<NonNull>():
-        break;
-      case Nullability::GetTypeIndex<SparseNull>():
-      case Nullability::GetTypeIndex<SparseNullWithPopcountUntilFinalization>():
-      case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>(): {
-        auto& null = c->null_storage.unchecked_get<SparseNull>();
-        null.bit_vector.clear();
-        null.prefix_popcount_for_cell_get.clear();
-        break;
-      }
-      case Nullability::GetTypeIndex<DenseNull>():
-        c->null_storage.unchecked_get<DenseNull>().bit_vector.clear();
-        break;
-      default:
-        PERFETTO_FATAL("Invalid nullability type");
+    if (c->null_storage.nullability().Is<Nullable>()) {
+      c->null_storage.unchecked_get<Nullable>().bit_vector.clear();
     }
+    c->sources.clear();
   }
   row_count_ = 0;
+  row_capacity_ = 0;
   ++non_column_mutations_;
 }
 
@@ -204,6 +182,32 @@ Dataframe Dataframe::RemoveIndexAt(uint32_t pos) const {
   return result;
 }
 
+void Dataframe::GrowRowCapacity() {
+  PERFETTO_DCHECK((row_count_ & kChunkMask) == 0);
+  // Compact the just-finished full chunk for nullable columns when it is
+  // sparse enough (< 50% non-null) for compaction to save meaningful memory.
+  if (row_count_ > 0) {
+    uint32_t prev_chunk = (row_count_ >> kChunkBits) - 1;
+    for (const auto& c : columns_) {
+      c->CompactChunkIfSparse(prev_chunk, kChunkSize);
+    }
+  }
+  uint32_t new_chunk = row_count_ >> kChunkBits;
+  for (const auto& c : columns_) {
+    c->storage.VisitChunked(
+        [new_chunk](auto& s) { s.StartDenseChunk(new_chunk); });
+    const ChunkBits* bv = nullptr;
+    if (c->null_storage.nullability().Is<Nullable>()) {
+      auto& bits = c->null_storage.unchecked_get<Nullable>().bit_vector;
+      bits.StartNewChunk();
+      bv = &bits.chunk(new_chunk);
+    }
+    const void* data = c->storage.chunk_data(new_chunk);
+    c->sources.push_back({data, bv, data ? 0u : row_count_, false});
+  }
+  row_capacity_ = row_count_ + kChunkSize;
+}
+
 void Dataframe::Finalize() {
   FinalizeColumns(/*estimate_distinct=*/true);
 }
@@ -216,60 +220,29 @@ void Dataframe::FinalizeColumns(bool estimate_distinct) {
   if (finalized_) {
     return;
   }
+  row_capacity_ = 0;
   finalized_ = true;
   // Reused across columns; Clear() keeps its capacity so it allocates at most
   // once for the whole dataframe.
   base::FlatHashMapV2<int64_t, uint32_t> distinct_counts;
+  uint32_t tail_len =
+      row_count_ > 0 ? (((row_count_ - 1) & kChunkMask) + 1) : 0;
   for (const auto& c : columns_) {
-    switch (c->storage.type().index()) {
-      case StorageType::GetTypeIndex<Uint32>():
-        c->storage.unchecked_get<Uint32>().shrink_to_fit();
-        break;
-      case StorageType::GetTypeIndex<Int32>():
-        c->storage.unchecked_get<Int32>().shrink_to_fit();
-        break;
-      case StorageType::GetTypeIndex<Int64>():
-        c->storage.unchecked_get<Int64>().shrink_to_fit();
-        break;
-      case StorageType::GetTypeIndex<Double>():
-        c->storage.unchecked_get<Double>().shrink_to_fit();
-        break;
-      case StorageType::GetTypeIndex<String>():
-        c->storage.unchecked_get<String>().shrink_to_fit();
-        break;
-      case StorageType::GetTypeIndex<Id>():
-        break;
-      default:
-        PERFETTO_FATAL("Invalid storage type");
+    bool trim_tail = c->sources.empty() || !c->sources.back().sparse;
+    c->storage.VisitChunked([tail_len, trim_tail](auto& s) {
+      s.shrink_to_fit(trim_tail ? tail_len : kChunkSize);
+    });
+    if (c->null_storage.nullability().Is<Nullable>()) {
+      c->null_storage.unchecked_get<Nullable>().bit_vector.shrink_to_fit();
     }
-    switch (c->null_storage.nullability().index()) {
-      case Nullability::GetTypeIndex<NonNull>():
-        break;
-      case Nullability::GetTypeIndex<SparseNull>():
-        c->null_storage.unchecked_get<SparseNull>().bit_vector.shrink_to_fit();
-        break;
-      case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>(): {
-        auto& null = c->null_storage.unchecked_get<SparseNull>();
-        null.bit_vector.shrink_to_fit();
-        null.prefix_popcount_for_cell_get.shrink_to_fit();
-        break;
-      }
-      case Nullability::GetTypeIndex<
-          SparseNullWithPopcountUntilFinalization>(): {
-        auto& null = c->null_storage.unchecked_get<SparseNull>();
-        null.bit_vector.shrink_to_fit();
-        null.prefix_popcount_for_cell_get.clear();
-        null.prefix_popcount_for_cell_get.shrink_to_fit();
-        break;
-      }
-      case Nullability::GetTypeIndex<DenseNull>():
-        c->null_storage.unchecked_get<DenseNull>().bit_vector.shrink_to_fit();
-        break;
-      default:
-        PERFETTO_FATAL("Invalid nullability type");
+    if (c->sources.empty() && row_count_ > 0) {
+      c->InitSources(row_count_);
+    } else if (!c->sources.empty()) {
+      auto last = static_cast<uint32_t>(c->sources.size()) - 1;
+      c->sources[last].data = c->storage.chunk_data(last);
     }
     if (estimate_distinct) {
-      c->estimated_distinct = EstimateDistinct(distinct_counts, *c);
+      c->estimated_distinct = EstimateDistinct(distinct_counts, *c, row_count_);
     }
   }
   // Bump the mutation counter so that any cursors with cached pointers
@@ -316,22 +289,9 @@ std::vector<std::shared_ptr<Column>> Dataframe::CreateColumnVector(
     }
   };
   auto make_null_storage = [](const ColumnSpec& spec) {
-    switch (spec.nullability.index()) {
-      case Nullability::GetTypeIndex<NonNull>():
-        return NullStorage(NullStorage::NonNull{});
-      case Nullability::GetTypeIndex<SparseNull>():
-        return NullStorage(NullStorage::SparseNull{}, SparseNull{});
-      case Nullability::GetTypeIndex<SparseNullWithPopcountAlways>():
-        return NullStorage(NullStorage::SparseNull{},
-                           SparseNullWithPopcountAlways{});
-      case Nullability::GetTypeIndex<SparseNullWithPopcountUntilFinalization>():
-        return NullStorage(NullStorage::SparseNull{},
-                           SparseNullWithPopcountUntilFinalization{});
-      case Nullability::GetTypeIndex<DenseNull>():
-        return NullStorage(NullStorage::DenseNull{});
-      default:
-        PERFETTO_FATAL("Invalid nullability type");
-    }
+    return spec.nullability.Is<NonNull>()
+               ? NullStorage(NullStorage::NonNull{})
+               : NullStorage(NullStorage::Nullable{});
   };
   std::vector<std::shared_ptr<Column>> columns;
   columns.reserve(column_count);

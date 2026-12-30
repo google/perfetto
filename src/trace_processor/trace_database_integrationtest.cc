@@ -1725,17 +1725,14 @@ TEST_F(TraceProcessorPerfettoExportTest, PerfettoExportSchemaMismatchRejected) {
 }
 
 TEST_F(TraceProcessorPerfettoExportTest,
-       PerfettoExportDenseVsSparseNullabilityMismatchRejected) {
+       PerfettoExportNullabilityMismatchRejected) {
   std::string tar = *tar_;
 
-  // Corrupt the manifest: change a sparse column's nullability to dense_null.
-  // Pad with JSON spaces after the colon so the tar entry size stays unchanged.
-  constexpr std::string_view kNeedle =
-      "\"nullability\":\"sparse_null_popcount_always\"";
+  // Corrupt the manifest: change a nullable column's nullability to non_null.
+  constexpr std::string_view kNeedle = "\"nullability\":\"nullable\"";
   size_t pos = tar.find(kNeedle);
   ASSERT_NE(pos, std::string::npos);
-  std::string replacement = "\"nullability\":\"dense_null\"";
-  replacement.insert(14, kNeedle.size() - replacement.size(), ' ');
+  std::string replacement = "\"nullability\":\"non_null\"";
   ASSERT_EQ(replacement.size(), kNeedle.size());
   tar.replace(pos, kNeedle.size(), replacement);
 

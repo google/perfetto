@@ -27,6 +27,7 @@ source_set("storage") {
     "dataframe.h",
     "runtime_dataframe_builder.h",
     "specs.h",
+    "types.cc",
     "types.h",
   ]
   deps = [

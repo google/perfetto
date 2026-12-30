@@ -38,7 +38,6 @@
 #include "src/trace_processor/core/dataframe/specs.h"
 #include "src/trace_processor/core/dataframe/types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
-#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::dataframe {
 
@@ -88,7 +87,8 @@ namespace perfetto::trace_processor::core::dataframe {
 //   method will also propagate this error.
 // - The builder is movable but not copyable.
 
-// Indicates the nullability type for nullable columns in the dataframe.
+// Legacy nullability hint kept temporarily for callers migrating to per-chunk
+// Nullable storage. Ignored by AdhocDataframeBuilder.
 enum class NullabilityType : uint8_t {
   kSparseNull,
   kSparseNullWithPopcount,
@@ -109,7 +109,7 @@ struct AdhocDataframeBuilderOptions {
   // to each column. If provided, must match the size of `names`.
   std::vector<AdhocColumnType> types;
 
-  // Indicates the default option for nullable columns to be converted to.
+  // Legacy hint; ignored (chunks choose dense/sparse locally).
   NullabilityType nullability_type = NullabilityType::kSparseNull;
 
   // If true, `Build()` appends a synthetic `_auto_id` Id column that holds the
@@ -216,17 +216,11 @@ class AdhocDataframeBuilder {
     if (PERFETTO_UNLIKELY(!state.null_overlay)) {
       EnsureNullOverlayExists(state);
     }
-    state.null_overlay->push_back_multiple(false, count);
-    if (state.nullability_type == NullabilityType::kDenseNull) {
-      // For dense null, we need to push placeholder values to the data storage
-      // since DenseNull stores all values (with nulls marked by the bitvector).
-      AddPlaceholderValue(col, count);
-    }
+    state.null_overlay->Fill(state.row_count, false, count);
+    AddPlaceholderValue(col, count);
   }
 
   // Appends `count` placeholder values to the specified column `col`.
-  // This is useful for DenseNull columns where placeholder values need to be
-  // pushed even for null entries.
   void AddPlaceholderValue(uint32_t col, uint32_t count = 1);
 
   // Finalizes the builder and attempts to construct the Dataframe.
@@ -236,17 +230,8 @@ class AdhocDataframeBuilder {
   //   StatusOr<Dataframe>: On success, contains the built `Dataframe`.
   //                        On failure (e.g., if `AddRow` previously failed),
   //                        contains an error status retrieved from `status()`.
-  //
-  // Implementation wise, the collected data for each column is analyzed to:
-  // - Determine the final optimal storage type (e.g., downcasting int64_t to
-  //   uint32_t/int32_t if possible, using Id type if applicable).
-  // - Determine the final nullability overlay (NonNull or SparseNull).
-  // - Determine the final sort state (IdSorted, SetIdSorted, Sorted, Unsorted)
-  //   by analyzing the collected non-null values.
-  // - Construct and return the final `Dataframe` instance.
   base::StatusOr<Dataframe> Build() &&;
 
-  // Raw column data without Dataframe wrapping or optimization.
   struct RawColumn {
     RawColumn() = default;
     RawColumn(RawColumn&&) = default;
@@ -255,32 +240,23 @@ class AdhocDataframeBuilder {
     RawColumn& operator=(const RawColumn&) = delete;
 
     std::string name;
-    std::optional<Storage> storage;  // Int64, Double, or String FlexVector.
-    core::BitVector null_bv;         // Dense null: empty if all non-null.
+    std::optional<Storage> storage;  // Int64, Double, or String chunked data.
+    internal::ChunkedBits null_bv;   // Dense null: empty if all non-null.
+    uint32_t row_count = 0;
   };
 
   // Returns raw column data without sort analysis, type downcasting, or
   // Dataframe creation. No _auto_id column is added.
-  //
-  // This is useful when the caller needs direct access to the underlying
-  // FlexVectors and doesn't need the Dataframe's query optimization metadata.
   base::StatusOr<std::vector<RawColumn>> BuildRaw() &&;
 
   // Returns the current status of the builder.
-  //
-  // If `AddRow` returned `false`, this method can be used to retrieve the
-  // `base::Status` object containing the error details (e.g., type mismatch).
-  //
-  // Returns:
-  //   const base::Status&: The current status. `ok()` will be true unless
-  //                        an error occurred during a previous `AddRow` call.
   const base::Status& status() const { return current_status_; }
 
  private:
   struct ColumnState {
     std::optional<Storage> storage;
-    std::optional<core::BitVector> null_overlay;
-    NullabilityType nullability_type = NullabilityType::kSparseNull;
+    std::optional<internal::ChunkedBits> null_overlay;
+    uint32_t row_count = 0;
   };
   struct IntegerColumnSummary {
     bool is_id_sorted = true;
@@ -306,30 +282,28 @@ class AdhocDataframeBuilder {
   PERFETTO_ALWAYS_INLINE bool PushNonNullInternal(uint32_t col,
                                                   T value,
                                                   uint32_t count = 1) {
-    using FlexVec = core::FlexVector<T>;
     using TypeTag = typename core::TypeTagFor<T>::type;
     auto& state = column_states_[col];
     if (!state.storage) {
-      // No storage yet - create appropriate storage for this type.
-      state.storage = Storage{FlexVec{}};
-      // For DenseNull, if there were prior nulls pushed before we knew the
-      // type, we need to add placeholder values for them now.
-      if (state.null_overlay &&
-          state.nullability_type == NullabilityType::kDenseNull) {
-        state.storage->unchecked_get<TypeTag>().push_back_multiple(
-            T{}, static_cast<uint32_t>(state.null_overlay->size()));
+      // No storage yet - create appropriate storage for this type and backfill
+      // placeholders for any leading nulls.
+      state.storage = Storage{internal::ChunkedStorage<T>{}};
+      if (state.row_count > 0) {
+        state.storage->unchecked_get<TypeTag>().Fill(0, T{}, state.row_count);
       }
-      state.storage->unchecked_get<TypeTag>().push_back_multiple(value, count);
+      state.storage->unchecked_get<TypeTag>().Fill(state.row_count, value,
+                                                   count);
     } else if (state.storage->type().Is<TypeTag>()) {
       // Same type - push directly.
-      state.storage->unchecked_get<TypeTag>().push_back_multiple(value, count);
+      state.storage->unchecked_get<TypeTag>().Fill(state.row_count, value,
+                                                   count);
     } else {
       // Type mismatch - try conversions or report error.
       if constexpr (std::is_same_v<T, double>) {
         if (state.storage->type().Is<Int64>()) {
           auto& vec = state.storage->unchecked_get<Int64>();
-          auto res = Storage::Double::CreateWithSize(vec.size());
-          for (uint32_t i = 0; i < vec.size(); ++i) {
+          Storage::Double res;
+          for (uint32_t i = 0; i < state.row_count; ++i) {
             int64_t v = vec[i];
             if (!IsPerfectlyRepresentableAsDouble(v)) {
               current_status_ =
@@ -338,9 +312,12 @@ class AdhocDataframeBuilder {
                                   v, column_names_[col].c_str(), i);
               return false;
             }
+            if ((i & kChunkMask) == 0) {
+              res.StartDenseChunk(i >> kChunkBits);
+            }
             res[i] = static_cast<double>(v);
           }
-          res.push_back_multiple(value, count);
+          res.Fill(state.row_count, value, count);
           state.storage = Storage{std::move(res)};
         } else {
           return ReportTypeMismatch<T>(col);
@@ -349,14 +326,14 @@ class AdhocDataframeBuilder {
         if (state.storage->type().Is<Double>()) {
           auto& vec = state.storage->unchecked_get<Double>();
           if (!IsPerfectlyRepresentableAsDouble(value)) {
-            current_status_ =
-                base::ErrStatus("Inserting a too-large integer (%" PRId64
-                                ") in column '%s' at row %" PRIu64
-                                ". Column currently holds doubles.",
-                                value, column_names_[col].c_str(), vec.size());
+            current_status_ = base::ErrStatus(
+                "Inserting a too-large integer (%" PRId64
+                ") in column '%s' at row %u"
+                ". Column currently holds doubles.",
+                value, column_names_[col].c_str(), state.row_count);
             return false;
           }
-          vec.push_back_multiple(static_cast<double>(value), count);
+          vec.Fill(state.row_count, static_cast<double>(value), count);
         } else {
           return ReportTypeMismatch<T>(col);
         }
@@ -365,8 +342,9 @@ class AdhocDataframeBuilder {
       }
     }
     if (PERFETTO_UNLIKELY(state.null_overlay)) {
-      state.null_overlay->push_back_multiple(true, count);
+      state.null_overlay->Fill(state.row_count, true, count);
     }
+    state.row_count += count;
     return true;
   }
 
@@ -377,10 +355,11 @@ class AdhocDataframeBuilder {
     using TypeTag = typename core::TypeTagFor<T>::type;
     auto& state = column_states_[col];
     PERFETTO_DCHECK(state.storage && state.storage->type().Is<TypeTag>());
-    state.storage->unchecked_get<TypeTag>().push_back_multiple(value, count);
+    state.storage->unchecked_get<TypeTag>().Fill(state.row_count, value, count);
     if (PERFETTO_UNLIKELY(state.null_overlay)) {
-      state.null_overlay->push_back_multiple(true, count);
+      state.null_overlay->Fill(state.row_count, true, count);
     }
+    state.row_count += count;
   }
 
   template <typename T>
@@ -400,42 +379,21 @@ class AdhocDataframeBuilder {
     return false;
   }
 
-  static Storage CreateIntegerStorage(core::FlexVector<int64_t> data,
+  static Storage CreateIntegerStorage(Storage::Int64 data,
+                                      uint32_t row_count,
                                       const IntegerColumnSummary& summary);
-
-  static NullStorage CreateNullStorageFromBitvector(
-      std::optional<core::BitVector> bit_vector,
-      NullabilityType nullability_type);
-
-  template <typename T>
-  static bool IsRangeFullyRepresentableByType(int64_t min, int64_t max) {
-    // The <= for max is intentional because we're checking representability
-    // of min/max, not looping or similar.
-    PERFETTO_DCHECK(min <= max);
-    return min >= std::numeric_limits<T>::min() &&
-           max <= std::numeric_limits<T>::max();
-  }
-
-  template <typename T>
-  PERFETTO_NO_INLINE static core::FlexVector<T> DowncastFromInt64(
-      const core::FlexVector<int64_t>& data) {
-    auto res = core::FlexVector<T>::CreateWithSize(data.size());
-    for (uint32_t i = 0; i < data.size(); ++i) {
-      PERFETTO_DCHECK(IsRangeFullyRepresentableByType<T>(data[i], data[i]));
-      res[i] = static_cast<T>(data[i]);
-    }
-    return res;
-  }
 
   static SortState GetIntegerSortStateFromProperties(
       const IntegerColumnSummary& summary);
 
   static SpecializedStorage GetSpecializedStorage(
       const Storage& storage,
+      uint32_t row_count,
       const IntegerColumnSummary& summary);
 
   static SpecializedStorage::SmallValueEq BuildSmallValueEq(
-      const core::FlexVector<uint32_t>& data);
+      const Storage::Uint32& data,
+      uint32_t row_count);
 
   static void EnsureNullOverlayExists(ColumnState& state);
 

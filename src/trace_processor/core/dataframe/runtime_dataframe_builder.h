@@ -42,9 +42,8 @@ namespace perfetto::trace_processor::core::dataframe {
 // This class allows constructing a `Dataframe` incrementally. It infers
 // column types (`int64_t`, `double`, `StringPool::Id`) based on the first
 // non-null value encountered in each column. Null values are tracked
-// efficiently using a `BitVector` (created only if nulls exist), and the
-// underlying data storage only stores non-null values (SparseNull
-// representation).
+// using a chunked bitmap (created only if nulls exist), with per-chunk
+// sparse compaction when null density is high.
 //
 // Upon calling `Build()`, the builder analyzes the collected data to:
 // - Determine the final optimal storage type for integer columns (downcasting
@@ -135,9 +134,8 @@ class RuntimeDataframeBuilder {
   //    non-null value encountered. Stores integer types smaller than int64_t
   //    (i.e. Id, uint32_t, int32_t) initially as int64_t, with potential
   //    downcasting occurring during Build().
-  // 2) Tracks null values sparsely: only non-null values are appended to the
-  //    internal data storage vectors. A BitVector is created and maintained
-  //    only if null values are encountered for a column.
+  // 2) Tracks null values with a chunked bitmap created only if null values
+  //    are encountered for a column.
   // 3) Performs strict type checking against the inferred type for subsequent
   //    rows. If a type mismatch occurs, sets an error status (retrievable via
   //    status()) and returns false.

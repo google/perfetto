@@ -54,8 +54,12 @@ std::vector<uint32_t> RandomValues(uint32_t max) {
 void BM_SortedEqualRange(benchmark::State& state) {
   auto run = static_cast<uint32_t>(state.range(0));
   std::vector<uint32_t> data = SortedRuns(run);
+  std::vector<const void*> chunks;
+  for (uint32_t off = 0; off < kRows; off += kChunkSize) {
+    chunks.push_back(data.data() + off);
+  }
   std::vector<uint32_t> values = RandomValues(kRows / run - 1);
-  filter::SortedColumn column{Uint32{}, data.data(), nullptr};
+  filter::SortedColumn column{Uint32{}, chunks.data(), nullptr};
   for (auto _ : state) {
     for (uint32_t v : values) {
       Range range = filter::SearchSorted(column, Eq{}, v, Range{0, kRows});
@@ -74,6 +78,10 @@ void BM_SetIdSortedEqualRange(benchmark::State& state) {
   for (uint32_t i = 0; i < kRows; ++i) {
     data[i] = i / run * run;
   }
+  std::vector<const uint32_t*> chunks;
+  for (uint32_t off = 0; off < kRows; off += kChunkSize) {
+    chunks.push_back(data.data() + off);
+  }
   std::vector<uint32_t> values = RandomValues(kRows / run - 1);
   for (uint32_t& v : values) {
     v *= run;
@@ -81,7 +89,7 @@ void BM_SetIdSortedEqualRange(benchmark::State& state) {
   for (auto _ : state) {
     for (uint32_t v : values) {
       Range range{0, kRows};
-      filter::SetIdSortedEqualRange(data.data(), v, range);
+      filter::SetIdSortedEqualRange(chunks.data(), v, range);
       benchmark::DoNotOptimize(range);
     }
   }
