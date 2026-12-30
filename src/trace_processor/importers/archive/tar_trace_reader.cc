@@ -322,6 +322,8 @@ base::StatusOr<TarTraceReader::ParseResult> TarTraceReader::ParseMetadata() {
         return base::ErrStatus("Unsupported file type: 0x%02x",
                                metadata_->type_flag);
       }
+      // Skip entries without content (e.g. symlinks).
+      metadata_.reset();
       state_ = State::kMetadata;
       break;
   }

@@ -114,6 +114,11 @@ class TraceGenerator:
     tar_format = tarfile.PAX_FORMAT if archive.macos_style else (
         tarfile.DEFAULT_FORMAT)
     with tarfile.open(fileobj=buf, mode='w', format=tar_format) as t:
+      for name, target in archive.symlinks.items():
+        info = tarfile.TarInfo(name)
+        info.type = tarfile.SYMTYPE
+        info.linkname = target
+        t.addfile(info)
       for name, member in archive.members.items():
         data = self.serialize_member(blueprint, member)
         info = tarfile.TarInfo(name)

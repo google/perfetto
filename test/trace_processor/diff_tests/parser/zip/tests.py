@@ -293,6 +293,25 @@ class Zip(TestSuite):
         8,2,0
         '''))
 
+  # Entries without content other than directories (here a symlink) are skipped
+  # and the entries after them are still read.
+  def test_tar_symlink(self):
+    return DiffTestBlueprint(
+        trace=Tar(
+            {'sched.pb': DataPath('synth_1.pb')},
+            symlinks={'latest.pb': 'sched.pb'},
+        ),
+        query='''
+          SELECT
+            (SELECT count(*) FROM sched) AS sched_count,
+            (SELECT count(*) FROM __intrinsic_trace_file
+             WHERE name = 'latest.pb') AS symlink_count;
+        ''',
+        out=Csv('''
+        "sched_count","symlink_count"
+        8,0
+        '''))
+
   def test_multi_trace_single_machine_clock(self):
     return DiffTestBlueprint(
         trace=DataPath('multi_trace_single_machine_clock.zip'),
