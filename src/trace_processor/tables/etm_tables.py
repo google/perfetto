@@ -150,12 +150,12 @@ FILE_TABLE = Table(
         C(
             'size',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'trace_type',
             CppString(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
     ],
     tabledoc=TableDoc(

@@ -17,7 +17,6 @@ from python.generators.trace_processor_table.public import CppOptional
 from python.generators.trace_processor_table.public import CppString
 from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 from src.trace_processor.tables.profiler_tables import STACK_PROFILE_CALLSITE_TABLE
@@ -26,7 +25,6 @@ from src.trace_processor.tables.profiler_tables import STACK_PROFILE_FRAME_TABLE
 EXPERIMENTAL_ANNOTATED_CALLSTACK_TABLE = Table(
     python_module=__file__,
     class_name="ExperimentalAnnotatedCallstackTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="experimental_annotated_callstack",
     columns=[
         C('id', CppTableId(STACK_PROFILE_CALLSITE_TABLE)),

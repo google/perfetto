@@ -15,13 +15,11 @@
 from python.generators.trace_processor_table.public import Column as C
 from python.generators.trace_processor_table.public import CppInt64
 from python.generators.trace_processor_table.public import CppString
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 STDLIB_DOCS_OBJECTS_TABLE = Table(
     python_module=__file__,
     class_name="StdlibDocsObjectsTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="not_exposed_to_sql",
     columns=[
         C("package", CppString()),
@@ -43,7 +41,6 @@ STDLIB_DOCS_OBJECTS_TABLE = Table(
 STDLIB_DOCS_MODULE_INCLUDES_TABLE = Table(
     python_module=__file__,
     class_name="StdlibDocsModuleIncludesTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="not_exposed_to_sql",
     columns=[
         C("package", CppString()),

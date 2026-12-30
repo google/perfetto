@@ -19,7 +19,6 @@ from python.generators.trace_processor_table.public import CppOptional
 from python.generators.trace_processor_table.public import CppString
 from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 from src.trace_processor.tables.profiler_tables import STACK_PROFILE_CALLSITE_TABLE
@@ -30,7 +29,6 @@ from src.trace_processor.tables.track_tables import TRACK_TABLE
 SLICE_SUBSET_TABLE = Table(
     python_module=__file__,
     class_name="SliceSubsetTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="not_exposed_to_sql",
     columns=[
         C('id', CppTableId(SLICE_TABLE), flags=ColumnFlag.SORTED),
@@ -53,7 +51,6 @@ SLICE_SUBSET_TABLE = Table(
 ANCESTOR_STACK_PROFILE_CALLSITE_TABLE = Table(
     python_module=__file__,
     class_name="AncestorStackProfileCallsiteTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="not_exposed_to_sql",
     columns=[
         C(

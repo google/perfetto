@@ -25,7 +25,6 @@ from python.generators.trace_processor_table.public import CppSelfTableId
 from python.generators.trace_processor_table.public import CppString
 from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import SqlAccess
 from python.generators.trace_processor_table.public import Table
 from python.generators.trace_processor_table.public import TableDoc
 from python.generators.trace_processor_table.public import WrappingSqlView
@@ -48,7 +47,7 @@ SLICE_TABLE = Table(
         C(
             'dur',
             CppInt64(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
@@ -66,51 +65,49 @@ SLICE_TABLE = Table(
         C(
             'name',
             CppOptional(CppString()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'depth',
             CppUint32(),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'parent_id',
             CppOptional(CppSelfTableId()),
-            sql_access=SqlAccess.HIGH_PERF,
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'arg_set_id',
             CppOptional(CppUint32()),
-            cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'thread_ts',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'thread_dur',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'thread_instruction_count',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C(
             'thread_instruction_delta',
             CppOptional(CppInt64()),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
     ],
@@ -211,12 +208,12 @@ TRACK_EVENT_CALLSTACKS = Table(
         C(
             'callsite_id',
             CppOptional(CppTableId(STACK_PROFILE_CALLSITE_TABLE)),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C(
             'end_callsite_id',
             CppOptional(CppTableId(STACK_PROFILE_CALLSITE_TABLE)),
-            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
+            cpp_access=CppAccess.READ_AND_WRITE,
         ),
         C('weight', CppOptional(CppDouble())),
     ],

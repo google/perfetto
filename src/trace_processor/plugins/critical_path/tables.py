@@ -30,20 +30,13 @@ CRITICAL_PATH_WALK_TABLE = Table(
     class_name="CriticalPathWalkTable",
     sql_name="__intrinsic_critical_path_walk_out",
     columns=[
-        C("root_id", CppUint32(),
-          cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
-        C("depth", CppUint32(), cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
-        C("ts", CppInt64(), cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
-        C("dur", CppInt64(), cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
-        C("blocker_id",
-          CppUint32(),
-          cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
-        C("blocker_utid",
-          CppUint32(),
-          cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
-        C("parent_id",
-          CppUint32(),
-          cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
+        C("root_id", CppUint32(), cpp_access=CppAccess.READ_AND_WRITE),
+        C("depth", CppUint32(), cpp_access=CppAccess.READ_AND_WRITE),
+        C("ts", CppInt64(), cpp_access=CppAccess.READ_AND_WRITE),
+        C("dur", CppInt64(), cpp_access=CppAccess.READ_AND_WRITE),
+        C("blocker_id", CppUint32(), cpp_access=CppAccess.READ_AND_WRITE),
+        C("blocker_utid", CppUint32(), cpp_access=CppAccess.READ_AND_WRITE),
+        C("parent_id", CppUint32(), cpp_access=CppAccess.READ_AND_WRITE),
     ])
 
 # Keep this list sorted.

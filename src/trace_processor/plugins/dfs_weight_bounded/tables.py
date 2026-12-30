@@ -15,13 +15,11 @@
 from python.generators.trace_processor_table.public import Column as C
 from python.generators.trace_processor_table.public import CppOptional
 from python.generators.trace_processor_table.public import CppUint32
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 DFS_WEIGHT_BOUNDED_TABLE = Table(
     python_module=__file__,
     class_name="DfsWeightBoundedTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="__intrinsic_dfs_weight_bounded",
     columns=[
         C("root_node_id", CppUint32()),

@@ -16,13 +16,11 @@ from python.generators.trace_processor_table.public import Column as C
 from python.generators.trace_processor_table.public import ColumnFlag
 from python.generators.trace_processor_table.public import CppInt64
 from python.generators.trace_processor_table.public import CppString
-from python.generators.trace_processor_table.public import Purpose
 from python.generators.trace_processor_table.public import Table
 
 TABLE_INFO_TABLE = Table(
     python_module=__file__,
     class_name="PerfettoTableInfoTable",
-    purpose=Purpose.STATIC_TABLE_FUNCTION,
     sql_name="perfetto_table_info",
     columns=[
         C("table_name", CppString(), flags=ColumnFlag.HIDDEN),

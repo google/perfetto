@@ -26,7 +26,7 @@ STRUCTURAL_TREE_PARTITION_TABLE = Table(
         C("node_id", CppUint32()),
         C("parent_node_id",
           CppOptional(CppUint32()),
-          cpp_access=CppAccess.READ_AND_HIGH_PERF_WRITE),
+          cpp_access=CppAccess.READ_AND_WRITE),
         C("group_key", CppUint32()),
     ])
 

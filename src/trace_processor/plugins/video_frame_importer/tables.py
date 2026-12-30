@@ -41,7 +41,7 @@ ANDROID_VIDEO_FRAMES_TABLE = Table(
         C('is_config', CppOptional(CppInt32())),
         C('frame_timeline_vsync_id',
           CppOptional(CppInt64()),
-          cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE),
+          cpp_access=CppAccess.READ_AND_WRITE),
     ],
     tabledoc=TableDoc(
         doc='''
