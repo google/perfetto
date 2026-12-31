@@ -255,11 +255,13 @@ class AndroidDumpstateImporter
   SniffResult Sniff(const uint8_t* data, size_t size) const override {
     std::string start(reinterpret_cast<const char*>(data),
                       std::min<size_t>(size, kGuessTraceMaxLookahead));
-    return {base::StartsWith(start, "9,0,i,vers,") ||
-            base::StartsWith(
-                start,
-                "======================================================="
-                "=\n== dumpstate: ")};
+    static constexpr char kSeparator[] =
+        "========================================================";
+    return {
+        base::StartsWith(start, "9,0,i,vers,") ||
+        base::StartsWith(start, std::string(kSeparator) + "\n== dumpstate: ") ||
+        base::StartsWith(start,
+                         std::string(kSeparator) + "\r\n== dumpstate: ")};
   }
 
   base::StatusOr<std::unique_ptr<ChunkedTraceReader>> CreateReader(

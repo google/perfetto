@@ -32,8 +32,8 @@ class ChunkedLineReader : public ChunkedTraceReader {
   base::Status OnPushDataToSorter() final;
   void OnEventsFullyExtracted() final {}
 
-  // Called for each line in the input. Each line is terminated by a '\n'
-  // character. The new line character will be included the `line`.
+  // Called for each line in the input. The line terminator ('\n' or "\r\n") is
+  // not included in `line`.
   virtual base::Status ParseLine(base::StringView line) = 0;
 
   // Similar to `NotifyEndOfFile` but this also provides any leftovers. That

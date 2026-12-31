@@ -64,8 +64,14 @@ SpliceResult SpliceAtNewLine(TraceBlobView data) {
 }  // namespace
 
 base::Status ChunkedLineReader::OnLine(const TraceBlobView& data) {
-  return ParseLine(base::StringView(reinterpret_cast<const char*>(data.data()),
-                                    data.size()));
+  size_t size = data.size();
+  // Strip the '\r' of CRLF line endings so that no line consumer (e.g. section
+  // marker matching in dumpstate) has to deal with it.
+  if (size > 0 && data.data()[size - 1] == '\r') {
+    --size;
+  }
+  return ParseLine(
+      base::StringView(reinterpret_cast<const char*>(data.data()), size));
 }
 
 base::StatusOr<TraceBlobView> ChunkedLineReader::SpliceLoop(

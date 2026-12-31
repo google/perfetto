@@ -62,6 +62,27 @@ TEST(StreamingLineReaderTest, Tokenize) {
                                                  "e12", "f3456"}));
 }
 
+TEST(StreamingLineReaderTest, TokenizeCrLf) {
+  LineSink sink;
+  StreamingLineReader slr(sink.AppendLinesCallback());
+
+  slr.Tokenize("a12\r\nb3456\n\r\nc\r\r\n");
+  ASSERT_THAT(sink.GetLines(), ElementsAreArray({"a12", "b3456", "", "c\r"}));
+}
+
+TEST(StreamingLineReaderTest, CrLfSplitAcrossWrites) {
+  LineSink sink;
+  StreamingLineReader slr(sink.AppendLinesCallback());
+
+  char* w = slr.BeginWrite(9);
+  slr.EndWrite(static_cast<size_t>(base::SprintfTrunc(w, 9, "a12\r\nb3\r")));
+  ASSERT_THAT(sink.GetLines(), ElementsAreArray({"a12"}));
+
+  w = slr.BeginWrite(4);
+  slr.EndWrite(static_cast<size_t>(base::SprintfTrunc(w, 4, "\nc\n")));
+  ASSERT_THAT(sink.GetLines(), ElementsAreArray({"b3", "c"}));
+}
+
 TEST(StreamingLineReaderTest, BeginEndWrite) {
   LineSink sink;
   StreamingLineReader slr(sink.AppendLinesCallback());

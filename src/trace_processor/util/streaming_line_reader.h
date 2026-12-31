@@ -52,6 +52,8 @@ namespace perfetto::trace_processor::util {
 // 2. it won't output the last line unless it terminates with a \n. SS doesn't
 //    tell the difference between "foo\nbar" and "foo\nbar\n". This is
 //    fundamental for streaming, where we cannot tell upfront if we got the end.
+// 3. Lines can be terminated by either \n or \r\n. The terminator is not
+//    included in the line.
 class StreamingLineReader {
  public:
   // Note: the lifetime of the lines passed in the vector argument is valid only
