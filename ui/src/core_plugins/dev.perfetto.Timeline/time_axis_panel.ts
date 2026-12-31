@@ -16,7 +16,12 @@ import m from 'mithril';
 import {canvasClip} from '../../base/canvas_utils';
 import type {Size2D} from '../../base/geom';
 import {assertUnreachable} from '../../base/assert';
-import {Time, type time, formatDate} from '../../base/time';
+import {
+  formatDate,
+  getLocalTimezoneOffsetMins,
+  Time,
+  type time,
+} from '../../base/time';
 import {formatDuration} from '../../components/time_utils';
 import {TimeScale} from '../../base/time_scale';
 import {TimestampFormat} from '../../public/timeline';
@@ -74,6 +79,12 @@ export class TimeAxisPanel {
         return Time.toTimecode(start).toString(' ');
       case TimestampFormat.UTC:
         return this.formatStartAsWallClock(0);
+      case TimestampFormat.Local:
+        return this.formatStartAsWallClock(
+          getLocalTimezoneOffsetMins(
+            Time.toDate(start, this.trace.traceInfo.unixOffset),
+          ),
+        );
       case TimestampFormat.CustomTimezone:
         return this.formatStartAsWallClock(customTimezoneOffset);
       case TimestampFormat.TraceTz:
@@ -155,6 +166,7 @@ export class TimeAxisPanel {
     const fmt = this.trace.timeline.timestampFormat;
     switch (fmt) {
       case TimestampFormat.UTC:
+      case TimestampFormat.Local:
       case TimestampFormat.CustomTimezone:
       case TimestampFormat.TraceTz:
       case TimestampFormat.Timecode:

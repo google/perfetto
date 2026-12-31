@@ -460,7 +460,8 @@ function registerViewportTools(reg: ToolRegistry, trace: Trace): void {
         .optional()
         .describe(
           'Timestamp display format: timecode, traceNs, traceNsLocale, ' +
-            'seconds, milliseconds, microseconds, utc, customTimezone, traceTz.',
+            'seconds, milliseconds, microseconds, utc, local, ' +
+            'customTimezone, traceTz.',
         ),
       durationPrecision: z
         .nativeEnum(DurationPrecision)

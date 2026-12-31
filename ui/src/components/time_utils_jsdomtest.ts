@@ -16,7 +16,9 @@ import m from 'mithril';
 import {describe, expect, test} from 'vitest';
 import {ensureExists} from '../base/assert';
 import {Time} from '../base/time';
-import {renderIso8601Timestamp} from './time_utils';
+import {createFakeTraceImpl} from '../core/fake_trace_impl';
+import {DurationPrecision, TimestampFormat} from '../public/timeline';
+import {formatDuration, renderIso8601Timestamp} from './time_utils';
 
 function render(epochNs: bigint, tzOffMin = 0): string | undefined {
   const container = document.createElement('div');
@@ -104,5 +106,18 @@ describe('renderIso8601Timestamp', () => {
     );
     const outOfRange = 10_000_000_000_000_000n * 1_000_000n;
     expect(render(outOfRange)).toBe(outOfRange.toString());
+  });
+});
+
+describe('formatDuration', () => {
+  test('formats durations using durationPrecision in Local mode', () => {
+    const trace = createFakeTraceImpl();
+    trace.timeline.timestampFormat = TimestampFormat.Local;
+
+    trace.timeline.durationPrecision = DurationPrecision.Full;
+    expect(formatDuration(trace, 63_200_000_000n)).toBe('1m 3s 200ms');
+
+    trace.timeline.durationPrecision = DurationPrecision.HumanReadable;
+    expect(formatDuration(trace, 63_200_000_000n)).toBe('63.20s');
   });
 });

@@ -230,6 +230,7 @@ function renderTimestamp(
   const fmt = trace.timeline.timestampFormat;
   switch (fmt) {
     case TimestampFormat.UTC:
+    case TimestampFormat.Local:
     case TimestampFormat.TraceTz:
     case TimestampFormat.Timecode:
     case TimestampFormat.CustomTimezone:
