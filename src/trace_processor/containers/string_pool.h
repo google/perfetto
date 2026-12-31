@@ -50,6 +50,9 @@ class StringPool {
   // are the index of the Block in the pool, and the remaining 22 bits the
   // offset of the encoded string inside the pool.
   //
+  // Strings are stored in |large_strings_| if they are too big for a Block or
+  // if all the Blocks are full.
+  //
   // [31] [30:22] [21:0]
   //  |      |       |
   //  |      |       +---- offset in block (or LSB of large string index).
@@ -458,7 +461,8 @@ class StringPool {
   std::array<uint8_t*, kMaxBlockCount> block_end_ptrs_
       PERFETTO_GUARDED_BY(mutex_){};
 
-  // Any string that is too large to fit into a Block is stored separately
+  // Any string that is too large to fit into a Block, or which was added once
+  // all the Blocks were full, is stored separately.
   std::vector<std::pair<std::unique_ptr<char[]>, size_t>> large_strings_
       PERFETTO_GUARDED_BY(mutex_);
 

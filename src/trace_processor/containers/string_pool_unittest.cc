@@ -40,8 +40,19 @@ class StringPoolTest : public testing::Test {
   static constexpr size_t kNumBlockOffsetBits = StringPool::kNumBlockOffsetBits;
   static constexpr size_t kBlockIndexBitMask = StringPool::kBlockIndexBitMask;
   static constexpr size_t kBlockSizeBytes = StringPool::kBlockSizeBytes;
+  static constexpr uint32_t kMaxBlockCount = StringPool::kMaxBlockCount;
   static constexpr size_t kMinLargeStringSizeBytes =
       StringPool::kMinLargeStringSizeBytes;
+
+  // Pretends that all the blocks before the last one are full, as actually
+  // filling them needs 2GB of strings.
+  void SkipToLastBlock() {
+    StringPool::MaybeLockGuard guard{pool_.mutex_, pool_.should_acquire_mutex_};
+    uint32_t last = StringPool::kMaxBlockCount - 1;
+    pool_.block_index_ = last;
+    pool_.blocks_[last] = std::make_unique<uint8_t[]>(kBlockSizeBytes);
+    pool_.block_end_ptrs_[last] = pool_.blocks_[last].get();
+  }
 
   StringPool pool_;
 };
@@ -206,6 +217,37 @@ TEST_F(StringPoolTest, MaxSmallStringIdOnBlockBoundary) {
   StringPool::Id max_id = pool_.MaxSmallStringId();
   ASSERT_EQ(max_id.block_index(), 1u);
   ASSERT_EQ(max_id.block_offset(), 0u);
+}
+
+TEST_F(StringPoolTest, UsesLargeStringsWhenBlocksAreFull) {
+  static constexpr size_t kMetadataSize = 5;
+  static constexpr size_t kSize = kBlockSizeBytes / 8;
+  SkipToLastBlock();
+
+  // The eighth string would fill the block completely, which is not allowed.
+  std::vector<std::pair<StringPool::Id, std::string>> strings;
+  for (char c = 'a'; c < 'a' + 10; ++c) {
+    std::string str(kSize - kMetadataSize, c);
+    StringPool::Id id = pool_.InternString(base::StringView(str));
+    ASSERT_EQ(id.is_large_string(), c >= 'a' + 7);
+    strings.emplace_back(id, str);
+  }
+  ASSERT_TRUE(pool_.HasLargeString());
+
+  // Smaller strings can still use the space which is left.
+  StringPool::Id small = pool_.InternString("small");
+  ASSERT_FALSE(small.is_large_string());
+  strings.emplace_back(small, "small");
+
+  for (const auto& [id, str] : strings) {
+    ASSERT_EQ(pool_.Get(id), base::StringView(str));
+    ASSERT_EQ(pool_.InternString(base::StringView(str)), id);
+    ASSERT_EQ(pool_.GetId(base::StringView(str)), id);
+  }
+
+  StringPool::Id max_id = pool_.MaxSmallStringId();
+  ASSERT_EQ(max_id.block_index(), StringPoolTest::kMaxBlockCount - 1);
+  ASSERT_LT(small, max_id);
 }
 
 // Deterministic strings of varied lengths. Every 500th is large enough for the
