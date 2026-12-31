@@ -1383,7 +1383,9 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
   PERFETTO_DCHECK(clear_end <= size_);
 
   // This loop erases all the existing chunks in the clear range.
-  for (size_t off = wr_, next_off = 0; off < clear_end; off = next_off) {
+  // After the loop, |off| is the end of the last chunk visited.
+  size_t off = wr_;
+  for (size_t next_off = 0; off < clear_end; off = next_off) {
     if (PERFETTO_UNLIKELY(off >= used_size_)) {
       // This happens on the first round of writing, or after MaybeCompact()
       // shrinks |used_size_|, when there are no chunks in this range.
@@ -1434,21 +1436,15 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
     PERFETTO_DCHECK(chunk->is_padding());
   }
 
-  // Having consumed the packets above, this loop wipes out the contents of the
-  // chunks in a second pass.
-  for (size_t off = wr_; off < clear_end && off < used_size_;) {
-    TBChunk* chunk = GetTBChunkAt(off);
-    PERFETTO_DCHECK(chunk->is_padding());
-    size_t chunk_end = off + chunk->outer_size();
-    if (clear_end > off && clear_end < chunk_end) {
-      PERFETTO_DCHECK(chunk_end - clear_end >= sizeof(TBChunk));
-      // Create a zero padding chunk at the end.
-      TBChunk* pad_chunk =
-          CreateTBChunk(clear_end, chunk_end - clear_end - sizeof(TBChunk));
-      stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
-                                       pad_chunk->outer_size());
-    }
-    off += chunk->outer_size();
+  // If the last chunk in the range extends past |clear_end|, turn its
+  // leftover tail into a padding chunk, so that buffer-order walks stay
+  // contiguous.
+  if (off > clear_end) {
+    PERFETTO_DCHECK(off - clear_end >= sizeof(TBChunk));
+    TBChunk* pad_chunk =
+        CreateTBChunk(clear_end, off - clear_end - sizeof(TBChunk));
+    stats_.set_padding_bytes_written(stats_.padding_bytes_written() +
+                                     pad_chunk->outer_size());
   }
 }
 
