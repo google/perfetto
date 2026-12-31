@@ -162,6 +162,15 @@ std::optional<NameId> SourceQualifier(Translator* t,
 base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
                                                             uint32_t source) {
   const auto* n = Node<SyntaqlitePerfettoPipeSource>(t->parser(), source);
+  // `&N` only appears in the SQL written for a pipeline nested in SQL.
+  if (IsSpanPresent(n->arg)) {
+    return t->SourceForNode(source).AddTraceback(
+        0, base::ErrStatus("&%s cannot be written in SQL",
+                           SpanText(t->parser(), n->arg).c_str()));
+  }
+  if (n->is_call == SYNTAQLITE_BOOL_TRUE) {
+    return t->Unsupported(source, "reading a table function");
+  }
   if (IsSubpipeline(t, *n)) {
     ASSIGN_OR_RETURN(Builder::ScanResult sub,
                      t->TranslateSubpipeline(n->select));

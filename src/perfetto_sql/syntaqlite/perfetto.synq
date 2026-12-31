@@ -272,19 +272,30 @@ node PerfettoPragmaStmt {
 
 // ---------- Pipelines ----------
 
-// What a pipeline starts from: a table, or a subquery in parentheses.
+// What a pipeline starts from: a table, a table function called with `args`,
+// a subquery in parentheses, or `&N`, the Nth relation passed to a pipeline
+// nested in SQL, which only appears in the SQL written for it.
 node PerfettoPipeSource {
   table_name: inline SyntaqliteTextSpan
   schema: inline SyntaqliteTextSpan
   select: index Select
   alias: index Name
+  arg: inline SyntaqliteTextSpan
+  arg_columns: index PerfettoPipeNameList
+  is_call: inline Bool
+  args: index ExprList
 
   fmt {
     if_set(select) {
       group { "(" nest { softline child(select) } softline ")" }
     } else {
-      if_span(schema) { span(schema) "." }
-      span(table_name)
+      if_span(arg) {
+        "&" span(arg) "(" child(arg_columns) ")"
+      } else {
+        if_span(schema) { span(schema) "." }
+        span(table_name)
+        if_flag(is_call) { "(" child(args) ")" }
+      }
     }
     if_set(alias) { space "AS" space child(alias) }
   }
