@@ -125,6 +125,8 @@ declare_args() {
     _target_triplet = "i686-apple-darwin"
   } else if (target_os == "mac" && target_cpu == "arm64") {
     _target_triplet = "aarch64-apple-darwin"
+  } else if (target_os == "win" && target_cpu == "arm64") {
+    _target_triplet = "aarch64-pc-windows-msvc"
   } else if (target_os == "linux" && target_cpu == "arm64") {
     _target_triplet = "aarch64-linux-gnu"
     _default_target_sysroot =
@@ -424,36 +426,151 @@ gcc_like_toolchain("gcc_like") {
                                  ])
 }
 
-gcc_like_toolchain("gcc_like_host") {
-  cpu = host_cpu
-  os = host_os
-  ar = ar
-  cc = cc
-  cxx = cxx
-  linker = linker
-  strip = strip
-  sysroot = sysroot
-  gcc_toolchain = gcc_toolchain
-  external_cflags = string_join(" ",
-                                [
-                                  extra_cflags,
-                                  extra_host_cflags,
-                                ])
-  external_cxxflags = string_join(" ",
+if (is_win_host) {
+  # On Windows hosts, use MSVC toolchain for host tools
+  toolchain("gcc_like_host") {
+    lib_switch = ""
+    lib_dir_switch = "/LIBPATH:"
+    sys_lib_flags = string_join(" ", win_msvc_sys_lib_flags)
+    
+    # When using clang on Windows, we need to explicitly tell it what architecture to target
+    # because clang.exe might be running under emulation (e.g., x64 clang on ARM64 Windows)
+    _host_target_flag = ""
+    if (is_clang) {
+      if (host_cpu == "x64") {
+        _host_target_flag = "--target=x86_64-pc-windows-msvc"
+      } else if (host_cpu == "arm64") {
+        _host_target_flag = "--target=aarch64-pc-windows-msvc"
+      }
+    }
+    
+    external_cflags = string_join(" ",
                                   [
-                                    extra_cxxflags,
-                                    extra_host_cxxflags,
+                                    _host_target_flag,
+                                    extra_cflags,
+                                    extra_host_cflags,
                                   ])
-  external_asmflags = string_join(" ",
+
+    tool("cc") {
+      precompiled_header_type = "msvc"
+      pdbname = "{{target_out_dir}}/{{label_name}}_c.pdb"
+      command = "$cc_wrapper $cc /nologo /showIncludes /FC {{defines}} {{include_dirs}} {{cflags}} {{cflags_c}} ${external_cflags} /c {{source}} /Fo{{output}} /Fd\"$pdbname\" /guard:cf /ZH:SHA_256"
+      depsformat = "msvc"
+      outputs =
+          [ "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.obj" ]
+      description = "compile {{source}}"
+    }
+
+    tool("cxx") {
+      precompiled_header_type = "msvc"
+      pdbname = "{{target_out_dir}}/{{label_name}}_c.pdb"
+      command = "$cc_wrapper $cxx /nologo /showIncludes /FC {{defines}} {{include_dirs}} {{cflags}} {{cflags_cc}} ${external_cflags} /c {{source}} /Fo{{output}} /Fd\"$pdbname\" /guard:cf /ZH:SHA_256"
+      depsformat = "msvc"
+      outputs =
+          [ "{{source_out_dir}}/{{target_output_name}}.{{source_name_part}}.obj" ]
+      description = "compile {{source}}"
+    }
+
+    tool("alink") {
+      rspfile = "{{output}}.rsp"
+      command = "$linker /lib /nologo /ignore:4221 {{arflags}} /OUT:{{output}} @$rspfile"
+      outputs = [
+        "{{root_out_dir}}/{{target_output_name}}{{output_extension}}",
+      ]
+      default_output_extension = ".lib"
+      default_output_dir = "{{target_out_dir}}"
+      rspfile_content = "{{inputs_newline}}"
+      description = "link {{output}}"
+    }
+
+    tool("solink") {
+      dllname = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+      libname = "${dllname}.lib"
+      pdbname = "${dllname}.pdb"
+      rspfile = "${dllname}.rsp"
+      command = "$linker /nologo /IMPLIB:$libname ${sys_lib_flags} /DLL /OUT:$dllname /PDB:$pdbname @$rspfile"
+      outputs = [
+        dllname,
+        libname,
+        pdbname,
+      ]
+      default_output_extension = ".dll"
+      default_output_dir = "{{root_out_dir}}"
+      link_output = libname
+      depend_output = libname
+      runtime_outputs = [
+        dllname,
+        pdbname,
+      ]
+      restat = true
+      rspfile_content = "{{inputs_newline}} {{libs}} {{solibs}} {{ldflags}}"
+      description = "link {{output}}"
+    }
+
+    tool("link") {
+      exename = "{{root_out_dir}}/{{target_output_name}}{{output_extension}}"
+      pdbname = "$exename.pdb"
+      rspfile = "$exename.rsp"
+      command = "$linker /nologo /guard:cf /DYNAMICBASE /OUT:$exename ${sys_lib_flags} /DEBUG /PDB:$pdbname @$rspfile"
+      default_output_extension = ".exe"
+      default_output_dir = "{{root_out_dir}}"
+      outputs = [
+        exename,
+        pdbname,
+      ]
+      rspfile_content = "{{inputs_newline}} {{libs}} {{solibs}} {{ldflags}}"
+      description = "link {{output}}"
+    }
+
+    tool("stamp") {
+      command = "cmd /c type nul > \"{{output}}\""
+      description = "stamp {{output}}"
+    }
+
+    tool("copy") {
+      cp_py = rebase_path("../cp.py")
+      command = "cmd.exe /c python \"$cp_py\" {{source}} {{output}}"
+      description = "copy {{source}} {{output}}"
+    }
+
+    toolchain_args = {
+      current_cpu = host_cpu
+      current_os = host_os
+      is_clang = is_clang
+    }
+  }
+} else {
+  gcc_like_toolchain("gcc_like_host") {
+    cpu = host_cpu
+    os = host_os
+    ar = ar
+    cc = cc
+    cxx = cxx
+    linker = linker
+    strip = strip
+    sysroot = sysroot
+    gcc_toolchain = gcc_toolchain
+    external_cflags = string_join(" ",
                                   [
-                                    extra_asmflags,
-                                    extra_host_asmflags,
+                                    extra_cflags,
+                                    extra_host_cflags,
                                   ])
-  external_ldflags = string_join(" ",
-                                 [
-                                   extra_ldflags,
-                                   extra_host_ldflags,
-                                 ])
+    external_cxxflags = string_join(" ",
+                                    [
+                                      extra_cxxflags,
+                                      extra_host_cxxflags,
+                                    ])
+    external_asmflags = string_join(" ",
+                                    [
+                                      extra_asmflags,
+                                      extra_host_asmflags,
+                                    ])
+    external_ldflags = string_join(" ",
+                                   [
+                                     extra_ldflags,
+                                     extra_host_ldflags,
+                                   ])
+  }
 }
 
 # The 32 and 64 bit wasm toolchains are configured identically, but differ in
@@ -488,8 +605,21 @@ toolchain("msvc") {
   lib_switch = ""
   lib_dir_switch = "/LIBPATH:"
   sys_lib_flags = string_join(" ", win_msvc_sys_lib_flags)
+  
+  # When using clang on Windows, we need to explicitly tell it what architecture to target
+  # because clang.exe might be running under emulation (e.g., x64 clang on ARM64 Windows)
+  _target_flag = ""
+  if (is_clang) {
+    if (target_cpu == "x64") {
+      _target_flag = "--target=x86_64-pc-windows-msvc"
+    } else if (target_cpu == "arm64") {
+      _target_flag = "--target=aarch64-pc-windows-msvc"
+    }
+  }
+  
   external_cflags = string_join(" ",
                                 [
+                                  _target_flag,
                                   extra_cflags,
                                   extra_host_cflags,
                                 ])
