@@ -497,22 +497,9 @@ void ChunkSeqReader::ConsumeFragment(TBChunk* chunk, Frag* frag) {
   }
 }
 
-// Tries to reassemble the packet following the chunks in sequence order (by
-// cloning the ChunkSeqIterator). If there is a data loss, it consumes anyways
-// the fragments. If there isn't enough data, leaves the fragments untouched.
 ChunkSeqReader::FragReassemblyOutcome
-ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
-                                           Frag* initial_frag) {
-  PERFETTO_DCHECK(initial_frag->type == Frag::kFragBegin);
+ChunkSeqReader::CollectContinuationFragments(FragList* out_frags) {
   TBChunk* initial_chunk = seq_iter_.chunk();
-
-  struct FragAndChunk {
-    FragAndChunk(Frag f, TBChunk* c) : frag(std::move(f)), chunk(c) {}
-    Frag frag;
-    TBChunk* chunk;
-  };
-  base::SmallVector<FragAndChunk, 8> frags;
-  frags.emplace_back(*initial_frag, initial_chunk);
   ChunkSeqIterator chunk_iter = seq_iter_;  // Make copy.
 
   // Iterate over chunks using the linked list, unless the chunk needs patching
@@ -564,11 +551,11 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
 
     const auto& frag_type = frag->type;
     if (frag_type == Frag::kFragContinue) {
-      frags.emplace_back(*frag, next_chunk);
+      out_frags->emplace_back(*frag, next_chunk);
       continue;
     }
     if (frag_type == Frag::kFragEnd) {
-      frags.emplace_back(*frag, next_chunk);
+      out_frags->emplace_back(*frag, next_chunk);
 
       outcome.result = FragReassemblyResult::kSuccess;
       break;
@@ -584,6 +571,21 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
     outcome.reason = DataLossReason::DATA_LOSS_REASSEMBLY_BROKEN_CHAIN;
     break;
   }  // for (chunk in list)
+  return outcome;
+}
+
+// Tries to reassemble the packet following the chunks in sequence order (by
+// cloning the ChunkSeqIterator). If there is a data loss, it consumes anyways
+// the fragments. If there isn't enough data, leaves the fragments untouched.
+ChunkSeqReader::FragReassemblyOutcome
+ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
+                                           Frag* initial_frag) {
+  PERFETTO_DCHECK(initial_frag->type == Frag::kFragBegin);
+  TBChunk* initial_chunk = seq_iter_.chunk();
+
+  FragList frags;
+  frags.emplace_back(*initial_frag, initial_chunk);
+  FragReassemblyOutcome outcome = CollectContinuationFragments(&frags);
 
   const auto& res = outcome.result;
   for (FragAndChunk& fc : frags) {
@@ -599,6 +601,78 @@ ChunkSeqReader::ReassembleFragmentedPacket(TracePacket* out_packet,
     }
   }
   return outcome;
+}
+
+void ChunkSeqReader::ConsumeContinuationFragments() {
+  FragList frags;
+  FragReassemblyOutcome reassembly = CollectContinuationFragments(&frags);
+  for (FragAndChunk& fc : frags) {
+    ConsumeFragment(fc.chunk, &fc.frag);
+  }
+
+  if (reassembly.result == FragReassemblyResult::kSuccess) {
+    buf_->stats_.set_readaheads_succeeded(buf_->stats_.readaheads_succeeded() +
+                                          1);
+  } else {
+    buf_->stats_.set_readaheads_failed(buf_->stats_.readaheads_failed() + 1);
+    if (reassembly.result == FragReassemblyResult::kDataLoss) {
+      seq_->AddDataLoss(reassembly.reason);
+    }
+  }
+}
+
+void ChunkSeqReader::EraseChunksInSeqOrder() {
+  PERFETTO_DCHECK(mode_ == kEraseMode);
+  for (;;) {
+    PERFETTO_DCHECK(!iter_->is_padding());
+    if (PERFETTO_UNLIKELY(iter_->flags & kChunkLossBefore)) {
+      seq_->AddDataLoss(DataLossReason::DATA_LOSS_READ_GAP);
+    }
+
+    // This chunk starts with the tail of a packet from a previous chunk. If
+    // that tail is still unread, nobody consumed it while reassembling the
+    // packet, so its kFragBegin is lost. Report it as an orphan (as
+    // ReadNextPacketInSeqOrder() does).
+    if (PERFETTO_UNLIKELY((iter_->flags & kFirstPacketContFromPrevChunk) &&
+                          iter_->unread_payload_off() == 0)) {
+      if (std::optional<Frag> frag = frag_iter_.NextFragmentInChunk()) {
+        PERFETTO_DCHECK(frag->type == Frag::kFragContinue ||
+                        frag->type == Frag::kFragEnd);
+        seq_->AddDataLoss(DataLossReason::DATA_LOSS_ORPHAN_CONTINUATION);
+        ConsumeFragment(iter_, &*frag);
+      }
+    }
+
+    // Anything still unread in this chunk is lost, so count the chunk as
+    // overwritten. We don't tokenize it, because nobody needs its packets.
+    if (iter_->payload_avail > 0) {
+      buf_->stats_.set_chunks_overwritten(buf_->stats_.chunks_overwritten() +
+                                          1);
+      buf_->stats_.set_bytes_overwritten(buf_->stats_.bytes_overwritten() +
+                                         iter_->outer_size());
+      // If the last packet continues in later chunks, consume those fragments
+      // too, because otherwise they would show up as orphans later.
+      if (iter_->flags & kLastPacketContOnNextChunk) {
+        ConsumeContinuationFragments();
+      }
+      seq_->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
+    }
+
+    if (PERFETTO_UNLIKELY(iter_->flags & kChunkWriterAbortAfter)) {
+      seq_->AddDataLoss(DataLossReason::DATA_LOSS_WRITER_ABORT);
+    }
+
+    const bool end_reached = iter_ == end_;
+    seq_iter_.EraseCurrentChunk();
+    if (PERFETTO_LIKELY(end_reached))
+      return;
+    TBChunk* next_chunk = seq_iter_.NextChunkInSequence();
+    if (!next_chunk)
+      return;
+    iter_ = next_chunk;
+    frag_iter_ = FragIterator(next_chunk);
+    ReportReadGapBeforeChunk();
+  }
 }
 
 }  // namespace internal
@@ -1403,34 +1477,33 @@ void TraceBufferV2::DeleteNextChunksFor(size_t bytes_to_clear) {
     // If the last fragment continues in the next chunk, reads that as well
     // (but then stops and doesn't read fully the subsequent chunk).
     ChunkSeqReader csr(this, chunk, ChunkSeqReader::kEraseMode);
-    bool has_cleared_unconsumed_fragments = false;
-    for (;;) {
-      // If we have ProtoVMs, we need to readout each packet and pass to
-      // protovm. If not, we still need to do reads, but without having to
-      // accumulated data in a packet.
-      TracePacket* maybe_packet = nullptr;
-      if (!protovms_.empty() && !csr.seq()->is_smb_v2) {
+    if (!protovms_.empty() && !csr.seq()->is_smb_v2 &&
+        protovms_.HasProducer(csr.seq()->properties.producer_id_trusted)) {
+      bool has_cleared_unconsumed_fragments = false;
+      for (;;) {
         overwritten_packet_.Clear();
-        maybe_packet = &overwritten_packet_;
-      }
-      if (!csr.ReadNextPacketInSeqOrder(maybe_packet)) {
-        break;
-      }
-      if (maybe_packet) {
+        if (!csr.ReadNextPacketInSeqOrder(&overwritten_packet_)) {
+          break;
+        }
         protovms_.MaybeProcessOverwrittenPacket(
-            *maybe_packet, csr.seq()->properties.producer_id_trusted);
+            overwritten_packet_, csr.seq()->properties.producer_id_trusted);
+        has_cleared_unconsumed_fragments = true;
       }
-      has_cleared_unconsumed_fragments = true;
-    }
 
-    // In future this branch should become "&& !protovm_has_consumed_packet"
-    // We shouldn't report a data loss if ProtoVM merged the outgoing packet.
-    if (has_cleared_unconsumed_fragments) {
-      csr.seq()->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
+      // In future this branch should become "&& !protovm_has_consumed_packet"
+      // We shouldn't report a data loss if ProtoVM merged the outgoing packet.
+      if (has_cleared_unconsumed_fragments) {
+        csr.seq()->AddDataLoss(DataLossReason::DATA_LOSS_OVERWRITE);
+      }
+    } else {
+      // No ProtoVM needs this sequence's packets, so we can erase the chunks
+      // without parsing them.
+      csr.EraseChunksInSeqOrder();
     }
 
     // ChunkSeqReader(kEraseMode) must delete the chunk once
-    // ReadNextPacketInSeqOrder() returns false.
+    // ReadNextPacketInSeqOrder() returns false or EraseChunksInSeqOrder()
+    // returns.
     PERFETTO_DCHECK(chunk->is_padding());
   }
 

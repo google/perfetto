@@ -201,11 +201,12 @@ struct Frag {
 // iteration.
 // It deals with untrusted data, detecting malformed / out of bounds scenarios.
 // It does not alter the state of the buffer.
-// This is used in three places:
+// This is used in four places:
 // - In CopyChunkUntrusted(): to tokenize the fragments and figure out the
 //   "effective" size of the chunk, to get rid of chunk padding.
 // - In ChunkSeqReader::ReadNextPacket(): for the main read logic.
-// - In ReassembleFragmentedPacket(): for the fragment reassembly logic.
+// - In CollectContinuationFragments(): for the fragment reassembly logic.
+// - In EraseChunksInSeqOrder(): to consume an orphan continuation fragment.
 class FragIterator {
  public:
   explicit FragIterator(TBChunk* chunk)
@@ -281,6 +282,13 @@ class ChunkSeqIterator {
 // on.
 // When doing so it just consumes the fragment required for reassembly and
 // leaves the other packets in the chunk untouched, to preserve global FIFOness.
+//
+// In kEraseMode there are two ways to consume the chunks:
+// - ReadNextPacketInSeqOrder(), for producers with a ProtoVM. It parses every
+//   packet, because ProtoVM needs to see them in order.
+// - EraseChunksInSeqOrder(), for all other producers. Nobody needs their
+//   packets, so it skips the ones in the middle of a chunk, as TraceBufferV1
+//   does.
 class ChunkSeqReader {
  public:
   enum Mode {
@@ -291,6 +299,13 @@ class ChunkSeqReader {
   ChunkSeqReader(TraceBufferV2*, TBChunk*, Mode);
 
   bool ReadNextPacketInSeqOrder(TracePacket*);
+
+  // Erases the chunks of this sequence up to and including the chunk passed
+  // to the ctor, without parsing their packets. If the last packet continues
+  // in later chunks, it consumes those fragments too, so that they don't show
+  // up as orphans later. Only valid in kEraseMode.
+  // Called by DeleteNextChunksFor() for producers without a ProtoVM.
+  void EraseChunksInSeqOrder();
   TBChunk* end() { return end_; }
   TBChunk* iter() { return iter_; }
   SequenceState* seq() { return seq_; }
@@ -309,8 +324,27 @@ class ChunkSeqReader {
     FragReassemblyResult result = FragReassemblyResult::kNotEnoughData;
     uint32_t reason = 0;
   };
+  struct FragAndChunk {
+    FragAndChunk(Frag f, TBChunk* c) : frag(std::move(f)), chunk(c) {}
+    Frag frag;
+    TBChunk* chunk;
+  };
+  using FragList = base::SmallVector<FragAndChunk, 8>;
+
+  // Follows the packet that continues past seq_iter_.chunk() and appends its
+  // kFragContinue/kFragEnd fragments to |out_frags|. It does not consume
+  // them, so that each caller (ReassembleFragmentedPacket() and
+  // ConsumeContinuationFragments()) can decide what to do with them.
+  FragReassemblyOutcome CollectContinuationFragments(FragList* out_frags);
+  // Reassembles the fragmented packet that starts at |initial_frag| into
+  // |out_packet|, using CollectContinuationFragments() to find the rest.
   FragReassemblyOutcome ReassembleFragmentedPacket(TracePacket* out_packet,
                                                    Frag* initial_frag);
+  // Called by EraseChunksInSeqOrder(). Consumes the fragments of |iter_|'s
+  // last packet that continue in later chunks, and records the readahead
+  // stats and any data loss, as ReadNextPacketInSeqOrder() does when
+  // reassembly fails.
+  void ConsumeContinuationFragments();
   void ReportReadGapBeforeChunk();
   void ConsumeFragment(TBChunk*, Frag*);
 
