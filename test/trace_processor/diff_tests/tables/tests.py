@@ -284,6 +284,7 @@ class Tables(TestSuite):
               machine: "x86_64"
               release: "22.6.0"
             }
+            page_size: 16384
             system_ram_bytes: 126598774784
           }
           trusted_uid: 158158
@@ -295,13 +296,14 @@ class Tables(TestSuite):
               WHERE name IN (
                   "system_name", "system_version", "system_machine",
                   "system_release", "timezone_off_mins", "system_ram_bytes",
-                  "system_ram_gb")
+                  "system_ram_gb", "system_page_size_bytes")
               ORDER BY name
         """,
         out=Csv(r"""
                 "name","val"
                 "system_machine","x86_64"
                 "system_name","Darwin"
+                "system_page_size_bytes",16384
                 "system_ram_bytes",126598774784
                 "system_ram_gb",127
                 "system_release","22.6.0"

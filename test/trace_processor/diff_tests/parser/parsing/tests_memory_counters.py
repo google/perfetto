@@ -142,6 +142,36 @@ class ParsingMemoryCounters(TestSuite):
         "mem.ion_change",1234,100.000000
         """))
 
+  def test_buddy_info_page_size(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet { system_info { page_size: 16384 } }
+        # Only names the machine: must not reset its page size.
+        packet { system_info { machine_name: "host" } }
+        packet {
+          timestamp: 1000
+          sys_stats { buddy_info { node: "0" zone: "DMA" order_pages: 7 } }
+        }
+        # No SystemInfo for this machine: assume 4 KiB pages.
+        packet {
+          machine_id: 1001
+          timestamp: 1000
+          sys_stats { buddy_info { node: "0" zone: "DMA" order_pages: 5 } }
+        }
+        """),
+        query="""
+        SELECT t.name, t.machine_id, c.value
+        FROM counter c
+        JOIN track t ON c.track_id = t.id
+        WHERE t.type = 'buddyinfo'
+        ORDER BY t.machine_id;
+        """,
+        out=Csv("""
+        "name","machine_id","value"
+        "mem.buddyinfo[0][DMA][16 kB]",0,7.000000
+        "mem.buddyinfo[0][DMA][4 kB]",1,5.000000
+        """))
+
   def test_slab_info(self):
     return DiffTestBlueprint(
         trace=DataPath('poll_slabinfo.pb'),

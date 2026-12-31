@@ -101,7 +101,8 @@ class SystemProbesParser {
   std::vector<const char*> meminfo_strs_;
   std::vector<const char*> vmstat_strs_;
 
-  uint32_t page_size_ = 0;
+  // 4 KiB unless SystemInfo says otherwise.
+  uint32_t page_size_ = 4096;
 
   struct DiskStatState {
     int64_t prev_read_amount = -1;
