@@ -138,12 +138,14 @@ ModuleResult StatsdModule::TokenizePacket(const TokenizePacketArgs& args) {
   auto it_timestamps = atoms_wrapper.timestamp_nanos();
   for (auto it = atoms_wrapper.atom(); it; ++it) {
     int64_t atom_timestamp;
+    bool ts_inferred = false;
 
     if (it_timestamps) {
       atom_timestamp = *it_timestamps++;
     } else {
       context_->stats_tracker->IncrementStats(stats::atom_timestamp_missing);
       atom_timestamp = args.ts;
+      ts_inferred = !args.decoder.has_timestamp();
     }
 
     TraceBlobView tbv =
@@ -154,8 +156,14 @@ ModuleResult StatsdModule::TokenizePacket(const TokenizePacketArgs& args) {
           statsd->AppendBytes(StatsdAtom::kAtomFieldNumber, (*it).data,
                               (*it).size);
         });
-    module_context_->trace_packet_stream->Push(
-        atom_timestamp, TracePacketData{std::move(tbv), args.state});
+    TracePacketData data{std::move(tbv), args.state};
+    if (ts_inferred) {
+      module_context_->trace_packet_stream->PushWithInferredTimestamp(
+          atom_timestamp, std::move(data));
+    } else {
+      module_context_->trace_packet_stream->Push(atom_timestamp,
+                                                 std::move(data));
+    }
   }
 
   return ModuleResult::Handled();

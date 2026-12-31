@@ -148,8 +148,8 @@ class SpeStream : public AuxDataStream {
     }
 
     if (!perf_time) {
-      record_stream_->Push(context_->sorter->max_timestamp(),
-                           std::move(record));
+      record_stream_->PushWithInferredTimestamp(
+          context_->sorter->max_timestamp(), std::move(record));
       return;
     }
 

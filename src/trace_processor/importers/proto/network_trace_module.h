@@ -63,7 +63,8 @@ class NetworkTraceModule : public ProtoImporterModule {
   // Pushes a serialized TracePacket to the sorter.
   void PushPacketBufferForSort(int64_t timestamp,
                                TraceBlobView tbv,
-                               RefPtr<PacketSequenceStateGeneration> state);
+                               RefPtr<PacketSequenceStateGeneration> state,
+                               bool ts_inferred);
 
   StringId GetIpProto(::android::net::connectivity::tracing::pbzero::
                           NetworkPacketEvent::Decoder& evt);

@@ -131,6 +131,7 @@ ModuleResult AndroidProbesModule::TokenizePacket(
     for (auto it = evt.energy_data(); it; ++it) {
       protos::pbzero::PowerRails::EnergyData::Decoder data(*it);
       int64_t actual_ts;
+      bool ts_inferred = false;
       if (data.has_timestamp_ms()) {
         // timestamp_ms is always in boottime per protobuf spec.
         int64_t ts_ns = static_cast<int64_t>(data.timestamp_ms()) * 1000000;
@@ -144,6 +145,7 @@ ModuleResult AndroidProbesModule::TokenizePacket(
         actual_ts = *trace_ts;
       } else {
         actual_ts = args.ts;
+        ts_inferred = !args.decoder.has_timestamp();
       }
 
       TraceBlobView tbv =
@@ -160,8 +162,14 @@ ModuleResult AndroidProbesModule::TokenizePacket(
             energy->set_timestamp_ms(
                 static_cast<uint64_t>(actual_ts / 1000000));
           });
-      module_context_->trace_packet_stream->Push(
-          actual_ts, TracePacketData{std::move(tbv), args.state});
+      TracePacketData packet_data{std::move(tbv), args.state};
+      if (ts_inferred) {
+        module_context_->trace_packet_stream->PushWithInferredTimestamp(
+            actual_ts, std::move(packet_data));
+      } else {
+        module_context_->trace_packet_stream->Push(actual_ts,
+                                                   std::move(packet_data));
+      }
     }
     return ModuleResult::Handled();
   }
