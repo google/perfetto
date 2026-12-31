@@ -73,8 +73,11 @@ export class TrackManagerImpl implements TrackManager {
   // Current state of the track filters.
   readonly filters = new TrackFilterStateImpl();
 
-  registerTrack(trackDesc: Track): Disposable {
-    return this.tracks.register(new TrackWrapperImpl(trackDesc));
+  registerTrack(trackDesc: Track, opts?: {overwrite?: boolean}): Disposable {
+    return this.tracks.register(
+      new TrackWrapperImpl(trackDesc),
+      opts?.overwrite,
+    );
   }
 
   registerOverlay(overlay: Overlay): Disposable {

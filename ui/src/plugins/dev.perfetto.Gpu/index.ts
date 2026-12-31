@@ -18,12 +18,23 @@ import type {Trace} from '../../public/trace';
 import {COUNTER_TRACK_KIND, SLICE_TRACK_KIND} from '../../public/track_kinds';
 import {getMachineCount, getTrackName} from '../../public/utils';
 import {TrackNode} from '../../public/workspace';
-import {NUM, NUM_NULL, STR, STR_NULL} from '../../trace_processor/query_result';
+import {
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+  STR,
+  STR_NULL,
+} from '../../trace_processor/query_result';
 import {createPerfettoTable} from '../../trace_processor/sql_utils';
+import ProcessThreadGroupsPlugin from '../dev.perfetto.ProcessThreadGroups';
 import StandardGroupsPlugin from '../dev.perfetto.StandardGroups';
 import TraceProcessorTrackPlugin from '../dev.perfetto.TraceProcessorTrack';
 import {TraceProcessorCounterTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_counter_track';
 import {createTraceProcessorSliceTrack} from '../dev.perfetto.TraceProcessorTrack/trace_processor_slice_track';
+import {
+  type GpuDescriptorTargets,
+  loadGpuDescriptorTargets,
+} from './gpu_track_targets';
 
 // GPU frequency track that converts kHz values to Hz so that the generic
 // counter renderer produces correct SI-prefixed labels (e.g. "2 GHz").
@@ -158,6 +169,7 @@ export default class GpuPlugin implements PerfettoPlugin {
   static readonly dependencies = [
     StandardGroupsPlugin,
     TraceProcessorTrackPlugin,
+    ProcessThreadGroupsPlugin,
   ];
 
   private groups = new Map<string, TrackNode>();
@@ -170,13 +182,16 @@ export default class GpuPlugin implements PerfettoPlugin {
     `);
     this.gpuCount = gpuCountResult.firstRow({cnt: NUM}).cnt;
     this.numMachines = await getMachineCount(ctx.engine);
+    const stagedTargets = await loadGpuDescriptorTargets(ctx, this.numMachines);
 
-    await this.addGpuFreq(ctx);
-    await this.addCounters(ctx);
-    await this.addSlices(ctx);
+    await this.addGpuFreq(ctx, stagedTargets.targets);
+    await this.addCounters(ctx, stagedTargets.targets);
+    await this.addSlices(ctx, stagedTargets.targets);
+
+    stagedTargets.completeTraceLoad();
   }
 
-  private async addGpuFreq(ctx: Trace) {
+  private async addGpuFreq(ctx: Trace, gpuTargets: GpuDescriptorTargets) {
     const result = await ctx.engine.query(`
       select
         gct.id,
@@ -224,19 +239,26 @@ export default class GpuPlugin implements PerfettoPlugin {
 
     if (tracks.length === 0) return;
 
-    const gpuGroup = this.getGpuGroup(ctx);
-
-    // Only create a sub-group if there's more than one track.
-    let parent: TrackNode;
-    if (tracks.length > 1) {
-      parent = this.getGroupByName(gpuGroup, 'Frequency', null);
-    } else {
-      parent = gpuGroup;
+    const unmatchedCount = tracks.filter(
+      ({gpu}) => gpuTargets.getGpuNode(gpu.ugpu) === undefined,
+    ).length;
+    let unmatchedParent: TrackNode | undefined;
+    if (unmatchedCount > 0) {
+      const gpuGroup = this.getGpuGroup(ctx);
+      // Only create a sub-group if there's more than one track.
+      unmatchedParent =
+        unmatchedCount > 1
+          ? this.getGroupByName(gpuGroup, 'Frequency', null)
+          : gpuGroup;
     }
 
     for (const {id, gpu} of tracks) {
+      const gpuNode = gpuTargets.getGpuNode(gpu.ugpu);
       const uri = `/gpu_frequency_${gpu.ugpu}`;
-      const name = `${gpu.displayName} Frequency${gpu.maybeMachineLabel()}`;
+      const name =
+        gpuNode !== undefined
+          ? 'Frequency'
+          : `${gpu.displayName} Frequency${gpu.maybeMachineLabel()}`;
       ctx.tracks.registerTrack({
         uri,
         tags: {
@@ -245,11 +267,11 @@ export default class GpuPlugin implements PerfettoPlugin {
         },
         renderer: new GpuFreqTrack(ctx, uri, id, name),
       });
-      parent.addChildInOrder(
+      (gpuNode ?? unmatchedParent!).addChildInOrder(
         new TrackNode({
           uri,
           name,
-          sortOrder: gpu.sortOrder,
+          sortOrder: gpuNode !== undefined ? 0 : gpu.sortOrder,
         }),
       );
     }
@@ -263,11 +285,23 @@ export default class GpuPlugin implements PerfettoPlugin {
 
   private addToGpuGroup(
     ctx: Trace,
+    gpuTargets: GpuDescriptorTargets,
     group: string | undefined,
     groupSortOrder: number | undefined,
     gpu: Gpu | null,
     track: TrackNode,
   ) {
+    const gpuNode = gpu !== null ? gpuTargets.getGpuNode(gpu.ugpu) : undefined;
+    if (gpu !== null && gpuNode !== undefined) {
+      this.getGroupByName(
+        gpuNode,
+        group,
+        `ugpu_${gpu.ugpu}`,
+        groupSortOrder,
+      ).addChildInOrder(track);
+      return;
+    }
+
     const gpuGroup = this.getGpuGroup(ctx);
 
     if (gpu !== null && group !== undefined && this.gpuCount > 1) {
@@ -312,8 +346,11 @@ export default class GpuPlugin implements PerfettoPlugin {
     if (groupNode) {
       return groupNode;
     }
+    const uri = scopeId?.startsWith('ugpu_')
+      ? `/${scopeId}_${group}`
+      : `/${group}`;
     const newGroup = new TrackNode({
-      uri: `/${group}`,
+      uri,
       isSummary: true,
       name: group,
       collapsed: true,
@@ -324,7 +361,7 @@ export default class GpuPlugin implements PerfettoPlugin {
     return newGroup;
   }
 
-  private async addCounters(ctx: Trace) {
+  private async addCounters(ctx: Trace, gpuTargets: GpuDescriptorTargets) {
     const counterTypes = GPU_COUNTER_SCHEMAS.map((s) => `'${s.type}'`).join(
       ',',
     );
@@ -338,6 +375,7 @@ export default class GpuPlugin implements PerfettoPlugin {
           ct.machine_id,
           extract_arg(ct.dimension_arg_set_id, 'ugpu') as ugpu,
           extract_arg(ct.dimension_arg_set_id, 'gpu') as gpu_id,
+          extract_arg(ct.dimension_arg_set_id, 'gpu_domain') as gpu_domain,
           extract_arg(ct.source_arg_set_id, 'description') as description,
           g.name as gpu_name,
           m.name as machine_name,
@@ -357,6 +395,9 @@ export default class GpuPlugin implements PerfettoPlugin {
     const counterTracks: Array<{
       schema: GpuCounterSchema;
       gpu: Gpu | null;
+      gpuDomain: bigint | null;
+      domainNode: TrackNode | undefined;
+      gpuNode: TrackNode | undefined;
       trackName: string;
       baseName: string;
       uri: string;
@@ -368,6 +409,7 @@ export default class GpuPlugin implements PerfettoPlugin {
       name: STR_NULL,
       unit: STR_NULL,
       gpu_id: NUM_NULL,
+      gpu_domain: LONG_NULL,
       machine_id: NUM,
       description: STR_NULL,
       ugpu: NUM_NULL,
@@ -382,6 +424,7 @@ export default class GpuPlugin implements PerfettoPlugin {
         name,
         unit,
         gpu_id: gpuId,
+        gpu_domain: gpuDomain,
         machine_id: machineId,
         description,
         ugpu,
@@ -405,9 +448,22 @@ export default class GpuPlugin implements PerfettoPlugin {
               this.numMachines,
             )
           : null;
-      let trackName = getTrackName({name, kind: COUNTER_TRACK_KIND});
-      if (gpu !== null && schema.gpuTrackName !== undefined) {
-        trackName = `${gpu.displayName} ${schema.gpuTrackName}${gpu.maybeMachineLabel()}`;
+      const domainNode =
+        gpu !== null && gpuDomain !== null
+          ? gpuTargets.getGpuDomainNode(gpu.ugpu, gpuDomain)
+          : undefined;
+      const gpuNode =
+        domainNode === undefined && gpu !== null
+          ? gpuTargets.getGpuNode(gpu.ugpu)
+          : undefined;
+      const baseName = getTrackName({name, kind: COUNTER_TRACK_KIND});
+      let trackName = baseName;
+      if (schema.gpuTrackName !== undefined) {
+        if (domainNode !== undefined || gpuNode !== undefined) {
+          trackName = schema.gpuTrackName;
+        } else if (gpu !== null) {
+          trackName = `${gpu.displayName} ${schema.gpuTrackName}${gpu.maybeMachineLabel()}`;
+        }
       }
       const uri = `/counter_${ugpu ?? trackId}_${trackId}`;
 
@@ -434,8 +490,11 @@ export default class GpuPlugin implements PerfettoPlugin {
       counterTracks.push({
         schema,
         gpu,
+        gpuDomain,
+        domainNode,
+        gpuNode,
         trackName,
-        baseName: getTrackName({name, kind: COUNTER_TRACK_KIND}),
+        baseName,
         uri,
         trackId,
       });
@@ -494,9 +553,22 @@ export default class GpuPlugin implements PerfettoPlugin {
     // matching the Frequency pattern: only create a sub-group when
     // there are multiple tracks of the same type.
     const ungroupedCounts = new Map<string, number>();
-    for (const {schema, trackId} of counterTracks) {
+    const perGpuUngroupedCounts = new Map<string, number>();
+    for (const {schema, gpu, domainNode, gpuNode, trackId} of counterTracks) {
       const customGroup = trackGroupMap.get(trackId);
-      if (schema.group === undefined && customGroup === undefined) {
+      if (schema.group !== undefined || customGroup !== undefined) {
+        continue;
+      }
+      if (domainNode !== undefined) {
+        continue;
+      }
+      if (gpuNode !== undefined && gpu !== null) {
+        const key = `${gpu.ugpu}:${schema.type}`;
+        perGpuUngroupedCounts.set(
+          key,
+          (perGpuUngroupedCounts.get(key) ?? 0) + 1,
+        );
+      } else {
         ungroupedCounts.set(
           schema.type,
           (ungroupedCounts.get(schema.type) ?? 0) + 1,
@@ -504,23 +576,84 @@ export default class GpuPlugin implements PerfettoPlugin {
       }
     }
 
+    const addCustomCounterGroup = (
+      parent: TrackNode,
+      cacheScope: string | null,
+      customGroup: {groupId: number; groupName: string},
+      trackNode: TrackNode,
+    ) => {
+      const key = `gpu_custom_group_${cacheScope}_${customGroup.groupId}`;
+      let groupNode = this.groups.get(key);
+      if (!groupNode) {
+        const uri =
+          cacheScope?.startsWith('ugpu_') || cacheScope?.startsWith('domain_')
+            ? `/gpu_group_${cacheScope}_${customGroup.groupId}`
+            : `/gpu_group_${customGroup.groupId}`;
+        groupNode = new TrackNode({
+          uri,
+          isSummary: true,
+          name: customGroup.groupName,
+          collapsed: true,
+          sortOrder:
+            groupSortOrder.get(customGroup.groupId) ?? CUSTOM_GROUP_SORT_BASE,
+        });
+        parent.addChildInOrder(groupNode);
+        this.groups.set(key, groupNode);
+      }
+      groupNode.addChildInOrder(trackNode);
+    };
+
     for (const {
       schema,
       gpu,
+      gpuDomain,
+      domainNode,
+      gpuNode,
       trackName,
       baseName,
       uri,
       trackId,
     } of counterTracks) {
+      const customGroup = trackGroupMap.get(trackId);
+      const isCustomGpuCounter =
+        customGroup !== undefined && schema.type === 'gpu_counter';
       const trackNode = new TrackNode({
         uri,
         name: trackName,
-        sortOrder: gpu?.sortOrder ?? 0,
+        sortOrder:
+          domainNode !== undefined || gpuNode !== undefined
+            ? 0
+            : (gpu?.sortOrder ?? 0),
       });
 
+      if (domainNode !== undefined) {
+        if (isCustomGpuCounter) {
+          addCustomCounterGroup(
+            domainNode,
+            `domain_${gpu!.ugpu}_${gpuDomain}`,
+            customGroup,
+            trackNode,
+          );
+        } else {
+          domainNode.addChildInOrder(trackNode);
+        }
+        continue;
+      }
+
       // Check if this track has a custom group assignment.
-      const customGroup = trackGroupMap.get(trackId);
-      if (customGroup !== undefined && schema.type === 'gpu_counter') {
+      if (isCustomGpuCounter) {
+        if (gpuNode !== undefined && gpu !== null) {
+          const scopeId = `ugpu_${gpu.ugpu}`;
+          const countersGroup = this.getGroupByName(
+            gpuNode,
+            schema.group,
+            scopeId,
+            schema.groupSortOrder,
+          );
+          addCustomCounterGroup(countersGroup, scopeId, customGroup, trackNode);
+          continue;
+        }
+
         const gpuGroup = this.getGpuGroup(ctx);
         const countersGroup = this.getGroupByName(
           gpuGroup,
@@ -549,37 +682,30 @@ export default class GpuPlugin implements PerfettoPlugin {
           parent = countersGroup;
         }
 
-        // Create custom group node using numeric ID as cache key.
-        const key = `gpu_custom_group_${scopeId}_${customGroup.groupId}`;
-        let groupNode = this.groups.get(key);
-        if (!groupNode) {
-          groupNode = new TrackNode({
-            uri: `/gpu_group_${customGroup.groupId}`,
-            isSummary: true,
-            name: customGroup.groupName,
-            collapsed: true,
-            sortOrder:
-              groupSortOrder.get(customGroup.groupId) ?? CUSTOM_GROUP_SORT_BASE,
-          });
-          parent.addChildInOrder(groupNode);
-          this.groups.set(key, groupNode);
-        }
-
-        groupNode.addChildInOrder(trackNode);
+        addCustomCounterGroup(parent, scopeId, customGroup, trackNode);
         continue;
       }
 
       let group = schema.group;
       let groupGpu = gpu;
-      if (group === undefined && (ungroupedCounts.get(schema.type) ?? 0) > 1) {
-        // Multiple tracks of the same ungrouped type: create a sub-group
-        // and add tracks directly under it without per-GPU sub-groups,
-        // matching how addGpuFreq handles Frequency tracks.
-        group = schema.gpuTrackName ?? baseName;
-        groupGpu = null;
+      if (group === undefined) {
+        if (gpuNode !== undefined && gpu !== null) {
+          if (
+            (perGpuUngroupedCounts.get(`${gpu.ugpu}:${schema.type}`) ?? 0) > 1
+          ) {
+            group = schema.gpuTrackName ?? baseName;
+          }
+        } else if ((ungroupedCounts.get(schema.type) ?? 0) > 1) {
+          // Multiple tracks of the same ungrouped type: create a sub-group
+          // and add tracks directly under it without per-GPU sub-groups,
+          // matching how addGpuFreq handles Frequency tracks.
+          group = schema.gpuTrackName ?? baseName;
+          groupGpu = null;
+        }
       }
       this.addToGpuGroup(
         ctx,
+        gpuTargets,
         group,
         schema.groupSortOrder,
         groupGpu,
@@ -588,7 +714,7 @@ export default class GpuPlugin implements PerfettoPlugin {
     }
   }
 
-  private async addSlices(ctx: Trace) {
+  private async addSlices(ctx: Trace, gpuTargets: GpuDescriptorTargets) {
     const sliceTypes = GPU_SLICE_SCHEMAS.map((s) => `'${s.type}'`).join(',');
 
     await using _ = await createPerfettoTable({
@@ -601,6 +727,7 @@ export default class GpuPlugin implements PerfettoPlugin {
             min(t.name) as name,
             lower(min(t.name)) as lower_name,
             extract_arg(t.dimension_arg_set_id, 'ugpu') as ugpu,
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') as gpu_hw_queue,
             t.machine_id,
             extract_arg(t.source_arg_set_id, 'description') as description,
             min(t.id) minTrackId,
@@ -633,6 +760,7 @@ export default class GpuPlugin implements PerfettoPlugin {
       type: STR,
       name: STR_NULL,
       gpu_id: NUM_NULL,
+      gpu_hw_queue: LONG_NULL,
       machine_id: NUM,
       trackIds: STR,
       maxDepth: NUM,
@@ -648,7 +776,9 @@ export default class GpuPlugin implements PerfettoPlugin {
         type,
         name,
         maxDepth,
+        description,
         gpu_id: gpuId,
+        gpu_hw_queue: gpuHwQueue,
         machine_id: machineId,
         ugpu,
         gpu_name: gpuName,
@@ -660,6 +790,15 @@ export default class GpuPlugin implements PerfettoPlugin {
         continue;
       }
       const trackIds = rawTrackIds.split(',').map((v) => Number(v));
+
+      if (type === 'gpu_render_stage' && ugpu !== null && gpuHwQueue !== null) {
+        const queueTarget = gpuTargets.getGpuHwQueueTarget(ugpu, gpuHwQueue);
+        if (queueTarget !== undefined) {
+          await queueTarget.bindSliceTracks(trackIds, maxDepth, description);
+          continue;
+        }
+      }
+
       const gpu =
         gpuId !== null
           ? new Gpu(
@@ -672,11 +811,14 @@ export default class GpuPlugin implements PerfettoPlugin {
               this.numMachines,
             )
           : null;
+      const hasGpuNode =
+        gpu !== null && gpuTargets.getGpuNode(gpu.ugpu) !== undefined;
       const trackName = getTrackName({name, kind: SLICE_TRACK_KIND});
       const uri = `/slice_${ugpu ?? trackIds[0]}_${trackIds[0]}`;
 
       ctx.tracks.registerTrack({
         uri,
+        description: description ?? undefined,
         tags: {
           kinds: [SLICE_TRACK_KIND],
           trackIds,
@@ -691,13 +833,14 @@ export default class GpuPlugin implements PerfettoPlugin {
       });
       this.addToGpuGroup(
         ctx,
+        gpuTargets,
         schema.group,
         schema.groupSortOrder,
         gpu,
         new TrackNode({
           uri,
           name: trackName,
-          sortOrder: gpu?.sortOrder ?? 0,
+          sortOrder: hasGpuNode ? 0 : (gpu?.sortOrder ?? 0),
         }),
       );
     }
