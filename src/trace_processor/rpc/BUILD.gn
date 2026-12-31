@@ -119,6 +119,7 @@ if (enable_perfetto_ipc) {
     ]
     deps = [
       ":rpc",
+      ":rpc_executor",
       ":session_util",
       "../../../gn:default_deps",
       "../../base",
