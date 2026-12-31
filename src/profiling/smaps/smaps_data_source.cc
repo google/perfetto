@@ -33,11 +33,11 @@
 #include "perfetto/ext/base/murmur_hash.h"
 #include "perfetto/ext/base/scoped_file.h"
 #include "perfetto/ext/base/string_utils.h"
-#include "perfetto/ext/profiling/smaps.h"
 #include "perfetto/tracing/core/data_source_config.h"
 #include "protos/perfetto/trace/profiling/smaps.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "src/profiling/common/proc_utils.h"
+#include "src/profiling/smaps/smaps_internal.h"
 
 namespace perfetto {
 namespace profiling {
@@ -189,7 +189,11 @@ void SmapsDataSource::SerializeSmapsForPid(pid_t pid) {
   using RT = perfetto::protos::pbzero::SmapsPacket::RecordingType;
   smaps_packet->set_recording_type(RT::RECORDING_TYPE_STANDALONE);
 
-  ParseAndSerializeSmaps(*smaps, config_.recording_config, smaps_packet);
+  if (config_.recording_config.has_archive_resolution() && !archive_resolver_) {
+    archive_resolver_.emplace();
+  }
+  ParseAndSerializeSmaps(*smaps, config_.recording_config, smaps_packet,
+                         archive_resolver_ ? &*archive_resolver_ : nullptr);
 }
 
 void SmapsDataSource::Start() {
@@ -264,6 +268,12 @@ void SmapsDataSource::ReadOnePending() {
   pid_t pid = pending_reads_.back();
   pending_reads_.pop_back();
   SerializeSmapsForPid(pid);
+
+  // Reset the resolver once this polling tick finishes draining so cached
+  // indices and negative-cache buffers are freed until the next tick.
+  if (pending_reads_.empty()) {
+    archive_resolver_.reset();
+  }
 
   // If we're stopping, do so if queue is empty.
   if (pending_reads_.empty() && stopping_) {

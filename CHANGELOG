@@ -3,6 +3,9 @@ Unreleased:
    * Removed: "resolve_process_fds" option in "linux.process_stats" data
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
+   * Added opt-in `SmapsConfig.archive_resolution` for "linux.smaps" and
+     "android.java_hprof" to label mapped uncompressed ZIP/APK entries as
+     `<archive>!/<entry>` (or `[zip_cd]` for the Central Directory).
   Trace Processor:
    * Fixed Critical Path (Lite) (`_thread_executing_span_critical_path`) taking
      quadratic time on large traces because SQLite could not build an automatic
