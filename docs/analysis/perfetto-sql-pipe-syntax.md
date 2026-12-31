@@ -28,19 +28,29 @@ PERFETTO PRAGMA pipelines = 0;  -- Off
 The value must be a non-negative integer literal; any value other than `0`
 turns pipelines on. The pragma name is case-sensitive.
 
-### Top-level forms
+### Where a pipeline can be written
 
-A pipeline can be a statement on its own, or the body of a `PERFETTO TABLE`:
+A pipeline can be written wherever SQL takes a `SELECT`: as a statement on its
+own, the body of a `PERFETTO TABLE`, view, function or macro, a subquery, a
+`WITH` clause, an `IN`, `EXISTS` or scalar subquery, or the rows of an
+`INSERT`:
 
 ```sql
-<pipeline>;
+FROM slice |> WHERE dur > 0;
 
-CREATE [OR REPLACE] PERFETTO TABLE <table_name> [(<schema>)] AS
-<pipeline>;
+CREATE PERFETTO VIEW long_slices AS FROM slice |> WHERE dur > 1000;
+
+WITH roots AS (SELECT * FROM slice WHERE depth = 0)
+SELECT COUNT(*) FROM (FROM roots |> WHERE dur > 0);
+
+SELECT * FROM thread WHERE utid IN (FROM thread_state |> SELECT utid);
 ```
 
-It cannot yet be the body of a view, function or `WITH` clause, or appear inside
-a subquery.
+A pipeline can read anything the SQL around it can, CTEs included. A pipeline
+starting with a keyword, like `INTERVAL INTERSECTION OF` or `GRAPH`, can only be
+a statement, the body of a `PERFETTO TABLE` or a pipeline's source. As one arm
+of a `UNION`, a pipeline is written as a subquery:
+`SELECT * FROM (FROM t |> ...) UNION ALL ...`.
 
 A `<pipeline>` is a source followed by any number of stages:
 

@@ -44,7 +44,6 @@
 #include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operations/scan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_passes.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_test_utils.h"
@@ -121,17 +120,10 @@ class PhysicalPlanTest : public ::testing::Test {
   }
 
   base::StatusOr<LogicalPlan> Compile(const std::string& sql) {
-    PerfettoSqlParser parser(macros_, catalog_,
-                             /*pipelines_allowed=*/true);
-    parser.Reset(SqlSource::FromExecuteQuery(sql));
-    if (!parser.Next()) {
-      return parser.status();
-    }
-    PERFETTO_CHECK(std::holds_alternative<PerfettoSqlParser::Pipeline>(
-        parser.statement()));
-    return TestCatalog::ExtractPlan(
-        std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement())
-            .statement);
+    ASSIGN_OR_RETURN(auto statement,
+                     PerfettoSqlParser::TranslatePipelineText(
+                         SqlSource::FromExecuteQuery(sql), catalog_, {}));
+    return TestCatalog::ExtractPlan(std::move(statement));
   }
 
   base::StatusOr<std::unique_ptr<PhysicalPlan>> Plan(const std::string& sql) {
@@ -151,10 +143,9 @@ class PhysicalPlanTest : public ::testing::Test {
   base::StatusOr<BoundPlan> BindReadingSql(LogicalPlan plan) {
     ASSIGN_OR_RETURN(auto dataframes, TestCatalog::BuildSqlSources(
                                           connection_.get(), &pool_, plan));
-    ASSIGN_OR_RETURN(
-        BoundPlan bound,
-        ResolveCompiledPlan(MoveSqlSourcesToDataframeArgs(std::move(plan)).plan,
-                            catalog_));
+    MoveSqlSourcesToDataframeArgs(&plan, 0);
+    ASSIGN_OR_RETURN(BoundPlan bound,
+                     ResolveCompiledPlan(std::move(plan), catalog_));
     auto args = DataframeArgs(dataframes);
     RETURN_IF_ERROR(BindDataframeArgs(&bound, args, &pool_));
     RETURN_IF_ERROR(RunBoundPasses(&bound, {&pool_}));
@@ -1539,14 +1530,11 @@ TEST_F(PhysicalPlanTest, IntersectionCarriesOnlyColumnsUsedAfterIt) {
 
 TEST_F(PhysicalPlanTest, OutputBindingsUseIdsRatherThanBatchPositions) {
   CreateTree();
-  PerfettoSqlParser parser(macros_, catalog_,
-                           /*pipelines_allowed=*/true);
-  parser.Reset(SqlSource::FromExecuteQuery(
+  auto compiled = Compile(
       "FROM tree |> TREE ACCUMULATE DOWN SUM(self) AS path "
-      "|> TREE ACCUMULATE UP SUM(path) AS total"));
-  ASSERT_TRUE(parser.Next()) << parser.status().message();
-  auto logical = TestCatalog::ExtractPlan(std::move(
-      std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).statement));
+      "|> TREE ACCUMULATE UP SUM(path) AS total");
+  ASSERT_TRUE(compiled.ok()) << compiled.status().message();
+  LogicalPlan logical = std::move(*compiled);
   ColumnId total = logical.output().back().id;
   ColumnId id = logical.output().front().id;
   // Project and alias the same value twice, independently of the source names.
@@ -1599,13 +1587,9 @@ TEST_F(PhysicalPlanTest, ValuesWhichAreNotIntegersFailLowering) {
 TEST_F(PhysicalPlanTest, DiagnosticsUseDefiningNamesAfterProjection) {
   CreateTree();
   Exec("UPDATE tree SET self = 'many'");
-  PerfettoSqlParser parser(macros_, catalog_,
-                           /*pipelines_allowed=*/true);
-  parser.Reset(SqlSource::FromExecuteQuery(
-      "FROM tree |> TREE ACCUMULATE UP SUM(self) AS total"));
-  ASSERT_TRUE(parser.Next()) << parser.status().message();
-  auto logical = TestCatalog::ExtractPlan(std::move(
-      std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).statement));
+  auto compiled = Compile("FROM tree |> TREE ACCUMULATE UP SUM(self) AS total");
+  ASSERT_TRUE(compiled.ok()) << compiled.status().message();
+  LogicalPlan logical = std::move(*compiled);
   // Neither the original input name nor its value is exposed in the result.
   logical.output() = {
       {logical.names().Intern("id"), logical.output().front().id},
@@ -1631,10 +1615,8 @@ TEST_F(PhysicalPlanTest, ARenamingOfADataframeIsScannedDirectly) {
       "FROM (SELECT id, parent_id, self AS own, self AS copy FROM df) "
       "|> TREE ACCUMULATE UP SUM(own) AS total");
   ASSERT_TRUE(plan.ok()) << plan.status().message();
-  auto moved = MoveSqlSourcesToDataframeArgs(std::move(*plan));
-  EXPECT_TRUE(moved.args.empty());
-  PlanKey key(0, 0);
-  auto read = DeserializePlan(SerializePlan(moved.plan, &key), key, catalog_);
+  EXPECT_TRUE(MoveSqlSourcesToDataframeArgs(&*plan, 0).empty());
+  auto read = ResolveCompiledPlan(std::move(*plan), catalog_);
   ASSERT_TRUE(read.ok()) << read.status().message();
   ASSERT_TRUE(RunBoundPasses(&*read, {&pool_}).ok());
   std::unique_ptr<PhysicalPlan> lowered = Lower(&*read, {&pool_});

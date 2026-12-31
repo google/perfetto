@@ -87,8 +87,9 @@ bool IsSpanPresent(SyntaqliteTextSpan span) {
 
 Translator::Translator(SyntaqliteParser* p,
                        const NodeSourceFn& source,
-                       const Catalog& c)
-    : p_(p), source_(source), catalog_(c) {}
+                       const Catalog& c,
+                       const PassedFn& passed)
+    : p_(p), source_(source), catalog_(c), passed_(passed) {}
 
 base::StatusOr<ColumnId> Translator::Resolve(NameId name, uint32_t at) const {
   return Resolve(std::nullopt, name, at);
@@ -592,8 +593,9 @@ base::StatusOr<Builder::ScanResult> Translator::TranslateSubpipeline(
 base::StatusOr<PreparedStatement> Translate(SyntaqliteParser* parser,
                                             uint32_t pipeline,
                                             const NodeSourceFn& source,
-                                            const Catalog& catalog) {
-  Translator translator(parser, source, catalog);
+                                            const Catalog& catalog,
+                                            const PassedFn& passed) {
+  Translator translator(parser, source, catalog, passed);
   RETURN_IF_ERROR(translator.TranslatePipeline(pipeline));
   return translator.Finish();
 }

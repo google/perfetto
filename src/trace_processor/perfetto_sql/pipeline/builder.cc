@@ -175,6 +175,23 @@ Builder::ScanResult Builder::Scan(const core::dataframe::Dataframe& schema) {
   return Scan(schema, indices);
 }
 
+Builder::ScanResult Builder::ScanArg(uint32_t index,
+                                     base::Span<const NameId> names) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  pipeline::Scan scan;
+  ScanDataframeArg source;
+  source.index = index;
+  std::vector<NamedColumn> out_cols;
+  for (NameId name : names) {
+    NamedColumn named{name, plan_->AddColumn(name, PlanType::Unknown())};
+    scan.columns_.push_back(named);
+    out_cols.push_back(named);
+  }
+  scan.source_ = source;
+  PlanNodeId node = plan_->AddNode(std::move(scan));
+  return {Relation{node}, std::move(out_cols)};
+}
+
 Builder::ScanResult Builder::ScanTable(const core::dataframe::Dataframe& schema,
                                        std::string_view table_name,
                                        base::Span<const TableColumn> columns) {

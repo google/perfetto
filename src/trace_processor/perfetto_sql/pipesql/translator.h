@@ -19,6 +19,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "perfetto/ext/base/status_or.h"
 #include "src/perfetto_sql/analysis/relation.h"
@@ -43,11 +46,29 @@ using NodeSourceFn = std::function<SqlSource(uint32_t node)>;
 
 // Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a
 // pipeline::PreparedStatement, resolving sources and names against `catalog`.
+// The dataframe argument a source of a pipeline nested in SQL is passed in as,
+// by the SQL around it, if it is.
+using PassedFn = std::function<std::optional<uint32_t>(uint32_t source)>;
+
+// Translates a parsed SYNTAQLITE_NODE_PERFETTO_PIPELINE AST node into a
+// pipeline::PreparedStatement, resolving sources and names against `catalog`.
+// A source `passed` gives an argument is read from that argument.
 base::StatusOr<pipeline::PreparedStatement> Translate(
     SyntaqliteParser* parser,
     uint32_t pipeline,
     const NodeSourceFn& source,
-    const Catalog& catalog);
+    const Catalog& catalog,
+    const PassedFn& passed = nullptr);
+
+// A pipeline source which only the statement it is in can read, as it reads
+// CTEs defined around the pipeline: the SQL around the pipeline passes it in.
+struct PassedSource {
+  std::vector<std::string> columns;
+  std::vector<std::string> enclosing_ctes;
+};
+std::optional<PassedSource> FindPassedSource(SyntaqliteParser* parser,
+                                             uint32_t source,
+                                             const Catalog& catalog);
 
 }  // namespace perfetto::trace_processor::pipesql
 

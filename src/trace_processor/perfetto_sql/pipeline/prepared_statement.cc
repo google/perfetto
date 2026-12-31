@@ -39,18 +39,12 @@ namespace {
 
 base::StatusOr<std::unique_ptr<PhysicalPlan>> BindAndLower(
     LogicalPlan plan,
-    bool require_table_stamp,
     const ExecutionContext& ctx,
     LoweringContext::SparseOutputs sparse_outputs,
     LoweringContext::SortedOutputs sorted_outputs) {
   PERFETTO_CHECK(ctx.pool != nullptr);
-  if (require_table_stamp && !ctx.plan_key) {
-    return base::ErrStatus(
-        "Pipeline: stamped statement requires a PlanKey for execution");
-  }
-  const PlanKey* key = require_table_stamp ? ctx.plan_key : nullptr;
-  ASSIGN_OR_RETURN(BoundPlan bound, BindPlan(std::move(plan), ctx.catalog, key,
-                                             ctx.args, ctx.pool));
+  ASSIGN_OR_RETURN(BoundPlan bound,
+                   BindPlan(std::move(plan), ctx.catalog, ctx.args, ctx.pool));
   LoweringContext lowering;
   lowering.pool = ctx.pool;
   lowering.sparse_outputs = sparse_outputs;
@@ -63,70 +57,47 @@ base::StatusOr<std::unique_ptr<PhysicalPlan>> BindAndLower(
 
 }  // namespace
 
-PreparedStatement::PreparedStatement(std::unique_ptr<LogicalPlan> plan,
-                                     bool require_table_stamp)
-    : plan_(std::move(plan)), require_table_stamp_(require_table_stamp) {}
+PreparedStatement::PreparedStatement(std::unique_ptr<LogicalPlan> plan)
+    : plan_(std::move(plan)) {}
 
 PreparedStatement::PreparedStatement(PreparedStatement&&) noexcept = default;
 PreparedStatement& PreparedStatement::operator=(PreparedStatement&&) noexcept =
     default;
 PreparedStatement::~PreparedStatement() = default;
 
-std::string PreparedStatement::Serialize() const {
-  return SerializePlan(*plan_);
-}
-
-PreparedStatement PreparedStatement::Deserialize(std::string_view bytes) {
-  return PreparedStatement(
-      std::make_unique<LogicalPlan>(DeserializePlanUnstamped(bytes)),
-      /*require_table_stamp=*/false);
-}
-
-std::string PreparedStatement::Serialize(const PlanKey& key) const {
-  return SerializePlan(*plan_, &key);
-}
-
-base::StatusOr<PreparedStatement> PreparedStatement::Deserialize(
-    std::string_view bytes,
-    const PlanKey& key) {
-  ASSIGN_OR_RETURN(LogicalPlan plan, DeserializePlanBytes(bytes, key));
-  return PreparedStatement(std::make_unique<LogicalPlan>(std::move(plan)),
-                           /*require_table_stamp=*/true);
-}
-
 base::StatusOr<BatchIterator> PreparedStatement::Execute(
     const ExecutionContext& ctx) const& {
-  ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
-                   BindAndLower(ClonePlan(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::ExpandSparse{},
-                                LoweringContext::CopySorted{}));
+  ASSIGN_OR_RETURN(
+      std::unique_ptr<PhysicalPlan> physical,
+      BindAndLower(ClonePlan(*plan_), ctx, LoweringContext::ExpandSparse{},
+                   LoweringContext::CopySorted{}));
   return BatchIterator(std::move(physical));
 }
 
 base::StatusOr<BatchIterator> PreparedStatement::Execute(
     const ExecutionContext& ctx) && {
-  ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
-                   BindAndLower(std::move(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::ExpandSparse{},
-                                LoweringContext::CopySorted{}));
+  ASSIGN_OR_RETURN(
+      std::unique_ptr<PhysicalPlan> physical,
+      BindAndLower(std::move(*plan_), ctx, LoweringContext::ExpandSparse{},
+                   LoweringContext::CopySorted{}));
   return BatchIterator(std::move(physical));
 }
 
 base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
     const ExecutionContext& ctx) const& {
-  ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
-                   BindAndLower(ClonePlan(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::LendSparse{},
-                                LoweringContext::SortedInPlace{}));
+  ASSIGN_OR_RETURN(
+      std::unique_ptr<PhysicalPlan> physical,
+      BindAndLower(ClonePlan(*plan_), ctx, LoweringContext::LendSparse{},
+                   LoweringContext::SortedInPlace{}));
   return RowIterator(std::move(physical));
 }
 
 base::StatusOr<RowIterator> PreparedStatement::ExecuteRows(
     const ExecutionContext& ctx) && {
-  ASSIGN_OR_RETURN(std::unique_ptr<PhysicalPlan> physical,
-                   BindAndLower(std::move(*plan_), require_table_stamp_, ctx,
-                                LoweringContext::LendSparse{},
-                                LoweringContext::SortedInPlace{}));
+  ASSIGN_OR_RETURN(
+      std::unique_ptr<PhysicalPlan> physical,
+      BindAndLower(std::move(*plan_), ctx, LoweringContext::LendSparse{},
+                   LoweringContext::SortedInPlace{}));
   return RowIterator(std::move(physical));
 }
 
@@ -138,33 +109,17 @@ const std::string& PreparedStatement::column_name(uint32_t index) const {
   return plan_->names().text(plan_->output()[index].name);
 }
 
-base::StatusOr<std::string> PreparedStatement::ToSqliteSql(
-    const PlanKey& key) && {
-  LogicalPlan plan = std::move(*plan_);
-  if (plan.output().size() > kMaxPipelineColumns) {
-    return base::ErrStatus("A pipeline can output at most %u columns, not %zu",
-                           kMaxPipelineColumns, plan.output().size());
+std::vector<std::string> PreparedStatement::MoveSqlSourcesToArgs(
+    uint32_t first) {
+  return MoveSqlSourcesToDataframeArgs(plan_.get(), first);
+}
+
+std::vector<std::vector<std::string>> PreparedStatement::ArgColumns() const {
+  std::vector<std::vector<std::string>> columns;
+  for (const PlanNode& node : plan_->nodes()) {
+    node.operation().ArgColumns(plan_->names(), &columns);
   }
-  std::vector<std::string> columns;
-  for (uint32_t i = 0; i < plan.output().size(); ++i) {
-    columns.push_back(
-        "c" + std::to_string(i) + " AS " +
-        QuoteIdentifier(plan.names().text(plan.output()[i].name)));
-  }
-  PlanWithDataframeArgs moved = MoveSqlSourcesToDataframeArgs(std::move(plan));
-  std::string arguments =
-      "X'" + base::ToHex(SerializePlan(moved.plan, &key)) + "'";
-  if (!moved.args.empty()) {
-    std::vector<std::string> dataframes;
-    for (const std::string& arg : moved.args) {
-      dataframes.push_back("(" + arg + ")");
-    }
-    // A subquery, so SQLite builds the list once rather than on every filter.
-    arguments += ", (SELECT " + std::string(kDataframesFunction) + "(" +
-                 base::Join(dataframes, ", ") + "))";
-  }
-  return "SELECT " + base::Join(columns, ", ") + " FROM " + kPipelineFunction +
-         "(" + arguments + ")";
+  return columns;
 }
 
 }  // namespace perfetto::trace_processor::pipeline

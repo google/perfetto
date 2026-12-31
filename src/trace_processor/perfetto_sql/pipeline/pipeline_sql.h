@@ -19,6 +19,10 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
+
+#include "perfetto/ext/base/status_or.h"
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -34,6 +38,15 @@ inline constexpr char kDataframeAggFunction[] = "__intrinsic_dataframe_agg";
 
 // Function that packs hoisted dataframe inputs into a single argument.
 inline constexpr char kDataframesFunction[] = "__intrinsic_dataframes";
+
+// SQL reading the pipeline whose text is `text` and whose outputs are named
+// `outputs`, nested in SQL: `__intrinsic_pipeline` compiles the text when read.
+// `passed` are the arguments of `__intrinsic_dataframes` listing the relations
+// the text reads as `&N`.
+base::StatusOr<std::string> NestedPipelineSql(
+    std::string_view text,
+    const std::vector<std::string>& outputs,
+    const std::vector<std::string>& passed);
 
 std::string QuoteIdentifier(const std::string& name);
 std::string QuoteString(const std::string& text);

@@ -62,16 +62,14 @@ struct ScanDataframe {
   std::string name;
   // By scan column, the dataframe column it reads.
   std::vector<ScanDataframeColumn> read;
-  // The stamp of the table's name and the columns read, as SerializePlan
-  // wrote it. Only a read plan has this.
-  uint64_t stamp = 0;
 };
 
 // A dataframe passed positionally as `args[index]` when the statement runs.
 //
 // Used in two ways:
-// - PipeSQL SQL subqueries hoisted into `__intrinsic_dataframe_agg`: `read` is
-//   empty, so columns are matched by name at bind time.
+// - Relations passed to a pipeline, as `&N` or SQL subqueries hoisted into
+//   `__intrinsic_dataframe_agg`: `read` is empty, so columns are matched by
+//   name at bind time.
 // - Programmatic `Builder::Scan` statements: `read` stores each scanned
 //   column's index in the source dataframe so binding is O(1) and supports
 //   hidden columns and secondary indexes.
@@ -172,12 +170,14 @@ class Scan final : public PlanOperation {
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
   void MoveSqlSourcesToDataframeArgs(const NameTable&,
+                                     uint32_t first,
                                      std::vector<std::string>*) override;
+  void ArgColumns(const NameTable&,
+                  std::vector<std::vector<std::string>>*) const override;
   void Serialize(PlanCodec&) override;
   base::Status ResolveDataframes(const LogicalPlan&,
                                  PlanNodeId self,
                                  const Catalog* catalog,
-                                 const PlanKey* key,
                                  Bindings*) const override;
   base::Status BindDataframeArgs(const LogicalPlan&,
                                  PlanNodeId self,

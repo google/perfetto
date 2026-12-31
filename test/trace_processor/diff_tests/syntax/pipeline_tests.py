@@ -3801,16 +3801,6 @@ class PerfettoPipeline(TestSuite):
         """,
         out=ExpectedError("'no_such_table' is not known"))
 
-  def test_pipeline_inside_sql_is_refused(self):
-    return DiffTestBlueprint(
-        trace=TextProto(r''),
-        query="""
-        PERFETTO PRAGMA pipelines = 1;
-        CREATE PERFETTO TABLE t AS SELECT 1 AS a;
-        SELECT * FROM (FROM t);
-        """,
-        out=ExpectedError('cannot be used inside SQL'))
-
   # LEAD and LAG must match SQLite's on input with no ties.
   def test_window_lead_lag_match_sql(self):
     return DiffTestBlueprint(
@@ -4185,3 +4175,282 @@ class PerfettoPipeline(TestSuite):
         FROM f(1) |> WHERE x > 1;
         """,
         out=ExpectedError('reading a table function'))
+
+  def test_pipeline_in_subquery(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        SELECT SUM(a) AS s FROM (FROM t |> WHERE a > 1);
+        """,
+        out=Csv("""
+        "s"
+        5
+        """))
+
+  def test_pipeline_in_view(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO VIEW v AS FROM t |> WHERE a < 3;
+        SELECT COUNT(*) AS n FROM v;
+        """,
+        out=Csv("""
+        "n"
+        2
+        """))
+
+  def test_pipeline_in_function(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO FUNCTION above(x INT) RETURNS INT AS
+          SELECT COUNT(*) FROM (FROM t |> SELECT a) WHERE a > $x;
+        SELECT above(1) AS one, above(2) AS two;
+        """,
+        out=Csv("""
+        "one","two"
+        2,1
+        """))
+
+  def test_pipeline_in_expressions(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        SELECT
+          (SELECT COUNT(*) FROM t WHERE a IN (FROM t |> WHERE a > 2)) AS in_,
+          EXISTS (FROM t |> WHERE a > 3) AS exists_,
+          (FROM t |> AGGREGATE MAX(a) AS m) AS scalar;
+        """,
+        out=Csv("""
+        "in_","exists_","scalar"
+        1,0,3
+        """))
+
+  def test_pipeline_reads_cte(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        WITH q AS (SELECT a * 10 AS b FROM t)
+        SELECT SUM(b) AS s FROM (FROM q |> WHERE b > 10);
+        """,
+        out=Csv("""
+        "s"
+        50
+        """))
+
+  def test_pipeline_in_cte_reads_earlier_cte(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        WITH q AS (SELECT a FROM t WHERE a > 1),
+             r AS (FROM q |> EXTEND a * 2 AS b)
+        SELECT SUM(b) AS s FROM r;
+        """,
+        out=Csv("""
+        "s"
+        10
+        """))
+
+  def test_pipeline_in_recursive_cte(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        WITH RECURSIVE n(x) AS (
+          SELECT * FROM (FROM t |> WHERE a = 1 |> SELECT a AS x)
+          UNION ALL
+          SELECT x + 1 FROM n WHERE x < 4)
+        SELECT SUM(x) AS s FROM n;
+        """,
+        out=Csv("""
+        "s"
+        10
+        """))
+
+  def test_pipeline_in_dml(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE TABLE w(a INT);
+        INSERT INTO w FROM t |> WHERE a > 1;
+        SELECT SUM(a) AS s FROM w;
+        """,
+        out=Csv("""
+        "s"
+        5
+        """))
+
+  def test_pipeline_in_macro(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO MACRO above(x Expr) RETURNS TableOrSubquery AS
+          (SELECT * FROM (FROM t |> WHERE a > $x));
+        SELECT COUNT(*) AS n FROM above!(1);
+        """,
+        out=Csv("""
+        "n"
+        2
+        """))
+
+  def test_pipeline_as_macro_arg(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO MACRO total(r TableOrSubquery) RETURNS Expr AS
+          (SELECT SUM(a) FROM $r);
+        SELECT total!((FROM t |> WHERE a > 1)) AS s;
+        """,
+        out=Csv("""
+        "s"
+        5
+        """))
+
+  def test_pipeline_reads_macro(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO MACRO big(x Expr) RETURNS TableOrSubquery AS
+          (SELECT a FROM t WHERE a > $x);
+        SELECT COUNT(*) AS n FROM (FROM big!(1) |> WHERE a < 3);
+        """,
+        out=Csv("""
+        "n"
+        1
+        """))
+
+  def test_pipeline_reads_empty_cte(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        WITH q AS (SELECT a FROM t WHERE a > 5)
+        SELECT COUNT(*) AS n FROM (FROM q |> WHERE a > 1);
+        """,
+        out=Csv("""
+        "n"
+        0
+        """))
+
+  def test_pipeline_intersects_sql_tables(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE TABLE x(ts INT, dur INT);
+        INSERT INTO x VALUES (0, 10);
+        CREATE TABLE y(ts INT, dur INT);
+        INSERT INTO y VALUES (5, 10);
+        INTERVAL INTERSECTION OF (x, y) |> SELECT ts, dur;
+        """,
+        out=Csv("""
+        "ts","dur"
+        5,5
+        """))
+
+  def test_pipeline_nested_in_pipeline_source(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        WITH q AS (SELECT a FROM t)
+        SELECT COUNT(*) AS n
+        FROM (FROM (SELECT * FROM (FROM q |> WHERE a > 1)) |> WHERE a < 3);
+        """,
+        out=Csv("""
+        "n"
+        1
+        """))
+
+  def test_pipeline_source_reads_cte_through_pipeline(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        WITH q AS (SELECT a FROM t)
+        SELECT COUNT(*) AS n
+        FROM (FROM (SELECT * FROM (FROM q |> WHERE a > 1)) |> WHERE a < 3);
+        """,
+        out=Csv("""
+        "n"
+        1
+        """))
+
+  def test_pipeline_compiled_again_after_table_changes(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a, 2 AS b;
+        CREATE PERFETTO VIEW v AS FROM t |> SELECT b;
+        CREATE PERFETTO TABLE r1 AS SELECT b FROM v;
+        CREATE OR REPLACE PERFETTO TABLE t AS SELECT 'x' AS b;
+        CREATE PERFETTO TABLE r2 AS SELECT b FROM v;
+        DROP TABLE t;
+        CREATE PERFETTO VIEW t AS SELECT 3.5 AS b;
+        CREATE PERFETTO TABLE r3 AS SELECT b FROM v;
+        SELECT * FROM r1 UNION ALL SELECT * FROM r2 UNION ALL SELECT * FROM r3;
+        """,
+        out=Csv("""
+        "b"
+        2
+        "x"
+        3.500000
+        """))
+
+  def test_pipeline_view_reads_replaced_table(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
+        CREATE PERFETTO VIEW v AS FROM t |> WHERE a > 1;
+        DROP TABLE t;
+        CREATE PERFETTO VIEW t AS SELECT 5 AS a;
+        SELECT a FROM v;
+        """,
+        out=Csv("""
+        "a"
+        5
+        """))

@@ -49,9 +49,9 @@ struct DataframeAgg : sqlite::AggregateFunction<DataframeAgg> {
   static void Final(sqlite3_context*);
 };
 
-// `__intrinsic_dataframes(df, ...)`: gathers the dataframes a pipeline reads
-// into one list, so the table function takes them all as one argument. The
-// list only points at them: it is read while the arguments are still alive.
+// `__intrinsic_dataframes(tag, df, ...)`: gathers the relations a
+// pipeline reads as `&tag` into one list, so the table function takes them all
+// as one argument.
 struct DataframesFunction : sqlite::Function<DataframesFunction> {
   static constexpr const char* kName = pipeline::kDataframesFunction;
   static constexpr int kArgCount = -1;
@@ -59,15 +59,18 @@ struct DataframesFunction : sqlite::Function<DataframesFunction> {
   static void Step(sqlite3_context*, int argc, sqlite3_value** argv);
 };
 
-// Runs a pipeline from its serialized statement embedded in SQL:
-// `__intrinsic_pipeline(X'...')`. The statement is all a pipeline needs, so the
-// SQL can be stored, in a view say, and run later. Pipelines output into fixed
-// columns `c0`, `c1`, ..., which the SQL reading them renames.
-//
-// The relations a pipeline reads from SQL are passed as a list of dataframes
-// after the statement: `__intrinsic_pipeline(X'...',
-// __intrinsic_dataframes((SELECT __intrinsic_dataframe_agg(...) FROM ...),
-// ...))`.
+// The dataframe of the row `stmt` is at: `stmt` is a
+// `SELECT __intrinsic_dataframe_agg(...)`. Null for a relation with no rows.
+std::shared_ptr<const dataframe::Dataframe> DataframeOfArg(sqlite3_stmt* stmt);
+
+// Runs a pipeline nested in SQL from its text, compiled when read:
+// `__intrinsic_pipeline('FROM t |> ...', 'a,b')`, with the names of its outputs
+// when the SQL was written. Pipelines output into fixed columns `c0`, `c1`,
+// ..., which the SQL reading them renames. The relations only the SQL around
+// the pipeline can read, which its text reads as `&N`, follow as a list:
+// `__intrinsic_pipeline('FROM &4(a, b) AS q |> ...', 'a,b',
+// (SELECT __intrinsic_dataframes(4, (SELECT
+// __intrinsic_dataframe_agg('a,b', "a", "b") FROM q))))`.
 struct PipelineModule : sqlite::Module<PipelineModule> {
   static constexpr auto kType = kEponymousOnly;
   static constexpr bool kSupportsWrites = false;

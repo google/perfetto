@@ -36,46 +36,27 @@
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/perfetto_sql/pipeline/catalog.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 
 namespace perfetto::trace_processor::pipeline {
 
-// A plan whose SQL sources have been moved out into dataframe arguments: the
-// plan reads its i-th SQL source as dataframe argument i, and `args[i]` is the
-// SQL building it.
-struct PlanWithDataframeArgs {
-  LogicalPlan plan;
-  std::vector<std::string> args;
-};
-PlanWithDataframeArgs MoveSqlSourcesToDataframeArgs(LogicalPlan plan);
+// Moves the SQL sources of `plan` out into dataframe arguments: it reads its
+// i-th SQL source as dataframe argument `first + i`, and returns the SQL
+// building each.
+std::vector<std::string> MoveSqlSourcesToDataframeArgs(LogicalPlan* plan,
+                                                       uint32_t first);
 
 // -----------------------------------------------------------------------------
 // Internal plan serialization and binding API
 // -----------------------------------------------------------------------------
 
-// Writes an optimized plan as bytes. When `key` is non-null, appends an HMAC
-// stamp so untrusted carriers (such as SQL) can authenticate it.
-std::string SerializePlan(const LogicalPlan& plan,
-                          const PlanKey* key = nullptr);
+// Writes an optimized plan as bytes.
+std::string SerializePlan(const LogicalPlan& plan);
 
-// Rebuilds a plan written by SerializePlan(plan, nullptr).
-LogicalPlan DeserializePlanUnstamped(std::string_view bytes);
-
-// Rebuilds a plan written by SerializePlan(plan, &key), verifying the stamp
-// without resolving its catalog dataframes yet.
-base::StatusOr<LogicalPlan> DeserializePlanBytes(std::string_view bytes,
-                                                 const PlanKey& key);
+// Rebuilds a plan written by SerializePlan.
+LogicalPlan DeserializePlan(std::string_view bytes);
 
 // Clones an arena-owned LogicalPlan by round-tripping through PlanCodec.
 LogicalPlan ClonePlan(const LogicalPlan& plan);
-
-// Rebuilds a plan written by SerializePlan, binding the dataframes it names
-// to those in `catalog` now. Anyone can write bytes into SQL, so bytes without
-// the stamp of `key` are refused, as is a plan whose dataframes have since
-// changed.
-base::StatusOr<BoundPlan> DeserializePlan(std::string_view,
-                                          const PlanKey& key,
-                                          const Catalog&);
 
 // Binds the dataframes a plan compiled in this process names, which it never
 // wrote, to those in `catalog`.
@@ -92,12 +73,11 @@ base::Status BindDataframeArgs(
     StringPool* pool);
 
 // Unified internal binding entry point: resolves any catalog-named scans
-// against `catalog` (checking table stamps against `key` when non-null) and
-// attaches any positional dataframe arguments from `args`.
+// against `catalog` and attaches any positional dataframe arguments from
+// `args`.
 base::StatusOr<BoundPlan> BindPlan(
     LogicalPlan plan,
     const Catalog* catalog,
-    const PlanKey* key,
     base::Span<const dataframe::Dataframe* const> args,
     StringPool* pool);
 
@@ -107,22 +87,19 @@ base::StatusOr<BoundPlan> BindPlan(
 
 // Moves a plan to or from bytes. Each operation describes its payload once,
 // in PlanOperation::Serialize, which a codec runs either way: writing, each
-// call appends the field it is given; reading, it fills the field in. Only
-// stamped bytes are read, so a read trusts them. Fields are in the host's byte
-// order: a plan is only read by the process which wrote it.
+// call appends the field it is given; reading, it fills the field in. Fields
+// are in the host's byte order: a plan is only read by the process which wrote
+// it.
 class PlanCodec {
  public:
   // Writes into `out` without mutating `plan`.
-  PlanCodec(const LogicalPlan* plan, const PlanKey* key, std::string* out)
-      : plan_(const_cast<LogicalPlan*>(plan)), key_(key), out_(out) {}
+  PlanCodec(const LogicalPlan* plan, std::string* out)
+      : plan_(const_cast<LogicalPlan*>(plan)), out_(out) {}
   // Reads `in`, which SerializePlan wrote.
-  PlanCodec(LogicalPlan* plan, const PlanKey* key, std::string_view in)
-      : plan_(plan), key_(key), in_(in) {}
+  PlanCodec(LogicalPlan* plan, std::string_view in) : plan_(plan), in_(in) {}
 
   bool reading() const { return !out_; }
-  bool has_key() const { return key_ != nullptr; }
   LogicalPlan& plan() { return *plan_; }
-  const PlanKey& key() const { return *key_; }
 
   template <typename T>
   void Pod(T* value) {
@@ -163,7 +140,6 @@ class PlanCodec {
   void Bytes(void* data, size_t size);
 
   LogicalPlan* plan_;
-  const PlanKey* key_;
   std::string* out_ = nullptr;
   std::string_view in_;
 };

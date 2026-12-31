@@ -157,6 +157,7 @@ void LogicalPlan::Bypass(PlanNodeId node) {
 }
 
 void PlanOperation::MoveSqlSourcesToDataframeArgs(const NameTable&,
+                                                  uint32_t,
                                                   std::vector<std::string>*) {}
 
 std::optional<uint32_t> PlanOperation::MovesCondition(ColumnId) const {
@@ -168,6 +169,9 @@ std::vector<ColumnId> PlanOperation::RejectedNulls() const {
 }
 
 void PlanOperation::RejectNulls(ColumnId) {}
+
+void PlanOperation::ArgColumns(const NameTable&,
+                               std::vector<std::vector<std::string>>*) const {}
 
 void PlanOperation::Rewrite(BoundPlan*,
                             PlanNodeId,
@@ -184,7 +188,6 @@ std::vector<std::vector<InputColumn>> PlanOperation::CommonTypes() const {
 base::Status PlanOperation::ResolveDataframes(const LogicalPlan&,
                                               PlanNodeId,
                                               const Catalog*,
-                                              const PlanKey*,
                                               Bindings*) const {
   return base::OkStatus();
 }

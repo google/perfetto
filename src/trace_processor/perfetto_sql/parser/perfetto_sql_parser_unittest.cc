@@ -30,7 +30,6 @@
 #include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/perfetto_sql/parser/function_util.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_test_utils.h"
-#include "src/trace_processor/perfetto_sql/pipeline/plan_key.h"
 #include "src/trace_processor/perfetto_sql/pipeline/prepared_statement.h"
 #include "src/trace_processor/perfetto_sql/pipeline/test_catalog.h"
 #include "src/trace_processor/sqlite/sql_source.h"
@@ -48,7 +47,6 @@ using CreateTable = PerfettoSqlParser::CreateTable;
 using CreateView = PerfettoSqlParser::CreateView;
 using CreateMacro = PerfettoSqlParser::CreateMacro;
 using CreateIndex = PerfettoSqlParser::CreateIndex;
-using Pipeline = PerfettoSqlParser::Pipeline;
 using testing::HasSubstr;
 
 namespace {
@@ -119,11 +117,10 @@ class PerfettoSqlParserTest : public ::testing::Test {
 
   // Parses a single pipeline statement and returns its plan as text.
   base::StatusOr<std::string> ParsePipeline(const std::string& sql) {
-    ASSIGN_OR_RETURN(auto parsed, Parse(SqlSource::FromExecuteQuery(sql)));
-    PERFETTO_CHECK(parsed.size() == 1);
-    const auto* pipeline = std::get_if<Pipeline>(&parsed[0]);
-    PERFETTO_CHECK(pipeline);
-    return pipeline::PreparedStatementToString(pipeline->statement);
+    ASSIGN_OR_RETURN(auto statement,
+                     PerfettoSqlParser::TranslatePipelineText(
+                         SqlSource::FromExecuteQuery(sql), catalog_, {}));
+    return pipeline::PreparedStatementToString(statement);
   }
 
   base::FlatHashMap<std::string, PerfettoSqlParser::Macro> macros_;
@@ -317,17 +314,15 @@ TEST_F(PerfettoSqlParserTest, CreatePerfettoTableWithSchema) {
 }
 
 TEST_F(PerfettoSqlParserTest, Pipeline) {
-  auto res = SqlSource::FromExecuteQuery(
-      "FROM slice |> TREE ACCUMULATE UP SUM(dur) AS total; SELECT 1");
+  auto res = SqlSource::FromExecuteQuery("FROM slice |> SELECT id; SELECT 1");
   PerfettoSqlParser parser(macros_, catalog_,
                            /*pipelines_allowed=*/true);
   parser.Reset(res);
   ASSERT_TRUE(parser.Next());
-  const auto* pipeline = std::get_if<Pipeline>(&parser.statement());
-  ASSERT_NE(pipeline, nullptr);
-  EXPECT_EQ(
-      parser.statement_sql(),
-      FindSubstr(res, "FROM slice |> TREE ACCUMULATE UP SUM(dur) AS total"));
+  ASSERT_EQ(parser.statement(), Statement(SqliteSql{}));
+  EXPECT_EQ(parser.statement_sql().sql(),
+            "SELECT c0 AS \"id\" FROM __intrinsic_pipeline('FROM slice |> "
+            "SELECT id', 'id')");
   ASSERT_TRUE(parser.Next());
   ASSERT_EQ(parser.statement(), Statement(SqliteSql{}));
   ASSERT_FALSE(parser.Next());
@@ -342,11 +337,9 @@ TEST_F(PerfettoSqlParserTest, PipelineExpandsMacros) {
                            /*pipelines_allowed=*/true);
   parser.Reset(res);
   ASSERT_TRUE(parser.Next()) << parser.status().message();
-  const auto* pipeline = std::get_if<Pipeline>(&parser.statement());
-  ASSERT_NE(pipeline, nullptr);
-  EXPECT_EQ(parser.statement_sql().sql(),
-            "FROM (SELECT * FROM tree) |> TREE ACCUMULATE UP SUM(self) AS "
-            "total");
+  EXPECT_THAT(parser.statement_sql().sql(),
+              HasSubstr("__intrinsic_pipeline('FROM (SELECT * FROM tree) |> "
+                        "TREE ACCUMULATE UP SUM(self) AS total'"));
 }
 
 // `|>` must be `|` immediately followed by `>`.
@@ -470,22 +463,17 @@ TEST_F(PerfettoSqlParserTest, PipelineAggregatesReadOnlyTheirInput) {
 
 TEST_F(PerfettoSqlParserTest, PipelinePushesPruningIntoSql) {
   // The dataframe built for each SQL source holds only the columns used.
-  PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
-  parser.Reset(SqlSource::FromExecuteQuery(
-      "INTERVAL INTERSECTION OF (sql_spans AS a, (SELECT * FROM sql_spans) AS "
-      "b) |> SELECT ts, dur, b.utid"));
-  ASSERT_TRUE(parser.Next()) << parser.status().message();
-  auto sql = std::move(std::get<Pipeline>(parser.TakeStatement()).statement)
-                 .ToSqliteSql(pipeline::PlanKey(0, 0));
-  ASSERT_TRUE(sql.ok()) << sql.status().message();
+  auto statement = PerfettoSqlParser::TranslatePipelineText(
+      SqlSource::FromExecuteQuery(
+          "INTERVAL INTERSECTION OF (sql_spans AS a, (SELECT * FROM sql_spans) "
+          "AS b) |> SELECT ts, dur, b.utid"),
+      catalog_, {});
+  ASSERT_TRUE(statement.ok()) << statement.status().message();
   EXPECT_THAT(
-      *sql,
-      HasSubstr(
-          R"((SELECT __intrinsic_dataframe_agg('ts,dur', "ts", "dur") FROM sql_spans AS a))"));
-  EXPECT_THAT(
-      *sql,
-      HasSubstr(
-          R"((SELECT __intrinsic_dataframe_agg('ts,dur,utid', "ts", "dur", "utid") FROM (SELECT * FROM sql_spans) AS b))"));
+      statement->MoveSqlSourcesToArgs(0),
+      testing::ElementsAre(
+          R"(SELECT __intrinsic_dataframe_agg('ts,dur', "ts", "dur") FROM sql_spans AS a)",
+          R"(SELECT __intrinsic_dataframe_agg('ts,dur,utid', "ts", "dur", "utid") FROM (SELECT * FROM sql_spans) AS b)"));
 }
 
 // The relational operators which reshape a pipeline's row: EXTEND, DROP,
@@ -874,7 +862,8 @@ TEST_F(PerfettoSqlParserTest, StageSyntaxErrors) {
   }
 }
 
-TEST_F(PerfettoSqlParserTest, PipelineOnlyAsAStatementTableBodyOrSource) {
+// A pipeline can be used wherever a select can, as SQL reading it.
+TEST_F(PerfettoSqlParserTest, PipelineWhereverASelectIs) {
   for (const char* sql : {
            "SELECT * FROM (FROM slice)",
            "SELECT * FROM t WHERE id IN (FROM slice |> DISTINCT)",
@@ -883,19 +872,55 @@ TEST_F(PerfettoSqlParserTest, PipelineOnlyAsAStatementTableBodyOrSource) {
            "CREATE PERFETTO VIEW v AS FROM slice",
            "CREATE TABLE t AS FROM slice",
            "INSERT INTO t FROM slice",
-           "FROM (SELECT * FROM (FROM slice)) |> DISTINCT",
+           "CREATE PERFETTO TABLE t AS FROM slice |> DISTINCT",
        }) {
-    EXPECT_THAT(Parse(SqlSource::FromExecuteQuery(sql)).status().message(),
-                HasSubstr("A pipeline can only be a whole statement"))
+    PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+    parser.Reset(SqlSource::FromExecuteQuery(sql));
+    ASSERT_TRUE(parser.Next()) << sql << ": " << parser.status().message();
+    EXPECT_THAT(parser.statement_sql().sql(),
+                HasSubstr("__intrinsic_pipeline('FROM slice"))
         << sql;
   }
-  auto parsed = Parse(SqlSource::FromExecuteQuery(
-      "CREATE PERFETTO TABLE t AS FROM slice |> DISTINCT"));
-  ASSERT_TRUE(parsed.ok()) << parsed.status().message();
-  ASSERT_EQ(parsed->size(), 1u);
-  const auto* table = std::get_if<CreateTable>(&(*parsed)[0]);
-  ASSERT_NE(table, nullptr);
-  EXPECT_TRUE(std::holds_alternative<pipeline::PreparedStatement>(table->body));
+}
+
+// A source only the statement can read is passed in with only the columns
+// the pipeline reads, though its text names them all.
+TEST_F(PerfettoSqlParserTest, PipelinePassesOnlyColumnsRead) {
+  PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+  parser.Reset(SqlSource::FromExecuteQuery(
+      "WITH q AS (SELECT * FROM slice) SELECT * FROM (FROM q |> SELECT id)"));
+  ASSERT_TRUE(parser.Next()) << parser.status().message();
+  std::string sql = parser.statement_sql().sql();
+  EXPECT_THAT(sql, HasSubstr(R"(AS "q" |> SELECT id')"));
+  EXPECT_THAT(sql,
+              HasSubstr(R"(__intrinsic_dataframe_agg('id', "id") FROM "q")"));
+}
+
+// A passed source keeps the alias it is read under.
+TEST_F(PerfettoSqlParserTest, PipelinePassedSourceKeepsAlias) {
+  PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+  parser.Reset(SqlSource::FromExecuteQuery(
+      "WITH q AS (SELECT * FROM slice) SELECT * FROM (FROM q AS r |> SELECT "
+      "r.id)"));
+  ASSERT_TRUE(parser.Next()) << parser.status().message();
+  EXPECT_THAT(parser.statement_sql().sql(),
+              HasSubstr(R"(AS "r" |> SELECT r.id')"));
+}
+
+// A source reading a CTE defined inside it can be read where the pipeline is
+// run, so only the pipeline within it is passed a relation.
+TEST_F(PerfettoSqlParserTest, PipelineSourceWithItsOwnCteIsNotPassed) {
+  PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
+  parser.Reset(SqlSource::FromExecuteQuery(
+      "WITH q AS (SELECT id FROM slice) SELECT * FROM (FROM (WITH q2 AS "
+      "(SELECT id FROM slice) SELECT * FROM (FROM q2 |> WHERE id > 1)) |> "
+      "WHERE id < 3)"));
+  ASSERT_TRUE(parser.Next()) << parser.status().message();
+  std::string sql = parser.statement_sql().sql();
+  size_t first = sql.find("__intrinsic_dataframes(");
+  ASSERT_NE(first, std::string::npos) << sql;
+  EXPECT_EQ(sql.find("__intrinsic_dataframes(", first + 1), std::string::npos)
+      << sql;
 }
 
 TEST_F(PerfettoSqlParserTest, Subpipelines) {

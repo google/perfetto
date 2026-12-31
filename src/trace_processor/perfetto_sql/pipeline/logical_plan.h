@@ -49,7 +49,6 @@ class Lowering;
 struct BoundPlan;
 struct LoweringContext;
 class PlanCodec;
-class PlanKey;
 class LogicalPlan;
 class PlanNode;
 
@@ -69,9 +68,10 @@ class PlanOperation {
   // Source preparation, each applied to every node by the caller. Operations
   // without source state inherit no-op defaults.
   //
-  // Moves SQL into the argument list before encoding, replacing each SQL
-  // source with its index in that list.
+  // Moves SQL into the argument list, replacing each SQL source with the
+  // dataframe argument `first` plus its index in that list.
   virtual void MoveSqlSourcesToDataframeArgs(const NameTable&,
+                                             uint32_t first,
                                              std::vector<std::string>*);
 
   // Which input a WHERE condition on `column` above this node can test
@@ -87,17 +87,19 @@ class PlanOperation {
   // node can change to one that makes the same rows.
   virtual void RejectNulls(ColumnId column);
 
+  // Adds the columns read of each dataframe argument read to `columns`, by
+  // argument.
+  virtual void ArgColumns(const NameTable&,
+                          std::vector<std::vector<std::string>>* columns) const;
+
   // Binding, which records what it finds in `bindings` for node `self`,
   // holding this operation, and leaves the plan as it is.
   //
-  // Resolves named dataframes against the catalog. A plan read back is
-  // checked against the stamp `key` gave each when it was written; a plan
-  // compiled in this process passes no key. `catalog` may be null if the plan
-  // does not scan any catalog-named dataframes.
+  // Resolves named dataframes against the catalog. `catalog` may be null if
+  // the plan does not scan any catalog-named dataframes.
   virtual base::Status ResolveDataframes(const LogicalPlan&,
                                          PlanNodeId self,
                                          const Catalog* catalog,
-                                         const PlanKey* key,
                                          Bindings* bindings) const;
 
   // Attaches the dataframes a plan is passed when it runs.

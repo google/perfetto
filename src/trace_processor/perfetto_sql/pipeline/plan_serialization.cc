@@ -37,13 +37,11 @@ namespace {
 
 // Binds each dataframe scan to the dataframe now registered under its name,
 // which must still have every column the plan reads, with the same type.
-base::Status ResolveDataframes(BoundPlan* bound,
-                               const Catalog* catalog,
-                               const PlanKey* key) {
+base::Status ResolveDataframes(BoundPlan* bound, const Catalog* catalog) {
   const LogicalPlan& plan = bound->plan;
   for (uint32_t i = 0; i < plan.nodes().size(); ++i) {
     RETURN_IF_ERROR(plan.nodes()[i].operation().ResolveDataframes(
-        plan, i, catalog, key, &bound->bindings));
+        plan, i, catalog, &bound->bindings));
   }
   return base::OkStatus();
 }
@@ -119,53 +117,31 @@ void SerializeContents(PlanCodec& c) {
 
 }  // namespace
 
-PlanWithDataframeArgs MoveSqlSourcesToDataframeArgs(LogicalPlan plan) {
-  PlanWithDataframeArgs out;
-  for (PlanNode& node : plan.nodes()) {
-    node.operation().MoveSqlSourcesToDataframeArgs(plan.names(), &out.args);
+std::vector<std::string> MoveSqlSourcesToDataframeArgs(LogicalPlan* plan,
+                                                       uint32_t first) {
+  std::vector<std::string> args;
+  for (PlanNode& node : plan->nodes()) {
+    node.operation().MoveSqlSourcesToDataframeArgs(plan->names(), first, &args);
   }
-  out.plan = std::move(plan);
-  return out;
+  return args;
 }
 
-std::string SerializePlan(const LogicalPlan& plan, const PlanKey* key) {
+std::string SerializePlan(const LogicalPlan& plan) {
   std::string out;
-  PlanCodec c(&plan, key, &out);
+  PlanCodec c(&plan, &out);
   SerializeContents(c);
-  if (key) {
-    uint64_t stamp = key->Stamp(PlanKey::PlanStamp{}, out);
-    c.Pod(&stamp);
-  }
   return out;
 }
 
-LogicalPlan DeserializePlanUnstamped(std::string_view bytes) {
+LogicalPlan DeserializePlan(std::string_view bytes) {
   LogicalPlan plan;
-  PlanCodec c(&plan, nullptr, bytes);
+  PlanCodec c(&plan, bytes);
   SerializeContents(c);
   return plan;
 }
 
 LogicalPlan ClonePlan(const LogicalPlan& plan) {
-  return DeserializePlanUnstamped(SerializePlan(plan));
-}
-
-base::StatusOr<LogicalPlan> DeserializePlanBytes(std::string_view bytes,
-                                                 const PlanKey& key) {
-  // Bytes in SQL could be anything: only those this process stamped are read.
-  uint64_t stamp = 0;
-  bool stamped = bytes.size() > sizeof(stamp);
-  if (stamped) {
-    memcpy(&stamp, bytes.data() + bytes.size() - sizeof(stamp), sizeof(stamp));
-    bytes.remove_suffix(sizeof(stamp));
-  }
-  if (!stamped || key.Stamp(PlanKey::PlanStamp{}, bytes) != stamp) {
-    return base::ErrStatus("__intrinsic_pipeline: malformed plan");
-  }
-  LogicalPlan plan;
-  PlanCodec c(&plan, &key, bytes);
-  SerializeContents(c);
-  return std::move(plan);
+  return DeserializePlan(SerializePlan(plan));
 }
 
 base::Status BindDataframeArgs(
@@ -183,11 +159,10 @@ base::Status BindDataframeArgs(
 base::StatusOr<BoundPlan> BindPlan(
     LogicalPlan plan,
     const Catalog* catalog,
-    const PlanKey* key,
     base::Span<const dataframe::Dataframe* const> args,
     StringPool* pool) {
   BoundPlan bound(std::move(plan));
-  RETURN_IF_ERROR(ResolveDataframes(&bound, catalog, key));
+  RETURN_IF_ERROR(ResolveDataframes(&bound, catalog));
   RETURN_IF_ERROR(BindDataframeArgs(&bound, args, pool));
   return std::move(bound);
 }
@@ -195,16 +170,7 @@ base::StatusOr<BoundPlan> BindPlan(
 base::StatusOr<BoundPlan> ResolveCompiledPlan(LogicalPlan plan,
                                               const Catalog& catalog) {
   BoundPlan bound(std::move(plan));
-  RETURN_IF_ERROR(ResolveDataframes(&bound, &catalog, nullptr));
-  return std::move(bound);
-}
-
-base::StatusOr<BoundPlan> DeserializePlan(std::string_view bytes,
-                                          const PlanKey& key,
-                                          const Catalog& catalog) {
-  ASSIGN_OR_RETURN(LogicalPlan plan, DeserializePlanBytes(bytes, key));
-  BoundPlan bound(std::move(plan));
-  RETURN_IF_ERROR(ResolveDataframes(&bound, &catalog, &key));
+  RETURN_IF_ERROR(ResolveDataframes(&bound, &catalog));
   return std::move(bound);
 }
 

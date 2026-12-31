@@ -162,6 +162,28 @@ std::optional<NameId> SourceQualifier(Translator* t,
 base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
                                                             uint32_t source) {
   const auto* n = Node<SyntaqlitePerfettoPipeSource>(t->parser(), source);
+  if (std::optional<uint32_t> arg = t->Passed(source)) {
+    std::vector<NameId> names;
+    if (syntaqlite_node_is_present(n->arg_columns)) {
+      const auto* list =
+          Node<SyntaqlitePerfettoPipeNameList>(t->parser(), n->arg_columns);
+      for (uint32_t i = 0; i < syntaqlite_list_count(list); ++i) {
+        names.push_back(
+            t->Name(Node<SyntaqlitePerfettoPipeName>(
+                        t->parser(), syntaqlite_list_child_id(list, i))
+                        ->name));
+      }
+    } else {
+      ASSIGN_OR_RETURN(analysis::RelationLineage lineage,
+                       AnalyzeSource(t, source));
+      for (const analysis::ColumnLineage& column : lineage.columns()) {
+        names.push_back(t->Name(column.output_name));
+      }
+    }
+    Builder::ScanResult out = t->builder().ScanArg(*arg, names);
+    RETURN_IF_ERROR(CheckSourceNames(t, out.columns, source));
+    return out;
+  }
   // `&N` only appears in the SQL written for a pipeline nested in SQL.
   if (IsSpanPresent(n->arg)) {
     return t->SourceForNode(source).AddTraceback(
@@ -216,6 +238,31 @@ base::StatusOr<Builder::ScanResult> TranslateSourceRelation(Translator* t,
     }
   }
   RETURN_IF_ERROR(CheckSourceNames(t, out.columns, source));
+  return out;
+}
+
+std::optional<PassedSource> FindPassedSource(SyntaqliteParser* parser,
+                                             uint32_t source,
+                                             const Catalog& catalog) {
+  const auto* n = Node<SyntaqlitePerfettoPipeSource>(parser, source);
+  if (IsSpanPresent(n->schema)) {
+    return std::nullopt;
+  }
+  analysis::RelationAnalyzer analyzer(catalog);
+  base::StatusOr<analysis::RelationLineage> lineage =
+      syntaqlite_node_is_present(n->select)
+          ? analyzer.AnalyzeQuery({parser, n->select})
+          : analyzer.AnalyzeRelation({parser, source},
+                                     SpanText(parser, n->table_name));
+  // One whose columns cannot be worked out is left for translation to report.
+  if (!lineage.ok() || lineage->enclosing_ctes().empty()) {
+    return std::nullopt;
+  }
+  PassedSource out;
+  for (const analysis::ColumnLineage& column : lineage->columns()) {
+    out.columns.emplace_back(column.output_name);
+  }
+  out.enclosing_ctes = lineage->enclosing_ctes();
   return out;
 }
 

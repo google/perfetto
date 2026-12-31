@@ -83,14 +83,10 @@ class PerfettoSqlParser {
     bool replace;
     std::string name;
     std::vector<sql_argument::ArgumentDefinition> schema;
-    using Body = std::variant<SqlSource, pipeline::PreparedStatement>;
-    Body body;
+    SqlSource body;
   };
   // Indicates that the specified SQL was a pipeline: FROM followed by `|>`
   // stages.
-  struct Pipeline {
-    pipeline::PreparedStatement statement;
-  };
   // Indicates that the specified SQL was a CREATE PERFETTO VIEW statement
   // with the following parameters.
   struct CreateView {
@@ -145,7 +141,6 @@ class PerfettoSqlParser {
                                  CreateView,
                                  DropIndex,
                                  Include,
-                                 Pipeline,
                                  Pragma,
                                  SqliteSql>;
 
@@ -167,6 +162,13 @@ class PerfettoSqlParser {
   // syntaqlite parser, so one instance serves sources which differ in whether
   // they are allowed one.
   void SetPipelinesAllowed(bool allowed);
+
+  // Translates `source`, the text of one pipeline as SQL reading a nested
+  // pipeline stores it, against `catalog`, reading `&N` from `passed`.
+  static base::StatusOr<pipeline::PreparedStatement> TranslatePipelineText(
+      SqlSource source,
+      const pipesql::Catalog& catalog,
+      const std::vector<uint32_t>& passed);
 
   ~PerfettoSqlParser();
 
