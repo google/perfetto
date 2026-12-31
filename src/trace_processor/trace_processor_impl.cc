@@ -1269,13 +1269,8 @@ base::Status TraceProcessorImpl::Export(ExportFormat format,
     if (!file_system) {
       return base::ErrStatus("SQLite export requires a file system");
     }
-    // ATTACH-write is disabled by default; re-enable it for this local-only
-    // export.
-    SqliteConnection* conn = engine_->sqlite_connection();
-    conn->SetAttachCreateWriteEnabled(true);
-    auto reset_attach =
-        base::OnScopeExit([conn] { conn->SetAttachCreateWriteEnabled(false); });
-    return ExportSqliteDatabase(this, file_system, *path);
+    return ExportSqliteDatabase(this, engine_->sqlite_connection(), file_system,
+                                *path);
   }
   return trace_export::WriteExport(
       plugin_dataframes_, context()->storage->string_pool(), format, output);

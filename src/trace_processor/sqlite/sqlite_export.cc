@@ -25,9 +25,11 @@
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/status_macros.h"
 #include "perfetto/ext/base/string_utils.h"
+#include "perfetto/ext/base/utils.h"
 #include "perfetto/trace_processor/io.h"
 #include "perfetto/trace_processor/trace_processor.h"
 #include "src/trace_processor/sqlite/file_system_vfs.h"
+#include "src/trace_processor/sqlite/sqlite_connection.h"
 
 namespace perfetto::trace_processor {
 namespace {
@@ -58,6 +60,18 @@ base::Status ExecuteToCompletion(TraceProcessor* trace_processor,
   while (iterator.Next()) {
   }
   return iterator.Status();
+}
+
+// ATTACH-write is disabled by default. Enable it only for the export's own
+// ATTACH and DETACH: the statements in between contain table names and view
+// definitions which untrusted SQL can control.
+base::Status ExecuteWithAttachWrite(TraceProcessor* trace_processor,
+                                    SqliteConnection* connection,
+                                    const std::string& sql) {
+  connection->SetAttachCreateWriteEnabled(true);
+  auto reset_attach = base::OnScopeExit(
+      [connection] { connection->SetAttachCreateWriteEnabled(false); });
+  return ExecuteToCompletion(trace_processor, sql);
 }
 
 base::Status ExportAttachedDatabase(TraceProcessor* trace_processor) {
@@ -101,10 +115,14 @@ base::Status ExportAttachedDatabase(TraceProcessor* trace_processor) {
 }  // namespace
 
 base::Status ExportSqliteDatabase(TraceProcessor* trace_processor,
+                                  SqliteConnection* connection,
                                   io::FileSystem* file_system,
                                   const std::string& path) {
   if (!trace_processor) {
     return base::ErrStatus("Trace Processor is null");
+  }
+  if (!connection) {
+    return base::ErrStatus("SQLite connection is null");
   }
   if (!file_system) {
     return base::ErrStatus("SQLite export filesystem is null");
@@ -123,12 +141,14 @@ base::Status ExportSqliteDatabase(TraceProcessor* trace_processor,
 
   ASSIGN_OR_RETURN(auto vfs, SqliteFileSystemVfs::Create(file_system));
   std::string uri = MakeFileUri(path, vfs->name());
-  RETURN_IF_ERROR(ExecuteToCompletion(
-      trace_processor, "ATTACH DATABASE '" + uri + "' AS " + kExportDbName));
+  RETURN_IF_ERROR(ExecuteWithAttachWrite(
+      trace_processor, connection,
+      "ATTACH DATABASE '" + uri + "' AS " + kExportDbName));
 
   base::Status export_status = ExportAttachedDatabase(trace_processor);
-  base::Status detach_status = ExecuteToCompletion(
-      trace_processor, "DETACH DATABASE " + std::string(kExportDbName));
+  base::Status detach_status =
+      ExecuteWithAttachWrite(trace_processor, connection,
+                             "DETACH DATABASE " + std::string(kExportDbName));
   if (!detach_status.ok()) {
     // The connection can still hold sqlite3_file objects which reference this
     // VFS. Keep the VFS registered rather than leaving dangling callbacks.
