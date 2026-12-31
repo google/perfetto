@@ -249,6 +249,9 @@ TEST_F(PerfettoFtraceIntegrationTest, MAYBE_KernelAddressSymbolization) {
   protos::gen::FtraceConfig ftrace_cfg;
   ftrace_cfg.set_symbolize_ksyms(true);
   ftrace_cfg.set_initialize_ksyms_synchronously_for_testing(true);
+  // Events with kernel addresses (not all platforms allow both).
+  ftrace_cfg.add_ftrace_events("sched/sched_blocked_reason");
+  ftrace_cfg.add_ftrace_events("timer/hrtimer_start");
   ds_config->set_ftrace_config_raw(ftrace_cfg.SerializeAsString());
 
   helper.StartTracing(trace_config);
@@ -256,6 +259,12 @@ TEST_F(PerfettoFtraceIntegrationTest, MAYBE_KernelAddressSymbolization) {
   // Synchronize with the ftrace data source. The kernel symbol map is loaded
   // at this point.
   helper.WaitForAllDataSourceStarted();
+
+  // Force an event so lazy ioctl lookups run.
+  base::TempFile tmp = base::TempFile::Create().ValueOrDie();
+  ASSERT_EQ(base::WriteAll(tmp.fd(), "x", 1), 1);
+  ASSERT_TRUE(base::FlushFile(tmp.fd()));
+
   helper.FlushAndWait(kDefaultTestTimeoutMs);
   helper.DisableTracing();
   helper.WaitForTracingDisabled();
@@ -274,7 +283,7 @@ TEST_F(PerfettoFtraceIntegrationTest, MAYBE_KernelAddressSymbolization) {
     symbols_parsed =
         static_cast<int>(packet.ftrace_stats().kernel_symbols_parsed());
   }
-  ASSERT_GT(symbols_parsed, 100);
+  ASSERT_GT(symbols_parsed, 0);
 }
 
 TEST_F(PerfettoFtraceIntegrationTest, ReportFtraceFailuresInStats) {

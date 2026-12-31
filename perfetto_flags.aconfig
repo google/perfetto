@@ -29,3 +29,10 @@ flag {
   bug: "540573436"
   is_fixed_read_only: true
 }
+flag {
+  name: "use_kallsyms_ioctl"
+  namespace: "perfetto"
+  description: "Use KALLSYMS_QUERY_BY_ADDR ioctl for on-demand kernel symbolization instead of parsing /proc/kallsyms"
+  bug: "599503317"
+  is_fixed_read_only: true
+}

@@ -36,13 +36,17 @@ const char kKallsymsPath[] = "/proc/kallsyms";
 const char kPtrRestrictPath[] = "/proc/sys/kernel/kptr_restrict";
 const char kEnvName[] = "ANDROID_FILE__proc_kallsyms";
 
-size_t ParseInheritedAndroidKallsyms(KernelSymbolMap* symbol_map) {
+bool LoadInheritedAndroidKallsyms(KernelSymbolMap* symbol_map) {
   const char* fd_str = getenv(kEnvName);
   auto inherited_fd = base::CStringToInt32(fd_str ? fd_str : "");
   // Note: this is also the early exit for non-platform builds.
   if (!inherited_fd.has_value()) {
     PERFETTO_DLOG("Failed to parse %s (%s)", kEnvName, fd_str ? fd_str : "N/A");
-    return 0;
+    return false;
+  }
+
+  if (symbol_map->InitIoctl(*inherited_fd)) {
+    return true;
   }
 
   // We've inherited a special fd for kallsyms from init, but we might be
@@ -60,7 +64,7 @@ size_t ParseInheritedAndroidKallsyms(KernelSymbolMap* symbol_map) {
   base::ScopedFile fd_for_lock = base::OpenFile(kKallsymsPath, O_RDONLY);
   if (!fd_for_lock) {
     PERFETTO_PLOG("Failed to open kallsyms for locking.");
-    return 0;
+    return false;
   }
 
   // Blocking lock since the only possible contention is
@@ -70,10 +74,10 @@ size_t ParseInheritedAndroidKallsyms(KernelSymbolMap* symbol_map) {
   // Lock goes away when |fd_for_lock| gets closed at end of scope.
   if (flock(*fd_for_lock, LOCK_EX) != 0) {
     PERFETTO_PLOG("Unexpected error in flock(kallsyms).");
-    return 0;
+    return false;
   }
 
-  return symbol_map->Parse(*inherited_fd);
+  return symbol_map->Parse(*inherited_fd) > 0;
 }
 
 // This class takes care of temporarily lowering the kptr_restrict sysctl.
@@ -150,8 +154,7 @@ KernelSymbolMap* LazyKernelSymbolizer::GetOrCreateKernelSymbolMap() {
   symbol_map_ = std::make_unique<KernelSymbolMap>();
 
   // Android platform builds: we have an fd from init.
-  size_t num_syms = ParseInheritedAndroidKallsyms(symbol_map_.get());
-  if (num_syms) {
+  if (LoadInheritedAndroidKallsyms(symbol_map_.get())) {
     return symbol_map_.get();
   }
 
@@ -159,7 +162,9 @@ KernelSymbolMap* LazyKernelSymbolizer::GetOrCreateKernelSymbolMap() {
   // kptr_restrict if we're running with sufficient privileges.
   ScopedKptrUnrestrict kptr_unrestrict;
   auto fd = base::OpenFile(kKallsymsPath, O_RDONLY);
-  symbol_map_->Parse(*fd);
+  if (!symbol_map_->InitIoctl(*fd)) {
+    symbol_map_->Parse(*fd);
+  }
   return symbol_map_.get();
 }
 

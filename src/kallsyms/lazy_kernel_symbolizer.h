@@ -27,7 +27,6 @@ class KernelSymbolMap;
 
 // This class is a wrapper around KernelSymbolMap. It serves two purposes:
 // 1. Deals with /proc/kallsyms reads and temporary lowering of kptr_restrict.
-//    KernelSymbolMap is just a parser and doesn't do I/O.
 // 2. Allows to share the same KernelSymbolMap instance across several clients
 //    and tear it down when tracing stops.
 //
