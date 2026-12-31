@@ -346,10 +346,12 @@ base::FlatSet<GroupAndName> GenerateBinderLockTracePoints() {
   return events;
 }
 
-base::FlatSet<GroupAndName> GeneratePagecacheTracePoints(
-    const ProtoTranslationTable* table) {
+base::FlatSet<GroupAndName> GeneratePagecacheTracePoints() {
   base::FlatSet<GroupAndName> events;
-  AddEventGroup(table, "filemap", &events);
+  // Keep "pagecache" scoped to the four legacy page-cache events rather than
+  // adding the entire "filemap" group, so high-frequency Linux 6.12 access
+  // tracepoints (mm_filemap_{fault,get_pages,map_pages}) remain opt-in via
+  // explicit ftrace_events.
   InsertEvent("filemap", "mm_filemap_delete_from_page_cache", &events);
   InsertEvent("filemap", "mm_filemap_add_to_page_cache", &events);
   InsertEvent("filemap", "filemap_set_wb_err", &events);
@@ -419,7 +421,7 @@ GeneratePredefinedTracePoints(const ProtoTranslationTable* table,
   tracepoints["regulators"] = GenerateRegulatorsTracePoints(table);
   tracepoints["binder_driver"] = GenerateBinderDriverTracePoints();
   tracepoints["binder_lock"] = GenerateBinderLockTracePoints();
-  tracepoints["pagecache"] = GeneratePagecacheTracePoints(table);
+  tracepoints["pagecache"] = GeneratePagecacheTracePoints();
   tracepoints["memory"] = GenerateMemoryTracePoints(ftrace);
   tracepoints["thermal"] = GenerateThermalTracePoints();
   tracepoints["camera"] = GenerateCameraTracePoints(table);

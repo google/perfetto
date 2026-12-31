@@ -773,5 +773,8 @@ message FtraceEvent {
     LongSoftirqFtraceEvent long_softirq = 617;
     GtiFieldSliceFtraceEvent gti_field_slice = 618;
     GtiFieldCounterFtraceEvent gti_field_counter = 619;
+    MmFilemapFaultFtraceEvent mm_filemap_fault = 620;
+    MmFilemapGetPagesFtraceEvent mm_filemap_get_pages = 621;
+    MmFilemapMapPagesFtraceEvent mm_filemap_map_pages = 622;
   }
 }

@@ -24,7 +24,7 @@ namespace perfetto {
 namespace trace_processor {
 namespace {
 
-std::array<FtraceMessageDescriptor, 620> descriptors{{
+std::array<FtraceMessageDescriptor, 623> descriptors{{
     {nullptr, 0, {}},
     {nullptr, 0, {}},
     {nullptr, 0, {}},
@@ -981,7 +981,7 @@ std::array<FtraceMessageDescriptor, 620> descriptors{{
     },
     {
         "mm_filemap_add_to_page_cache",
-        5,
+        6,
         {
             {},
             {"pfn", ProtoSchemaType::kUint64},
@@ -989,11 +989,12 @@ std::array<FtraceMessageDescriptor, 620> descriptors{{
             {"index", ProtoSchemaType::kUint64},
             {"s_dev", ProtoSchemaType::kUint64},
             {"page", ProtoSchemaType::kUint64},
+            {"order", ProtoSchemaType::kUint32},
         },
     },
     {
         "mm_filemap_delete_from_page_cache",
-        5,
+        6,
         {
             {},
             {"pfn", ProtoSchemaType::kUint64},
@@ -1001,6 +1002,7 @@ std::array<FtraceMessageDescriptor, 620> descriptors{{
             {"index", ProtoSchemaType::kUint64},
             {"s_dev", ProtoSchemaType::kUint64},
             {"page", ProtoSchemaType::kUint64},
+            {"order", ProtoSchemaType::kUint32},
         },
     },
     {
@@ -6918,6 +6920,38 @@ std::array<FtraceMessageDescriptor, 620> descriptors{{
             {},
             {"track_name", ProtoSchemaType::kString},
             {"counter_value", ProtoSchemaType::kInt32},
+        },
+    },
+    {
+        "mm_filemap_fault",
+        3,
+        {
+            {},
+            {"i_ino", ProtoSchemaType::kUint64},
+            {"s_dev", ProtoSchemaType::kUint64},
+            {"index", ProtoSchemaType::kUint64},
+        },
+    },
+    {
+        "mm_filemap_get_pages",
+        4,
+        {
+            {},
+            {"i_ino", ProtoSchemaType::kUint64},
+            {"s_dev", ProtoSchemaType::kUint64},
+            {"index", ProtoSchemaType::kUint64},
+            {"last_index", ProtoSchemaType::kUint64},
+        },
+    },
+    {
+        "mm_filemap_map_pages",
+        4,
+        {
+            {},
+            {"i_ino", ProtoSchemaType::kUint64},
+            {"s_dev", ProtoSchemaType::kUint64},
+            {"index", ProtoSchemaType::kUint64},
+            {"last_index", ProtoSchemaType::kUint64},
         },
     },
 }};

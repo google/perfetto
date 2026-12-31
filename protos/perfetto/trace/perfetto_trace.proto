@@ -10636,6 +10636,7 @@ message MmFilemapAddToPageCacheFtraceEvent {
   optional uint64 index = 3;
   optional uint64 s_dev = 4;
   optional uint64 page = 5;
+  optional uint32 order = 6;
 }
 message MmFilemapDeleteFromPageCacheFtraceEvent {
   optional uint64 pfn = 1;
@@ -10643,6 +10644,24 @@ message MmFilemapDeleteFromPageCacheFtraceEvent {
   optional uint64 index = 3;
   optional uint64 s_dev = 4;
   optional uint64 page = 5;
+  optional uint32 order = 6;
+}
+message MmFilemapFaultFtraceEvent {
+  optional uint64 i_ino = 1;
+  optional uint64 s_dev = 2;
+  optional uint64 index = 3;
+}
+message MmFilemapGetPagesFtraceEvent {
+  optional uint64 i_ino = 1;
+  optional uint64 s_dev = 2;
+  optional uint64 index = 3;
+  optional uint64 last_index = 4;
+}
+message MmFilemapMapPagesFtraceEvent {
+  optional uint64 i_ino = 1;
+  optional uint64 s_dev = 2;
+  optional uint64 index = 3;
+  optional uint64 last_index = 4;
 }
 
 // End of protos/perfetto/trace/ftrace/filemap.proto
@@ -13680,6 +13699,9 @@ message FtraceEvent {
     LongSoftirqFtraceEvent long_softirq = 617;
     GtiFieldSliceFtraceEvent gti_field_slice = 618;
     GtiFieldCounterFtraceEvent gti_field_counter = 619;
+    MmFilemapFaultFtraceEvent mm_filemap_fault = 620;
+    MmFilemapGetPagesFtraceEvent mm_filemap_get_pages = 621;
+    MmFilemapMapPagesFtraceEvent mm_filemap_map_pages = 622;
   }
 }
 

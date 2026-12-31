@@ -25,6 +25,7 @@
 
 using testing::ElementsAre;
 using testing::Pair;
+using testing::UnorderedElementsAre;
 
 namespace perfetto::predefined_tracepoints {
 namespace {
@@ -82,6 +83,33 @@ TEST(PredefinedTracepointsTest, GetAccessiblePredefinedTracePointsSetEvent) {
           Pair("freq", ElementsAre(GroupAndName{"power", "cpu_frequency"},
                                    GroupAndName{"power", "gpu_frequency"})),
           Pair("gfx", ElementsAre(GroupAndName{"mdss", "mdss_accessible"}))));
+}
+
+TEST(PredefinedTracepointsTest, PagecacheCategoryExcludesFilemapAccessEvents) {
+  FakeTracefs tracefs;
+  std::vector<Event> events;
+  uint32_t next_id = 1;
+  for (const char* name :
+       {"mm_filemap_add_to_page_cache", "mm_filemap_delete_from_page_cache",
+        "mm_filemap_fault", "mm_filemap_get_pages", "mm_filemap_map_pages"}) {
+    Event event{};
+    event.name = name;
+    event.group = "filemap";
+    event.ftrace_event_id = next_id++;
+    events.push_back(event);
+  }
+  ProtoTranslationTable table(
+      &tracefs, events, std::vector<Field>{},
+      ProtoTranslationTable::DefaultPageHeaderSpecForTesting(),
+      InvalidCompactSchedEventFormatForTesting(), PrintkMap());
+
+  auto tracepoints = GetPredefinedTracePoints(&table, &tracefs);
+  EXPECT_THAT(tracepoints["pagecache"],
+              UnorderedElementsAre(
+                  GroupAndName("filemap", "mm_filemap_add_to_page_cache"),
+                  GroupAndName("filemap", "mm_filemap_delete_from_page_cache"),
+                  GroupAndName("filemap", "filemap_set_wb_err"),
+                  GroupAndName("filemap", "file_check_and_advance_wb_err")));
 }
 
 }  // namespace
