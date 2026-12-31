@@ -53,10 +53,11 @@ export class WasmBridge {
   async initialize(
     port: MessagePort,
     precompiledModule: WebAssembly.Module,
+    useMemory64: boolean = memory64Supported(),
   ): Promise<void> {
     assertTrue(this.messagePort === undefined);
     this.messagePort = port;
-    this.useMemory64 = memory64Supported();
+    this.useMemory64 = useMemory64;
 
     const initModule = this.useMemory64 ? TraceProcessor64 : TraceProcessor32;
     const connection = await initModule({

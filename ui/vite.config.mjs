@@ -568,6 +568,26 @@ const BUNDLE_CONFIGS = {
   },
 };
 
+const TEST_ENGINE_PATH = path.join(SRC, 'trace_processor', 'test_engine.ts');
+
+// Fail loudly if a Node-only test helper is ever imported into a web bundle or
+// served by the dev server. Vitest uses vitest.config.mjs, not this plugin.
+function pluginBlockTestOnlyModules() {
+  return {
+    name: 'perfetto-block-test-only-modules',
+    load(id) {
+      const cleanId = id.split('?', 1)[0];
+      if (cleanId === TEST_ENGINE_PATH) {
+        this.error(
+          'trace_processor/test_engine.ts is a Node.js test-only module and ' +
+            'must not be imported into a web bundle.',
+        );
+      }
+      return null;
+    },
+  };
+}
+
 // When invoked as `vite build`, BUNDLE selects one entry per invocation
 // (build.mjs spawns one process per bundle). When invoked programmatically
 // from build.mjs as a dev server (`createServer`), BUNDLE is unset and the
@@ -600,6 +620,7 @@ export default defineConfig(({command}) => {
     // magic "publicDir" handling so it doesn't try to serve it at /.
     publicDir: false,
     plugins: [
+      pluginBlockTestOnlyModules(),
       pluginPerfettoVersion(),
       pluginBuildConfig(),
       pluginSyntaqliteAssetUrls(),
