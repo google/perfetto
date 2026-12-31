@@ -100,6 +100,14 @@ SELECT * FROM (
   declared type.
 - A pipeline which is another's source is compiled with it, so is not
   expanded.
+- A query reading a pipeline hands `__intrinsic_pipeline` its equalities,
+  ranges and IN lists on the outputs, and the pipeline is compiled with them
+  as a `WHERE` on top, comparing with values bound each run, so one plan
+  serves every value a join gives it. Filter placement moves the `WHERE`
+  down to the scans, where it can search the table. SQLite tests a condition
+  again unless its value was known when the query was planned. A `LIMIT` and
+  `OFFSET` run in the pipeline only when SQLite tests no condition and sorts
+  nothing.
 
 ### Pipelines and sinks
 

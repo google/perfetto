@@ -21,14 +21,17 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "src/trace_processor/containers/string_pool.h"
+#include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/common/value_fetcher.h"
 #include "src/trace_processor/core/dataframe/runtime_dataframe_builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/iterator.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/pipeline_sql.h"
+#include "src/trace_processor/perfetto_sql/pipesql/translator.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_aggregate_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_function.h"
 #include "src/trace_processor/sqlite/bindings/sqlite_module.h"
@@ -89,6 +92,11 @@ std::shared_ptr<const dataframe::Dataframe> DataframeOfArg(sqlite3_stmt* stmt);
 // `__intrinsic_pipeline('FROM &4(a, b) AS q |> ...', 'a,b',
 // (SELECT __intrinsic_dataframes(4, (SELECT
 // __intrinsic_dataframe_agg('a,b', "a", "b") FROM q))))`.
+//
+// Equalities, ranges and IN on the outputs, and a LIMIT and OFFSET, run as a
+// WHERE and LIMIT on top of the pipeline. SQLite tests a condition again
+// unless its value was known when the query was planned, so the WHERE is known
+// to compare it as SQLite would; a LIMIT is only taken when no condition is.
 struct PipelineModule : sqlite::Module<PipelineModule> {
   static constexpr auto kType = kEponymousOnly;
   static constexpr bool kSupportsWrites = false;
@@ -101,40 +109,86 @@ struct PipelineModule : sqlite::Module<PipelineModule> {
   struct Vtab : sqlite::Module<PipelineModule>::Vtab {
     Context* context = nullptr;
   };
-  // The values of a pipeline's parameters, as `__intrinsic_values` packs
-  // them, by the bound value each is read as.
-  struct ParamFetcher : core::ValueFetcher {
+  // The values a run binds, by bound value: the parameters', as
+  // `__intrinsic_values` packs them, then those of the conditions the
+  // pipeline runs. Blobs in an IN list are skipped: they equal no output.
+  struct ArgFetcher : core::ValueFetcher {
     using Type = int;
-    static constexpr Type kInt64 = 0;
-    static constexpr Type kDouble = 1;
-    static constexpr Type kString = 2;
-    static constexpr Type kNull = 3;
+    static constexpr Type kInt64 = SQLITE_INTEGER;
+    static constexpr Type kDouble = SQLITE_FLOAT;
+    static constexpr Type kString = SQLITE_TEXT;
+    static constexpr Type kNull = SQLITE_NULL;
 
-    int64_t GetInt64Value(uint32_t i) const { return (*values)[i].int_value; }
+    int64_t GetInt64Value(uint32_t i) const {
+      return i < first ? (*params)[i].int_value
+                       : sqlite3_value_int64(values[i - first]);
+    }
     double GetDoubleValue(uint32_t i) const {
-      return (*values)[i].double_value;
+      return i < first ? (*params)[i].double_value
+                       : sqlite3_value_double(values[i - first]);
     }
     const char* GetStringValue(uint32_t i) const {
-      return (*values)[i].text.c_str();
+      return i < first ? (*params)[i].text.c_str()
+                       : reinterpret_cast<const char*>(
+                             sqlite3_value_text(values[i - first]));
     }
     Type GetValueType(uint32_t i) const {
-      const pipeline::Literal& value = (*values)[i];
-      return value.is_double()   ? kDouble
-             : value.is_string() ? kString
-             : value.is_null()   ? kNull
+      if (i >= first) {
+        return sqlite3_value_type(values[i - first]);
+      }
+      const pipeline::Literal& param = (*params)[i];
+      return param.is_double()   ? kDouble
+             : param.is_string() ? kString
+             : param.is_null()   ? kNull
                                  : kInt64;
     }
-    // A parameter is never a list.
-    bool IteratorInit(uint32_t) const { return false; }
-    bool IteratorNext(uint32_t) const { return false; }
+    // Only a condition is a list.
+    bool IteratorInit(uint32_t i) {
+      return Skip(i,
+                  sqlite3_vtab_in_first(args[i - first], &values[i - first]));
+    }
+    bool IteratorNext(uint32_t i) {
+      return Skip(i, sqlite3_vtab_in_next(args[i - first], &values[i - first]));
+    }
+    bool Skip(uint32_t i, int rc) {
+      sqlite3_value*& value = values[i - first];
+      while (rc == SQLITE_OK && value &&
+             sqlite3_value_type(value) == SQLITE_BLOB) {
+        rc = sqlite3_vtab_in_next(args[i - first], &value);
+      }
+      return rc == SQLITE_OK && value;
+    }
 
-    const std::vector<pipeline::Literal>* values = nullptr;
+    const std::vector<pipeline::Literal>* params = nullptr;
+    // The bound value of the first condition: the parameters' count.
+    uint32_t first = 0;
+    // The argument of each condition the pipeline runs.
+    std::vector<sqlite3_value*> args;
+    std::vector<sqlite3_value*> values;
+  };
+
+  // A condition on an output taken from SQLite.
+  struct Condition {
+    uint32_t column = 0;
+    core::Op op{core::Eq{}};
+    // Whether SQLite tests it again.
+    bool rechecked = false;
   };
 
   struct Cursor : sqlite::Module<PipelineModule>::Cursor {
     std::optional<pipeline::RowIterator> rows;
-    // Set if the pipeline reads parameters, which each filter binds.
-    std::optional<pipeline::ParamBindings<ParamFetcher>> bindings;
+    // Set if a run binds values.
+    std::optional<pipeline::ParamBindings<ArgFetcher>> bindings;
+    // What `rows` was loaded with: the idxStr it parsed, which of its
+    // conditions the pipeline runs, and its limit.
+    std::string idx_str;
+    std::vector<Condition> conditions;
+    bool has_limit = false;
+    bool has_offset = false;
+    std::vector<bool> run;
+    int64_t limit = -1;
+    int64_t offset = 0;
+    ArgFetcher fetcher;
     bool eof = true;
   };
 

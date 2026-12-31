@@ -120,10 +120,11 @@ class PhysicalPlanTest : public ::testing::Test {
   }
 
   base::StatusOr<LogicalPlan> Compile(const std::string& sql) {
-    ASSIGN_OR_RETURN(auto statement,
-                     PerfettoSqlParser::TranslatePipelineText(
-                         SqlSource::FromExecuteQuery(sql), catalog_, {},
-                         std::vector<pipeline::PipelineParam>{}));
+    ASSIGN_OR_RETURN(
+        auto statement,
+        PerfettoSqlParser::TranslatePipelineText(
+            SqlSource::FromExecuteQuery(sql), catalog_, {},
+            std::vector<pipeline::PipelineParam>{}, pipesql::PushedFilters{}));
     return TestCatalog::ExtractPlan(std::move(statement));
   }
 

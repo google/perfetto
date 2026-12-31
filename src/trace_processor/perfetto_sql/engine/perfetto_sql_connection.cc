@@ -1090,16 +1090,30 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
     std::string_view outputs,
     const std::vector<uint32_t>& passed,
     base::Span<const dataframe::Dataframe* const> args,
-    const std::vector<pipeline::PipelineParam>& params) {
+    const std::vector<pipeline::PipelineParam>& params,
+    const pipesql::PushedFilters& pushed) {
   PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "PIPELINE_LOAD");
   std::vector<std::string> tags;
   for (uint32_t tag : passed) {
     tags.push_back(std::to_string(tag));
   }
+  size_t output_count = base::SplitString(std::string(outputs), ",").size();
+  std::vector<std::string> conditions;
+  for (const pipesql::PushedFilters::Condition& c : pushed.conditions) {
+    if (c.output >= output_count) {
+      return base::ErrStatus("__intrinsic_pipeline: no such column");
+    }
+    conditions.push_back(std::to_string(c.output) + ":" +
+                         std::to_string(c.op.index()));
+  }
   // The same text passed relations in another order reads them as other
-  // arguments, and its parameters as other values.
+  // arguments, its parameters as other values, and is compiled with what is
+  // pushed on top.
   std::string key = std::string(text) + '\0' + base::Join(tags, ",") + '\0' +
-                    pipeline::WritePipelineParams(params);
+                    pipeline::WritePipelineParams(params) + '\0' +
+                    base::Join(conditions, ",") + '\0' +
+                    std::to_string(pushed.limit) + "," +
+                    std::to_string(pushed.offset);
   if (const auto* cached = compiled_pipelines_.Find(key)) {
     // A table it reads may have changed since: it is compiled again then.
     auto rows = RunPipeline(**cached, outputs, args);
@@ -1111,8 +1125,8 @@ base::StatusOr<pipeline::RowIterator> PerfettoSqlConnection::LoadPipeline(
   PERFETTO_TP_TRACE(metatrace::Category::QUERY_TIMELINE, "PIPELINE_COMPILE");
   SqlSource sql =
       SqlSource::FromTraceProcessorImplementation(std::string(text));
-  auto statement =
-      PerfettoSqlParser::TranslatePipelineText(sql, *catalog_, passed, params);
+  auto statement = PerfettoSqlParser::TranslatePipelineText(
+      sql, *catalog_, passed, params, pushed);
   if (!statement.ok()) {
     return sql.AddTraceback(0, statement.status());
   }
