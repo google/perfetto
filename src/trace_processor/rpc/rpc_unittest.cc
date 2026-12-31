@@ -24,12 +24,14 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "perfetto/base/thread_utils.h"
 #include "perfetto/ext/base/thread_task_runner.h"
 #include "perfetto/ext/base/waitable_event.h"
 #include "perfetto/protozero/scattered_heap_buffer.h"
+#include "src/trace_processor/rpc/rpc_executor.h"
 #include "test/gtest_and_gmock.h"
 
 #include "protos/perfetto/trace_processor/trace_processor.pbzero.h"
@@ -262,11 +264,13 @@ class StreamOnTransportThread {
   StreamOnTransportThread(Rpc& rpc,
                           RecordingSink& sink,
                           base::ThreadTaskRunner& transport_thread,
-                          std::function<void()> request_done_fn = {})
+                          std::function<void()> request_done_fn = {},
+                          RpcExecutor* executor = nullptr)
       : transport_thread_(transport_thread) {
     transport_thread_.PostTaskAndWaitForTesting([&] {
-      stream_ = std::make_unique<Rpc::Stream>(
-          rpc, sink.Fn(), transport_thread_.get(), std::move(request_done_fn));
+      stream_ =
+          std::make_unique<Rpc::Stream>(rpc, sink.Fn(), transport_thread_.get(),
+                                        std::move(request_done_fn), executor);
     });
   }
   ~StreamOnTransportThread() {
@@ -690,6 +694,208 @@ TEST(RpcCancelTest, StatusReportsNoCancelSupport) {
   ASSERT_TRUE(replies[0].cancel_support.has_value());
   EXPECT_EQ(*replies[0].cancel_support,
             protos::pbzero::StatusResult::CANCEL_SUPPORT_NONE);
+}
+
+// Streams whose requests run on an execution thread, as a server has them:
+// the transport thread owns the streams and reads their bytes, and the
+// execution thread runs the requests and sends their responses.
+class RpcExecutorTest : public ::testing::Test {
+ protected:
+  // Feeds |data| to |stream| on the transport thread, as a server reading a
+  // socket would. This only queues the requests.
+  void WriteOnTransportThread(StreamOnTransportThread& stream,
+                              const std::vector<uint8_t>& data) {
+    transport_thread_.PostTaskAndWaitForTesting([&] { Write(*stream, data); });
+  }
+
+  // Waits until |n| requests have ended in all. Their responses are written
+  // by then: each request's end is posted after its last drain task.
+  void WaitForRequestsToEnd(uint64_t n) { requests_ended_.Wait(n); }
+
+  // Releases |stream| and waits until the release reaches the transport
+  // thread: by then, everything queued for |stream| before it is written.
+  void ReleaseAndWait(StreamOnTransportThread& stream) {
+    transport_thread_.PostTaskAndWaitForTesting(
+        [&] { executor_.Release(&*stream); });
+    released_.Wait(++releases_);
+  }
+
+  Rpc rpc_;
+  base::WaitableEvent requests_ended_;
+  base::PlatformThreadId request_end_thread_ = 0;
+  base::WaitableEvent released_;
+  uint64_t releases_ = 0;
+  std::vector<Rpc::Stream*> released_streams_;
+  // Runs on the transport thread when a release arrives, before released_.
+  std::function<void()> on_release_;
+  // Destroyed before the members above, which its tasks use.
+  base::ThreadTaskRunner transport_thread_ =
+      base::ThreadTaskRunner::CreateAndStart();
+  // Destroyed first: it posts to the transport thread.
+  RpcExecutor executor_{rpc_, transport_thread_.get(),
+                        [this] {
+                          request_end_thread_ = base::GetThreadId();
+                          requests_ended_.Notify();
+                        },
+                        [this](Rpc::Stream* stream) {
+                          released_streams_.push_back(stream);
+                          if (on_release_)
+                            on_release_();
+                          released_.Notify();
+                        }};
+};
+
+// Requests from two streams run one at a time, in the order they arrived.
+TEST_F(RpcExecutorTest, RequestsFromTwoStreamsRunInArrivalOrder) {
+  RecordingSink sink_a;
+  RecordingSink sink_b;
+  StreamOnTransportThread a(rpc_, sink_a, transport_thread_, {}, &executor_);
+  StreamOnTransportThread b(rpc_, sink_b, transport_thread_, {}, &executor_);
+
+  // Seqs 1, 2 and 3 across the two streams: the shared sequence check fails
+  // any request which runs out of order.
+  WriteOnTransportThread(a, RpcMessage(1, RpcProto::TPM_GET_STATUS));
+  WriteOnTransportThread(b, RpcMessage(2, RpcProto::TPM_GET_STATUS));
+  WriteOnTransportThread(a, RpcMessage(3, RpcProto::TPM_GET_STATUS));
+  WaitForRequestsToEnd(3);
+
+  // The reply seqs are shared too, so they show the order the requests ran in.
+  EXPECT_THAT(ResponseSeqs(sink_a.calls()), ElementsAre(0, 2));
+  EXPECT_THAT(ResponseSeqs(sink_b.calls()), ElementsAre(1));
+}
+
+// The execution thread sends the replies, and the transport thread writes
+// them.
+TEST_F(RpcExecutorTest, RepliesAreWrittenOnTheTransportThread) {
+  RecordingSink sink;
+  StreamOnTransportThread stream(rpc_, sink, transport_thread_, {}, &executor_);
+
+  WriteOnTransportThread(stream, RpcMessage(1, RpcProto::TPM_GET_STATUS));
+  WaitForRequestsToEnd(1);
+
+  auto calls = sink.calls();
+  ASSERT_FALSE(calls.empty());
+  for (const auto& call : calls)
+    EXPECT_EQ(call.thread, transport_thread_.GetThreadIdForTesting());
+}
+
+// A framing error is reported after the replies to the requests before it,
+// and then the stream is closed.
+TEST_F(RpcExecutorTest, FramingErrorFollowsEarlierReplies) {
+  RecordingSink sink;
+  StreamOnTransportThread stream(rpc_, sink, transport_thread_, {}, &executor_);
+
+  // A request, then field 1 with a non-length-delimited wire type.
+  std::vector<uint8_t> bytes = RpcMessage(1, RpcProto::TPM_GET_STATUS);
+  bytes.insert(bytes.end(), {0x08, 0x00});
+  WriteOnTransportThread(stream, bytes);
+  ReleaseAndWait(stream);
+
+  auto calls = sink.calls();
+  ASSERT_FALSE(calls.empty());
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kClose);
+  std::vector<uint8_t> all = AllBytes(calls);
+  protos::pbzero::TraceProcessorRpcStream::Decoder decoder(all.data(),
+                                                           all.size());
+  std::vector<std::string> order;
+  for (auto it = decoder.msg(); it; ++it) {
+    RpcProto::Decoder msg(*it);
+    order.push_back(msg.has_fatal_error() ? "error" : "reply");
+  }
+  EXPECT_THAT(order, ElementsAre("reply", "error"));
+}
+
+// The request-done function runs after the replies to the requests that the
+// request completed.
+TEST_F(RpcExecutorTest, RequestDoneFollowsItsReplies) {
+  RecordingSink sink;
+  StreamOnTransportThread stream(rpc_, sink, transport_thread_,
+                                 sink.RequestDoneFn(), &executor_);
+
+  WriteOnTransportThread(stream, TwoRequests());
+  ReleaseAndWait(stream);
+
+  auto calls = sink.calls();
+  ASSERT_FALSE(calls.empty());
+  EXPECT_EQ(calls.back().kind, RecordingSink::Kind::kRequestDone);
+  calls.pop_back();
+  for (const auto& call : calls)
+    EXPECT_EQ(call.kind, RecordingSink::Kind::kBytes);
+  EXPECT_EQ(ResponseSeqs(calls).size(), 2u);
+}
+
+// A stream's release comes after the replies to all its requests, so the
+// stream is no longer needed when it arrives.
+TEST_F(RpcExecutorTest, ReleaseComesAfterTheLastRequest) {
+  RecordingSink sink;
+  StreamOnTransportThread stream(rpc_, sink, transport_thread_, {}, &executor_);
+  size_t calls_at_release = 0;
+  on_release_ = [&] { calls_at_release = sink.calls().size(); };
+
+  WriteOnTransportThread(stream, TwoRequests());
+  ReleaseAndWait(stream);
+
+  EXPECT_THAT(released_streams_, ElementsAre(&*stream));
+  EXPECT_EQ(ResponseSeqs(sink.calls()).size(), 2u);
+  EXPECT_EQ(calls_at_release, sink.calls().size());
+}
+
+// Each request's end is posted to the transport thread, and the requests are
+// no longer pending once they've all ended.
+TEST_F(RpcExecutorTest, PostsEachRequestEndAndCountsPending) {
+  RecordingSink sink;
+  StreamOnTransportThread stream(rpc_, sink, transport_thread_, {}, &executor_);
+
+  for (int64_t seq = 1; seq <= 3; seq++)
+    WriteOnTransportThread(stream, RpcMessage(seq, RpcProto::TPM_GET_STATUS));
+  WaitForRequestsToEnd(3);
+
+  EXPECT_EQ(request_end_thread_, transport_thread_.GetThreadIdForTesting());
+  EXPECT_EQ(executor_.pending(), 0u);
+}
+
+// Stop() drops the requests still queued, and waits for the running one.
+TEST(RpcExecutorStopTest, StopDropsQueuedRequests) {
+  Rpc rpc;
+  RpcExecutor executor(rpc, nullptr, {}, {});
+  base::WaitableEvent entered;
+  base::WaitableEvent release;
+  std::vector<uint8_t> written;
+  // No task runner: the execution thread writes the replies itself, and its
+  // first write blocks it, so the next requests stay queued.
+  Rpc::Stream stream(
+      rpc,
+      [&](const void* data, uint32_t len) {
+        if (!data)
+          return;
+        if (written.empty()) {
+          entered.Notify();
+          release.Wait();
+        }
+        auto* p = static_cast<const uint8_t*>(data);
+        written.insert(written.end(), p, p + len);
+      },
+      nullptr, {}, &executor);
+
+  for (int64_t seq = 1; seq <= 3; seq++)
+    Write(stream, RpcMessage(seq, RpcProto::TPM_GET_STATUS));
+  entered.Wait();
+  EXPECT_EQ(executor.pending(), 3u);
+
+  std::thread stopper([&] { executor.Stop(); });
+  // Stop() drops the two queued requests before it waits for the running one.
+  while (executor.pending() != 1)
+    std::this_thread::yield();
+  release.Notify();
+  stopper.join();
+
+  protos::pbzero::TraceProcessorRpcStream::Decoder decoder(written.data(),
+                                                           written.size());
+  int replies = 0;
+  for (auto it = decoder.msg(); it; ++it)
+    replies++;
+  EXPECT_EQ(replies, 1);
+  EXPECT_EQ(executor.pending(), 0u);
 }
 
 }  // namespace

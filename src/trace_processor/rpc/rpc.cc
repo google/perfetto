@@ -571,7 +571,10 @@ void Rpc::Handle(StreamItem item) {
     case StreamItem::Kind::kRequestDone:
       outbox.RequestDone();
       return;
+    case StreamItem::Kind::kRelease:
+      break;
   }
+  PERFETTO_FATAL("Release markers are handled by RpcExecutor");
 }
 
 namespace {
