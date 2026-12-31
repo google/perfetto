@@ -32,13 +32,17 @@ import {Panel} from '../../components/panel';
 import {Table} from '../../components/table';
 import {deltaText, formatDelta, statCard} from './mem_format';
 import {deltaCell, emptyPanel, loadingPanel} from './section_widgets';
-import {MEMMAP_GREY} from './smaps_categories';
+import {
+  classifyMapping,
+  MEMMAP_GREY,
+  type SmapsGroup,
+} from './smaps_categories';
 import type {SnapshotCluster} from './snapshot_clusters';
 import {formatBytesIec} from '../../../../base/bytes_format';
 
 const TITLE = 'Memory Mappings';
 
-export type SmapsGroup = 'anon' | 'file' | 'gfx';
+export type {SmapsGroup};
 
 const GROUP_TITLE: Record<SmapsGroup, string> = {
   file: 'File Mappings',
@@ -111,46 +115,6 @@ const SMAPS_TREE: {
     ],
   },
 ];
-
-// Classifies one smaps path into a (group, sub) of SMAPS_TREE. Order matters:
-// graphics devices before the generic file-backed '/' check, and the dalvik
-// heap spaces before the generic dalvik bucket.
-function classifyMapping(path: string): {group: SmapsGroup; sub: string} {
-  if (/dmabuf|^\/dev\/ashmem/.test(path)) {
-    return {group: 'gfx', sub: 'ashmem'};
-  }
-  if (/^\/dev\/(kgsl|mali|dri)/.test(path)) {
-    return {group: 'gfx', sub: 'gpu'};
-  }
-  if (path.startsWith('/')) {
-    if (/\.so$/.test(path)) return {group: 'file', sub: 'so_libs'};
-    if (/\.(jar|dex|oat|odex|vdex|art)$/.test(path)) {
-      return {group: 'file', sub: 'java_code'};
-    }
-    if (/\.(apk|ttf|otf|dat)$/.test(path) || path.startsWith('/fonts/')) {
-      return {group: 'file', sub: 'resources'};
-    }
-    return {group: 'file', sub: 'other_file'};
-  }
-  if (
-    /^\[anon:dalvik-(main|large object|zygote|non moving|free list)/.test(path)
-  ) {
-    return {group: 'anon', sub: 'java_heap'};
-  }
-  if (/dalvik|\.art\]$/.test(path)) return {group: 'anon', sub: 'java_other'};
-  if (/^\[stack\]|^\[anon:stack/.test(path)) {
-    return {group: 'anon', sub: 'stacks'};
-  }
-  if (
-    /^\[anon:(scudo|libc_malloc|jemalloc|GWP-ASan|partition_alloc|\.bss)/.test(
-      path,
-    ) ||
-    path === '[heap]'
-  ) {
-    return {group: 'anon', sub: 'native_heap'};
-  }
-  return {group: 'anon', sub: 'other_anon'};
-}
 
 // Per-path residency at the given smaps snapshot of one process.
 async function loadSmapsPaths(
