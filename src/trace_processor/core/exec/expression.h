@@ -44,6 +44,9 @@ struct ExprStep {
     kConstant,
     // A null of `type`.
     kNull,
+    // The run's param `a` (see Context::params()), bound as a value of
+    // `type`: null unless it is valid.
+    kBound,
     // Int64 to Double.
     kToDouble,
     kAdd,
@@ -141,6 +144,7 @@ void ForEachOperand(const ExprStep& step, F f) {
     case Op::kColumn:
     case Op::kConstant:
     case Op::kNull:
+    case Op::kBound:
       return;
     case Op::kToDouble:
     case Op::kConstantWherePresent:

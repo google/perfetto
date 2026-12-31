@@ -188,6 +188,7 @@ bool IntArithmetic(Op op,
     case Op::kColumn:
     case Op::kConstant:
     case Op::kNull:
+    case Op::kBound:
     case Op::kToDouble:
     case Op::kEq:
     case Op::kNe:
@@ -247,6 +248,7 @@ void DoubleArithmetic(Op op,
     case Op::kColumn:
     case Op::kConstant:
     case Op::kNull:
+    case Op::kBound:
     case Op::kToDouble:
     case Op::kEq:
     case Op::kNe:
@@ -410,6 +412,7 @@ class ExprEvaluator {
           sets_[i]->Insert(program.values[step.b + k], true);
         }
       }
+      reads_bound_ |= step.op == Op::kBound;
       if (step.op != Op::kConstant && step.op != Op::kNull) {
         continue;
       }
@@ -431,6 +434,10 @@ class ExprEvaluator {
   // Computes every step for `batch`. False if the program failed, after
   // failing `state`'s run.
   bool Run(const RowBatch& batch, OperatorState* state) {
+    if (PERFETTO_UNLIKELY(reads_bound_ && !bound_filled_)) {
+      FillBound();
+      bound_filled_ = true;
+    }
     rows_ = batch.row_count();
     for (uint32_t i = 0; i < program_->steps.size(); ++i) {
       regs_[i] = Register();
@@ -464,10 +471,36 @@ class ExprEvaluator {
     for (Register& reg : regs_) {
       reg = Register();
     }
+    bound_filled_ = false;
   }
   StorageType result_type() const { return program_->steps.back().type; }
 
  private:
+  // Fills the registers of the run's params the program reads, as constants.
+  void FillBound() {
+    for (uint32_t i = 0; i < program_->steps.size(); ++i) {
+      const ExprStep& step = program_->steps[i];
+      if (step.op != Op::kBound) {
+        continue;
+      }
+      const ParamValue& param = context_->params()[step.a];
+      bool valid = param.validity == filter::CastFilterValueResult::kValid;
+      Register& out = constants_[i];
+      if (step.type.Is<Double>()) {
+        Fill(Alloc<double>(out), valid ? std::get<double>(param.value) : 0.0);
+      } else if (step.type.Is<String>()) {
+        Fill(Alloc<StringPool::Id>(out),
+             valid ? param.string_id : StringPool::Id::Null());
+      } else {
+        Fill(Alloc<int64_t>(out),
+             valid ? std::get<int64_t>(param.value) : int64_t{0});
+      }
+      if (!valid) {
+        AllocValidity(out)->ClearAllBits();
+      }
+    }
+  }
+
   // A buffer for `out` to hold its values in, with no validity yet.
   template <typename T>
   T* Alloc(Register& out) {
@@ -941,6 +974,7 @@ class ExprEvaluator {
         return true;
       case Op::kConstant:
       case Op::kNull:
+      case Op::kBound:
         out = constants_[static_cast<size_t>(&step - program_->steps.data())];
         return true;
       case Op::kToDouble: {
@@ -1009,6 +1043,10 @@ class ExprEvaluator {
   std::vector<Register> regs_;
   // By step, the register of each constant step, filled for every row once.
   std::vector<Register> constants_;
+  // Whether the program reads a run's params, and whether this run's are in
+  // `constants_`.
+  bool reads_bound_ = false;
+  bool bound_filled_ = false;
   // By step, the values of each kIn step too long to scan.
   std::vector<std::unique_ptr<InSet>> sets_;
   // The arguments of the kCall being run.

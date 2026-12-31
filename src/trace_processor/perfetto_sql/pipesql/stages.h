@@ -82,7 +82,7 @@ class Translator {
   Translator(SyntaqliteParser* p,
              const NodeSourceFn& source,
              const Catalog& c,
-             const PassedFn& passed);
+             Surroundings* surroundings);
 
   base::Status TranslatePipeline(uint32_t pipeline);
   pipeline::PreparedStatement Finish();
@@ -184,8 +184,15 @@ class Translator {
   SyntaqliteParser* parser() const { return p_; }
   const Catalog& catalog() const { return catalog_; }
   std::optional<uint32_t> Passed(uint32_t source) const {
-    return *passed_ ? (*passed_)(source) : std::nullopt;
+    return surroundings_ && surroundings_->passed
+               ? surroundings_->passed(source)
+               : std::nullopt;
   }
+  // The parameter `name`, as the statement around the pipeline binds it, if
+  // it does.
+  const pipeline::PipelineParam* Param(const std::string& name);
+  // The bound value `param`, one Param() gave, is read as.
+  uint32_t ParamIndex(const pipeline::PipelineParam* param) const;
   base::Span<const RowColumn> row() const { return scope_.row; }
   const char* operation() const { return scope_.operation; }
   bool window_functions_allowed() const { return scope_.window_functions; }
@@ -205,7 +212,7 @@ class Translator {
   SyntaqliteParser* p_;
   const NodeSourceFn* source_;
   const Catalog& catalog_;
-  const PassedFn* passed_;
+  Surroundings* surroundings_;
 
   pipeline::Builder builder_;
   pipeline::Builder::Relation root_;

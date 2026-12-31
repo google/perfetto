@@ -51,6 +51,7 @@ struct LiteralFetcher : core::ValueFetcher {
     PERFETTO_CHECK(!literal.is_given());
     return literal.is_double()   ? kDouble
            : literal.is_string() ? kString
+           : literal.is_null()   ? kNull
                                  : kInt64;
   }
   int64_t GetInt64Value(uint32_t) const { return literals[at].int_value; }
@@ -80,13 +81,18 @@ std::optional<std::string> CheckLiteralTypes(core::Op op,
         "a string column to match with GLOB or REGEXP, but got a numeric "
         "column");
   }
-  if (literals.size() == 1 && literals[0].is_given()) {
+  if (literals.size() == 1 &&
+      (literals[0].is_given() || literals[0].is_null())) {
     return std::nullopt;
   }
   if (op.IsAnyOf<core::NullOp>()) {
     return std::nullopt;
   }
   for (const Literal& literal : literals) {
+    // A parameter's value, and so its type, is only known when the plan runs.
+    if (literal.is_given() || literal.is_null()) {
+      continue;
+    }
     if (string_column != literal.is_string()) {
       return std::string(string_column ? "a string to compare with a string "
                                          "column, but got a number"
@@ -145,11 +151,19 @@ void SerializeLiteral(PlanCodec& c, Literal* literal) {
   c.Pod(&literal->type);
   if (literal->is_given()) {
     c.Pod(&literal->bound);
+    bool typed = literal->bound_type.has_value();
+    c.Pod(&typed);
+    if (typed) {
+      if (!literal->bound_type) {
+        literal->bound_type.emplace(core::Int64{});
+      }
+      c.Pod(&*literal->bound_type);
+    }
   } else if (literal->is_double()) {
     c.Pod(&literal->double_value);
   } else if (literal->is_string()) {
     c.Str(&literal->text);
-  } else {
+  } else if (!literal->is_null()) {
     c.Pod(&literal->int_value);
   }
 }

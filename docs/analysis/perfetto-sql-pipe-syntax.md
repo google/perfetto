@@ -47,6 +47,16 @@ SELECT * FROM thread WHERE utid IN (FROM thread_state |> SELECT utid);
 ```
 
 A pipeline can read anything the SQL around it can, CTEs included. A pipeline
+in a function can use the function's `INT`, `BOOL`, `DOUBLE` and `STRING`
+arguments wherever it can use a literal, except as the pattern of a `GLOB` or
+`REGEXP` which does not test a column. Any other parameter is an error:
+
+```sql
+CREATE PERFETTO FUNCTION longer_than(min_dur INT) RETURNS INT AS
+SELECT COUNT(*) FROM (FROM slice |> WHERE dur > $min_dur);
+```
+
+A pipeline cannot read the columns of a query around it. A pipeline
 starting with a keyword, like `INTERVAL INTERSECTION OF` or `GRAPH`, can only be
 a statement, the body of a `PERFETTO TABLE` or a pipeline's source. As one arm
 of a `UNION`, a pipeline is written as a subquery:

@@ -280,6 +280,9 @@ struct PlannedParam {
   struct ExternalParam {};
   // Cast by each run from `literals`, a single bound param.
   struct BoundParam {};
+  // Cast by each run from `literals`, a single bound param, to `type`, as the
+  // value an expression reads.
+  struct BoundValue {};
   // Moved into the physical plan by lowering.
   struct TakenParam {};
   using State = base::TypeSet<UnplannedParam,
@@ -287,6 +290,7 @@ struct PlannedParam {
                               ConstantParam,
                               ExternalParam,
                               BoundParam,
+                              BoundValue,
                               TakenParam>;
 
   State state{UnplannedParam{}};

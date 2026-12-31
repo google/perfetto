@@ -4213,13 +4213,146 @@ class PerfettoPipeline(TestSuite):
         CREATE PERFETTO TABLE t AS
           SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3;
         CREATE PERFETTO FUNCTION above(x INT) RETURNS INT AS
-          SELECT COUNT(*) FROM (FROM t |> SELECT a) WHERE a > $x;
-        SELECT above(1) AS one, above(2) AS two;
+          SELECT COUNT(*) FROM (FROM t |> WHERE a > $x);
+        SELECT a, above(a) AS n FROM t ORDER BY a;
         """,
         out=Csv("""
-        "one","two"
+        "a","n"
+        1,2
         2,1
+        3,0
         """))
+
+  def test_pipeline_in_table_function(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a, 'p' AS s UNION ALL SELECT 2, 'q' UNION ALL SELECT 3, 'q';
+        CREATE PERFETTO FUNCTION named(n STRING, lo INT)
+        RETURNS TABLE(a INT) AS
+          SELECT * FROM (FROM t |> WHERE s = $n AND a > $lo |> SELECT a);
+        SELECT a FROM named('q', 1) ORDER BY a;
+        """,
+        out=Csv("""
+        "a"
+        2
+        3
+        """))
+
+  def test_pipeline_parameters_anywhere(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a, 'p' AS s UNION ALL SELECT 2, 'q' UNION ALL SELECT 3, 'qq';
+        CREATE PERFETTO FUNCTION shifted(d INT, x STRING, y STRING, p STRING)
+        RETURNS TABLE(a INT, b INT, c INT) AS
+          SELECT * FROM (
+            FROM t
+            |> WHERE s IN ($x, $y) AND s GLOB $p
+            |> EXTEND a + $d AS b, -$d AS c
+            |> SELECT a, b, c);
+        SELECT
+          (SELECT GROUP_CONCAT(a || ':' || b || ':' || c)
+           FROM shifted(10, 'q', 'qq', 'q*')) AS shifted,
+          (SELECT COUNT(*) FROM shifted(NULL, 'q', 'qq', 'q*')
+           WHERE b IS NULL AND c IS NULL) AS nulls;
+        """,
+        out=Csv("""
+        "shifted","nulls"
+        "2:12:-10,3:13:-10",2
+        """))
+
+  # As in SQLite, a parameter nothing binds is NULL.
+  def test_pipeline_parameter_values(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS
+          SELECT 1 AS a, 'p' AS s UNION ALL SELECT 2, 'q' UNION ALL SELECT 3, 'r';
+        CREATE PERFETTO FUNCTION f(x DOUBLE, y STRING, z INT)
+        RETURNS TABLE(a INT, s STRING, tag STRING, hit INT) AS
+          SELECT * FROM (
+            FROM t
+            |> WHERE a > $x AND s IN ('r', $y, NULL)
+            |> EXTEND $y AS tag, a = $z AS hit
+            |> SELECT a, s, tag, hit);
+        SELECT
+          (SELECT GROUP_CONCAT(a || s || tag || hit) FROM f(1.5, 'q', 2)) AS one,
+          (SELECT GROUP_CONCAT(a || s || tag || hit) FROM f(0, 'p', 3)) AS two,
+          (SELECT COUNT(*) FROM f(0, NULL, NULL) WHERE tag IS NULL) AS three;
+        """,
+        out=Csv("""
+        "one","two","three"
+        "2qq1,3rq0","1pp0,3rp1",1
+        """))
+
+  def test_pipeline_parameter_pattern_outside_condition(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 'p' AS s;
+        CREATE PERFETTO FUNCTION g(p STRING) RETURNS TABLE(m INT) AS
+          SELECT * FROM (FROM t |> SELECT s GLOB $p AS m);
+        """,
+        out=ExpectedError('a parameter as the pattern of GLOB'))
+
+  def test_pipeline_parameter_of_unreadable_type(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a;
+        CREATE PERFETTO FUNCTION h(b BYTES) RETURNS TABLE(a INT) AS
+          SELECT * FROM (FROM t |> WHERE a = $b);
+        """,
+        out=ExpectedError('an argument of type'))
+
+  def test_pipeline_parameter_outside_function(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a;
+        FROM t |> EXTEND $x IS NULL AS unbound;
+        """,
+        out=ExpectedError('$x is not bound'))
+
+  def test_pipeline_parameter_in_view(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a;
+        CREATE PERFETTO VIEW v AS SELECT * FROM (FROM t |> WHERE a = $x);
+        """,
+        out=ExpectedError('$x is not bound'))
+
+  def test_pipeline_parameter_not_an_argument(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a;
+        CREATE PERFETTO FUNCTION f(x INT) RETURNS TABLE(a INT) AS
+          SELECT * FROM (FROM t |> WHERE a = $y);
+        """,
+        out=ExpectedError('$y is not bound'))
+
+  def test_pipeline_unnamed_parameter(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        CREATE PERFETTO TABLE t AS SELECT 1 AS a;
+        SELECT * FROM (FROM t |> WHERE a > ?);
+        """,
+        out=ExpectedError('a named parameter'))
 
   def test_pipeline_in_expressions(self):
     return DiffTestBlueprint(

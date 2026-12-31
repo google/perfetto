@@ -185,9 +185,18 @@ void Lowering::LowerNode(PlanNodeId id) {
   }
 }
 
-const std::vector<core::exec::ExprProgram>& Lowering::QueryPrograms(
-    const PlanNode& node) const {
-  return plan_->bound_.planned[plan().IdOf(node)].programs;
+std::vector<core::exec::ExprProgram> Lowering::TakePrograms(
+    const PlanNode& node) {
+  std::vector<core::exec::ExprProgram> programs =
+      std::move(plan_->bound_.planned[plan().IdOf(node)].programs);
+  for (core::exec::ExprProgram& program : programs) {
+    for (core::exec::ExprStep& step : program.steps) {
+      if (step.op == core::exec::ExprStep::Op::kBound) {
+        step.a = *TakeParam(node, step.a);
+      }
+    }
+  }
+  return programs;
 }
 
 void Lowering::LowerInput(const PlanNode& node, uint32_t input) {

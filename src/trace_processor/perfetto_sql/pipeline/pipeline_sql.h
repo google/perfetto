@@ -18,11 +18,13 @@
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PIPELINE_SQL_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "perfetto/ext/base/status_or.h"
+#include "src/trace_processor/core/common/storage_types.h"
 
 namespace perfetto::trace_processor::pipeline {
 
@@ -39,14 +41,31 @@ inline constexpr char kDataframeAggFunction[] = "__intrinsic_dataframe_agg";
 // Function that packs hoisted dataframe inputs into a single argument.
 inline constexpr char kDataframesFunction[] = "__intrinsic_dataframes";
 
+// Function that packs the values of a pipeline's parameters into one argument.
+inline constexpr char kValuesFunction[] = "__intrinsic_values";
+
+// A parameter a pipeline nested in SQL reads, like `$x`, and the type the
+// statement around it binds it as: none for a type a pipeline cannot read.
+struct PipelineParam {
+  std::string name;
+  std::optional<core::StorageType> type;
+};
+
+// `params`, each of a type, as `__intrinsic_pipeline` takes them, like
+// `$x:INT64,$y:STRING`, and back.
+std::string WritePipelineParams(const std::vector<PipelineParam>& params);
+base::StatusOr<std::vector<PipelineParam>> ReadPipelineParams(
+    std::string_view text);
+
 // SQL reading the pipeline whose text is `text` and whose outputs are named
 // `outputs`, nested in SQL: `__intrinsic_pipeline` compiles the text when read.
 // `passed` are the arguments of `__intrinsic_dataframes` listing the relations
-// the text reads as `&N`.
+// the text reads as `&N`, and `params` the parameters it reads.
 base::StatusOr<std::string> NestedPipelineSql(
     std::string_view text,
     const std::vector<std::string>& outputs,
-    const std::vector<std::string>& passed);
+    const std::vector<std::string>& passed,
+    const std::vector<PipelineParam>& params);
 
 std::string QuoteIdentifier(const std::string& name);
 std::string QuoteString(const std::string& text);

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
@@ -51,6 +52,7 @@ struct Literal {
   using Type = base::TypeSet<core::Int64,
                              core::Double,
                              core::String,
+                             core::Null,
                              ExternalLiteral,
                              BoundLiteral>;
 
@@ -75,6 +77,12 @@ struct Literal {
     return literal;
   }
 
+  static Literal Null() {
+    Literal literal;
+    literal.type = core::Null{};
+    return literal;
+  }
+
   // Value `index` of those the caller gives when it sets the statement's
   // external literals (see ParamBindings::SetExternalLiterals).
   static Literal External(uint32_t index) {
@@ -92,8 +100,16 @@ struct Literal {
     return literal;
   }
 
+  // As Bound(index), of `type`, so that an expression can read it.
+  static Literal Bound(uint32_t index, core::StorageType type) {
+    Literal literal = Bound(index);
+    literal.bound_type = type;
+    return literal;
+  }
+
   bool is_double() const { return type.Is<core::Double>(); }
   bool is_string() const { return type.Is<core::String>(); }
+  bool is_null() const { return type.Is<core::Null>(); }
   bool is_external() const { return type.Is<ExternalLiteral>(); }
   bool is_bound() const { return type.Is<BoundLiteral>(); }
   // Whether the value is given by whoever runs the plan.
@@ -102,6 +118,9 @@ struct Literal {
   Type type{core::Int64{}};
   // For an external or bound literal, which of the given values it is.
   uint32_t bound = 0;
+  // For a bound literal, the type it is bound as, if it is read other than by
+  // comparing it with a column, which gives it the column's.
+  std::optional<core::StorageType> bound_type;
   int64_t int_value = 0;
   double double_value = 0;
   std::string text;

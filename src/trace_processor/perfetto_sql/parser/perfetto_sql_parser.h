@@ -169,11 +169,13 @@ class PerfettoSqlParser {
   void SetPipelinesAllowed(bool allowed);
 
   // Translates `source`, the text of one pipeline as SQL reading a nested
-  // pipeline stores it, against `catalog`, reading `&N` from `passed`.
+  // pipeline stores it, against `catalog`, reading `&N` from `passed` and
+  // `params` as the bound values they are listed as.
   static base::StatusOr<pipeline::PreparedStatement> TranslatePipelineText(
       SqlSource source,
       const pipesql::Catalog& catalog,
-      const std::vector<uint32_t>& passed);
+      const std::vector<uint32_t>& passed,
+      const std::vector<pipeline::PipelineParam>& params);
 
   ~PerfettoSqlParser();
 

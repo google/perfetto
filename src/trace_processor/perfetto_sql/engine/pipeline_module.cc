@@ -18,8 +18,10 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -67,10 +69,14 @@ struct DataframeList {
 constexpr int kTextColumn = 0;
 constexpr int kOutputsColumn = 1;
 constexpr int kDataframesColumn = 2;
-constexpr int kFirstOutputColumn = 3;
+constexpr int kParamsColumn = 3;
+constexpr int kParamTypesColumn = 4;
+constexpr int kFirstOutputColumn = 5;
 
 // idxNum: whether dataframes are given.
 constexpr int kHasDataframes = 1;
+constexpr int kHasParams = 2;
+constexpr char kParamValuesPointerType[] = "PIPELINE_PARAM_VALUES";
 
 struct SqliteCellCallback {
   void OnCell(int64_t v) const { sqlite::result::Long(ctx, v); }
@@ -87,7 +93,8 @@ struct SqliteCellCallback {
 std::string Schema() {
   // Public names (which may repeat) are applied by the outer SELECT.
   std::vector<std::string> columns{"pipeline HIDDEN", "outputs HIDDEN",
-                                   "dataframes HIDDEN"};
+                                   "dataframes HIDDEN", "params HIDDEN",
+                                   "param_types HIDDEN"};
   for (uint32_t i = 0; i < pipeline::kMaxPipelineColumns; ++i) {
     columns.push_back("c" + std::to_string(i));
   }
@@ -120,25 +127,45 @@ PERFETTO_NO_INLINE int Load(PipelineModule::Cursor* c,
   // each column it reads, so nothing needs to keep the dataframes alive.
   const DataframeList no_relations;
   const DataframeList* list = &no_relations;
+  // NULL when the pipeline is passed no relations; a pointer reads as NULL
+  // too, so only a NULL without one is none.
   if (idx_num & kHasDataframes) {
-    list =
+    const auto* given =
         sqlite::value::Pointer<DataframeList>(argv[2], kDataframesPointerType);
-    if (!list) {
+    if (!given && !sqlite::value::IsNull(argv[2])) {
       return sqlite::utils::SetError(
           c->pVtab, "__intrinsic_pipeline: expected dataframes");
     }
+    list = given ? given : list;
   }
   std::vector<const dataframe::Dataframe*> inputs;
   for (const SharedDataframe& input : list->dataframes) {
     inputs.push_back(input.get());
   }
+  std::vector<pipeline::PipelineParam> params;
+  if (idx_num & kHasParams) {
+    sqlite3_value* types = argv[(idx_num & kHasDataframes) ? 4 : 3];
+    if (sqlite3_value_type(types) != SQLITE_TEXT) {
+      return sqlite::utils::SetError(
+          c->pVtab, "__intrinsic_pipeline: expected parameter types");
+    }
+    auto read = pipeline::ReadPipelineParams(TextOf(types));
+    if (!read.ok()) {
+      return sqlite::utils::SetError(c->pVtab, read.status());
+    }
+    params = std::move(*read);
+  }
   PipelineModule::Context* context = PipelineModule::GetVtab(c->pVtab)->context;
   auto rows = context->connection->LoadPipeline(
-      TextOf(argv[0]), TextOf(argv[1]), list->tags, inputs);
+      TextOf(argv[0]), TextOf(argv[1]), list->tags, inputs, params);
   if (!rows.ok()) {
     return sqlite::utils::SetError(c->pVtab, rows.status());
   }
   c->rows.emplace(std::move(*rows));
+  c->bindings.reset();
+  if (!params.empty()) {
+    c->bindings.emplace(c->rows->MakeBindings<PipelineModule::ParamFetcher>());
+  }
   return SQLITE_OK;
 }
 
@@ -148,6 +175,35 @@ std::shared_ptr<const dataframe::Dataframe> DataframeOfArg(sqlite3_stmt* stmt) {
   const auto* dataframe = sqlite::value::Pointer<SharedDataframe>(
       sqlite3_column_value(stmt, 0), kDataframePointerType);
   return dataframe ? *dataframe : nullptr;
+}
+
+void ValuesFunction::Step(sqlite3_context* ctx,
+                          int argc,
+                          sqlite3_value** argv) {
+  auto params = std::make_unique<ParamValues>();
+  for (int i = 0; i < argc; ++i) {
+    switch (sqlite3_value_type(argv[i])) {
+      case SQLITE_INTEGER:
+        params->values.push_back(
+            pipeline::Literal::Int64(sqlite3_value_int64(argv[i])));
+        break;
+      case SQLITE_FLOAT:
+        params->values.push_back(
+            pipeline::Literal::Double(sqlite3_value_double(argv[i])));
+        break;
+      case SQLITE_TEXT:
+        params->values.push_back(pipeline::Literal::String(TextOf(argv[i])));
+        break;
+      case SQLITE_NULL:
+        params->values.push_back(pipeline::Literal::Null());
+        break;
+      default:
+        return sqlite::utils::SetError(
+            ctx, base::ErrStatus("%s: a parameter cannot be a blob", kName));
+    }
+  }
+  return sqlite::result::UniquePointer(ctx, std::move(params),
+                                       kParamValuesPointerType);
 }
 
 void DataframesFunction::Step(sqlite3_context* ctx,
@@ -241,6 +297,8 @@ int PipelineModule::BestIndex(sqlite3_vtab*, sqlite3_index_info* info) {
   int text = -1;
   int outputs = -1;
   int dataframes = -1;
+  int params = -1;
+  int param_types = -1;
   for (int i = 0; i < info->nConstraint; ++i) {
     const auto& constraint = info->aConstraint[i];
     if (constraint.op != SQLITE_INDEX_CONSTRAINT_EQ) {
@@ -254,14 +312,18 @@ int PipelineModule::BestIndex(sqlite3_vtab*, sqlite3_index_info* info) {
       }
       (constraint.iColumn == kTextColumn ? text : outputs) = i;
     }
-    if (constraint.iColumn == kDataframesColumn) {
+    if (constraint.iColumn == kDataframesColumn ||
+        constraint.iColumn == kParamsColumn ||
+        constraint.iColumn == kParamTypesColumn) {
       if (!constraint.usable) {
         return SQLITE_CONSTRAINT;
       }
-      dataframes = i;
+      (constraint.iColumn == kDataframesColumn ? dataframes
+       : constraint.iColumn == kParamsColumn   ? params
+                                               : param_types) = i;
     }
   }
-  if (text == -1 || outputs == -1) {
+  if (text == -1 || outputs == -1 || (params == -1) != (param_types == -1)) {
     return SQLITE_CONSTRAINT;
   }
   int argc = 0;
@@ -274,6 +336,13 @@ int PipelineModule::BestIndex(sqlite3_vtab*, sqlite3_index_info* info) {
     info->aConstraintUsage[dataframes].argvIndex = ++argc;
     info->aConstraintUsage[dataframes].omit = true;
     info->idxNum |= kHasDataframes;
+  }
+  if (params != -1) {
+    info->aConstraintUsage[params].argvIndex = ++argc;
+    info->aConstraintUsage[params].omit = true;
+    info->aConstraintUsage[param_types].argvIndex = ++argc;
+    info->aConstraintUsage[param_types].omit = true;
+    info->idxNum |= kHasParams;
   }
   info->estimatedCost = 1e9;
   return SQLITE_OK;
@@ -295,14 +364,31 @@ int PipelineModule::Filter(sqlite3_vtab_cursor* cursor,
                            int,
                            sqlite3_value** argv) {
   Cursor* c = GetCursor(cursor);
-  // The statement and its dataframes are the same on every filter, so load
-  // once per cursor.
+  const std::vector<pipeline::Literal> no_params;
+  const std::vector<pipeline::Literal>* params = &no_params;
+  if (idx_num & kHasParams) {
+    const auto* given = sqlite::value::Pointer<ParamValues>(
+        argv[(idx_num & kHasDataframes) ? 3 : 2], kParamValuesPointerType);
+    if (!given) {
+      return sqlite::utils::SetError(
+          c->pVtab, "__intrinsic_pipeline: expected parameter values");
+    }
+    params = &given->values;
+  }
+  // The statement and its dataframes are the same on every filter, so it is
+  // loaded once per cursor; each filter binds its parameters' values.
   if (PERFETTO_UNLIKELY(!c->rows)) {
     if (int rc = Load(c, idx_num, argv); rc != SQLITE_OK) {
       return rc;
     }
   }
-  c->eof = !c->rows->Open();
+  if (c->bindings) {
+    PipelineModule::ParamFetcher fetcher;
+    fetcher.values = params;
+    c->eof = !c->rows->Open(c->bindings->Bind(fetcher));
+  } else {
+    c->eof = !c->rows->Open();
+  }
   if (c->eof) {
     return CheckStatus(c);
   }

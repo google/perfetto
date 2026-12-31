@@ -225,7 +225,7 @@ OutputProperties Where::Derive(DeriveContext& c) const {
   std::vector<ex::ExprProgram> programs;
   for (const Expr* expression : expressions) {
     base::StatusOr<ex::ExprProgram> program =
-        TypeCondition(out, *expression, c.context().pool);
+        TypeCondition(out, *expression, &values, c.context().pool);
     if (!program.ok()) {
       c.Fail(
           base::ErrStatus("WHERE: expected %s", program.status().c_message()));
@@ -340,7 +340,7 @@ void Where::Lower(Lowering* c, const PlanNode& node) const {
     conditions.push_back(condition);
   }
   c->AddOperator(c->New<ex::Filter>(std::move(conditions), c->context().pool,
-                                    c->QueryPrograms(node)));
+                                    c->TakePrograms(node)));
 }
 
 const OperationRegistration& Where::registration() const {
@@ -384,10 +384,12 @@ std::optional<uint32_t> Compute::MovesCondition(ColumnId column) const {
 
 OutputProperties Compute::Derive(DeriveContext& c) const {
   OutputProperties out = c.input(0);
+  std::vector<PlannedParam>& values = c.params();
+  values.clear();
   std::vector<ex::ExprProgram> programs;
   for (const Item& item : items_) {
     base::StatusOr<TypedExpr> typed =
-        TypeExpr(c.input(0), item.expr, c.context().pool);
+        TypeExpr(c.input(0), item.expr, &values, c.context().pool);
     if (!typed.ok()) {
       c.Fail(typed.status());
       return out;
@@ -404,7 +406,7 @@ OutputProperties Compute::Derive(DeriveContext& c) const {
 void Compute::Lower(Lowering* c, const PlanNode& node) const {
   c->LowerInput(node, 0);
   c->AddOperator(
-      c->New<ex::Compute>(c->QueryPrograms(node), c->context().pool));
+      c->New<ex::Compute>(c->TakePrograms(node), c->context().pool));
 }
 
 const OperationRegistration& Compute::registration() const {

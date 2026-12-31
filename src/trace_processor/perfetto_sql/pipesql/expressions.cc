@@ -256,6 +256,28 @@ base::StatusOr<Literal> ReadLiteral(Translator* t,
 }
 
 // Translates an expression which must be one constant. No value is NULL.
+// `?` is numbered by where it is in the statement, which the pipeline's text,
+// taken out of it, would change, so only named parameters are read.
+base::StatusOr<Literal> ReadParam(Translator* t,
+                                  uint32_t at,
+                                  const SyntaqliteVariable& variable) {
+  std::string param = SpanText(t->parser(), variable.source);
+  if (param == "?") {
+    return t->Expected(at, "a named parameter, like $name");
+  }
+  const pipeline::PipelineParam* bound = t->Param(param);
+  if (!bound) {
+    return t->SourceForNode(at).AddTraceback(
+        0, base::ErrStatus("%s is not bound: a pipeline can only read the "
+                           "arguments of the function it is in",
+                           param.c_str()));
+  }
+  if (!bound->type) {
+    return t->Expected(at, "an argument of type INT, BOOL, DOUBLE or STRING");
+  }
+  return Literal::Bound(t->ParamIndex(bound), *bound->type);
+}
+
 base::StatusOr<std::optional<Literal>> TranslateConstant(Translator* t,
                                                          uint32_t at,
                                                          uint32_t depth) {
@@ -296,7 +318,8 @@ base::StatusOr<bool> TranslateIsNull(Translator* t,
 }
 
 // `a IN (...)`, a list of literals. With a NULL too, it is never false, as in
-// SQL: null where it is not true.
+// SQL: null where it is not true. A parameter in the list is an equality ORed
+// with the rest, which is the same in SQL's three-valued logic.
 base::Status TranslateIn(Translator* t,
                          uint32_t at,
                          const SyntaqliteInExpr& n,
@@ -318,8 +341,8 @@ base::Status TranslateIn(Translator* t,
   }
   const SyntaqliteExprList& list = source->expr_list;
   ASSIGN_OR_RETURN(uint32_t operand, TranslateOperand(t, n.operand, depth, e));
-  ex::ExprStep in =
-      ex::MakeStep(Op::kIn, operand, static_cast<uint32_t>(e->literals.size()));
+  std::vector<Literal> constants;
+  std::vector<Literal> params;
   bool nulls = false;
   for (uint32_t i = 0; i < list.count; ++i) {
     ASSIGN_OR_RETURN(std::optional<Literal> literal,
@@ -328,21 +351,28 @@ base::Status TranslateIn(Translator* t,
       nulls = true;
       continue;
     }
-    e->literals.push_back(*literal);
-    ++in.c;
+    (literal->is_given() ? params : constants).push_back(*literal);
   }
-  uint32_t tested;
-  if (in.c == 0) {
-    // NULL, whatever the operand is.
-    tested = PushNull(e);
-  } else {
-    tested = Push(e, in);
-    if (nulls) {
-      tested = Push(e, ex::MakeStep(Op::kOr, tested, PushNull(e)));
-    }
+  std::optional<uint32_t> tested;
+  auto either = [e, &tested](uint32_t test) {
+    tested = tested ? Push(e, ex::MakeStep(Op::kOr, *tested, test)) : test;
+  };
+  if (!constants.empty()) {
+    ex::ExprStep in = ex::MakeStep(Op::kIn, operand,
+                                   static_cast<uint32_t>(e->literals.size()));
+    in.c = static_cast<uint32_t>(constants.size());
+    e->literals.insert(e->literals.end(), constants.begin(), constants.end());
+    either(Push(e, in));
+  }
+  for (const Literal& param : params) {
+    either(Push(e, ex::MakeStep(Op::kEq, operand, PushConstant(e, param))));
+  }
+  // NULL, whatever the operand is, when nothing else is in the list.
+  if (nulls || !tested) {
+    either(PushNull(e));
   }
   if (n.negated) {
-    PushNot(e, tested);
+    PushNot(e, *tested);
   }
   return base::OkStatus();
 }
@@ -524,6 +554,12 @@ base::Status TranslateExprNode(Translator* t,
       Push(e, ex::MakeStep(Op::kColumn, column, 0));
       return base::OkStatus();
     }
+    // A parameter's value is put in the plan before it runs.
+    case SYNTAQLITE_NODE_VARIABLE: {
+      ASSIGN_OR_RETURN(Literal literal, ReadParam(t, at, node->variable));
+      PushConstant(e, literal);
+      return base::OkStatus();
+    }
     case SYNTAQLITE_NODE_LITERAL: {
       if (node->literal.literal_type == SYNTAQLITE_LITERAL_TYPE_NULL) {
         PushNull(e);
@@ -577,12 +613,12 @@ base::Status TranslateExprNode(Translator* t,
                        TranslateOperand(t, n.operand, depth, e));
       ASSIGN_OR_RETURN(std::optional<Literal> pattern,
                        TranslateConstant(t, n.pattern, depth + 1));
-      if (!pattern || !pattern->is_string()) {
+      if (!pattern || (!pattern->is_string() && !pattern->is_bound())) {
         return t->Expected(n.pattern, glob ? "a string as the pattern of GLOB"
                                            : "a string as the pattern of "
                                              "REGEXP");
       }
-      if (!glob) {
+      if (!glob && pattern->is_string()) {
         // As SQLite does, an invalid pattern fails before any row is read.
         base::StatusOr<base::Regex> regex = base::Regex::Create(pattern->text);
         if (!regex.ok()) {

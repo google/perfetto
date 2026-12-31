@@ -92,8 +92,34 @@ bool IsSpanPresent(SyntaqliteTextSpan span) {
 Translator::Translator(SyntaqliteParser* p,
                        const NodeSourceFn& source,
                        const Catalog& c,
-                       const PassedFn& passed)
-    : p_(p), source_(&source), catalog_(c), passed_(&passed) {}
+                       Surroundings* surroundings)
+    : p_(p), source_(&source), catalog_(c), surroundings_(surroundings) {}
+
+const pipeline::PipelineParam* Translator::Param(const std::string& name) {
+  if (!surroundings_) {
+    return nullptr;
+  }
+  auto named = [&name](const pipeline::PipelineParam& p) {
+    return p.name == name;
+  };
+  std::vector<pipeline::PipelineParam>& params = surroundings_->params;
+  auto it = std::find_if(params.begin(), params.end(), named);
+  if (it != params.end()) {
+    return &*it;
+  }
+  const std::vector<pipeline::PipelineParam>& bindable =
+      surroundings_->bindable;
+  auto bound = std::find_if(bindable.begin(), bindable.end(), named);
+  if (bound == bindable.end()) {
+    return nullptr;
+  }
+  params.push_back(*bound);
+  return &params.back();
+}
+
+uint32_t Translator::ParamIndex(const pipeline::PipelineParam* param) const {
+  return static_cast<uint32_t>(param - surroundings_->params.data());
+}
 
 base::StatusOr<ColumnId> Translator::Resolve(NameId name, uint32_t at) const {
   return Resolve(std::nullopt, name, at);
@@ -615,14 +641,13 @@ base::StatusOr<Builder::ScanResult> Translator::TranslateView(
     syntaqlite_parser_node_text(p, node, &len, &offset);
     return sql.Substr(offset, len);
   };
-  PassedFn none;
   SyntaqliteParser* outer_parser = std::exchange(p_, p);
   const NodeSourceFn* outer_source = std::exchange(source_, &source);
-  const PassedFn* outer_passed = std::exchange(passed_, &none);
+  Surroundings* outer_surroundings = std::exchange(surroundings_, nullptr);
   auto out = TranslateSubpipeline(syntaqlite_result_root(p));
   p_ = outer_parser;
   source_ = outer_source;
-  passed_ = outer_passed;
+  surroundings_ = outer_surroundings;
   return out;
 }
 
@@ -630,8 +655,8 @@ base::StatusOr<PreparedStatement> Translate(SyntaqliteParser* parser,
                                             uint32_t pipeline,
                                             const NodeSourceFn& source,
                                             const Catalog& catalog,
-                                            const PassedFn& passed) {
-  Translator translator(parser, source, catalog, passed);
+                                            Surroundings* surroundings) {
+  Translator translator(parser, source, catalog, surroundings);
   RETURN_IF_ERROR(translator.TranslatePipeline(pipeline));
   return translator.Finish();
 }

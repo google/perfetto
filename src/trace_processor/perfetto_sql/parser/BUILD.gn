@@ -30,6 +30,7 @@ source_set("parser") {
     "../../../base",
     "../../../perfetto_sql:intrinsic_macro_expansion",
     "../../../perfetto_sql/syntaqlite",
+    "../../core/common",
     "../../sqlite",
     "../../util:sort",
     "../../util:sql_argument",
