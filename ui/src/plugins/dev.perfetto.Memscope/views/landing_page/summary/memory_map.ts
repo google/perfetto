@@ -48,7 +48,7 @@ import {formatBytesIec} from '../../../../../base/bytes_format';
 // File-backed subcategories for the memory map's second level, in display
 // order. Keys match the buckets produced by SMAPS_FILE_BUCKET_CASE_SQL. All
 // share the file-backed colour; they're distinguished by label.
-const FILE_BUCKETS = [
+export const FILE_BUCKETS = [
   {key: 'so', label: 'Native libs (.so)', color: '#34a853'},
   {key: 'java_code', label: 'Java code (.jar/.oat)', color: '#2e7d46'},
   {key: 'resources', label: 'Resources / APK', color: '#46b966'},

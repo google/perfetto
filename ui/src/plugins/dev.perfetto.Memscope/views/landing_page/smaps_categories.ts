@@ -17,16 +17,17 @@
 // composition-over-time chart and the memory map.
 
 // Path → category classification. Keys match SMAPS_CATEGORIES. Expects the
-// profiler_smaps row to be aliased `s` in the query.
+// profiler_smaps row to be aliased `s` in the query. `[` opens a character
+// class in GLOB, so the literal one in "[anon:..." is spelled `[[]`.
 export const SMAPS_CATEGORY_CASE_SQL = `
   CASE
     WHEN s.path GLOB '*dalvik*' OR s.path GLOB '/dev/ashmem/dalvik*'
       THEN 'java'
-    WHEN s.path GLOB '[anon:scudo*' OR s.path GLOB '[anon:libc_malloc*'
-      OR s.path GLOB '[anon:jemalloc*' OR s.path GLOB '[anon:GWP-ASan*'
+    WHEN s.path GLOB '[[]anon:scudo*' OR s.path GLOB '[[]anon:libc_malloc*'
+      OR s.path GLOB '[[]anon:jemalloc*' OR s.path GLOB '[[]anon:GWP-ASan*'
       OR s.path = '[heap]'
       THEN 'native'
-    WHEN s.path = '[stack]' OR s.path GLOB '[anon:stack*'
+    WHEN s.path = '[stack]' OR s.path GLOB '[[]anon:stack*'
       THEN 'stack'
     WHEN s.path GLOB '/dev/kgsl*' OR s.path GLOB '/dev/mali*'
       OR s.path GLOB '/dev/dri*' OR s.path GLOB '*dmabuf*'
