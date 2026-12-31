@@ -17,6 +17,7 @@
 #include "src/tracing/service/zlib_compressor.h"
 
 #include "perfetto/base/build_config.h"
+#include "src/tracing/service/packet_compressor_common.h"
 
 // File compiles to nothing when the buildflag is off (e.g. SDK opt-out).
 #if PERFETTO_BUILDFLAG(PERFETTO_ZLIB)
@@ -25,7 +26,6 @@
 
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
-#include "src/tracing/service/packet_compressor_common.h"
 
 namespace perfetto {
 

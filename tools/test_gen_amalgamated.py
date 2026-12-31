@@ -46,11 +46,20 @@ def call(cmd, *args):
     assert False, 'Command: %s failed: %s' % (' '.join(command), e)
 
 
+def get_compiler():
+  if sys.platform.startswith('linux'):
+    llvm_script = os.path.join(ROOT_DIR, 'gn', 'standalone', 'toolchain',
+                               'linux_find_llvm.py')
+    return subprocess.check_output([llvm_script]).splitlines()[2].decode()
+  return 'clang++'
+
+
 def check_amalgamated_output():
   call(GEN_AMALGAMATED, '--quiet')
 
 
 def check_amalgamated_build():
+  cxx = get_compiler()
   args = [
       '-std=c++17', '-Werror', '-Wall', '-Wextra',
       '-DPERFETTO_AMALGAMATED_SDK_TEST', '-I' + OUT_DIR,
@@ -60,13 +69,16 @@ def check_amalgamated_build():
   if system().lower() == 'linux':
     args += ['-lpthread', '-lrt']
 
-  if sys.platform.startswith('linux'):
-    llvm_script = os.path.join(ROOT_DIR, 'gn', 'standalone', 'toolchain',
-                               'linux_find_llvm.py')
-    cxx = subprocess.check_output([llvm_script]).splitlines()[2].decode()
-  else:
-    cxx = 'clang++'
   call(cxx, *args)
+
+
+def check_amalgamated_build_with_codecs():
+  """Each compression codec must compile on its own, in both SDKs."""
+  for source in ['perfetto.cc', 'perfetto_c.cc']:
+    for codec in ['ZLIB', 'ZSTD']:
+      call(get_compiler(), '-std=c++17', '-fsyntax-only',
+           '-DPERFETTO_SDK_ENABLE_%s=1' % codec, '-isystem', 'buildtools/zlib',
+           '-isystem', 'buildtools/zstd/lib', os.path.join(OUT_DIR, source))
 
 
 def check_amalgamated_dependencies():
@@ -87,6 +99,7 @@ def main():
   check_amalgamated_dependencies()
   check_amalgamated_output()
   check_amalgamated_build()
+  check_amalgamated_build_with_codecs()
   shutil.rmtree(OUT_DIR)
 
 

@@ -27,11 +27,8 @@
 #include "perfetto/tracing/core/trace_config.h"
 #include "src/tracing/service/trace_buffer_v1.h"
 #include "src/tracing/service/trace_buffer_v2.h"
-
-#if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
 #include "src/tracing/service/trace_buffer_v3.h"
 #include "src/tracing/service/zstd_frame_codec.h"
-#endif
 
 namespace perfetto {
 

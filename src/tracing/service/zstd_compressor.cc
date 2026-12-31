@@ -17,6 +17,7 @@
 #include "src/tracing/service/zstd_compressor.h"
 
 #include "perfetto/base/build_config.h"
+#include "src/tracing/service/packet_compressor_common.h"
 
 #if PERFETTO_BUILDFLAG(PERFETTO_ZSTD)
 
@@ -34,7 +35,6 @@
 #include "perfetto/ext/tracing/core/slice.h"
 #include "protos/perfetto/trace/trace.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
-#include "src/tracing/service/packet_compressor_common.h"
 
 namespace perfetto {
 
