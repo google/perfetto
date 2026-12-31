@@ -57,7 +57,10 @@ class PerfettoSqlParser {
 
   // Indicates that the specified SQLite SQL was extracted directly from a
   // PerfettoSQL statement and should be directly executed with SQLite.
-  struct SqliteSql {};
+  struct SqliteSql {
+    // The view the statement drops, if it drops one.
+    std::optional<std::string> dropped_view;
+  };
   // Indicates that the specified SQL was a CREATE PERFETTO FUNCTION statement
   // with the following parameters.
   struct CreateFunction {
@@ -97,6 +100,8 @@ class PerfettoSqlParser {
     SqlSource sql;
     // SQL source for the CREATE VIEW statement.
     SqlSource create_view_sql;
+    // The text of the pipeline the view is, if it is one.
+    std::optional<std::string> pipeline;
   };
   // Indicates that the specified SQL was a CREATE PERFETTO INDEX statement
   // with the following parameters.

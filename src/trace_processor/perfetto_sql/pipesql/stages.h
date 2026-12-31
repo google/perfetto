@@ -88,6 +88,9 @@ class Translator {
   pipeline::PreparedStatement Finish();
   base::StatusOr<pipeline::Builder::ScanResult> TranslateSubpipeline(
       uint32_t pipeline);
+  // Translates `text`, the pipeline a view is, as a subpipeline.
+  base::StatusOr<pipeline::Builder::ScanResult> TranslateView(
+      const std::string& text);
 
   pipeline::Builder& builder() { return builder_; }
   const pipeline::Builder& builder() const { return builder_; }
@@ -181,7 +184,7 @@ class Translator {
   SyntaqliteParser* parser() const { return p_; }
   const Catalog& catalog() const { return catalog_; }
   std::optional<uint32_t> Passed(uint32_t source) const {
-    return passed_ ? passed_(source) : std::nullopt;
+    return *passed_ ? (*passed_)(source) : std::nullopt;
   }
   base::Span<const RowColumn> row() const { return scope_.row; }
   const char* operation() const { return scope_.operation; }
@@ -200,9 +203,9 @@ class Translator {
   std::vector<pipeline::NamedColumn> VisibleColumns() const;
 
   SyntaqliteParser* p_;
-  const NodeSourceFn& source_;
+  const NodeSourceFn* source_;
   const Catalog& catalog_;
-  const PassedFn& passed_;
+  const PassedFn* passed_;
 
   pipeline::Builder builder_;
   pipeline::Builder::Relation root_;

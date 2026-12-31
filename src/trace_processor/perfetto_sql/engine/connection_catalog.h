@@ -37,6 +37,8 @@ class ConnectionCatalog final : public pipesql::Catalog {
   std::optional<perfetto_sql::analysis::LeafRelation> FindLeafRelation(
       std::string_view name) const override;
   std::optional<std::string> FindViewSql(std::string_view name) const override;
+  std::optional<std::string> FindPipelineView(
+      std::string_view name) const override;
 
   const dataframe::Dataframe* FindDataframe(
       std::string_view name) const override;
