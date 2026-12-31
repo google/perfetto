@@ -50,6 +50,17 @@ is_freebsd_host = host_os == "freebsd"
 is_fuchsia = false
 is_nacl = false
 
+# On Windows ARM64, GN may detect host_cpu as "x64" when running under emulation.
+# Detect the actual processor architecture and override if needed.
+if (is_win_host && host_cpu == "x64") {
+  _detect_arm64_result = exec_script("//gn/standalone/detect_host_arch.py",
+                                      [],
+                                      "trim string")
+  if (_detect_arm64_result == "arm64") {
+    host_cpu = "arm64"
+  }
+}
+
 if (target_cpu == "") {
   target_cpu = host_cpu
   if (is_android) {

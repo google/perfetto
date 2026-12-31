@@ -164,7 +164,8 @@ Android.bp file. If you are adding a new target, add a new entry to the
 
 **Windows**
 
-- Windows 10 with either MSVC 2019 or clang-cl (maintained best-effort).
+- Windows 10 (x64) with either MSVC 2019 or clang-cl (maintained best-effort).
+- Windows 11 ARM64 with either MSVC 2019 or clang-cl (maintained best-effort).
 
 ### Building on Windows
 
@@ -217,18 +218,22 @@ python3 tools/install-build-deps
 #### Generate build files
 
 ```bash
-python3 tools/gn gen out/win
+python3 tools/gn args out/win
 ```
 
 In the editor type:
 
-```bash
+```python
 is_debug = true | false
 
 is_clang = true  # Will use the hermetic clang-cl toolchain.
 # or
 is_clang = false  # Will use MSVC 2019.
 ```
+
+**Note for ARM64**: On Windows ARM64 devices, the build system automatically detects
+the native ARM64 architecture and configures the build accordingly. You only need to
+add `target_triplet = "aarch64-pc-windows-msvc"` if automatic detection fails.
 
 #### Build
 

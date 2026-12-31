@@ -135,8 +135,13 @@ if (current_toolchain != host_toolchain) {
     testonly = true
     deps = [ protoc_target ]
     host_out_dir = get_label_info(protoc_target, "root_out_dir")
-    sources = [ "$host_out_dir/protoc" ]
-    outputs = [ "$root_build_dir/protoc" ]
+    if (host_os == "win") {
+      sources = [ "$host_out_dir/protoc.exe" ]
+      outputs = [ "$root_build_dir/protoc.exe" ]
+    } else {
+      sources = [ "$host_out_dir/protoc" ]
+      outputs = [ "$root_build_dir/protoc" ]
+    }
   }
 } else {
   # Nothing to do, in this case protoc is already built in the root out dir.
