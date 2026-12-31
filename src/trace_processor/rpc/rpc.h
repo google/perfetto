@@ -29,6 +29,7 @@
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/thread_checker.h"
 #include "perfetto/ext/protozero/proto_ring_buffer.h"
 #include "perfetto/protozero/field.h"
 #include "perfetto/trace_processor/basic_types.h"
@@ -95,6 +96,29 @@ class Rpc {
   class Stream;
   class Outbox;
 
+  // One piece of a stream's work, in the order the stream produced it.
+  struct StreamItem {
+    enum class Kind {
+      // A request to run.
+      kMessage,
+      // The stream's bytes stopped parsing: report it, then close.
+      kFramingError,
+      // The responses to one EndRequest() are all sent (|request_done_fn|).
+      kRequestDone,
+    };
+    Kind kind = Kind::kMessage;
+    Stream* stream = nullptr;
+    protozero::ProtoRingBuffer::Message message;  // Only for kMessage.
+  };
+
+  // Where a stream's items go. Rpc's own dispatcher runs each one at once, on
+  // the thread dispatching it; another may run them elsewhere, in order.
+  class Dispatcher {
+   public:
+    virtual ~Dispatcher();
+    virtual void Dispatch(StreamItem) = 0;
+  };
+
   // A reservation inside a Stream's tokenizer to read into. Must be consumed
   // exactly once: EndRequest() reports how many bytes were written,
   // dispatches whatever messages completed and then marks the end of their
@@ -157,10 +181,15 @@ class Rpc {
     //
     // |request_done_fn|, if set, runs after the responses to the messages that
     // each EndRequest() completed, in order with them and on the same thread.
+    //
+    // |dispatcher|, if set, which must outlive this, receives the items this
+    // stream cuts from its bytes, in order. Without it, they run inline, on
+    // the thread ending the request.
     Stream(Rpc& rpc,
            RpcResponseFunction response_fn,
            base::TaskRunner* task_runner = nullptr,
-           std::function<void()> request_done_fn = {});
+           std::function<void()> request_done_fn = {},
+           Dispatcher* dispatcher = nullptr);
     ~Stream();
 
     Stream(const Stream&) = delete;
@@ -195,9 +224,15 @@ class Rpc {
     void CloseReservation();
 
     Rpc& rpc_;
+    // Where this stream's items go: |dispatcher|, or Rpc's inline one.
+    Dispatcher* const dispatcher_;
+    // Whether to dispatch a kRequestDone after each EndRequest().
+    const bool has_request_done_;
     std::unique_ptr<Outbox> outbox_;
     protozero::ProtoRingBuffer rxbuf_;
-    bool request_in_flight_ = false;
+    // A reservation is open: from BeginRequest() to EndRequest() or
+    // AbortRequest().
+    bool reservation_open_ = false;
   };
 
   // 2. TraceProcessor legacy RPC endpoints.
@@ -251,8 +286,13 @@ class Rpc {
   TraceProcessor* trace_processor() const { return trace_processor_.get(); }
 
  private:
+  class InlineDispatcher;
+
   base::Status ExportSqlite(const ExportCallback&);
 
+  // Runs one of a stream's items: a request, a framing error or the end of
+  // a request's responses. Always on one thread (thread_checker_).
+  void Handle(StreamItem);
   void ParseRpcRequest(Outbox&, protozero::ProtoRingBuffer::Message);
   void DrainStream(Stream&);
   void ResetTraceProcessor(const uint8_t*, size_t);
@@ -286,6 +326,13 @@ class Rpc {
 
   // Manages Summarizer instances keyed by caller-provided ID.
   base::FlatHashMap<std::string, std::unique_ptr<Summarizer>> summarizers_;
+
+  // For streams without a dispatcher of their own.
+  std::unique_ptr<Dispatcher> inline_dispatcher_;
+
+  // The trace processor and the sequence ids are only used on one thread:
+  // the one running the requests (Handle()).
+  PERFETTO_THREAD_CHECKER(thread_checker_)
 };
 
 }  // namespace trace_processor
