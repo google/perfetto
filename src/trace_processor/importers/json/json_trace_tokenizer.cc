@@ -218,11 +218,69 @@ uint32_t CoerceToUint32(double n) {
   return CoerceToUint32(static_cast<int64_t>(n));
 }
 
+// Converts a decimal number of microseconds to nanoseconds, rounding to the
+// nearest nanosecond. This avoids going through a double, which only has a
+// resolution of ~250ns for timestamps relative to the Unix epoch.
+//
+// Returns nullopt if |str| has an exponent or does not fit in an int64_t.
+std::optional<int64_t> DecimalMicrosToNanos(std::string_view str) {
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  const bool negative = !str.empty() && str[0] == '-';
+  size_t i = negative ? 1 : 0;
+  int64_t ns = 0;
+  auto append_digit = [&ns](int64_t digit) {
+    if (ns > (kMax - digit) / 10) {
+      return false;
+    }
+    ns = ns * 10 + digit;
+    return true;
+  };
+  for (; i < str.size() && str[i] >= '0' && str[i] <= '9'; ++i) {
+    if (!append_digit(str[i] - '0')) {
+      return std::nullopt;
+    }
+  }
+  if (i < str.size() && str[i] == '.') {
+    ++i;
+  }
+  bool round_up = false;
+  for (uint32_t frac_digits = 0; frac_digits < 3 || i < str.size();
+       ++frac_digits) {
+    int64_t digit = 0;
+    if (i < str.size()) {
+      if (str[i] < '0' || str[i] > '9') {
+        return std::nullopt;
+      }
+      digit = str[i++] - '0';
+    }
+    if (frac_digits < 3) {
+      if (!append_digit(digit)) {
+        return std::nullopt;
+      }
+    } else if (frac_digits == 3) {
+      round_up = digit >= 5;
+    }
+  }
+  if (round_up) {
+    if (ns == kMax) {
+      return std::nullopt;
+    }
+    ++ns;
+  }
+  return negative ? -ns : ns;
+}
+
+// |raw| is the JSON text |value| was parsed from.
 inline bool CoerceToTs(const json::JsonValue& value,
+                       std::string_view raw,
                        int64_t& ts,
                        base::Status& status) {
   switch (value.index()) {
     case base::variant_index<json::JsonValue, double>(): {
+      if (auto ns = DecimalMicrosToNanos(raw); ns) {
+        ts = *ns;
+        return true;
+      }
       double value_dbl = base::unchecked_get<double>(value);
       ts = value_dbl == std::trunc(value_dbl)
                ? static_cast<int64_t>(value_dbl) * 1000
@@ -278,7 +336,7 @@ inline bool CoerceToTs(const json::JsonValue& value,
                                  value_str.data());
         return false;
       }
-      return CoerceToTs(str_parsed, ts, status);
+      return CoerceToTs(str_parsed, value_str, ts, status);
     }
     default:
       status = base::ErrStatus("Expected a number in timestamp, got %zu",
@@ -694,9 +752,9 @@ bool JsonTraceTokenizer::ParseTraceEventContents() {
       event.phase = ph.size() >= 1 ? ph[0] : '\0';
     } else if (it_.key() == "ts") {
       // On failure, ts remains at max() which will be handled below.
-      CoerceToTs(it_.value(), ts, status);
+      CoerceToTs(it_.value(), it_.raw_value(), ts, status);
     } else if (it_.key() == "dur") {
-      if (!CoerceToTs(it_.value(), event.dur, status)) {
+      if (!CoerceToTs(it_.value(), it_.raw_value(), event.dur, status)) {
         RecordEventError(stats::json_tokenizer_failure, status);
         return false;
       }
@@ -798,12 +856,12 @@ bool JsonTraceTokenizer::ParseTraceEventContents() {
     } else if (it_.key() == "bp") {
       event.bind_enclosing_slice = GetStringValue(it_.value()) == "e";
     } else if (it_.key() == "tts") {
-      if (!CoerceToTs(it_.value(), event.tts, status)) {
+      if (!CoerceToTs(it_.value(), it_.raw_value(), event.tts, status)) {
         RecordEventError(stats::json_tokenizer_failure, status);
         return false;
       }
     } else if (it_.key() == "tdur") {
-      if (!CoerceToTs(it_.value(), event.tdur, status)) {
+      if (!CoerceToTs(it_.value(), it_.raw_value(), event.tdur, status)) {
         RecordEventError(stats::json_tokenizer_failure, status);
         return false;
       }

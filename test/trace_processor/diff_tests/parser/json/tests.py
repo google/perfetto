@@ -2304,3 +2304,41 @@ class JsonParser(TestSuite):
           "ParentA",100000,"ParentB",200000
           "ParentB",200000,"ParentC",300000
         """))
+
+  def test_json_fractional_epoch_ts_is_exact(self):
+    # A double only has a resolution of 250ns for microseconds since the Unix
+    # epoch, so going through one would make these events overlap.
+    return DiffTestBlueprint(
+        trace=Json('''
+          [
+            {"name":"parent","ph":"X","pid":1,"tid":1,
+             "ts":1797598218263750.123,"dur":10.877},
+            {"name":"child","ph":"X","pid":1,"tid":1,
+             "ts":1797598218263752.001,"dur":8.999},
+            {"name":"string","ph":"X","pid":1,"tid":1,
+             "ts":"1797598218263761.001","dur":"0.001"},
+            {"name":"rounded","ph":"X","pid":1,"tid":1,
+             "ts":1797598218263762.0014,"dur":1.9995},
+            {"name":"exponent","ph":"X","pid":1,"tid":1,
+             "ts":1797598218263765,"dur":1.5e1}
+          ]
+        '''),
+        query='''
+          SELECT
+            name,
+            ts,
+            dur,
+            depth,
+            (SELECT value FROM stats
+             WHERE name = 'slice_spill_overlapping_complete_event') AS spills
+          FROM slice
+          ORDER BY ts
+        ''',
+        out=Csv('''
+          "name","ts","dur","depth","spills"
+          "parent",1797598218263750123,10877,0,0
+          "child",1797598218263752001,8999,1,0
+          "string",1797598218263761001,1,0,0
+          "rounded",1797598218263762001,2000,0,0
+          "exponent",1797598218263765000,15000,0,0
+        '''))

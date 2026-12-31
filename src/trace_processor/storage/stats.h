@@ -1044,7 +1044,10 @@ namespace perfetto::trace_processor::stats {
       "lost, but because overlapping duration events are inherently "          \
       "ambiguous (nothing in the trace says how they should nest), the "       \
       "resulting layout might not match what you intended when you emitted "   \
-      "these events. See https://github.com/google/perfetto/issues/4280 "      \
+      "these events. If the overlaps are 1us or less, the tool which wrote "   \
+      "the trace probably rounded 'ts' and 'dur' separately to whole "         \
+      "microseconds: it should write fractional microseconds instead (e.g. "   \
+      "1234.567). See https://github.com/google/perfetto/issues/4280 "         \
       "and, specifically, https://github.com/google/perfetto/issues/4280"      \
       "#issuecomment-4742119340 for a detailed explanation and how to fix "    \
       "it"),                                                                   \
