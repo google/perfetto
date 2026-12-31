@@ -540,7 +540,7 @@ base::StatusOr<bool> ArtMethodTokenizer::NonStreaming::ParseHeaderOptions(
     Iterator& it) {
   for (auto r = it.MaybeFindAndRead('\n'); r; r = it.MaybeFindAndRead('\n')) {
     std::string_view l = ToStringView(*r);
-    if (l[0] == '*') {
+    if (!l.empty() && l[0] == '*') {
       RETURN_IF_ERROR(ParseHeaderSectionLine(l));
       return true;
     }
@@ -553,7 +553,7 @@ base::StatusOr<bool> ArtMethodTokenizer::NonStreaming::ParseHeaderThreads(
     Iterator& it) {
   for (auto r = it.MaybeFindAndRead('\n'); r; r = it.MaybeFindAndRead('\n')) {
     std::string_view l = ToStringView(*r);
-    if (l[0] == '*') {
+    if (!l.empty() && l[0] == '*') {
       RETURN_IF_ERROR(ParseHeaderSectionLine(l));
       return true;
     }
@@ -580,7 +580,7 @@ base::StatusOr<bool> ArtMethodTokenizer::NonStreaming::ParseHeaderMethods(
     Iterator& it) {
   for (auto r = it.MaybeFindAndRead('\n'); r; r = it.MaybeFindAndRead('\n')) {
     std::string_view l = ToStringView(*r);
-    if (l[0] == '*') {
+    if (!l.empty() && l[0] == '*') {
       RETURN_IF_ERROR(ParseHeaderSectionLine(l));
       return true;
     }

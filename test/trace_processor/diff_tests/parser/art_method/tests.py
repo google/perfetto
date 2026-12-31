@@ -17,6 +17,8 @@ from python.generators.diff_tests.testing import DataPath
 from python.generators.diff_tests.testing import Path
 from python.generators.diff_tests.testing import Csv
 from python.generators.diff_tests.testing import DiffTestBlueprint
+from python.generators.diff_tests.testing import ExpectedError
+from python.generators.diff_tests.testing import RawText
 from python.generators.diff_tests.testing import TestSuite
 
 
@@ -159,3 +161,23 @@ class ArtMethodParser(TestSuite):
           "type","name","thread_name"
           "art_method_tracing","[NULL]","main"
         '''))
+
+  # An empty line inside a header section must fail the import with a parse
+  # error instead of crashing.
+  def test_art_method_empty_option_line(self):
+    return DiffTestBlueprint(
+        trace=RawText('*version\n3\n\nclock=dual\n*threads\n*methods\n*end\n'),
+        query='SELECT 1;',
+        out=ExpectedError('unable to parse option'))
+
+  def test_art_method_empty_thread_line(self):
+    return DiffTestBlueprint(
+        trace=RawText('*version\n3\nclock=dual\n*threads\n\n*methods\n*end\n'),
+        query='SELECT 1;',
+        out=ExpectedError('expected only one tab in thread line'))
+
+  def test_art_method_empty_method_line(self):
+    return DiffTestBlueprint(
+        trace=RawText('*version\n3\nclock=dual\n*threads\n*methods\n\n*end\n'),
+        query='SELECT 1;',
+        out=ExpectedError('method line must have at least an id'))
