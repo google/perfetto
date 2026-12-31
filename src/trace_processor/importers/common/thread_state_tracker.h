@@ -62,6 +62,12 @@ class ThreadStateTracker : public Destructible {
                             StringId prev_state,
                             UniqueTid next_utid);
 
+  // Closes any open pending state (such as 'R' from an earlier sched_waking)
+  // for |utid| without opening a new state. Used when a sched_switch starts
+  // tracking a CPU (e.g. first compact sched_switch) without creating a
+  // matching sched slice.
+  void ClosePendingStateIfOpen(int64_t event_ts, UniqueTid utid);
+
   // Will add a runnable state for utid and close the previously blocked one.
   void PushWakingEvent(int64_t event_ts,
                        UniqueTid utid,

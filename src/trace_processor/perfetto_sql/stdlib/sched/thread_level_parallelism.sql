@@ -18,16 +18,28 @@
 -- where running at a given point in time.
 
 -- Each counter below starts at its machine's first interval and drops to 0 in
--- every gap after that. Unfinished intervals (`dur = -1`) are extended to
--- `trace_end() + 1`, so they are still counted at `trace_end()`.
+-- every gap after that. Truly unfinished intervals (`dur = -1` on the last
+-- row for a thread or CPU) are extended to `trace_end() + 1`, so they are
+-- still counted at `trace_end()`. Intermediate `dur = -1` rows left by data
+-- loss (where a subsequent row exists) are excluded.
 
-CREATE PERFETTO TABLE _sched_runnable_thread_intervals AS
-SELECT ts, iif(dur = -1, trace_end() + 1 - ts, dur) AS dur, thread.machine_id
+CREATE PERFETTO TABLE _sched_thread_state_intervals AS
+SELECT
+  thread_state.ts,
+  iif(
+    thread_state.dur = -1,
+    trace_end() + 1 - thread_state.ts,
+    thread_state.dur
+  ) AS dur,
+  thread_state.state,
+  thread.machine_id
 FROM thread_state
 JOIN thread USING (utid)
 WHERE
-  state = 'R'
-  AND dur != 0;
+  thread_state.state IN ('R', 'D')
+  AND thread_state.dur != 0
+  AND (thread_state.dur != -1
+  OR thread_state.id IN (SELECT max(id) FROM thread_state GROUP BY utid));
 
 -- The count of runnable threads over time.
 CREATE PERFETTO TABLE sched_runnable_thread_count(
@@ -40,24 +52,23 @@ CREATE PERFETTO TABLE sched_runnable_thread_count(
   runnable_thread_count LONG
 )
 AS
-FROM _sched_runnable_thread_intervals
+FROM (
+  SELECT ts, dur, machine_id
+  FROM _sched_thread_state_intervals
+  WHERE
+    state = 'R'
+)
 |> INTERVAL FLATTEN PER machine_id AGGREGATE COUNT(*) AS c
 |> INTERVAL FILL GAPS WITH (
   SELECT machine_id, min(ts) AS ts, trace_end() + 1 - min(ts) AS dur, 0 AS c
-  FROM _sched_runnable_thread_intervals
+  FROM _sched_thread_state_intervals
+  WHERE
+    state = 'R'
   GROUP BY
     machine_id
 ) PER machine_id
 |> SELECT ts, machine_id, c AS runnable_thread_count
 |> ORDER BY machine_id, ts;
-
-CREATE PERFETTO TABLE _sched_uninterruptible_sleep_thread_intervals AS
-SELECT ts, iif(dur = -1, trace_end() + 1 - ts, dur) AS dur, thread.machine_id
-FROM thread_state
-JOIN thread USING (utid)
-WHERE
-  state = 'D'
-  AND dur != 0;
 
 -- The count of threads in uninterruptible sleep over time.
 CREATE PERFETTO TABLE sched_uninterruptible_sleep_thread_count(
@@ -70,11 +81,18 @@ CREATE PERFETTO TABLE sched_uninterruptible_sleep_thread_count(
   uninterruptible_sleep_thread_count LONG
 )
 AS
-FROM _sched_uninterruptible_sleep_thread_intervals
+FROM (
+  SELECT ts, dur, machine_id
+  FROM _sched_thread_state_intervals
+  WHERE
+    state = 'D'
+)
 |> INTERVAL FLATTEN PER machine_id AGGREGATE COUNT(*) AS c
 |> INTERVAL FILL GAPS WITH (
   SELECT machine_id, min(ts) AS ts, trace_end() + 1 - min(ts) AS dur, 0 AS c
-  FROM _sched_uninterruptible_sleep_thread_intervals
+  FROM _sched_thread_state_intervals
+  WHERE
+    state = 'D'
   GROUP BY
     machine_id
 ) PER machine_id
@@ -91,8 +109,9 @@ SELECT
 FROM sched
 JOIN cpu USING (ucpu)
 WHERE
-  NOT (utid IN (SELECT utid FROM thread WHERE is_idle))
-  AND sched.dur != 0;
+  NOT (sched.utid IN (SELECT utid FROM thread WHERE is_idle))
+  AND sched.dur != 0
+  AND (sched.dur != -1 OR sched.id IN (SELECT max(id) FROM sched GROUP BY ucpu));
 
 -- The count of active CPUs over time.
 CREATE PERFETTO TABLE sched_active_cpu_count(

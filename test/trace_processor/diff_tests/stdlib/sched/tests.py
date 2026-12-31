@@ -385,3 +385,216 @@ class StdlibSched(TestSuite):
         9610234867,1469,670736,7,18555
         9610202640,889,12532,7,32227
         """))
+
+  def test_runnable_thread_count_compact_sched_first_switch(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 100
+              pid: 0
+              sched_switch {
+                prev_comm: "swapper/0"
+                prev_pid: 0
+                prev_prio: 120
+                prev_state: 0
+                next_comm: "waker"
+                next_pid: 10
+                next_prio: 120
+              }
+            }
+            event {
+              timestamp: 110
+              pid: 10
+              sched_waking {
+                comm: "worker"
+                pid: 20
+                prio: 120
+                success: 1
+                target_cpu: 1
+              }
+            }
+            event {
+              timestamp: 150
+              pid: 10
+              sched_switch {
+                prev_comm: "waker"
+                prev_pid: 10
+                prev_prio: 120
+                prev_state: 1
+                next_comm: "swapper/0"
+                next_pid: 0
+                next_prio: 120
+              }
+            }
+          }
+        }
+        packet {
+          ftrace_events {
+            cpu: 1
+            compact_sched {
+              intern_table: "worker"
+              intern_table: "swapper/1"
+              switch_timestamp: 120
+              switch_timestamp: 80
+              switch_next_pid: 20
+              switch_next_pid: 0
+              switch_prev_state: 0
+              switch_prev_state: 1
+              switch_next_prio: 120
+              switch_next_prio: 120
+              switch_next_comm_index: 0
+              switch_next_comm_index: 1
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE sched.thread_level_parallelism;
+        SELECT ts, runnable_thread_count FROM sched_runnable_thread_count;
+        """,
+        out=Csv("""
+        "ts","runnable_thread_count"
+        110,1
+        120,0
+        """))
+
+  def test_runnable_thread_count_ignores_intermediate_unfinished(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 90
+              pid: 0
+              sched_waking {
+                comm: "waker"
+                pid: 10
+                prio: 120
+                success: 1
+                target_cpu: 0
+              }
+            }
+            event {
+              timestamp: 100
+              pid: 0
+              sched_switch {
+                prev_comm: "swapper/0"
+                prev_pid: 0
+                prev_prio: 120
+                prev_state: 0
+                next_comm: "waker"
+                next_pid: 10
+                next_prio: 120
+              }
+            }
+            event {
+              timestamp: 110
+              pid: 10
+              sched_waking {
+                comm: "worker"
+                pid: 20
+                prio: 120
+                success: 1
+                target_cpu: 1
+              }
+            }
+            event {
+              timestamp: 200
+              pid: 20
+              sched_switch {
+                prev_comm: "worker"
+                prev_pid: 20
+                prev_prio: 120
+                prev_state: 1
+                next_comm: "swapper/0"
+                next_pid: 0
+                next_prio: 120
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE sched.thread_level_parallelism;
+        SELECT ts, runnable_thread_count FROM sched_runnable_thread_count;
+        """,
+        out=Csv("""
+        "ts","runnable_thread_count"
+        90,1
+        100,0
+        """))
+
+  def test_active_cpu_count_ignores_intermediate_unfinished(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          ftrace_events {
+            cpu: 0
+            event {
+              timestamp: 100
+              pid: 0
+              sched_switch {
+                prev_comm: "swapper/0"
+                prev_pid: 0
+                prev_prio: 120
+                prev_state: 0
+                next_comm: "t1"
+                next_pid: 10
+                next_prio: 120
+              }
+            }
+            event {
+              timestamp: 200
+              pid: 20
+              sched_switch {
+                prev_comm: "t2"
+                prev_pid: 20
+                prev_prio: 120
+                prev_state: 1
+                next_comm: "swapper/0"
+                next_pid: 0
+                next_prio: 120
+              }
+            }
+            event {
+              timestamp: 300
+              pid: 0
+              sched_switch {
+                prev_comm: "swapper/0"
+                prev_pid: 0
+                prev_prio: 120
+                prev_state: 0
+                next_comm: "t3"
+                next_pid: 30
+                next_prio: 120
+              }
+            }
+            event {
+              timestamp: 400
+              pid: 30
+              sched_switch {
+                prev_comm: "t3"
+                prev_pid: 30
+                prev_prio: 120
+                prev_state: 1
+                next_comm: "swapper/0"
+                next_pid: 0
+                next_prio: 120
+              }
+            }
+          }
+        }
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE sched.thread_level_parallelism;
+        SELECT ts, active_cpu_count FROM sched_active_cpu_count;
+        """,
+        out=Csv("""
+        "ts","active_cpu_count"
+        300,1
+        400,0
+        """))
