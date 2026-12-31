@@ -87,6 +87,7 @@
 #include "src/trace_processor/metrics/sql/amalgamated_sql_metrics.h"
 #include "src/trace_processor/perfetto_sql/engine/perfetto_sql_connection.h"
 #include "src/trace_processor/perfetto_sql/stdlib/stdlib.h"
+#include "src/trace_processor/pipeline_iterator_impl.h"
 #include "src/trace_processor/plugins/ancestor/ancestor.h"
 #include "src/trace_processor/plugins/android_framework_track_event/android_framework_track_event.h"
 #include "src/trace_processor/plugins/android_job_scheduler/android_job_scheduler.h"
@@ -680,7 +681,11 @@ Iterator TraceProcessorImpl::ExecuteQuery(const std::string& sql) {
   base::StatusOr<PerfettoSqlConnection::ExecutionResult> result =
       engine_->ExecuteUntilLastStatement(
           SqlSource::FromExecuteQuery(std::move(non_breaking_sql)),
-          /*interruptible=*/true);
+          /*interruptible=*/true, /*read_pipelines=*/true);
+  if (result.ok() && result->pipeline) {
+    return Iterator(std::make_unique<PipelineIteratorImpl>(
+        this, std::move(*result), sql_stats_row));
+  }
   return Iterator(std::make_unique<SqliteIteratorImpl>(this, std::move(result),
                                                        sql_stats_row));
 }
@@ -723,7 +728,8 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
   uint32_t end_offset = 0;
   base::StatusOr<std::optional<PerfettoSqlConnection::ExecutionResult>> result =
       engine_->ExecuteNextStatement(source.Substr(start, size - start),
-                                    &end_offset, /*interruptible=*/true);
+                                    &end_offset, /*interruptible=*/true,
+                                    /*read_pipelines=*/true);
   if (!result.ok()) {
     return Iterator(std::make_unique<SqliteIteratorImpl>(this, result.status(),
                                                          sql_stats_row));
@@ -738,6 +744,10 @@ std::optional<Iterator> TraceProcessorImpl::ExecuteNextStatement(
     return std::nullopt;
   }
   *offset = start + end_offset;
+  if ((*result)->pipeline) {
+    return Iterator(std::make_unique<PipelineIteratorImpl>(
+        this, std::move(**result), sql_stats_row));
+  }
   return Iterator(std::make_unique<SqliteIteratorImpl>(
       this, std::move(**result), sql_stats_row));
 }

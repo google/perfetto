@@ -564,6 +564,19 @@ TEST_F(PerfettoSqlConnectionTest, PipelinePragmaBuiltinExemption) {
 
 class PerfettoSqlConnectionPipelineTest : public PerfettoSqlConnectionTest {
  protected:
+  // A cell of a pipeline's row as text, as SQLite gives it.
+  struct TextCell {
+    void OnCell(int64_t v) { text = std::to_string(v); }
+    void OnCell(uint32_t v) { text = std::to_string(v); }
+    void OnCell(int32_t v) { text = std::to_string(v); }
+    void OnCell(double v) {
+      text = base::StackString<32>("%.1f", v).ToStdString();
+    }
+    void OnCell(NullTermStringView v) { text = v.ToStdString(); }
+    void OnCell(std::nullptr_t) { text = "NULL"; }
+    std::string text;
+  };
+
   void SetUp() override {
     auto res = connection_->Execute(SqlSource::FromExecuteQuery(R"(
       PERFETTO PRAGMA pipelines = 1;
@@ -581,9 +594,26 @@ class PerfettoSqlConnectionPipelineTest : public PerfettoSqlConnectionTest {
   base::StatusOr<std::vector<std::string>> Rows(const std::string& sql,
                                                 bool in_order = false) {
     auto res = connection_->ExecuteUntilLastStatement(
-        SqlSource::FromExecuteQuery(sql));
+        SqlSource::FromExecuteQuery(sql), /*interruptible=*/false,
+        /*read_pipelines=*/true);
     RETURN_IF_ERROR(res.status());
     std::vector<std::string> rows;
+    if (auto& pipeline = res->pipeline) {
+      for (bool more = pipeline->has_row; more; more = pipeline->rows.Next()) {
+        std::string row;
+        for (uint32_t i = 0; i < pipeline->rows.column_count(); ++i) {
+          TextCell cell;
+          pipeline->rows.Cell(i, cell);
+          row += (i ? "," : "") + cell.text;
+        }
+        rows.push_back(std::move(row));
+      }
+      RETURN_IF_ERROR(pipeline->rows.status());
+      if (!in_order) {
+        std::sort(rows.begin(), rows.end());
+      }
+      return rows;
+    }
     sqlite3_stmt* stmt = res->stmt.sqlite_stmt();
     for (bool more = !res->stmt.IsDone(); more; more = res->stmt.Step()) {
       std::string row;
@@ -601,14 +631,21 @@ class PerfettoSqlConnectionPipelineTest : public PerfettoSqlConnectionTest {
     return rows;
   }
 
-  // The SQL a pipeline statement is prepared as.
+  // The SQL a pipeline nested in SQL becomes.
   std::string PipelineSql(const std::string& pipeline) {
+    const std::string prefix = "SELECT * FROM (";
     auto res = connection_->ExecuteUntilLastStatement(
-        SqlSource::FromExecuteQuery(pipeline));
+        SqlSource::FromExecuteQuery(prefix + pipeline + ")"));
     if (!res.ok()) {
       PERFETTO_FATAL("%s", res.status().c_message());
     }
-    return res->stmt.sql();
+    std::string sql = res->stmt.sql();
+    return sql.substr(prefix.size(), sql.size() - prefix.size() - 1);
+  }
+
+  // `pipeline`, nested in SQL, so read through __intrinsic_pipeline.
+  static SqlSource Nested(const std::string& pipeline) {
+    return SqlSource::FromExecuteQuery("SELECT * FROM (" + pipeline + ")");
   }
 
   // The FROM clause of `sql`, from its leading space.
@@ -618,10 +655,15 @@ class PerfettoSqlConnectionPipelineTest : public PerfettoSqlConnectionTest {
 
   std::vector<std::string> ColumnNames(const std::string& sql) {
     auto res = connection_->ExecuteUntilLastStatement(
-        SqlSource::FromExecuteQuery(sql));
+        SqlSource::FromExecuteQuery(sql), /*interruptible=*/false,
+        /*read_pipelines=*/true);
     PERFETTO_CHECK(res.ok());
     std::vector<std::string> names;
     for (uint32_t i = 0; i < res->stats.column_count; ++i) {
+      if (res->pipeline) {
+        names.push_back(res->pipeline->rows.column_name(i));
+        continue;
+      }
       names.push_back(
           sqlite3_column_name(res->stmt.sqlite_stmt(), static_cast<int>(i)));
     }
@@ -676,8 +718,8 @@ TEST_F(PerfettoSqlConnectionPipelineTest, AReadTableCanBeReplaced) {
                   ->Execute(SqlSource::FromExecuteQuery(
                       "CREATE PERFETTO TABLE df AS SELECT * FROM tree"))
                   .ok());
-  auto res = connection_->ExecuteUntilLastStatement(SqlSource::FromExecuteQuery(
-      "FROM df |> TREE ACCUMULATE UP SUM(self) AS total"));
+  auto res = connection_->ExecuteUntilLastStatement(
+      Nested("FROM df |> TREE ACCUMULATE UP SUM(self) AS total"));
   ASSERT_TRUE(res.ok()) << res.status().c_message();
   ASSERT_FALSE(res->stmt.IsDone());
 
@@ -695,12 +737,11 @@ TEST_F(PerfettoSqlConnectionPipelineTest, AReadTableCanBeReplaced) {
 
 TEST_F(PerfettoSqlConnectionPipelineTest,
        DifferentSchemasAndConcurrentStatements) {
-  auto first =
-      connection_->ExecuteUntilLastStatement(SqlSource::FromExecuteQuery(
-          "FROM tree |> TREE ACCUMULATE UP SUM(self) AS total"));
+  auto first = connection_->ExecuteUntilLastStatement(
+      Nested("FROM tree |> TREE ACCUMULATE UP SUM(self) AS total"));
   ASSERT_TRUE(first.ok()) << first.status().message();
   auto second = connection_->ExecuteUntilLastStatement(
-      SqlSource::FromExecuteQuery("FROM (SELECT name FROM tree)"));
+      Nested("FROM (SELECT name FROM tree)"));
   ASSERT_TRUE(second.ok()) << second.status().message();
   EXPECT_EQ(first->stats.column_count, 5u);
   EXPECT_EQ(second->stats.column_count, 1u);
@@ -1162,9 +1203,9 @@ TEST_F(PerfettoSqlConnectionPipelineTest, OrderBy) {
 TEST_F(PerfettoSqlConnectionPipelineTest, ForksRunPipelinesIndependently) {
   auto fork = connection_->Fork();
   auto first = connection_->ExecuteUntilLastStatement(
-      SqlSource::FromExecuteQuery("FROM (SELECT 123 AS value)"));
-  auto second = fork->ExecuteUntilLastStatement(SqlSource::FromExecuteQuery(
-      "FROM (SELECT 456 AS value, 'fork' AS name)"));
+      Nested("FROM (SELECT 123 AS value)"));
+  auto second = fork->ExecuteUntilLastStatement(
+      Nested("FROM (SELECT 456 AS value, 'fork' AS name)"));
   ASSERT_TRUE(first.ok()) << first.status().message();
   ASSERT_TRUE(second.ok()) << second.status().message();
   EXPECT_EQ(sqlite3_column_int(first->stmt.sqlite_stmt(), 0), 123);
@@ -1194,8 +1235,8 @@ TEST_F(PerfettoSqlConnectionPipelineTest, ColumnReadersRefreshAcrossBatches) {
     FROM numbers;
   )"))
                   .ok());
-  auto res = connection_->ExecuteUntilLastStatement(
-      SqlSource::FromExecuteQuery("FROM values_table"));
+  auto res =
+      connection_->ExecuteUntilLastStatement(Nested("FROM values_table"));
   ASSERT_TRUE(res.ok()) << res.status().message();
   uint32_t count = 0;
   for (bool more = !res->stmt.IsDone(); more; more = res->stmt.Step()) {

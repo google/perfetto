@@ -321,10 +321,8 @@ TEST_F(PerfettoSqlParserTest, Pipeline) {
                            /*pipelines_allowed=*/true);
   parser.Reset(res);
   ASSERT_TRUE(parser.Next());
-  ASSERT_EQ(parser.statement(), Statement(SqliteSql{}));
-  EXPECT_EQ(parser.statement_sql().sql(),
-            "SELECT c0 AS \"id\" FROM __intrinsic_pipeline('FROM slice |> "
-            "SELECT id', 'id', NULL)");
+  EXPECT_TRUE(
+      std::holds_alternative<PerfettoSqlParser::Pipeline>(parser.statement()));
   ASSERT_TRUE(parser.Next());
   ASSERT_EQ(parser.statement(), Statement(SqliteSql{}));
   ASSERT_FALSE(parser.Next());
@@ -875,7 +873,6 @@ TEST_F(PerfettoSqlParserTest, PipelineWhereverASelectIs) {
            "CREATE PERFETTO VIEW v AS FROM slice",
            "CREATE TABLE t AS FROM slice",
            "INSERT INTO t FROM slice",
-           "CREATE PERFETTO TABLE t AS FROM slice |> DISTINCT",
        }) {
     PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
     parser.Reset(SqlSource::FromExecuteQuery(sql));
@@ -884,6 +881,17 @@ TEST_F(PerfettoSqlParserTest, PipelineWhereverASelectIs) {
                 HasSubstr("__intrinsic_pipeline('FROM slice"))
         << sql;
   }
+}
+
+// A PERFETTO TABLE whose body is a pipeline is built from it, not from SQL.
+TEST_F(PerfettoSqlParserTest, PipelineTableBody) {
+  auto parsed = Parse(SqlSource::FromExecuteQuery(
+      "CREATE PERFETTO TABLE t AS FROM slice |> DISTINCT"));
+  ASSERT_TRUE(parsed.ok()) << parsed.status().message();
+  ASSERT_EQ(parsed->size(), 1u);
+  const auto* table = std::get_if<CreateTable>(&(*parsed)[0]);
+  ASSERT_NE(table, nullptr);
+  EXPECT_TRUE(std::holds_alternative<pipeline::PreparedStatement>(table->body));
 }
 
 // A source only the statement can read is passed in with only the columns
