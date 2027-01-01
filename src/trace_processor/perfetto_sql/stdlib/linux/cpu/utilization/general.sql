@@ -12,61 +12,7 @@
 -- WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
-
 INCLUDE PERFETTO MODULE linux.cpu.frequency;
-
--- Returns the timestamp of the start of the partition that contains the |ts|.
-CREATE PERFETTO FUNCTION _partition_start(ts TIMESTAMP, size LONG)
-RETURNS LONG
-AS
--- Division of two ints would result in floor(ts/size).
-SELECT ($ts / $size) * $size;
-
--- Returns the number of partitions required to cover all of the trace
--- timestamps.
-CREATE PERFETTO FUNCTION _partition_count(size LONG)
-RETURNS LONG
-AS
-SELECT
-  (_partition_start(trace_end(), $size) - _partition_start(trace_start(), $size))
-  / $size
-  + 1;
-
--- Returns a table of partitions with first partition containing the
--- TRACE_START() and last one containing TRACE_END().
-CREATE PERFETTO FUNCTION _partitions(size LONG)
-RETURNS TABLE(ts TIMESTAMP, ts_end LONG)
-AS
-WITH
-  no_ends AS (
-    SELECT _partition_start(trace_start(), $size) + (id * $size) AS ts
-    -- We are using the sched table for source of ids. If the table is too small
-    -- for specified size, the results would be invalid none the less.
-    FROM sched
-    LIMIT _partition_count($size)
-  )
-SELECT ts, ts + $size AS ts_end FROM no_ends;
-
--- Partitions any |intervals| table with partitions defined in the |partitions|
--- table.
-CREATE PERFETTO MACRO _interval_partitions(
-  -- Requires |ts| and |ts_end| columns.
-  partitions TableOrSubquery,
-  -- Requires |ts| and |ts_end| column.
-  intervals TableOrSubquery
-)
-RETURNS TableOrSubquery
-AS (
-  SELECT
-    p.ts AS partition_ts,
-    iif(i.ts_end < p.ts_end, i.ts_end, p.ts_end) AS ts_end,
-    iif(i.ts < p.ts, p.ts, i.ts) AS ts
-  FROM $intervals AS i
-  JOIN $partitions AS p
-    ON (
-      p.ts <= i.ts AND i.ts < p.ts_end
-    )
-);
 
 -- Returns a table of utilization per given period.
 -- Utilization is calculated as sum of average utilization of each CPU in each
@@ -82,19 +28,17 @@ CREATE PERFETTO MACRO _cpu_avg_utilization_per_period(
 -- unnormalized_utilization DOUBLE).
 RETURNS TableOrSubquery
 AS (
+  WITH totals AS (
+    FROM (SELECT ts, ts_end - ts AS dur FROM $sched_table WHERE ts_end > ts)
+    |> WHERE $interval > 0
+    |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS active
+    |> INTERVAL RESAMPLE $interval WEIGHT BY active AS runtime
+  )
   SELECT
-    partition_ts AS ts,
-    sum(ts_end - ts) / (
-      cast_double!($interval) * (
-        SELECT
-          max(cpu) + 1
-        FROM sched
-      )
-    ) AS utilization,
-    sum(ts_end - ts) / cast_double!($interval) AS unnormalized_utilization
-  FROM _interval_partitions!(_partitions($interval), $sched_table)
-  GROUP BY
-    1
+    ts,
+    runtime / (cast_double!($interval) * (SELECT max(cpu) + 1 FROM sched)) AS utilization,
+    runtime / cast_double!($interval) AS unnormalized_utilization
+  FROM totals
 );
 
 CREATE PERFETTO VIEW _cpu_freq_for_metrics AS

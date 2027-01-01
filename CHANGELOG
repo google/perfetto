@@ -4,6 +4,9 @@ Unreleased:
      source (deprecated since v52). The option is now a no-op.
    * Removed: "linux.inode_file_map" data source (deprecated since v52).
   Trace Processor:
+   * Fixed system, process, and thread CPU utilization dropping runtime
+     when a scheduling slice spans multiple periods. Unknown durations
+     (`dur = -1`) are excluded so they no longer subtract a nanosecond.
    * Fixed Critical Path (Lite) (`_thread_executing_span_critical_path`) taking
      quadratic time on large traces because SQLite could not build an automatic
      index on the untyped `row_number()` join keys in

@@ -13,9 +13,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from python.generators.diff_tests.testing import Csv, DataPath, TextProto
+from python.generators.diff_tests.testing import Csv, DataPath, Systrace, TextProto
 from python.generators.diff_tests.testing import DiffTestBlueprint
 from python.generators.diff_tests.testing import TestSuite
+
+_UTILIZATION_COUNTS = """
+INCLUDE PERFETTO MODULE linux.cpu.utilization.system;
+INCLUDE PERFETTO MODULE linux.cpu.utilization.thread;
+INCLUDE PERFETTO MODULE linux.cpu.utilization.process;
+
+SELECT
+  (SELECT count(*) FROM sched WHERE dur = -1) AS unfinished,
+  (SELECT count(*) FROM cpu_utilization_per_second) AS system_second,
+  (SELECT count(*) FROM cpu_utilization_per_period(2000000000)) AS system_period,
+  (SELECT count(*) FROM cpu_thread_utilization_per_second(
+    (SELECT utid FROM thread WHERE tid = 10))) AS thread_second,
+  (SELECT count(*) FROM cpu_thread_utilization_per_period(
+    2000000000, (SELECT utid FROM thread WHERE tid = 10))) AS thread_period,
+  (SELECT count(*) FROM cpu_process_utilization_per_second(
+    (SELECT upid FROM process WHERE pid = 10))) AS process_second,
+  (SELECT count(*) FROM cpu_process_utilization_per_period(
+    2000000000, (SELECT upid FROM process WHERE pid = 10))) AS process_period;
+"""
 
 
 class LinuxCpu(TestSuite):
@@ -33,33 +52,33 @@ class LinuxCpu(TestSuite):
         70000000000,0.004545,0.036362
         71000000000,0.022596,0.180764
         72000000000,0.163393,1.307146
-        73000000000,0.452122,3.616972
-        74000000000,0.525557,4.204453
-        75000000000,0.388632,3.109057
-        76000000000,0.425447,3.403579
-        77000000000,0.201112,1.608896
-        78000000000,0.280247,2.241977
-        79000000000,0.345228,2.761827
-        80000000000,0.303258,2.426064
-        81000000000,0.487522,3.900172
-        82000000000,0.080542,0.644336
+        73000000000,0.453258,3.626062
+        74000000000,0.527736,4.221890
+        75000000000,0.390014,3.120112
+        76000000000,0.433817,3.470539
+        77000000000,0.201144,1.609153
+        78000000000,0.280287,2.242299
+        79000000000,0.345474,2.763794
+        80000000000,0.303263,2.426105
+        81000000000,0.488163,3.905302
+        82000000000,0.080551,0.644412
         83000000000,0.362450,2.899601
-        84000000000,0.076438,0.611501
+        84000000000,0.076475,0.611801
         85000000000,0.110689,0.885514
-        86000000000,0.681488,5.451901
-        87000000000,0.808331,6.466652
-        88000000000,0.941768,7.534142
-        89000000000,0.480556,3.844446
-        90000000000,0.453268,3.626142
-        91000000000,0.280310,2.242478
+        86000000000,0.681513,5.452106
+        87000000000,0.808549,6.468389
+        88000000000,0.942015,7.536117
+        89000000000,0.481033,3.848267
+        90000000000,0.453297,3.626379
+        91000000000,0.280389,2.243113
         92000000000,0.006381,0.051049
         93000000000,0.030991,0.247932
-        94000000000,0.031981,0.255845
-        95000000000,0.027931,0.223446
+        94000000000,0.032888,0.263105
+        95000000000,0.028373,0.226986
         96000000000,0.063066,0.504529
         97000000000,0.023847,0.190773
         98000000000,0.011291,0.090328
-        99000000000,0.024065,0.192518
+        99000000000,0.024173,0.193383
         100000000000,0.001964,0.015711
         """))
 
@@ -120,6 +139,389 @@ class LinuxCpu(TestSuite):
         90000000000,0.000050,0.000401
         91000000000,0.000025,0.000201
         92000000000,0.000009,0.000071
+        """))
+
+  def test_cpu_utilization_sparse_periods(self):
+    # Two switches span three one-second periods.
+    return DiffTestBlueprint(
+        trace=Systrace("""# tracer: nop
+#
+  <idle>-0  (    0) [000] d..3 100.500000: sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=busy next_pid=10 next_prio=120
+    busy-10 (   10) [000] d..3 103.000000: sched_switch: prev_comm=busy prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=other next_pid=11 next_prio=120
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.system;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.thread;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.process;
+
+        SELECT 'system' AS scope, 1000000000 AS period, *
+        FROM cpu_utilization_per_second
+        UNION ALL
+        SELECT 'system', 2000000000, *
+        FROM cpu_utilization_per_period(2000000000)
+        UNION ALL
+        SELECT 'thread', 1000000000, *
+        FROM cpu_thread_utilization_per_second(
+          (SELECT utid FROM thread WHERE tid = 10))
+        UNION ALL
+        SELECT 'thread', 2000000000, *
+        FROM cpu_thread_utilization_per_period(
+          2000000000, (SELECT utid FROM thread WHERE tid = 10))
+        UNION ALL
+        SELECT 'process', 1000000000, *
+        FROM cpu_process_utilization_per_second(
+          (SELECT upid FROM process WHERE pid = 10))
+        UNION ALL
+        SELECT 'process', 2000000000, *
+        FROM cpu_process_utilization_per_period(
+          2000000000, (SELECT upid FROM process WHERE pid = 10))
+        ORDER BY scope, period, ts;
+        """,
+        out=Csv("""
+        "scope","period","ts","utilization","unnormalized_utilization"
+        "process",1000000000,100000000000,0.500000,0.500000
+        "process",1000000000,101000000000,1.000000,1.000000
+        "process",1000000000,102000000000,1.000000,1.000000
+        "process",2000000000,100000000000,0.750000,0.750000
+        "process",2000000000,102000000000,0.500000,0.500000
+        "system",1000000000,100000000000,0.500000,0.500000
+        "system",1000000000,101000000000,1.000000,1.000000
+        "system",1000000000,102000000000,1.000000,1.000000
+        "system",2000000000,100000000000,0.750000,0.750000
+        "system",2000000000,102000000000,0.500000,0.500000
+        "thread",1000000000,100000000000,0.500000,0.500000
+        "thread",1000000000,101000000000,1.000000,1.000000
+        "thread",1000000000,102000000000,1.000000,1.000000
+        "thread",2000000000,100000000000,0.750000,0.750000
+        "thread",2000000000,102000000000,0.500000,0.500000
+        """))
+
+  def test_cpu_utilization_thread_migrates(self):
+    # The next task on CPU 1 shares the 102-104 s period with busy.
+    # Only system utilization should include its extra 250 ms.
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet {
+          timestamp: 100000000000
+          process_tree {
+            processes { pid: 10 cmdline: "busy_process" }
+            threads { tid: 10 tgid: 10 name: "busy" }
+          }
+        }
+        packet { ftrace_events {
+          cpu: 0
+          event { timestamp: 100000000000 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy" next_pid: 10
+          }}
+          event { timestamp: 101500000000 pid: 10 sched_switch {
+            prev_pid: 10 prev_state: 0 next_comm: "swapper/0" next_pid: 0
+          }}
+        }}
+        packet { ftrace_events {
+          cpu: 1
+          event { timestamp: 101500000000 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy" next_pid: 10
+          }}
+          event { timestamp: 103000000000 pid: 10 sched_switch {
+            prev_pid: 10 prev_state: 1 next_comm: "other" next_pid: 12
+          }}
+          event { timestamp: 103250000000 pid: 12 sched_switch {
+            prev_pid: 12 prev_state: 1 next_comm: "swapper/1" next_pid: 0
+          }}
+        }}
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.system;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.thread;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.process;
+
+        SELECT 'system' AS scope, * FROM cpu_utilization_per_second
+        UNION ALL
+        SELECT 'thread', * FROM cpu_thread_utilization_per_second(
+          (SELECT utid FROM thread WHERE name = 'busy'))
+        UNION ALL
+        SELECT 'process', * FROM cpu_process_utilization_per_second(
+          (SELECT upid FROM process WHERE name = 'busy_process'))
+        UNION ALL
+        SELECT 'system_2s', * FROM cpu_utilization_per_period(2000000000)
+        UNION ALL
+        SELECT 'thread_2s', * FROM cpu_thread_utilization_per_period(
+          2000000000, (SELECT utid FROM thread WHERE name = 'busy'))
+        UNION ALL
+        SELECT 'process_2s', * FROM cpu_process_utilization_per_period(
+          2000000000, (SELECT upid FROM process WHERE name = 'busy_process'))
+        ORDER BY scope, ts;
+        """,
+        out=Csv("""
+        "scope","ts","utilization","unnormalized_utilization"
+        "process",100000000000,0.500000,1.000000
+        "process",101000000000,0.500000,1.000000
+        "process",102000000000,0.500000,1.000000
+        "process_2s",100000000000,0.500000,1.000000
+        "process_2s",102000000000,0.250000,0.500000
+        "system",100000000000,0.500000,1.000000
+        "system",101000000000,0.500000,1.000000
+        "system",102000000000,0.500000,1.000000
+        "system",103000000000,0.125000,0.250000
+        "system_2s",100000000000,0.500000,1.000000
+        "system_2s",102000000000,0.312500,0.625000
+        "thread",100000000000,0.500000,1.000000
+        "thread",101000000000,0.500000,1.000000
+        "thread",102000000000,0.500000,1.000000
+        "thread_2s",100000000000,0.500000,1.000000
+        "thread_2s",102000000000,0.250000,0.500000
+        """))
+
+  def test_cpu_utilization_excludes_unfinished_slices(self):
+    # In a 100 ns period, counting dur = -1 would change 0.50 to 0.49.
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet {
+          timestamp: 100
+          process_tree {
+            processes { pid: 10 cmdline: "busy_process" }
+            threads { tid: 10 tgid: 10 name: "busy_main" }
+            threads { tid: 11 tgid: 10 name: "busy_worker" }
+          }
+        }
+        packet { ftrace_events {
+          cpu: 0
+          event { timestamp: 100 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy_main" next_pid: 10
+          }}
+          event { timestamp: 150 pid: 10 sched_switch {
+            prev_pid: 10 prev_state: 1 next_comm: "swapper/0" next_pid: 0
+          }}
+          event { timestamp: 175 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy_main" next_pid: 10
+          }}
+        }}
+        packet { ftrace_events {
+          cpu: 1
+          event { timestamp: 100 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy_worker" next_pid: 11
+          }}
+          event { timestamp: 150 pid: 11 sched_switch {
+            prev_pid: 11 prev_state: 1 next_comm: "swapper/1" next_pid: 0
+          }}
+          event { timestamp: 175 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy_worker" next_pid: 11
+          }}
+        }}
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.system;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.thread;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.process;
+
+        SELECT 'system' AS scope, * FROM cpu_utilization_per_period(100)
+        UNION ALL
+        SELECT 'thread', * FROM cpu_thread_utilization_per_period(
+          100, (SELECT utid FROM thread WHERE name = 'busy_main'))
+        UNION ALL
+        SELECT 'process', * FROM cpu_process_utilization_per_period(
+          100, (SELECT upid FROM process WHERE name = 'busy_process'))
+        ORDER BY scope, ts;
+        """,
+        out=Csv("""
+        "scope","ts","utilization","unnormalized_utilization"
+        "process",100,0.500000,1.000000
+        "system",100,0.500000,1.000000
+        "thread",100,0.250000,0.500000
+        """))
+
+  def test_cpu_utilization_unfinished_before_completed_slice(self):
+    # The missing switch from tid 10 to tid 11 leaves tid 10 unfinished.
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet {
+          timestamp: 125
+          process_tree {
+            processes { pid: 12 cmdline: "workload" }
+            threads { tid: 10 tgid: 12 name: "unfinished" }
+            threads { tid: 12 tgid: 12 name: "completed" }
+          }
+        }
+        packet { ftrace_events {
+          cpu: 0
+          event { timestamp: 125 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "unfinished" next_pid: 10
+          }}
+          event { timestamp: 150 pid: 11 sched_switch {
+            prev_pid: 11 prev_state: 1 next_comm: "completed" next_pid: 12
+          }}
+          event { timestamp: 250 pid: 12 sched_switch {
+            prev_pid: 12 prev_state: 1 next_comm: "swapper/0" next_pid: 0
+          }}
+        }}
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.system;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.thread;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.process;
+
+        WITH utilization AS (
+          SELECT 'system' AS scope, * FROM cpu_utilization_per_period(100)
+          UNION ALL
+          SELECT 'thread', * FROM cpu_thread_utilization_per_period(
+            100, (SELECT utid FROM thread WHERE name = 'completed'))
+          UNION ALL
+          SELECT 'process', * FROM cpu_process_utilization_per_period(
+            100, (SELECT upid FROM process WHERE name = 'workload'))
+        )
+        SELECT *, (
+          SELECT count(*) FROM sched
+          WHERE dur = -1 AND utid IN (
+            SELECT utid FROM thread WHERE name = 'unfinished')
+        ) AS unfinished_slices
+        FROM utilization
+        ORDER BY scope, ts;
+        """,
+        out=Csv("""
+        "scope","ts","utilization","unnormalized_utilization","unfinished_slices"
+        "process",100,0.500000,0.500000,1
+        "process",200,0.500000,0.500000,1
+        "system",100,0.500000,0.500000,1
+        "system",200,0.500000,0.500000,1
+        "thread",100,0.500000,0.500000,1
+        "thread",200,0.500000,0.500000,1
+        """))
+
+  def test_cpu_utilization_only_unfinished_slices(self):
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet {
+          timestamp: 100100000000
+          process_tree {
+            processes { pid: 10 cmdline: "busy_process" }
+            threads { tid: 10 tgid: 10 name: "busy" }
+          }
+        }
+        packet { ftrace_events {
+          cpu: 0
+          event { timestamp: 100100000000 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "busy" next_pid: 10
+          }}
+        }}
+        """),
+        query=_UTILIZATION_COUNTS,
+        out=Csv("""
+        "unfinished","system_second","system_period","thread_second","thread_period","process_second","process_period"
+        1,0,0,0,0,0,0
+        """))
+
+  def test_cpu_utilization_empty_trace(self):
+    return DiffTestBlueprint(
+        trace=TextProto(""),
+        query=_UTILIZATION_COUNTS,
+        out=Csv("""
+        "unfinished","system_second","system_period","thread_second","thread_period","process_second","process_period"
+        0,0,0,0,0,0,0
+        """))
+
+  def test_cpu_utilization_idle_only(self):
+    return DiffTestBlueprint(
+        trace=TextProto("""
+        packet { ftrace_events {
+          cpu: 0
+          event { timestamp: 100000000000 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "swapper/0" next_pid: 0
+          }}
+          event { timestamp: 101000000000 pid: 0 sched_switch {
+            prev_pid: 0 prev_state: 0 next_comm: "swapper/0" next_pid: 0
+          }}
+        }}
+        """),
+        query="""
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.system;
+
+        SELECT 'idle_input' AS source, count(*) AS count
+        FROM sched
+        WHERE dur > 0 AND utid IN (SELECT utid FROM thread WHERE is_idle)
+        UNION ALL
+        SELECT 'system_second', count(*) FROM cpu_utilization_per_second
+        UNION ALL
+        SELECT 'system_period', count(*) FROM cpu_utilization_per_period(2000000000)
+        ORDER BY source;
+        """,
+        out=Csv("""
+        "source","count"
+        "idle_input",1
+        "system_period",0
+        "system_second",0
+        """))
+
+  def test_cpu_utilization_overlapping_slices(self):
+    return DiffTestBlueprint(
+        trace=TextProto(""),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.general;
+
+        WITH intervals(ts, ts_end) AS (
+          -- Zero and unknown durations must leave their periods empty.
+          VALUES (105, 125), (112, 114), (95, 103), (128, 135),
+                 (95, 100), (130, 135), (140, 140), (151, 150)
+        )
+        SELECT ts, unnormalized_utilization
+        FROM _cpu_avg_utilization_per_period!(10, intervals)
+        ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","unnormalized_utilization"
+        90,1.000000
+        100,0.800000
+        110,1.200000
+        120,0.700000
+        130,1.000000
+        """))
+
+  def test_cpu_utilization_period_boundaries(self):
+    # Above 2^53, floating-point rounding can shift a period boundary.
+    return DiffTestBlueprint(
+        trace=TextProto(""),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.general;
+
+        WITH intervals(ts, ts_end) AS (
+          VALUES (0, 7), (7, 14), (21, 28),
+                 (9007199254741103, 9007199254741126)
+        )
+        SELECT ts, unnormalized_utilization
+        FROM _cpu_avg_utilization_per_period!(7, intervals)
+        ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","unnormalized_utilization"
+        0,1.000000
+        7,1.000000
+        21,1.000000
+        9007199254741100,0.571429
+        9007199254741107,1.000000
+        9007199254741114,1.000000
+        9007199254741121,0.714286
+        """))
+
+  def test_cpu_utilization_large_period(self):
+    # The second period ends past INT64_MAX, even though the slice fits.
+    return DiffTestBlueprint(
+        trace=TextProto(""),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        INCLUDE PERFETTO MODULE linux.cpu.utilization.general;
+
+        WITH intervals(ts, ts_end) AS (
+          VALUES (4999999999999999999, 5000000000000000001)
+        )
+        SELECT ts, unnormalized_utilization * 5e18 AS runtime
+        FROM _cpu_avg_utilization_per_period!(5000000000000000000, intervals)
+        ORDER BY ts;
+        """,
+        out=Csv("""
+        "ts","runtime"
+        0,1.000000
+        5000000000000000000,1.000000
         """))
 
   def test_cpu_cycles(self):
