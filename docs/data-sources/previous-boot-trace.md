@@ -28,7 +28,7 @@ reserve_mem=20M:2M:trace trace_instance=boot_mapped^traceoff@trace
 ```
 
 This creates a `boot_mapped` ftrace instance on a reserved memory area,
-which will preseve the data and be attatched again in the next boot.
+which will preserve the data and be attached again in the next boot.
 (Note: this is not 100% sure if the kernel configuration has been
  changed or kernel address mapping is changed by KASLR.)
 
