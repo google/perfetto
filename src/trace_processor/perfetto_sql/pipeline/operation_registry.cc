@@ -37,6 +37,7 @@ constexpr const OperationRegistration* kOperations[] = {
     &TreeAccumulate::kRegistration,
     &TreeKeyPaths::kRegistration,
     &IntervalIntersect::kRegistration,
+    &IntervalResample::kRegistration,
     &IntervalFlatten::kRegistration,
     &IntervalFillGaps::kRegistration,
     &IntervalKeyOverlapping::kRegistration,

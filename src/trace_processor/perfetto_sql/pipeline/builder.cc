@@ -443,6 +443,26 @@ base::StatusOr<Builder::RelationWithColumns> Builder::IntervalKeyOverlapping(
   return RelationWithColumns{Relation{node_id}, {key}};
 }
 
+Builder::RelationWithColumns Builder::IntervalResample(Relation input,
+                                                       ColumnId ts,
+                                                       ColumnId dur,
+                                                       ColumnId width,
+                                                       ColumnId weight,
+                                                       NameId ts_name,
+                                                       NameId total_name) {
+  PERFETTO_CHECK(plan_ != nullptr);
+  pipeline::IntervalResample stage;
+  stage.ts_ = ts;
+  stage.dur_ = dur;
+  stage.width_ = width;
+  stage.weight_ = weight;
+  stage.out_ts_ = plan_->AddColumn(ts_name, core::Int64{});
+  stage.total_ = plan_->AddColumn(total_name, core::Int64{});
+  std::vector<ColumnId> columns = {stage.out_ts_, stage.total_};
+  PlanNodeId id = plan_->AddNode(std::move(stage), {input.id});
+  return RelationWithColumns{Relation{id}, std::move(columns)};
+}
+
 base::StatusOr<Builder::RelationWithColumns> Builder::IntervalFlatten(
     Relation input,
     ColumnId ts,

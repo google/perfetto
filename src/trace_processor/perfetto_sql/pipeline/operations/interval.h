@@ -135,6 +135,30 @@ class IntervalFillGaps final : public PlanOperation {
 class Lowering;
 class PlanNode;
 
+// `|> INTERVAL RESAMPLE width WEIGHT BY column AS name`.
+class IntervalResample final : public PlanOperation {
+ public:
+  static const OperationRegistration kRegistration;
+
+ private:
+  friend class Builder;
+  friend class LogicalPlanFormatter;
+
+  std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
+  InputNeeds Needs(uint32_t input) const override;
+  OutputProperties Derive(DeriveContext&) const override;
+  void Lower(Lowering*, const PlanNode&) const override;
+  void Serialize(PlanCodec&) override;
+  const OperationRegistration& registration() const override;
+
+  ColumnId ts_ = 0;
+  ColumnId dur_ = 0;
+  ColumnId width_ = 0;
+  ColumnId weight_ = 0;
+  ColumnId out_ts_ = 0;
+  ColumnId total_ = 0;
+};
+
 // `|> INTERVAL FLATTEN [PER cols] AGGREGATE agg AS name, ...`. Cuts the rows
 // at every start and end into disjoint segments, each collapsed into one row:
 // its bounds, the keys, then one column per aggregate.

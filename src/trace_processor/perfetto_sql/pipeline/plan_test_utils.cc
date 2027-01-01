@@ -545,6 +545,13 @@ std::string LogicalPlanFormatter::SubtreeString(const LogicalPlan& plan,
            IntervalsFromEventsString(plan, node.Cast<IntervalsFromEvents>()) +
            "\n";
   }
+  if (node.Is<IntervalResample>()) {
+    const auto& r = node.Cast<IntervalResample>();
+    return SubtreeString(plan, node.children()[0]) + "IntervalResample(ts=#" +
+           std::to_string(r.ts_) + ", dur=#" + std::to_string(r.dur_) +
+           ", width=#" + std::to_string(r.width_) + ", weight=#" +
+           std::to_string(r.weight_) + ")\n";
+  }
   if (node.Is<IntervalFlatten>()) {
     return SubtreeString(plan, node.children()[0]) +
            IntervalFlattenString(plan, node.Cast<IntervalFlatten>()) + "\n";

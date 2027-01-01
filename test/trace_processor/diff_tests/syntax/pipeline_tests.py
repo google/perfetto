@@ -318,6 +318,164 @@ class PerfettoPipeline(TestSuite):
         74228,0
         """))
 
+  def test_interval_resample(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 31 AS ts, 2 AS dur, 0 AS w
+          UNION ALL SELECT 4, 9, 2
+          UNION ALL SELECT 0, 2, 1
+          UNION ALL SELECT 13, 7, -1
+          UNION ALL SELECT 22, 0, 5
+          UNION ALL SELECT NULL, 3, 1
+        ) AS s
+        |> INTERVAL RESAMPLE 10 WEIGHT BY s.w AS total;
+        """,
+        out=Csv("""
+        "ts","total"
+        0,14
+        10,-1
+        30,0
+        """))
+
+  def test_interval_resample_many_batches(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        WITH periods AS (
+          FROM (SELECT 1 AS ts, 10000 AS dur, 3 AS w)
+          |> INTERVAL RESAMPLE 2 WEIGHT BY w AS total
+        )
+        SELECT count(*) AS n, min(ts) AS first_ts, max(ts) AS last_ts,
+               sum(total) AS weighted
+        FROM periods;
+        """,
+        out=Csv("""
+        "n","first_ts","last_ts","weighted"
+        5001,0,10000,30000
+        """))
+
+  def test_interval_resample_limit(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 10000 AS dur, 3 AS w)
+        |> INTERVAL RESAMPLE 2 WEIGHT BY w AS total
+        |> LIMIT 2;
+        """,
+        out=Csv("""
+        "ts","total"
+        0,3
+        2,6
+        """))
+
+  def test_interval_resample_rejects_overlap(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 3 AS dur, 1 AS w UNION ALL SELECT 3, 2, 1)
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('overlapping intervals'))
+
+  def test_interval_resample_rejects_nonpositive_period(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 3 AS dur, 1 AS w)
+        |> INTERVAL RESAMPLE 0 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('expected a constant positive period'))
+
+  def test_interval_resample_rejects_variable_period(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 3 AS dur, 1 AS w)
+        |> INTERVAL RESAMPLE dur WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('a constant period'))
+
+  def test_interval_resample_rejects_overflow(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 1 AS ts, 3 AS dur, 4000000000000000000 AS w)
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('weighted duration overflow'))
+
+  def test_interval_resample_rejects_null_weight(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 0 AS ts, 1 AS dur, NULL AS w)
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('null weight'))
+
+  def test_interval_resample_rejects_noninteger_weight(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 0 AS ts, 1 AS dur, 1.5 AS w)
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError("column 'w' must hold integers"))
+
+  def test_interval_resample_rejects_noninteger_period(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 0 AS ts, 1 AS dur, 1 AS w)
+        |> INTERVAL RESAMPLE 1.5 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('an integer period'))
+
+  def test_interval_resample_rejects_negative_duration(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 0 AS ts, -1 AS dur, 1 AS w)
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('ts or dur is below zero'))
+
+  def test_interval_resample_rejects_end_overflow(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (SELECT 9223372036854775806 AS ts, 2 AS dur, 1 AS w)
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('integer overflow'))
+
+  def test_interval_resample_rejects_sum_overflow(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r''),
+        query="""
+        PERFETTO PRAGMA pipelines = 1;
+        FROM (
+          SELECT 0 AS ts, 1 AS dur, 9223372036854775807 AS w
+          UNION ALL SELECT 1, 1, 1
+        )
+        |> INTERVAL RESAMPLE 10 WEIGHT BY w AS total;
+        """,
+        out=ExpectedError('weighted duration overflow'))
+
   # Must match interval_self_intersect, which this is meant to replace.
   def test_interval_flatten_matches_self_intersect(self):
     return DiffTestBlueprint(

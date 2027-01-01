@@ -69,6 +69,7 @@ Diagram(Choice(0,
   Link(Terminal('LIMIT'), '#limit'),
   Link(Terminal('LIMIT ... PER'), '#limit-per'),
   Link(Terminal('INTERVAL FLATTEN'), '#interval-flatten'),
+  Link(Terminal('INTERVAL RESAMPLE'), '#interval-resample'),
   Link(Terminal('INTERVAL FILL GAPS'), '#interval-fill-gaps'),
   Link(Terminal('INTERVAL KEY OVERLAPPING'), '#interval-key-overlapping'),
   Link(Terminal('INTERVAL MERGE OVERLAPPING'), '#interval-merge-overlapping'),
@@ -591,6 +592,38 @@ Interval rules:
 
 For an example, see
 [Flattening Overlapping Intervals](/docs/analysis/perfetto-sql-pipe-getting-started.md#flattening-overlapping-intervals-interval-flatten).
+
+### `INTERVAL RESAMPLE` {#interval-resample}
+
+Sum weighted durations in fixed periods aligned to timestamp zero.
+
+```railroad
+Diagram(
+  Terminal('INTERVAL'), Terminal('RESAMPLE'), NonTerminal('expr'),
+  Terminal('WEIGHT'), Terminal('BY'), NonTerminal('column'),
+  Terminal('AS'), NonTerminal('name'))
+```
+
+The period must be a positive constant integer. For each period that contains
+part of an interval, the stage multiplies the duration of that part by the
+row's integer weight and sums the products. It returns the period start as
+`ts` and the sum under the name given by `AS`, in timestamp order. A zero
+sum still produces a row. Empty periods produce no rows.
+
+Input rows must have integer `ts` and `dur` columns. The planner sorts them
+by `ts` if needed. The stage skips rows with a missing bound or zero duration.
+Negative bounds, overlapping intervals, null weights and signed 64-bit
+arithmetic overflow are errors.
+
+For overlapping inputs, use [`INTERVAL FLATTEN`](#interval-flatten) first.
+This example counts concurrent intervals and sums their time in periods of
+10 nanoseconds. The two totals are 5 and 15 nanoseconds.
+
+```sql
+FROM (SELECT 5 AS ts, 15 AS dur UNION ALL SELECT 10, 5)
+|> INTERVAL FLATTEN AGGREGATE COUNT(*) AS active
+|> INTERVAL RESAMPLE 10 WEIGHT BY active AS runtime;
+```
 
 ### `INTERVAL FILL GAPS` {#interval-fill-gaps}
 

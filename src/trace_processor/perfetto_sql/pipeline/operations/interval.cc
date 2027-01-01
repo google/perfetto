@@ -30,6 +30,7 @@
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
+#include "src/trace_processor/core/exec/interval_resample.h"
 #include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_serialization.h"
@@ -263,6 +264,53 @@ void IntervalFillGaps::Serialize(PlanCodec& c) {
 }
 
 namespace ex = core::exec;
+
+constexpr OperationRegistration IntervalResample::kRegistration{
+    18, &MakeOperation<IntervalResample>};
+
+std::optional<uint32_t> IntervalResample::Prune(std::vector<bool>* needed) {
+  (*needed)[ts_] = true;
+  (*needed)[dur_] = true;
+  (*needed)[width_] = true;
+  (*needed)[weight_] = true;
+  return std::nullopt;
+}
+
+InputNeeds IntervalResample::Needs(uint32_t) const {
+  InputNeeds needs = IntervalLaneNeeds("INTERVAL RESAMPLE", ts_, dur_, {});
+  needs.types_first.push_back({width_, core::Int64{}, false});
+  needs.types_first.push_back({weight_, core::Int64{}, false});
+  return needs;
+}
+
+OutputProperties IntervalResample::Derive(DeriveContext& c) const {
+  OutputProperties out;
+  out.columns.push_back(c.ColumnOf(out_ts_));
+  out.columns.push_back(c.ColumnOf(total_));
+  out.arrangements.push_back({{}, {{out_ts_, false}}});
+  out.full_batches = false;
+  return out;
+}
+
+void IntervalResample::Lower(Lowering* c, const PlanNode& node) const {
+  c->LowerInput(node, 0);
+  c->AddOperator(c->New<ex::IntervalResample>(
+      c->QueryIntervalLanes(ts_, dur_, {}), c->QueryPosition(width_),
+      c->QueryPosition(weight_)));
+}
+
+const OperationRegistration& IntervalResample::registration() const {
+  return kRegistration;
+}
+
+void IntervalResample::Serialize(PlanCodec& c) {
+  c.Pod(&ts_);
+  c.Pod(&dur_);
+  c.Pod(&width_);
+  c.Pod(&weight_);
+  c.Pod(&out_ts_);
+  c.Pod(&total_);
+}
 
 constexpr OperationRegistration IntervalFlatten::kRegistration{
     3, &MakeOperation<IntervalFlatten>};

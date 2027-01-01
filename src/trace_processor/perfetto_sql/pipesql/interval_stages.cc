@@ -168,6 +168,51 @@ base::Status TranslateIntervalIntersect(Translator* t, uint32_t node) {
   return base::OkStatus();
 }
 
+base::Status TranslateIntervalResample(Translator* t, uint32_t stage) {
+  t->SetOperation("INTERVAL RESAMPLE");
+  const auto* n = Node<SyntaqlitePerfettoIntervalResample>(t->parser(), stage);
+  NameId ts = t->Name("ts");
+  ASSIGN_OR_RETURN(ColumnId ts_col, t->Resolve(ts, stage));
+  ASSIGN_OR_RETURN(ColumnId dur_col, t->Resolve(t->Name("dur"), stage));
+  const auto* col = Node<SyntaqlitePerfettoPipeColumn>(t->parser(), n->weight);
+  std::optional<NameId> qualifier;
+  if (IsSpanPresent(col->qualifier)) {
+    qualifier = t->Name(col->qualifier);
+  }
+  ASSIGN_OR_RETURN(ColumnId weight,
+                   t->Resolve(qualifier, t->Name(col->name), n->weight));
+  NameId total = t->Name(col->alias);
+  if (t->Same(total, ts)) {
+    return t->Expected(n->weight, "a result name other than ts");
+  }
+
+  pipeline::Expr width;
+  RETURN_IF_ERROR(TranslateExpr(t, n->width, &width));
+  if (std::any_of(width.nodes.begin(), width.nodes.end(), [](const auto& step) {
+        return step.op == core::exec::ExprStep::Op::kColumn;
+      })) {
+    return t->Expected(n->width, "a constant period");
+  }
+  auto type = t->builder().CheckExprType(width);
+  if (!type.ok()) {
+    return t->Expected(n->width, type.status().message());
+  }
+  if (type->storage() && !type->Is<core::Int64>()) {
+    return t->Expected(n->width, "an integer period");
+  }
+  auto computed = t->builder().Compute(
+      t->root(), {{t->Name("period_width"), *type, width}});
+  auto built =
+      t->builder().IntervalResample(computed.relation, ts_col, dur_col,
+                                    computed.columns[0], weight, ts, total);
+  t->SetRoot(built.relation);
+  t->ReplaceRow({});
+  t->ClearAliases();
+  t->Append({ts, built.columns[0]}, stage);
+  t->Append({total, built.columns[1]}, n->weight);
+  return base::OkStatus();
+}
+
 base::Status TranslateIntervalFlatten(Translator* t, uint32_t stage) {
   t->SetOperation("INTERVAL FLATTEN");
   const auto* n = Node<SyntaqlitePerfettoIntervalFlatten>(t->parser(), stage);

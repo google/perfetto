@@ -26,7 +26,8 @@
           AGGREGATE FILL GAPS GRAPH BFS DFS DOMINATOR NODES EDGES MERGE
           OVERLAPPING INTERVALS EVENTS STOP KEEPING OPEN CLOSING
           AT PATHS PARENT INDIRECT INVERT EXPAND CHARGE LEAF ROOT FIND
-          NEAREST ANCESTOR DESCENDANT SELF CONTRACT ABSORB PRUNE REPARENT.
+          NEAREST ANCESTOR DESCENDANT SELF CONTRACT ABSORB PRUNE REPARENT
+          RESAMPLE WEIGHT.
 
 // ---------- Helper nonterminals ----------
 
@@ -462,6 +463,10 @@ perfetto_pipe_stage(A) ::= SET perfetto_pipe_set_list(L). {
 perfetto_pipe_stage(A) ::= INTERVAL FLATTEN perfetto_per(P)
                            AGGREGATE perfetto_aggregate_list(L). {
     A = synq_parse_perfetto_interval_flatten(pCtx, P, L);
+}
+perfetto_pipe_stage(A) ::= INTERVAL RESAMPLE expr(W) WEIGHT BY
+                           perfetto_pipe_named_column(C). {
+    A = synq_parse_perfetto_interval_resample(pCtx, W, C);
 }
 perfetto_pipe_stage(A) ::= INTERVAL FILL GAPS WITH perfetto_pipe_source(B)
                            perfetto_per(P). {

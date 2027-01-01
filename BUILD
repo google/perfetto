@@ -2766,6 +2766,8 @@ perfetto_filegroup(
         "src/trace_processor/core/exec/interval_intersect.h",
         "src/trace_processor/core/exec/interval_lanes.cc",
         "src/trace_processor/core/exec/interval_lanes.h",
+        "src/trace_processor/core/exec/interval_resample.cc",
+        "src/trace_processor/core/exec/interval_resample.h",
         "src/trace_processor/core/exec/join.cc",
         "src/trace_processor/core/exec/join.h",
         "src/trace_processor/core/exec/limit.cc",

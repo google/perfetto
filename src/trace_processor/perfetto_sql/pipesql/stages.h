@@ -235,6 +235,7 @@ base::Status TranslateGraphTree(Translator*, uint32_t node);
 
 // Interval stages (`interval_stages.cc`).
 base::Status TranslateIntervalIntersect(Translator*, uint32_t node);
+base::Status TranslateIntervalResample(Translator*, uint32_t stage);
 base::Status TranslateIntervalFlatten(Translator*, uint32_t stage);
 base::Status TranslateIntervalFillGaps(Translator*, uint32_t stage);
 base::Status TranslateIntervalKeyOverlapping(Translator*, uint32_t stage);

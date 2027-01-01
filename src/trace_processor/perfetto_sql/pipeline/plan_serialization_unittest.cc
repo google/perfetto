@@ -106,6 +106,8 @@ const char* const kPipelines[] = {
     "FROM df |> AGGREGATE PERCENTILE_DISC(self, 0.9) AS a GROUP BY parent_id",
     "FROM (SELECT ts, dur, cpu FROM spans WHERE dur > 1)",
     "INTERVAL INTERSECTION OF (spans AS a, spans AS b) PER cpu",
+    "FROM spans |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS n "
+    "|> INTERVAL RESAMPLE 10 WEIGHT BY n AS total",
     "FROM spans |> INTERVAL FLATTEN PER cpu AGGREGATE SUM(dur) AS d",
     "FROM spans |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS n |> SELECT ts, n",
     "FROM spans |> INTERVAL FILL GAPS WITH spans PER cpu",

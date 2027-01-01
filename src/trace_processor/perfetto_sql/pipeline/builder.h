@@ -207,6 +207,13 @@ class Builder {
       ColumnId dur,
       base::Span<const ColumnId> keys,
       NameId key_name);
+  RelationWithColumns IntervalResample(Relation input,
+                                       ColumnId ts,
+                                       ColumnId dur,
+                                       ColumnId width,
+                                       ColumnId weight,
+                                       NameId ts_name,
+                                       NameId total_name);
   base::StatusOr<RelationWithColumns> IntervalFlatten(
       Relation input,
       ColumnId ts,

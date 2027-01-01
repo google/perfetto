@@ -38,6 +38,7 @@
 #include "src/trace_processor/core/exec/interval_flatten.h"
 #include "src/trace_processor/core/exec/interval_intersect.h"
 #include "src/trace_processor/core/exec/interval_lanes.h"
+#include "src/trace_processor/core/exec/interval_resample.h"
 #include "src/trace_processor/core/exec/join.h"
 #include "src/trace_processor/core/exec/limit.h"
 #include "src/trace_processor/core/exec/operator.h"
@@ -413,6 +414,12 @@ std::string PipelineFormatter::OperatorString(const Operator& op) {
         static_cast<const IntervalFillGaps&>(op).spec_;
     return "IntervalFillGaps(" + Lanes(spec.input) +
            "; background: " + Lanes(spec.background.lanes) + ")";
+  }
+  if (op.Is<IntervalResample>()) {
+    const auto& r = static_cast<const IntervalResample&>(op);
+    return "IntervalResample(" + Lanes(r.lanes_) + ", width: #" +
+           std::to_string(r.width_) + ", weight: #" +
+           std::to_string(r.weight_) + ")";
   }
   if (op.Is<IntervalFlatten>()) {
     const IntervalFlattenSpec& spec =

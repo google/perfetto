@@ -260,6 +260,8 @@ base::Status Translator::TranslateStage(uint32_t stage) {
       return TranslateGraphTree(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_INTERSECTION:
       return TranslateIntervalIntersect(this, stage);
+    case SYNTAQLITE_NODE_PERFETTO_INTERVAL_RESAMPLE:
+      return TranslateIntervalResample(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FLATTEN:
       return TranslateIntervalFlatten(this, stage);
     case SYNTAQLITE_NODE_PERFETTO_INTERVAL_FILL_GAPS:

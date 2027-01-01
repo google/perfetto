@@ -716,6 +716,7 @@ abstract PerfettoPipeStage {
   PerfettoTreeInvert
   PerfettoTreeExpand
   PerfettoIntervalFlatten
+  PerfettoIntervalResample
   PerfettoIntervalFillGaps
   PerfettoIntervalKeyOverlapping
   PerfettoIntervalMergeOverlapping
@@ -752,6 +753,19 @@ node PerfettoIntervalFlatten {
       "INTERVAL" "FLATTEN"
       if_set(per) { space "PER" space child(per) }
       nest { line "AGGREGATE" space child(aggregates) }
+    }
+  }
+}
+
+// Sum weighted durations within each occupied period.
+node PerfettoIntervalResample {
+  width: index Expr
+  weight: index PerfettoPipeColumn
+
+  fmt {
+    group {
+      "INTERVAL" "RESAMPLE" space child(width)
+      nest { line "WEIGHT" "BY" space child(weight) }
     }
   }
 }
