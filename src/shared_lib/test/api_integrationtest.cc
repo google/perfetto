@@ -4225,4 +4225,154 @@ TEST_F(SharedLibTrackEventTest, TracingSessionErrorCallback) {
   PerfettoTracingSessionDestroy(ts);
 }
 
+TEST_F(SharedLibTrackEventTest, TrackEventHlEventCallback) {
+  bool disabled_cb_called = false;
+  PERFETTO_TE(cat2, PERFETTO_TE_INSTANT("disabled"),
+              PERFETTO_TE_EVENT_CALLBACK(
+                  [](struct PerfettoTeHlEventContext*, void* arg) {
+                    *static_cast<bool*>(arg) = true;
+                  },
+                  &disabled_cb_called));
+  EXPECT_FALSE(disabled_cb_called);
+
+  TracingSession tracing_session = TracingSession::Builder()
+                                       .set_data_source_name("track_event")
+                                       .add_enabled_category("cat1")
+                                       .add_disabled_category("*")
+                                       .Build();
+
+  struct CbArgs {
+    int ptr_target = 0;
+  } cb_args;
+
+  PERFETTO_TE(cat1, PERFETTO_TE_INSTANT("cb_event"),
+              PERFETTO_TE_ARG_STRING_LEN("direct", "prefix-tail", 6),
+              PERFETTO_TE_EVENT_CALLBACK(
+                  [](struct PerfettoTeHlEventContext* ctx, void* arg) {
+                    auto* a = static_cast<CbArgs*>(arg);
+                    char scratch[32];
+                    snprintf(scratch, sizeof(scratch), "dyn-1-ignored");
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_ARG_STRING_LEN("s1", scratch, 5));
+                    // Overwrite scratch immediately to confirm the first string
+                    // was copied into the trace buffer.
+                    snprintf(scratch, sizeof(scratch), "dyn-%d", 2);
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_ARG_STRING("s2", scratch));
+                    memset(scratch, 0, sizeof(scratch));
+
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_ARG_BOOL("b", true));
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_ARG_UINT64("u", 42u));
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_ARG_INT64("i", -7));
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_ARG_DOUBLE("d", 1.5));
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx,
+                        PERFETTO_TE_ARG_POINTER(
+                            "p", reinterpret_cast<uintptr_t>(&a->ptr_target)));
+                    PerfettoTeHlEventContextAddExtra(
+                        ctx, PERFETTO_TE_FLOW(PerfettoTeGlobalFlow(99)));
+                  },
+                  &cb_args));
+
+  // Emit again when cat2 is disabled so disabled_cb_called stays false.
+  PERFETTO_TE(cat2, PERFETTO_TE_INSTANT("still_disabled"),
+              PERFETTO_TE_EVENT_CALLBACK(
+                  [](struct PerfettoTeHlEventContext*, void* arg) {
+                    *static_cast<bool*>(arg) = true;
+                  },
+                  &disabled_cb_called));
+  EXPECT_FALSE(disabled_cb_called);
+
+  tracing_session.StopBlocking();
+  std::vector<uint8_t> data = tracing_session.ReadBlocking();
+  auto dbg_names = InternedStrings(
+      data, perfetto_protos_InternedData_debug_annotation_names_field_number);
+  std::map<uint64_t, std::string> name_by_iid;
+  for (const auto& [iid, name] : dbg_names) {
+    name_by_iid[iid] = name;
+  }
+
+  std::vector<std::pair<std::string, std::string>> str_args;
+  bool saw_bool = false;
+  uint64_t uint_val = 0;
+  int64_t int_val = 0;
+  double double_val = 0;
+  uint64_t ptr_val = 0;
+  std::vector<uint64_t> flow_ids;
+
+  for (auto packet :
+       IdFieldView(data, perfetto_protos_Trace_packet_field_number)) {
+    for (auto te : IdFieldView(
+             packet, perfetto_protos_TracePacket_track_event_field_number)) {
+      for (auto flow :
+           IdFieldView(te, perfetto_protos_TrackEvent_flow_ids_field_number)) {
+        flow_ids.push_back(flow.value.integer64);
+      }
+      for (auto dbg : IdFieldView(
+               te, perfetto_protos_TrackEvent_debug_annotations_field_number)) {
+        IdFieldView iid_f(
+            dbg, perfetto_protos_DebugAnnotation_name_iid_field_number);
+        ASSERT_THAT(iid_f, ElementsAre(VarIntField(_)));
+        const std::string& arg_name =
+            name_by_iid[iid_f.front().value.integer64];
+        if (arg_name == "direct" || arg_name == "s1" || arg_name == "s2") {
+          IdFieldView sv(
+              dbg, perfetto_protos_DebugAnnotation_string_value_field_number);
+          ASSERT_THAT(sv, ElementsAre(StringField(_)));
+          str_args.emplace_back(
+              arg_name, std::string(reinterpret_cast<const char*>(
+                                        sv.front().value.delimited.start),
+                                    sv.front().value.delimited.len));
+        } else if (arg_name == "b") {
+          saw_bool =
+              IdFieldView(
+                  dbg, perfetto_protos_DebugAnnotation_bool_value_field_number)
+                  .front()
+                  .value.integer64 != 0;
+        } else if (arg_name == "u") {
+          uint_val =
+              IdFieldView(
+                  dbg, perfetto_protos_DebugAnnotation_uint_value_field_number)
+                  .front()
+                  .value.integer64;
+        } else if (arg_name == "i") {
+          int_val = static_cast<int64_t>(
+              IdFieldView(
+                  dbg, perfetto_protos_DebugAnnotation_int_value_field_number)
+                  .front()
+                  .value.integer64);
+        } else if (arg_name == "d") {
+          double_val =
+              IdFieldView(
+                  dbg,
+                  perfetto_protos_DebugAnnotation_double_value_field_number)
+                  .front()
+                  .value.double_val;
+        } else if (arg_name == "p") {
+          ptr_val =
+              IdFieldView(
+                  dbg,
+                  perfetto_protos_DebugAnnotation_pointer_value_field_number)
+                  .front()
+                  .value.integer64;
+        }
+      }
+    }
+  }
+
+  EXPECT_THAT(str_args, ElementsAre(testing::Pair("direct", "prefix"),
+                                    testing::Pair("s1", "dyn-1"),
+                                    testing::Pair("s2", "dyn-2")));
+  EXPECT_TRUE(saw_bool);
+  EXPECT_EQ(uint_val, 42u);
+  EXPECT_EQ(int_val, -7);
+  EXPECT_DOUBLE_EQ(double_val, 1.5);
+  EXPECT_EQ(ptr_val, reinterpret_cast<uintptr_t>(&cb_args.ptr_target));
+  EXPECT_THAT(flow_ids, ElementsAre(99u));
+}
+
 }  // namespace

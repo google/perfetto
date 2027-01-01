@@ -784,6 +784,10 @@ pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID: Perfet
     20;
 pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_CORRELATION_ID_STR:
     PerfettoTeHlExtraType = 21;
+pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_EVENT_CALLBACK: PerfettoTeHlExtraType =
+    22;
+pub const PerfettoTeHlExtraType_PERFETTO_TE_HL_EXTRA_TYPE_DEBUG_ARG_STRING_LEN:
+    PerfettoTeHlExtraType = 23;
 pub type PerfettoTeHlExtraType = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -872,6 +876,14 @@ pub struct PerfettoTeHlExtraDebugArgString {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct PerfettoTeHlExtraDebugArgStringLen {
+    pub header: PerfettoTeHlExtra,
+    pub name: *const ::std::os::raw::c_char,
+    pub value: *const ::std::os::raw::c_char,
+    pub len: usize,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct PerfettoTeHlExtraDebugArgPointer {
     pub header: PerfettoTeHlExtra,
     pub name: *const ::std::os::raw::c_char,
@@ -885,6 +897,7 @@ pub union PerfettoTeHlExtraDebugArgUnion {
     pub arg_int64: PerfettoTeHlExtraDebugArgInt64,
     pub arg_double: PerfettoTeHlExtraDebugArgDouble,
     pub arg_string: PerfettoTeHlExtraDebugArgString,
+    pub arg_string_len: PerfettoTeHlExtraDebugArgStringLen,
     pub arg_pointer: PerfettoTeHlExtraDebugArgPointer,
 }
 #[repr(C)]
@@ -988,6 +1001,27 @@ pub struct PerfettoTeHlNestedTrackRegistered {
 pub struct PerfettoTeHlExtraNestedTracks {
     pub header: PerfettoTeHlExtra,
     pub tracks: *const *mut PerfettoTeHlNestedTrack,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PerfettoTeHlEventContext {
+    _unused: [u8; 0],
+}
+pub type PerfettoTeHlEventCallback = ::std::option::Option<
+    unsafe extern "C" fn(ctx: *mut PerfettoTeHlEventContext, user_arg: *mut ::std::os::raw::c_void),
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PerfettoTeHlExtraEventCallback {
+    pub header: PerfettoTeHlExtra,
+    pub cb: PerfettoTeHlEventCallback,
+    pub user_arg: *mut ::std::os::raw::c_void,
+}
+unsafe extern "C" {
+    pub fn PerfettoTeHlEventContextAddExtra(
+        ctx: *mut PerfettoTeHlEventContext,
+        extra: *const PerfettoTeHlExtra,
+    );
 }
 unsafe extern "C" {
     pub fn PerfettoTeHlEmitImpl(
