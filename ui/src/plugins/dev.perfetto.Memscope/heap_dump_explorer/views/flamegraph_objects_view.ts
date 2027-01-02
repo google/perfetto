@@ -13,28 +13,32 @@
 // limitations under the License.
 
 import m from 'mithril';
+import {Memo} from '../../../../base/memo';
+import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
+import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
+import {SQLDataSource} from '../../../../components/widgets/datagrid/sql_data_source';
 import type {Engine} from '../../../../trace_processor/engine';
 import type {SqlValue} from '../../../../trace_processor/query_result';
-import {DataGrid} from '../../../../components/widgets/datagrid/datagrid';
-import {SQLDataSource} from '../../../../components/widgets/datagrid/sql_data_source';
-import type {ColumnSchema} from '../../../../components/widgets/datagrid/datagrid_schema';
-import {fmtHex} from '../format';
-import {parsePathHashes} from '../nav_state';
-import {
-  type HeapLinks,
-  sizeRenderer,
-  countRenderer,
-  shortClassName,
-  SQL_PREAMBLE,
-  RowCounter,
-  rowCountHeading,
-  COL_INFO,
-  classNameCellRenderer,
-} from '../components';
 import {Anchor} from '../../../../widgets/anchor';
 import {DetailsShell} from '../../../../widgets/details_shell';
-import {Memo} from '../../../../base/memo';
-import type {Filter} from '../../../../components/widgets/datagrid/model';
+import {
+  buildTextMatchSql,
+  ClassFilterBar,
+  classNameCellRenderer,
+  COL_INFO,
+  countRenderer,
+  type HeapLinks,
+  readStickyTextFilter,
+  RowCounter,
+  rowCountHeading,
+  shortClassName,
+  sizeRenderer,
+  SQL_PREAMBLE,
+  type TextMatchMode,
+  updateStickyTextFilter,
+} from '../components';
+import {fmtHex} from '../format';
+import {parsePathHashes} from '../nav_state';
 
 interface FlamegraphObjectsViewAttrs {
   readonly engine: Engine;
@@ -84,6 +88,34 @@ export function flamegraphQuery(
     LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
     LEFT JOIN heap_graph_object_data od ON o.object_data_id = od.id
     LEFT JOIN heap_graph_shortest_path_tree a ON a.id = o.id
+  `;
+}
+
+function buildFilteredFlamegraphQuery(
+  baseQuery: string,
+  whereSql?: string,
+): string {
+  if (whereSql === undefined || whereSql === '') return baseQuery;
+  return `SELECT * FROM (${baseQuery}) WHERE ${whereSql}`;
+}
+
+function buildDistinctFlamegraphClassesQuery(
+  pathHashes: string,
+  isDominator: boolean,
+): string | undefined {
+  const parsed = parsePathHashes(pathHashes);
+  if (parsed === undefined) return undefined;
+  const hashTable = isDominator
+    ? '_heap_graph_dominator_path_hashes'
+    : '_heap_graph_path_hashes';
+  const values = parsed.map((v) => `(${v})`).join(', ');
+  return `
+    WITH _hde_sel(path_hash) AS (VALUES ${values})
+    SELECT DISTINCT ifnull(c.deobfuscated_name, c.name) AS value
+    FROM _hde_sel f
+    JOIN ${hashTable} h ON h.path_hash = f.path_hash
+    JOIN heap_graph_object o ON o.id = h.id
+    JOIN heap_graph_class c ON o.type_id = c.id
   `;
 }
 
@@ -181,8 +213,6 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
   // change and disposes the previous one (SQLDataSource is a Disposable).
   const datasourceMemo = new Memo<SQLDataSource>();
   const counter = new RowCounter();
-  // The grid owns its filters; this mirrors them for the row count.
-  let filters: readonly Filter[] = [];
 
   return {
     onremove() {
@@ -193,24 +223,41 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
       const {links, showBackToTimeline, potentiallyMergedClasses} = vnode.attrs;
       const {pathHashes, isDominator, engine} = vnode.attrs;
 
+      const {value: classFilter, mode} = readStickyTextFilter(
+        undefined,
+        'class',
+        'match',
+      );
+      const whereSql = buildTextMatchSql('cls', classFilter, mode);
+
       const preamble = flamegraphObjectsPreamble(isDominator);
-      const query = pathHashes
+      const baseQuery = pathHashes
         ? flamegraphQuery(pathHashes, isDominator)
         : undefined;
+      const classesQuery = pathHashes
+        ? buildDistinctFlamegraphClassesQuery(pathHashes, isDominator)
+        : undefined;
       const datasource =
-        query !== undefined
+        baseQuery !== undefined
           ? datasourceMemo.use({
-              key: {pathHashes, isDominator},
+              key: {pathHashes, isDominator, whereSql},
               compute: () =>
                 new SQLDataSource({
                   engine,
-                  tableOrSubquery: query,
+                  tableOrSubquery: buildFilteredFlamegraphQuery(
+                    baseQuery,
+                    whereSql,
+                  ),
                   preamble,
                 }),
             })
           : undefined;
 
-      if (datasource === undefined || query === undefined) {
+      if (
+        datasource === undefined ||
+        baseQuery === undefined ||
+        classesQuery === undefined
+      ) {
         return m(
           DetailsShell,
           {
@@ -229,12 +276,23 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
         );
       }
 
+      const setClass = (next: string | undefined) =>
+        updateStickyTextFilter('class', 'match', next, mode);
+      const setMode = (nextMode: TextMatchMode) =>
+        updateStickyTextFilter('class', 'match', classFilter, nextMode);
+
       return m(
         DetailsShell,
         {
           title: rowCountHeading(
             'Flamegraph Objects',
-            counter.use({engine, query, preamble, filters}),
+            counter.use({
+              engine,
+              query: baseQuery,
+              preamble,
+              filters: [],
+              whereSql,
+            }),
           ),
           fillHeight: true,
           buttons: showBackToTimeline
@@ -245,28 +303,42 @@ export function FlamegraphObjectsView(): m.Component<FlamegraphObjectsViewAttrs>
               )
             : null,
         },
-        m(DataGrid, {
-          schema: makeUiSchema(links, potentiallyMergedClasses),
-          data: datasource,
-          fillHeight: true,
-          initialColumns: [
-            {id: 'id', field: 'id'},
-            {id: 'cls', field: 'cls'},
-            {id: 'self_size', field: 'self_size'},
-            {id: 'native_size', field: 'native_size'},
-            {id: 'retained', field: 'retained'},
-            {id: 'retained_native', field: 'retained_native'},
-            {id: 'retained_count', field: 'retained_count'},
-            {id: 'reachable_size', field: 'reachable_size'},
-            {id: 'reachable_native', field: 'reachable_native'},
-            {id: 'reachable_count', field: 'reachable_count'},
-            {id: 'heap', field: 'heap'},
-          ],
-          showExportButton: true,
-          onFiltersChanged: (newFilters) => {
-            filters = newFilters;
-          },
-        }),
+        m('.pf-hde-grid-layout', [
+          m(ClassFilterBar, {
+            engine,
+            comboboxQuery: classesQuery,
+            preamble,
+            cacheKey: `${isDominator ? '1' : '0'}:${pathHashes}`,
+            value: classFilter,
+            mode,
+            onValueChange: setClass,
+            onModeChange: setMode,
+          }),
+          m(
+            '.pf-hde-grid-layout__body',
+            m(DataGrid, {
+              schema: makeUiSchema(links, potentiallyMergedClasses),
+              data: datasource,
+              fillHeight: true,
+              initialColumns: [
+                {id: 'id', field: 'id'},
+                {id: 'cls', field: 'cls'},
+                {id: 'self_size', field: 'self_size'},
+                {id: 'native_size', field: 'native_size'},
+                {id: 'retained', field: 'retained'},
+                {id: 'retained_native', field: 'retained_native'},
+                {id: 'retained_count', field: 'retained_count'},
+                {id: 'reachable_size', field: 'reachable_size'},
+                {id: 'reachable_native', field: 'reachable_native'},
+                {id: 'reachable_count', field: 'reachable_count'},
+                {id: 'heap', field: 'heap'},
+              ],
+              filters: [],
+              disableFilterControls: true,
+              showExportButton: true,
+            }),
+          ),
+        ]),
       );
     },
   };

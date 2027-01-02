@@ -159,7 +159,6 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
   } = opts;
   const wrap = opts.wrap ?? ((content: m.Children) => content);
   const {engine, trace} = session;
-  const clearNavParam = (key: string) => session.clearNavParam(key);
 
   const renderEmpty = (title: string): m.Children =>
     wrap(
@@ -271,9 +270,9 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
         potentiallyMergedClasses,
         initialRootClass: ctx.query.root,
+        initialQuery: ctx.query.q,
       }),
     ),
 
@@ -282,19 +281,20 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
         potentiallyMergedClasses,
         initialClass: ctx.query.class,
       }),
     ),
 
-    dominators: heapRoute(({activeDump, links, potentiallyMergedClasses}) =>
-      m(DominatorsView, {
-        engine,
-        activeDump,
-        links,
-        potentiallyMergedClasses,
-      }),
+    dominators: heapRoute(
+      ({ctx, activeDump, links, potentiallyMergedClasses}) =>
+        m(DominatorsView, {
+          engine,
+          activeDump,
+          links,
+          potentiallyMergedClasses,
+          initialClass: ctx.query.class,
+        }),
     ),
 
     bitmaps: heapRoute(({ctx, activeDump, links}) =>
@@ -302,9 +302,10 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
         hasFieldValues: session.hasFieldValues,
         filterKey: ctx.query.fk,
+        initialDim: ctx.query.dim,
+        initialQuery: ctx.query.q,
       }),
     ),
 
@@ -313,7 +314,6 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
         initialQuery: ctx.query.q,
         hasFieldValues: session.hasFieldValues,
       }),
@@ -324,7 +324,7 @@ export function createHeapViews(opts: HeapViewsOpts): HeapViews {
         engine,
         activeDump,
         links,
-        clearNavParam,
+        initialClass: ctx.query.class,
         initialArrayHash: ctx.query.ah,
         hasFieldValues: session.hasFieldValues,
       }),

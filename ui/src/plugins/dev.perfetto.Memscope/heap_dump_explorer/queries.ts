@@ -1640,6 +1640,49 @@ export async function getBitmapPixels(
   return extractBitmapPixels(engine, activeDump, row?.field_set_id ?? null);
 }
 
+export interface StringSummaryStats {
+  readonly totalCount: number;
+  readonly uniqueCount: number;
+  readonly totalRetained: number;
+}
+
+export async function getStringSummaryStats(
+  engine: Engine,
+  activeDump: HeapDump,
+  whereSql?: string,
+): Promise<StringSummaryStats> {
+  await requireDominatorTree(engine);
+  const extraWhere = whereSql ? `\n      AND (${whereSql})` : '';
+  const res = await engine.query(`
+    SELECT
+      COUNT(*) AS total_count,
+      COUNT(DISTINCT od.value_string) AS unique_count,
+      CAST(ifnull(SUM(
+        ifnull(d.dominated_size_bytes, o.self_size)
+          + ifnull(d.dominated_native_size_bytes, o.native_size)
+      ), 0) AS INT) AS total_retained
+    FROM heap_graph_object o
+    JOIN heap_graph_class c ON o.type_id = c.id
+    JOIN heap_graph_object_data od ON o.object_data_id = od.id
+    LEFT JOIN heap_graph_dominator_tree d ON d.id = o.id
+    WHERE o.reachable != 0
+      AND ${dumpFilterSql(activeDump, 'o')}
+      AND od.value_string IS NOT NULL
+      AND (c.name = 'java.lang.String'
+        OR c.deobfuscated_name = 'java.lang.String')${extraWhere}
+  `);
+  const row = res.maybeFirstRow({
+    total_count: NUM,
+    unique_count: NUM,
+    total_retained: NUM,
+  });
+  return {
+    totalCount: row?.total_count ?? 0,
+    uniqueCount: row?.unique_count ?? 0,
+    totalRetained: row?.total_retained ?? 0,
+  };
+}
+
 export async function getStringList(
   engine: Engine,
   activeDump: HeapDump,

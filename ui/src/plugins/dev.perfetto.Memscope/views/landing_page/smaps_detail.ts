@@ -35,6 +35,10 @@ import {deltaCell, emptyPanel, loadingPanel} from './section_widgets';
 import {MEMMAP_GREY} from './smaps_categories';
 import type {SnapshotCluster} from './snapshot_clusters';
 import {formatBytesIec} from '../../../../base/bytes_format';
+import {
+  readStickyParam,
+  replaceMatrixParam,
+} from '../../heap_dump_explorer/nav_state';
 
 const TITLE = 'Memory Mappings';
 
@@ -361,13 +365,17 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
         return s + (b !== undefined ? get(b) : 0);
       }, 0);
 
+    const smapsFilter = readStickyParam('q', this.smapsFilter) ?? '';
     let filtered = mergedRows;
-    if (this.smapsFilter !== '') {
+    if (smapsFilter !== '') {
       try {
-        const re = new RegExp(this.smapsFilter);
+        const re = new RegExp(smapsFilter, 'i');
         filtered = mergedRows.filter((r) => re.test(r.path));
       } catch {
-        filtered = mergedRows.filter((r) => r.path.includes(this.smapsFilter));
+        const lower = smapsFilter.toLowerCase();
+        filtered = mergedRows.filter((r) =>
+          r.path.toLowerCase().includes(lower),
+        );
       }
     }
 
@@ -655,8 +663,11 @@ export class SmapsDetail implements m.ClassComponent<SmapsDetailAttrs> {
               className: 'pf-memscope-smaps__filter',
               leftIcon: 'search',
               placeholder: 'Filter by regex, e.g. \\.so$ or dalvik|scudo',
-              value: this.smapsFilter,
-              onInput: (value: string) => (this.smapsFilter = value),
+              value: smapsFilter,
+              onInput: (value: string) => {
+                this.smapsFilter = value;
+                replaceMatrixParam('q', value !== '' ? value : undefined);
+              },
             }),
             m(Button, {
               icon: 'view_column',
