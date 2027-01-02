@@ -709,6 +709,9 @@ Vite, so saving a fixture or a component it shows reloads the page.
   once it has rendered.
 - To look at a fixture as an agent, take a Playwright screenshot of the page
   (or of `#harness-root`) after waiting for `window.__harnessReady`.
+- To generate a labeled, auto-cropped before/after comparison PNG for a UI PR
+  or local change, see [Capturing Before/After UI Screenshots](ui-screenshot-guide.md)
+  and `tools/ui_screenshot_diff.py`.
 
 **Creating a fixture:**
 Put a `<component>.fixture.ts` file next to the component. It is discovered
