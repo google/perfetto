@@ -56,14 +56,14 @@ async function expectAssetsLoaded(page: Page, festive: boolean): Promise<void> {
 }
 
 test.describe('Festive UI', () => {
-  test('activates by default on opted-in embedder', async ({page}) => {
+  test('stays inactive by default', async ({page}) => {
     const pageErrors: Error[] = [];
     page.on('pageerror', (err) => pageErrors.push(err));
 
     await page.goto('/');
     await waitForAppReady(page);
 
-    await expectAssetsLoaded(page, true);
+    await expectAssetsLoaded(page, false);
     expect(pageErrors).toEqual([]);
   });
 
