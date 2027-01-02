@@ -301,7 +301,8 @@ void ConsoleInterceptor::OnTracePacket(InterceptorContext context) {
     perfetto::protos::pbzero::TracePacket::Decoder packet(
         context.packet_data.data, context.packet_data.size);
     TrackEventStateTracker::ProcessTracePacket(delegate, tls.sequence_state,
-                                               packet);
+                                               packet,
+                                               /*retain_idle_tracks=*/true);
   }  // (Potential) lock scope for session state.
   Flush(context);
 }
