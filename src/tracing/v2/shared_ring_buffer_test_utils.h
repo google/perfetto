@@ -156,6 +156,7 @@ class SharedRingBufferInternalsForTest {
   // seeded near uint32_t rollover.
   static void SetReaderPos(SharedRingBufferReader* reader, uint32_t chunk_pos) {
     reader->read_pos_ = chunk_pos;
+    reader->write_pos_snapshot_ = chunk_pos;
   }
 
   static SharedRingBufferReader::ConsumeResult ConsumeNextPosition(

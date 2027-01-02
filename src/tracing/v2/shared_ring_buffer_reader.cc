@@ -17,6 +17,7 @@
 #include "src/tracing/v2/shared_ring_buffer_reader.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #include <tuple>
 
@@ -77,9 +78,9 @@ SharedRingBufferReader::SharedRingBufferReader(
       chunk_size_(ring->chunk_size()),
       read_pos_publish_interval_(read_pos_publish_interval > 0
                                      ? read_pos_publish_interval
-                                     : UINT32_MAX) {
+                                     : UINT32_MAX),
+      copied_payload_(new uint8_t[chunk_size_]) {
   // Reserve enough scratch for any chunk format so draining does not allocate.
-  copied_payload_.reserve(chunk_size_);
   copied_fragments_.reserve(kMaxFragmentsPerChunk);
 }
 
@@ -151,23 +152,27 @@ SharedRingBufferReader::ConsumeNextPosition() {
   if (PERFETTO_UNLIKELY(has_protocol_error_))
     return ConsumeResult::kProtocolError;
 
+  // Reload write_pos only when read_pos_ catches up to the cached snapshot.
   // A relaxed load is enough here. An older write_pos only shortens this
   // drain pass, which is still correct. A later pass can consume the rest.
-  uint32_t write_pos = 0;
-  std::tie(std::ignore, write_pos) = ring_->LoadRwPositionsRelaxed();
-  const uint32_t outstanding = NumOutstandingPositions(write_pos, read_pos_);
-  if (outstanding == 0)
-    return ConsumeResult::kNoData;
-  if (PERFETTO_UNLIKELY(outstanding > num_chunks_)) {
-    // A legal writer cannot reserve more than num_chunks outstanding
-    // positions.
-    has_protocol_error_ = true;
-    PERFETTO_ELOG(
-        "tracing v2: stopping ring buffer reader: write_pos %u is %u "
-        "positions ahead of read_pos %u, which is more than the %u chunks "
-        "in the ring buffer",
-        write_pos, outstanding, read_pos_, num_chunks_);
-    return ConsumeResult::kProtocolError;
+  if (PERFETTO_UNLIKELY(read_pos_ == write_pos_snapshot_)) {
+    uint32_t write_pos = 0;
+    std::tie(std::ignore, write_pos) = ring_->LoadRwPositionsRelaxed();
+    const uint32_t outstanding = NumOutstandingPositions(write_pos, read_pos_);
+    if (outstanding == 0)
+      return ConsumeResult::kNoData;
+    if (PERFETTO_UNLIKELY(outstanding > num_chunks_)) {
+      // A legal writer cannot reserve more than num_chunks outstanding
+      // positions.
+      has_protocol_error_ = true;
+      PERFETTO_ELOG(
+          "tracing v2: stopping ring buffer reader: write_pos %u is %u "
+          "positions ahead of read_pos %u, which is more than the %u chunks "
+          "in the ring buffer",
+          write_pos, outstanding, read_pos_, num_chunks_);
+      return ConsumeResult::kProtocolError;
+    }
+    write_pos_snapshot_ = write_pos;
   }
 
   // read_pos_ is the next logical position.
@@ -311,6 +316,7 @@ SharedRingBufferReader::CopyPublishedFragments(ChunkIndex chunk_idx,
   const uint8_t* chunk = ring_->chunk_at(chunk_idx);
   const uint8_t* const payload_begin = chunk + kTargetBufferPayloadOffset;
   const uint8_t* sizes_cursor = chunk + chunk_size_;
+  uint8_t* const dst_payload = copied_payload_.get();
   uint32_t total = 0;
   for (uint32_t i = 0; i < num_fragments; ++i) {
     const auto fragment_size =
@@ -318,8 +324,9 @@ SharedRingBufferReader::CopyPublishedFragments(ChunkIndex chunk_idx,
     if (!fragment_size || *fragment_size > capacity - total) {
       return CopiedChunkStatus::kMalformed;
     }
+    copied_fragments_.push_back(
+        protozero::ConstBytes{dst_payload + total, *fragment_size});
     total += *fragment_size;
-    copied_fragments_.push_back(protozero::ConstBytes{nullptr, *fragment_size});
   }
 
   // The sizes are valid varints. Their payloads may still overlap the
@@ -333,15 +340,11 @@ SharedRingBufferReader::CopyPublishedFragments(ChunkIndex chunk_idx,
   if (total > capacity - sizes_bytes)
     return CopiedChunkStatus::kMalformed;
 
-  // Copy the published payload out of shared memory.
-  copied_payload_.assign(payload_begin, payload_begin + total);
-
-  // Point each fragment at its copy and collect the chunk metadata.
-  size_t offset = 0;
-  for (protozero::ConstBytes& fragment : copied_fragments_) {
-    fragment.data = copied_payload_.data() + offset;
-    offset += fragment.size;
+  // Copy the published payload out of shared memory in a single memcpy.
+  if (total > 0) {
+    memcpy(dst_payload, payload_begin, total);
   }
+  copied_payload_size_ = total;
   copied_chunk_.target_buffer = LoadTargetBufferId(chunk);
   copied_chunk_.fragments = copied_fragments_.data();
   copied_chunk_.num_fragments = num_fragments;
@@ -353,7 +356,7 @@ SharedRingBufferReader::ConsumeResult SharedRingBufferReader::HandleCopiedChunk(
   switch (status) {
     case CopiedChunkStatus::kReady:
       ++stats_.chunks_read;
-      stats_.bytes_read += copied_payload_.size();
+      stats_.bytes_read += copied_payload_size_;
       delegate_->OnChunkRead(copied_chunk_);
       return ConsumeResult::kChunkRead;
     case CopiedChunkStatus::kMalformed:
