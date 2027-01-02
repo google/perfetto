@@ -261,6 +261,7 @@ if (enable_perfetto_benchmarks) {
   source_set("benchmarks") {
     testonly = true
     deps = [
+      ":proto_group_rewriter",
       ":service",
       "../../../gn:benchmark",
       "../../../gn:default_deps",
@@ -271,10 +272,12 @@ if (enable_perfetto_benchmarks) {
       "../../protozero",
       "../core",
       "../test:test_support",
+      "../v2",
     ]
     sources = [
       "compression_benchmark.cc",
       "packet_stream_validator_benchmark.cc",
+      "service_ring_buffer_drainer_benchmark.cc",
       "trace_buffer_benchmark.cc",
     ]
     if (enable_perfetto_zlib) {

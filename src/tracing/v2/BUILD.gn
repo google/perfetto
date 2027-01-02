@@ -114,3 +114,16 @@ perfetto_unittest_source_set("unittests") {
     ]
   }
 }
+
+if (enable_perfetto_benchmarks) {
+  source_set("benchmarks") {
+    testonly = true
+    deps = [
+      ":v2",
+      "../../../gn:benchmark",
+      "../../../gn:default_deps",
+      "../core",
+    ]
+    sources = [ "shared_ring_buffer_benchmark.cc" ]
+  }
+}
