@@ -26,6 +26,7 @@
 #include "src/trace_processor/importers/proto/track_event_extension_parser.h"
 #include "src/trace_processor/plugins/android_process_state/android_process_state_module.h"
 #include "src/trace_processor/plugins/android_process_state/android_process_state_tracker.h"
+#include "src/trace_processor/plugins/android_process_state/android_service_state_parser.h"
 #include "src/trace_processor/plugins/android_process_state/tables_py.h"
 #include "src/trace_processor/storage/trace_storage.h"
 #include "src/trace_processor/types/trace_processor_context.h"
@@ -36,6 +37,8 @@ namespace {
 using tables::AndroidFreezerStateTable;
 using tables::AndroidProcessGroupTable;
 using tables::AndroidProcessStateTable;
+using tables::AndroidServiceStateEventTable;
+using tables::AndroidServiceStateSnapshotTable;
 
 class AndroidProcessState : public Plugin<AndroidProcessState> {
  public:
@@ -52,25 +55,35 @@ class AndroidProcessState : public Plugin<AndroidProcessState> {
     out.push_back({&process_group_table_->dataframe(),
                    AndroidProcessGroupTable::Name(),
                    {}});
+    out.push_back({&service_state_event_table_->dataframe(),
+                   AndroidServiceStateEventTable::Name(),
+                   {}});
+    out.push_back({&service_state_snapshot_table_->dataframe(),
+                   AndroidServiceStateSnapshotTable::Name(),
+                   {}});
   }
 
   void RegisterProtoImporterModules(
       ProtoImporterModuleContext* module_context,
       TraceProcessorContext* trace_context) override {
     EnsureTables();
-    // One tracker per reader: its state belongs to one machine and is owned by
-    // AndroidProcessStateModule for the lifetime of the reader.
+    // One tracker/parser pair per reader, owned by AndroidProcessStateModule
+    // for the lifetime of the reader.
     auto tracker = std::make_unique<AndroidProcessStateTracker>(
         trace_context, process_state_table_.get(), freezer_state_table_.get(),
         process_group_table_.get());
     auto* tracker_ptr = tracker.get();
+    auto service_parser = std::make_unique<AndroidServiceStateParser>(
+        trace_context, service_state_event_table_.get(),
+        service_state_snapshot_table_.get());
+    auto* service_parser_ptr = service_parser.get();
     module_context->modules.emplace_back(
-        std::make_unique<AndroidProcessStateModule>(module_context,
-                                                    std::move(tracker)));
+        std::make_unique<AndroidProcessStateModule>(
+            module_context, std::move(tracker), std::move(service_parser)));
     if (auto* ext_ctx = module_context->track_event_extension_parser_context) {
       ext_ctx->parsers.emplace_back(
-          std::make_unique<AndroidProcessStateExtensionParser>(ext_ctx,
-                                                               tracker_ptr));
+          std::make_unique<AndroidProcessStateExtensionParser>(
+              ext_ctx, tracker_ptr, service_parser_ptr));
     }
   }
 
@@ -88,11 +101,24 @@ class AndroidProcessState : public Plugin<AndroidProcessState> {
       process_group_table_ = std::make_unique<AndroidProcessGroupTable>(
           trace_context_->storage->mutable_string_pool());
     }
+    if (!service_state_event_table_) {
+      service_state_event_table_ =
+          std::make_unique<AndroidServiceStateEventTable>(
+              trace_context_->storage->mutable_string_pool());
+    }
+    if (!service_state_snapshot_table_) {
+      service_state_snapshot_table_ =
+          std::make_unique<AndroidServiceStateSnapshotTable>(
+              trace_context_->storage->mutable_string_pool());
+    }
   }
 
   std::unique_ptr<AndroidProcessStateTable> process_state_table_;
   std::unique_ptr<AndroidFreezerStateTable> freezer_state_table_;
   std::unique_ptr<AndroidProcessGroupTable> process_group_table_;
+  std::unique_ptr<AndroidServiceStateEventTable> service_state_event_table_;
+  std::unique_ptr<AndroidServiceStateSnapshotTable>
+      service_state_snapshot_table_;
 };
 
 AndroidProcessState::~AndroidProcessState() = default;

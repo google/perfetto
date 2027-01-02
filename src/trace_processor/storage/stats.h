@@ -86,12 +86,17 @@ namespace perfetto::trace_processor::stats {
       "and start_seq_id."),                                                    \
   F(android_process_state_invalid_start_ts,                                    \
                                           kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
-      "system_server reported an invalid Android process-state or freezer "    \
-      "start time (negative CLOCK_BOOTTIME or later than the event or "        \
-      "snapshot reporting it), so it was ignored. Only the earliest state "    \
-      "change or died event per process reads prev_proc_state_start_ns. See "  \
-      "trace_import_logs for the reason, source, field, pid, upid, event_ts, " \
-      "start_ns and (for after_event) start_ts."),                           \
+      "system_server reported an invalid Android process-state, freezer, or "  \
+      "service-state start time (negative CLOCK_BOOTTIME or later than the "   \
+      "event or snapshot reporting it), so it was ignored. Only the earliest " \
+      "state change or died event per process reads prev_proc_state_start_ns. "\
+      "See trace_import_logs for the reason, source, field, pid, upid (when "  \
+      "known), event_ts, start_ns and (for after_event) start_ts."),           \
+  F(android_service_state_snapshot_omitted_connections,                        \
+                                          kSingle,  kDataLoss, kTrace, Scope::kMachineAndTrace,      \
+      "Number of service connections omitted from "                            \
+      "AndroidServiceStateSnapshot because the snapshot reached its global "   \
+      "or per-service connection limit."),                                     \
   F(deobfuscate_location_parse_error,     kSingle,  kError,    kAnalysis, Scope::kGlobal,          ""), \
   F(energy_breakdown_missing_values,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(energy_descriptor_invalid,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \

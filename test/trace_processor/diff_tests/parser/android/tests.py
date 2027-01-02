@@ -1949,3 +1949,120 @@ class AndroidParser(TestSuite):
         "process_state",1001,100,1,"PROCESS_STATE_SERVICE",900
         "process_state",1001,100,0,"PROCESS_STATE_CACHED_EMPTY","[NULL]"
         """))
+
+  def test_android_service_state_events(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT
+          e.ts,
+          s.name AS event_name,
+          p.pid,
+          e.uid,
+          e.component_name,
+          cp.pid AS caller_pid,
+          e.caller_uid,
+          e.bind_id,
+          e.fgs_type,
+          e.prev_fgs_type,
+          e.fgs_start_ts,
+          e.bind_flags_32,
+          e.bind_flags_32_to_64,
+          e.prev_bind_flags_32,
+          e.bind_start_ts,
+          e.connection_group,
+          e.prev_connection_group
+        FROM __intrinsic_android_service_state_event e
+        JOIN slice s ON s.id = e.slice_id
+        LEFT JOIN process p ON p.upid = e.upid
+        LEFT JOIN process cp ON cp.upid = e.caller_upid
+        ORDER BY e.ts, e.id;
+        """,
+        out=Csv("""
+        "ts","event_name","pid","uid","component_name","caller_pid","caller_uid","bind_id","fgs_type","prev_fgs_type","fgs_start_ts","bind_flags_32","bind_flags_32_to_64","prev_bind_flags_32","bind_start_ts","connection_group","prev_connection_group"
+        2000,"fgs_start",100,10001,"com.example/.FgsNormal",300,10003,"[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2000,"fgs_start",800,10008,"com.example/.FgsDyingHost","[NULL]","[NULL]","[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2000,"service_binding","[NULL]",10001,"com.example/.BoundSvc",300,10003,1,"[NULL]","[NULL]","[NULL]",1,0,"[NULL]","[NULL]","[NULL]","[NULL]"
+        2000,"service_binding",200,10002,"com.example/.ClientDeathSvc",801,10009,9,"[NULL]","[NULL]","[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2000,"service_group_changed",800,10008,"com.example/.IsolatedDyingHost","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",4,"[NULL]"
+        2100,"service_binding","[NULL]",10002,"com.example/.ColdDieSvc",300,10003,2,"[NULL]","[NULL]","[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2200,"fgs_type_change",100,"[NULL]","com.example/.FgsRootZero","[NULL]","[NULL]","[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2200,"service_group_changed",400,10004,"com.example/.IsolatedSvc",300,10003,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",2,1
+        2300,"service_binding","[NULL]",10006,"com.example/.PendingHostSnap",300,10003,7,"[NULL]","[NULL]","[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2400,"service_binding","[NULL]",10001,"com.example/.UnknownHostPid",300,10003,8,"[NULL]","[NULL]","[NULL]",1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2500,"fgs_type_change",200,10002,"com.example/.FgsPreExistingTypeChange","[NULL]","[NULL]","[NULL]",64,2,500,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2500,"service_connection_added",100,10001,"com.example/.BoundSvc",300,10003,1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2600,"service_connection_added",100,10001,"com.example/.UnknownHostPid",300,10003,8,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        2800,"service_connection_dead",200,10002,"com.example/.RemovedPreExistingSvc",300,10003,4,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        3000,"fgs_type_change",100,10001,"com.example/.FgsNormal","[NULL]","[NULL]","[NULL]",9,1,2000,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        3000,"service_connection_flags_changed",100,10001,"com.example/.BoundSvc",300,10003,1,"[NULL]","[NULL]","[NULL]",65,4,1,"[NULL]","[NULL]","[NULL]"
+        3100,"service_connection_host_died","[NULL]",10002,"com.example/.ColdDieSvc",300,10003,2,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        3200,"service_connection_flags_changed",200,10002,"com.example/.PreExistingBoundSvc",300,10003,3,"[NULL]","[NULL]","[NULL]",33,0,1,"[NULL]","[NULL]","[NULL]"
+        3400,"service_connection_host_died",100,10001,"com.example/.PreExistingHostDiedSvc",300,10003,6,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        3500,"fgs_stop",100,10001,"com.example/.FgsPreExistingStop","[NULL]","[NULL]","[NULL]",128,"[NULL]",1200,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        3800,"service_connection_removed",200,10002,"com.example/.RemovedPreExistingSvc",300,10003,4,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        4000,"service_connection_host_died",100,10001,"com.example/.BoundSvc",300,10003,1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        4100,"service_connection_added",500,10002,"com.example/.ColdDieSvc",300,10003,2,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        4500,"service_connection_added",500,10001,"com.example/.BoundSvc",300,10003,1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        5000,"fgs_stop",100,10001,"com.example/.FgsNormal","[NULL]","[NULL]","[NULL]",9,"[NULL]",2000,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        5000,"service_destroy",400,10004,"com.example/.IsolatedSvc","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        6000,"service_connection_removed",500,10001,"com.example/.BoundSvc",300,10003,1,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]","[NULL]",2000,"[NULL]","[NULL]"
+        """))
+
+  def test_android_service_snapshot(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT
+          s.ts,
+          hp.pid AS host_pid,
+          s.uid,
+          s.component_name,
+          s.start_requested,
+          s.fg_required,
+          s.is_foreground,
+          s.fgs_type,
+          s.fgs_start_ts,
+          s.restart_pending,
+          s.connection_group,
+          s.connection_importance,
+          s.bind_id,
+          cp.pid AS client_pid,
+          s.bind_flags_32,
+          s.service_dead,
+          s.bind_start_ts
+        FROM __intrinsic_android_service_state_snapshot s
+        LEFT JOIN process hp ON hp.upid = s.host_upid
+        LEFT JOIN process cp ON cp.upid = s.client_upid
+        ORDER BY s.ts, s.uid, s.component_name, s.bind_id;
+        """,
+        out=Csv("""
+        "ts","host_pid","uid","component_name","start_requested","fg_required","is_foreground","fgs_type","fgs_start_ts","restart_pending","connection_group","connection_importance","bind_id","client_pid","bind_flags_32","service_dead","bind_start_ts"
+        8000,500,10002,"com.example/.ColdDieSvc",0,0,0,0,"[NULL]",0,0,0,2,300,1,0,2100
+        8000,200,10002,"com.example/.FgsPreExistingTypeChange",0,0,1,64,500,0,0,0,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        8000,200,10002,"com.example/.PreExistingBoundSvc",0,0,0,0,"[NULL]",0,0,0,3,300,33,0,700
+        8000,600,10006,"com.example/.FgsSnapshotOnly",1,0,1,8,400,0,0,0,5,300,1,1,600
+        8000,600,10006,"com.example/.PendingHostSnap",0,0,0,0,"[NULL]",0,0,0,7,300,1,0,2300
+        8000,700,10007,"com.example/.IsolatedSvc2",1,0,0,0,"[NULL]",0,3,30,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        10000,500,10001,"com.example/.PreExistingHostDiedSvc",0,0,0,0,"[NULL]",0,0,0,6,300,1,1,800
+        10000,600,10006,"com.example/.FgsSnapshotOnly",0,0,1,16,900,0,0,0,5,300,33,0,900
+        10000,700,10007,"com.example/.IsolatedSvc2",0,0,0,0,"[NULL]",0,9,99,"[NULL]","[NULL]","[NULL]","[NULL]","[NULL]"
+        """))
+
+  def test_android_service_state_stats_and_invalid_start_ts(self):
+    return DiffTestBlueprint(
+        trace=Path('android_service_state.textproto'),
+        query="""
+        SELECT name, value
+        FROM stats
+        WHERE name IN (
+          'android_service_state_snapshot_omitted_connections',
+          'android_process_state_invalid_start_ts'
+        )
+        ORDER BY name;
+        """,
+        out=Csv("""
+        "name","value"
+        "android_process_state_invalid_start_ts",2
+        "android_service_state_snapshot_omitted_connections",10
+        """))

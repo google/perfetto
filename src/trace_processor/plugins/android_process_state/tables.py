@@ -24,7 +24,9 @@ from python.generators.trace_processor_table.public import CppTableId
 from python.generators.trace_processor_table.public import CppUint32
 from python.generators.trace_processor_table.public import Table
 from python.generators.trace_processor_table.public import TableDoc
+from src.trace_processor.tables.metadata_tables import MACHINE_TABLE
 from src.trace_processor.tables.metadata_tables import PROCESS_TABLE
+from src.trace_processor.tables.slice_tables import SLICE_TABLE
 
 ANDROID_PROCESS_STATE_TABLE = Table(
     python_module=__file__,
@@ -202,8 +204,165 @@ ANDROID_PROCESS_GROUP_TABLE = Table(
     ),
 )
 
+ANDROID_SERVICE_STATE_EVENT_TABLE = Table(
+    python_module=__file__,
+    class_name='AndroidServiceStateEventTable',
+    sql_name='__intrinsic_android_service_state_event',
+    columns=[
+        C('ts', CppInt64()),
+        C('machine_id', CppTableId(MACHINE_TABLE)),
+        C('slice_id', CppTableId(SLICE_TABLE)),
+        C('upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('uid', CppOptional(CppInt32())),
+        C('component_name', CppString()),
+        C('caller_upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('caller_uid', CppOptional(CppInt32())),
+        C('bind_id', CppOptional(CppInt32())),
+        C('fgs_type', CppOptional(CppInt32())),
+        C('prev_fgs_type', CppOptional(CppInt32())),
+        C('fgs_start_ts', CppOptional(CppInt64())),
+        C('bind_flags_32', CppOptional(CppInt32())),
+        C('bind_flags_32_to_64', CppOptional(CppInt32())),
+        C('prev_bind_flags_32', CppOptional(CppInt32())),
+        C('prev_bind_flags_32_to_64', CppOptional(CppInt32())),
+        C('bind_start_ts', CppOptional(CppInt64())),
+        C('connection_group', CppOptional(CppInt32())),
+        C('connection_importance', CppOptional(CppInt32())),
+        C('prev_connection_group', CppOptional(CppInt32())),
+        C('prev_connection_importance', CppOptional(CppInt32())),
+    ],
+    tabledoc=TableDoc(
+        doc='Raw Android service, FGS, and connection state track events '
+        '(1:1 with AndroidServiceStateChangedEvent). Join slice_id with '
+        'slice for event name and reflected TrackEvent args.',
+        group='Android',
+        columns={
+            'ts':
+                'Timestamp of the event.',
+            'machine_id':
+                'Machine ID on which this event occurred.',
+            'slice_id':
+                'ID of the corresponding TrackEvent slice.',
+            'upid':
+                'Unique process ID of the app hosting the service, or NULL.',
+            'uid':
+                'UID of the app hosting the service.',
+            'component_name':
+                'Component name of the service.',
+            'caller_upid':
+                'Unique process ID of the caller process, or NULL.',
+            'caller_uid':
+                'UID of the caller app, if available.',
+            'bind_id':
+                'Identifier for the service binding, if applicable.',
+            'fgs_type':
+                'Bitmask of ForegroundServiceTypeFlag.',
+            'prev_fgs_type':
+                'Previous ForegroundServiceTypeFlag bitmask.',
+            'fgs_start_ts':
+                'Trace time converted from CLOCK_BOOTTIME fgs_start_ns.',
+            'bind_flags_32':
+                'Lower 32 bits of bind flags (ServiceBindFlag).',
+            'bind_flags_32_to_64':
+                'Upper 32 bits of bind flags (ServiceBindFlagLongBits).',
+            'prev_bind_flags_32':
+                'Previous lower 32 bits of bind flags.',
+            'prev_bind_flags_32_to_64':
+                'Previous upper 32 bits of bind flags.',
+            'bind_start_ts':
+                'Trace time converted from CLOCK_BOOTTIME bind_start_ns.',
+            'connection_group':
+                'Isolated service connection group.',
+            'connection_importance':
+                'Isolated service connection importance.',
+            'prev_connection_group':
+                'Previous isolated service connection group.',
+            'prev_connection_importance':
+                'Previous isolated service connection importance.',
+        },
+    ),
+)
+
+ANDROID_SERVICE_STATE_SNAPSHOT_TABLE = Table(
+    python_module=__file__,
+    class_name='AndroidServiceStateSnapshotTable',
+    sql_name='__intrinsic_android_service_state_snapshot',
+    columns=[
+        C('ts', CppInt64()),
+        C('machine_id', CppTableId(MACHINE_TABLE)),
+        C('host_upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('uid', CppInt32()),
+        C('component_name', CppString()),
+        C('start_requested', CppUint32()),
+        C('fg_required', CppUint32()),
+        C('is_foreground', CppUint32()),
+        C('fgs_type', CppInt32()),
+        C('fgs_start_ts', CppOptional(CppInt64())),
+        C('restart_pending', CppUint32()),
+        C('connection_group', CppInt32()),
+        C('connection_importance', CppInt32()),
+        C('bind_id', CppOptional(CppInt32())),
+        C('client_upid', CppOptional(CppTableId(PROCESS_TABLE))),
+        C('client_uid', CppOptional(CppInt32())),
+        C('bind_flags_32', CppOptional(CppInt32())),
+        C('bind_flags_32_to_64', CppOptional(CppInt32())),
+        C('service_dead', CppOptional(CppUint32())),
+        C('bind_start_ts', CppOptional(CppInt64())),
+    ],
+    tabledoc=TableDoc(
+        doc='Raw AndroidServiceStateSnapshot rows at their snapshot ts '
+        '(one row per (Record, Connection), or one row with NULL connection '
+        'columns when a Record has no connections).',
+        group='Android',
+        columns={
+            'ts':
+                'Timestamp of the snapshot packet.',
+            'machine_id':
+                'Machine ID on which this snapshot was taken.',
+            'host_upid':
+                'Unique process ID of the app hosting the service, or NULL.',
+            'uid':
+                'UID of the app hosting the service.',
+            'component_name':
+                'Component name of the service.',
+            'start_requested':
+                '1 if startService() was called and not stopped.',
+            'fg_required':
+                '1 if startForegroundService() is awaiting startForeground().',
+            'is_foreground':
+                '1 if the service is currently a foreground service.',
+            'fgs_type':
+                'Bitmask of ForegroundServiceTypeFlag.',
+            'fgs_start_ts':
+                'Trace time converted from CLOCK_BOOTTIME fgs_start_ns.',
+            'restart_pending':
+                '1 if a service restart is scheduled.',
+            'connection_group':
+                'Isolated service connection group (0 if unset).',
+            'connection_importance':
+                'Isolated service connection importance (0 if unset).',
+            'bind_id':
+                'Identifier for the service binding, or NULL if unbound.',
+            'client_upid':
+                'Unique process ID of the client process, or NULL.',
+            'client_uid':
+                'UID of the client app, or NULL if unbound.',
+            'bind_flags_32':
+                'Lower 32 bits of bind flags (ServiceBindFlag), or NULL.',
+            'bind_flags_32_to_64':
+                'Upper 32 bits of bind flags (ServiceBindFlagLongBits), or NULL.',
+            'service_dead':
+                '1 if the service side of the binding is dead, 0 if alive, or NULL.',
+            'bind_start_ts':
+                'Trace time converted from CLOCK_BOOTTIME bind_start_ns.',
+        },
+    ),
+)
+
 ALL_TABLES = [
     ANDROID_PROCESS_STATE_TABLE,
     ANDROID_FREEZER_STATE_TABLE,
     ANDROID_PROCESS_GROUP_TABLE,
+    ANDROID_SERVICE_STATE_EVENT_TABLE,
+    ANDROID_SERVICE_STATE_SNAPSHOT_TABLE,
 ]
