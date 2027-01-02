@@ -114,6 +114,8 @@ export default class MyPlugin implements PerfettoPlugin {
 - `trace.timeline` - Access timeline state
 - `trace.workspaces`, `trace.currentWorkspace` - Manage the track tree structure
 
+**Plugin Performance Contract:** Follow the [Plugin performance contract](contributing/ui-plugins.md#plugin-performance-contract) for `onTraceLoad()` fast-exit gating, scoping eager vs. lazy work, default-plugin eligibility, and UI attribution.
+
 ## Mithril Patterns and Best Practices
 
 The UI uses Mithril.js. Follow these patterns:
@@ -145,6 +147,7 @@ export class MyComponent implements m.ClassComponent<MyComponentAttrs> {
 - No need to call`m.redraw()` most of the times. We automatically schedules redraws: (1) in Mithril's DOM event handlers; (2) after trace processor queries complete. But NOT after manually registered JS event handlers.
 - Use `constructor` for initialization if no DOM access is needed, or `oncreate` if DOM is needed.
 - Prefer using the existing widget library (`ui/src/widgets/`) over creating new components.
+- Use Perfetto's `Modal` (`showModal`), `Popup`, `Portal`, `registerOverlay`, and `registerTab` APIs for overlays and dialogs instead of mounting raw DOM nodes directly onto `document.body`, so plugins respect lifecycle cleanup, z-index layering, theming, and UI attribution.
 - Use `readonly` for attrs properties to prevent accidental mutation. We like things to be immutable.
 
 **Conditional Rendering with State Preservation:**
