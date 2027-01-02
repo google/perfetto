@@ -21,7 +21,7 @@ const FESTIVE_MODE_FLAG = featureFlags.register({
   id: 'dev.perfetto.FestiveMode',
   name: 'Festive UI theme',
   description: 'Enables seasonal festive logos and favicon.',
-  defaultValue: true,
+  defaultValue: false,
 });
 
 const FESTIVE_BRANDING: Branding = {
