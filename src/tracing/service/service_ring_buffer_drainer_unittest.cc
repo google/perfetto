@@ -371,9 +371,10 @@ TEST_F(ServiceRingBufferDrainerTest, PublishesReadPosEveryDrainThreshold) {
   }
 
   std::vector<uint32_t> observed_read_pos;
-  delegate_.on_get_destination = [&] {
-    observed_read_pos.push_back(ReadPos());
-  };
+  SharedRingBufferReader* reader =
+      test::ServiceRingBufferDrainerTestPeer::reader(drainer_.get());
+  Internals::SetBeforeStateTransitionCallback(
+      reader, [&] { observed_read_pos.push_back(ReadPos()); });
 
   EXPECT_TRUE(drainer_->Drain());
   EXPECT_THAT(observed_read_pos, testing::ElementsAre(0u, 0u, 2u, 2u));

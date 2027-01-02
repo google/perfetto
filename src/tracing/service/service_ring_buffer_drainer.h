@@ -156,6 +156,11 @@ class ServiceRingBufferDrainer : public SharedRingBufferReader::Delegate {
   uint64_t drain_time_ns_ = 0;
   uint64_t drain_max_time_ns_ = 0;
 
+  // Valid only within one Drain() pass. Nothing called from OnChunkRead()
+  // frees trace buffers.
+  TraceBuffer* cached_destination_buffer_ = nullptr;
+  BufferID cached_destination_id_ = 0;
+
   PERFETTO_THREAD_CHECKER(thread_checker_)
 };
 
