@@ -240,6 +240,260 @@ class GraphicsParser(TestSuite):
           180,15,1000,4,5,"Layer1","Late Present",1,0,"DequeueBuffer Delay","Valid Prediction","Other Jank","Unknown"
         """))
 
+  def test_input_frame_timeline_events_and_flows(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+        packet {
+          timestamp: 15
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 101
+              token: 100
+              pid: 1000
+              present_type: 1
+              input_latency_millis: 22.0
+              input_timeline_info {
+                input_event_id: -541813058
+                event_time_nanos: 15
+                expected_deadline_nanos: 36
+                is_janky: false
+                expected_surface_frame_token: 100
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 20
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 101
+            }
+          }
+        }
+        packet {
+          timestamp: 20
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            expected_surface_frame_start {
+              cookie: 1
+              token: 100
+              display_frame_token: 10
+              pid: 1000
+              layer_name: "Layer1"
+            }
+          }
+        }
+        packet {
+          timestamp: 36
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 1
+            }
+          }
+        }
+        packet {
+          timestamp: 20
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 2
+              token: 100
+              display_frame_token: 10
+              pid: 1000
+              layer_name: "Layer1"
+              present_type: 1
+              on_time_finish: true
+              gpu_composition: false
+              jank_type: 1
+              prediction_type: 1
+              input_latency_millis: 22.0
+              input_timeline_info {
+                input_event_id: -541813058
+                event_time_nanos: 15
+                expected_deadline_nanos: 36
+                is_janky: false
+                expected_surface_frame_token: 100
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 37
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 2
+            }
+          }
+        }
+        packet {
+          timestamp: 25
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 201
+              token: 200
+              pid: 1000
+              present_type: 2
+              input_latency_millis: 49.0
+              input_timeline_info {
+                input_event_id: -721432716
+                event_time_nanos: 25
+                expected_deadline_nanos: 36
+                is_janky: true
+                expected_surface_frame_token: 100
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 41
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 201
+            }
+          }
+        }
+        packet {
+          timestamp: 41
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            expected_surface_frame_start {
+              cookie: 3
+              token: 200
+              display_frame_token: 20
+              pid: 1000
+              layer_name: "Layer1"
+            }
+          }
+        }
+        packet {
+          timestamp: 56
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 3
+            }
+          }
+        }
+        packet {
+          timestamp: 41
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 4
+              token: 200
+              display_frame_token: 20
+              pid: 1000
+              layer_name: "Layer1"
+              present_type: 2
+              on_time_finish: false
+              gpu_composition: false
+              jank_type: 64
+              prediction_type: 1
+              input_latency_millis: 49.0
+              input_timeline_info {
+                input_event_id: -721432716
+                event_time_nanos: 25
+                expected_deadline_nanos: 36
+                is_janky: true
+                expected_surface_frame_token: 100
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 74
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 4
+            }
+          }
+        }
+        packet {
+          timestamp: 35
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 301
+              token: 300
+              pid: 1000
+              present_type: 2
+              input_latency_millis: 40.0
+              input_timeline_info {
+                input_event_id: 305419896
+                event_time_nanos: 35
+                expected_deadline_nanos: 56
+                is_janky: true
+                expected_surface_frame_token: 200
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 57
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 301
+            }
+          }
+        }
+        packet {
+          timestamp: 57
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            actual_surface_frame_start {
+              cookie: 5
+              token: 300
+              display_frame_token: 30
+              pid: 1000
+              layer_name: "Layer1"
+              present_type: 2
+              on_time_finish: false
+              gpu_composition: false
+              jank_type: 64
+              prediction_type: 1
+              input_latency_millis: 40.0
+              input_timeline_info {
+                input_event_id: 305419896
+                event_time_nanos: 35
+                expected_deadline_nanos: 56
+                is_janky: true
+                expected_surface_frame_token: 200
+              }
+            }
+          }
+        }
+        packet {
+          timestamp: 75
+          [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] {
+            frame_end {
+              cookie: 5
+            }
+          }
+        }
+        """),
+        query='''
+          SELECT
+            s.ts,
+            s.dur,
+            s.name AS input_slice_name,
+            extract_arg(s.arg_set_id, 'Input event ID') AS input_event_id,
+            extract_arg(s.arg_set_id, 'Surface frame token') AS surface_frame_token,
+            extract_arg(s.arg_set_id, 'Expected surface frame token') AS expected_token,
+            extract_arg(s.arg_set_id, 'Input Latency (ms)') AS input_latency_ms,
+            extract_arg(s.arg_set_id, 'Jank tag') AS jank_tag,
+            dst_track.name AS dst_track_name,
+            dst.name AS dst_slice_name,
+            extract_arg(dst.arg_set_id, 'input_timeline_info[0].input_event_id') AS dst_input_event_id
+          FROM slice s
+          JOIN process_track pt ON s.track_id = pt.id
+          JOIN flow f ON f.slice_out = s.id
+          JOIN slice dst ON f.slice_in = dst.id
+          JOIN process_track dst_track ON dst.track_id = dst_track.id
+          WHERE pt.name = 'Input Timeline'
+          ORDER BY s.ts, dst_track_name;
+        ''',
+        out=Csv("""
+          "ts","dur","input_slice_name","input_event_id","surface_frame_token","expected_token","input_latency_ms","jank_tag","dst_track_name","dst_slice_name","dst_input_event_id"
+          15,5,"0xdfb496be","0xdfb496be",100,100,22.000000,"No Jank","Actual Timeline","100","0xdfb496be"
+          25,16,"0xd4ffcf74","0xd4ffcf74",200,100,49.000000,"Self Jank","Actual Timeline","200","0xd4ffcf74"
+          25,16,"0xd4ffcf74","0xd4ffcf74",200,100,49.000000,"Self Jank","Expected Timeline","100","[NULL]"
+          35,22,"0x12345678","0x12345678",300,200,40.000000,"Self Jank","Actual Timeline","300","0x12345678"
+          35,22,"0x12345678","0x12345678",300,200,40.000000,"Self Jank","Expected Timeline","200","[NULL]"
+        """))
+
   # Video 4 Linux 2 related tests
   def test_v4l2_vidioc_slice(self):
     return DiffTestBlueprint(
