@@ -432,3 +432,133 @@ class Etw(TestSuite):
           750,0,"EndOperation","NT Status","[NULL]",5
         """),
     )
+
+  def test_stack_walk(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            incremental_state_cleared: true
+            interned_data {
+              function_names {
+                iid: 1
+                str: "ntoskrnl_func"
+              }
+              function_names {
+                iid: 2
+                str: "chrome_main"
+              }
+              mapping_paths {
+                iid: 1
+                str: "chrome.dll"
+              }
+              mappings {
+                iid: 1
+                path_string_ids: 1
+              }
+              frames {
+                iid: 1
+                function_name_id: 1
+                mapping_id: 1
+                rel_pc: 0x500
+              }
+              frames {
+                iid: 2
+                function_name_id: 2
+                mapping_id: 1
+                rel_pc: 0x1000
+              }
+              callstacks {
+                iid: 1
+                frame_ids: 1
+              }
+              callstacks {
+                iid: 2
+                frame_ids: 2
+              }
+            }
+            etw_events {
+              event {
+                timestamp: 100
+                cpu: 1
+                c_switch {
+                  old_thread_id: 10
+                  new_thread_id: 20
+                  old_thread_state: WAITING
+                }
+              }
+              event {
+                timestamp: 100
+                cpu: 1
+                thread_id: 10
+                stack_walk {
+                  callstack_iid: 1
+                }
+              }
+              event {
+                timestamp: 100
+                cpu: 2
+                thread_id: 10
+                stack_walk {
+                  callstack_iid: 2
+                }
+              }
+              event {
+                timestamp: 200
+                cpu: 3
+                thread_id: 30
+                file_io_create {
+                  irp_ptr: 12345
+                  file_object: 67890
+                  ttid: 30
+                  create_options: 1
+                  file_attributes: 2
+                  share_access: 3
+                  open_path: "C:/file.txt"
+                }
+              }
+              event {
+                timestamp: 200
+                cpu: 3
+                stack_walk {
+                  callstack_iid: 2
+                }
+              }
+              event {
+                timestamp: 400
+                cpu: 1
+                thread_id: 10
+                stack_walk {
+                  callstack_iid: 2
+                }
+              }
+            }
+          }
+        """),
+        query="""
+        SELECT
+          ss.ts,
+          ss.source,
+          t.tid,
+          c.cpu,
+          pf.name AS parent_frame_name,
+          f.name AS frame_name,
+          ss.name
+        FROM stack_sample ss
+        LEFT JOIN stack_sample_task_context tc ON tc.id = ss.task_context_id
+        LEFT JOIN thread t ON t.utid = tc.utid
+        LEFT JOIN stack_sample_execution_context ec ON ec.id = ss.execution_context_id
+        LEFT JOIN cpu c ON c.ucpu = ec.ucpu
+        LEFT JOIN stack_profile_callsite cs ON cs.id = ss.callsite_id
+        LEFT JOIN stack_profile_frame f ON f.id = cs.frame_id
+        LEFT JOIN stack_profile_callsite pcs ON pcs.id = cs.parent_id
+        LEFT JOIN stack_profile_frame pf ON pf.id = pcs.frame_id
+        ORDER BY ss.ts
+        """,
+        out=Csv("""
+          "ts","source","tid","cpu","parent_frame_name","frame_name","name"
+          100,"windows.etw",10,1,"chrome_main","ntoskrnl_func","CSWITCH"
+          200,"windows.etw",0,3,"[NULL]","chrome_main","FILE_IO"
+          400,"windows.etw",10,1,"[NULL]","chrome_main","[NULL]"
+        """),
+    )

@@ -625,7 +625,7 @@ PROFILER_SAMPLE_TABLE = Table(
         C(
             'callsite_id',
             CppOptional(CppTableId(STACK_PROFILE_CALLSITE_TABLE)),
-            cpp_access=CppAccess.READ,
+            cpp_access=CppAccess.READ_AND_LOW_PERF_WRITE,
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
         ),
         C('unwind_error', CppOptional(CppString())),
@@ -637,6 +637,7 @@ PROFILER_SAMPLE_TABLE = Table(
             cpp_access_duration=CppAccessDuration.POST_FINALIZATION,
             sql_access=SqlAccess.HIGH_PERF,
         ),
+        C('name', CppOptional(CppString())),
     ],
     tabledoc=TableDoc(
         doc='''The generic sampler table: one row per sample from any
@@ -674,6 +675,8 @@ PROFILER_SAMPLE_TABLE = Table(
             'counter_set_id':
                 '''References the set of counter values recorded at this
                    sample point in __intrinsic_profiler_counter_set.''',
+            'name':
+                '''An optional display name for the sample.''',
         }))
 
 CHROME_STACK_SAMPLE_EXTRAS_TABLE = Table(

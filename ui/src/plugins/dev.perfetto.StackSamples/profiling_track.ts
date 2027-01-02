@@ -32,7 +32,12 @@ import {
 import type {Trace} from '../../public/trace';
 import {SliceTrack} from '../../components/tracks/slice_track';
 import type {SourceDataset} from '../../trace_processor/dataset';
-import type {LONG, NUM, STR} from '../../trace_processor/query_result';
+import type {
+  LONG,
+  NUM,
+  STR,
+  STR_NULL,
+} from '../../trace_processor/query_result';
 
 /**
  * Configuration for creating a profiling track (CPU profile, perf samples, etc)
@@ -40,7 +45,8 @@ import type {LONG, NUM, STR} from '../../trace_processor/query_result';
 export interface ProfilingTrackConfig {
   /**
    * The SourceDataset that provides the profiling samples.
-   * Must have schema: {id: NUM, ts: LONG, callsiteId: NUM, category: NUM, mappingName: STR}
+   * Must have schema: {id: NUM, ts: LONG, callsiteId: NUM, category: NUM,
+   *                    mappingName: STR, name?: STR_NULL}
    */
   readonly dataset: SourceDataset<{
     id: typeof NUM;
@@ -48,6 +54,7 @@ export interface ProfilingTrackConfig {
     callsiteId: typeof NUM;
     category: typeof NUM;
     mappingName: typeof STR;
+    name?: typeof STR_NULL;
   }>;
 
   /**
@@ -120,7 +127,7 @@ export function createProfilingTrack(
     trace,
     uri,
     dataset: config.dataset,
-    sliceName: () => config.sliceName,
+    sliceName: (row) => row.name ?? config.sliceName,
     colorizer: (row) => sampleColorScheme(row.category, row.mappingName),
     detailsPanel: (row) => {
       const ts = Time.fromRaw(row.ts);

@@ -183,6 +183,7 @@ export function createStackSampleTrack(
             callsiteId: NUM,
             category: NUM,
             mappingName: STR,
+            name: STR_NULL,
           },
           src: `
             select
@@ -190,7 +191,8 @@ export function createStackSampleTrack(
               ss.ts,
               ss.callsite_id as callsiteId,
               coalesce(mp.category, 3) as category,
-              coalesce(mp.name, '') as mappingName
+              coalesce(mp.name, '') as mappingName,
+              ss.name as name
             from stack_sample ss
             left join stack_sample_task_context tc on tc.id = ss.task_context_id
             left join thread t on t.utid = tc.utid

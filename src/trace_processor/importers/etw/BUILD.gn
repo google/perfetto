@@ -43,6 +43,8 @@ source_set("full") {
     "etw_parser.h",
     "etw_tokenizer.cc",
     "etw_tokenizer.h",
+    "stack_walk_tracker.cc",
+    "stack_walk_tracker.h",
   ]
   deps = [
     ":minimal",
@@ -54,6 +56,7 @@ source_set("full") {
     "../../../protozero",
     "../../sorter",
     "../../storage",
+    "../../tables:tables_python",
     "../../types",
     "../common",
     "../common:parser_types",
