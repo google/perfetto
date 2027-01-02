@@ -672,5 +672,41 @@ TEST(ProtoGroupRewriterRandomTest, MatchesReferenceOnRandomPacketsAndSplits) {
   EXPECT_GT(rejections, 0u);
 }
 
+// Single-slice fast path must match the multi-slice general path byte-for-byte
+// on kMaxNestingDepth nested groups larger than 127 bytes.
+TEST(ProtoGroupRewriterSingleSliceTest, DeepLargeNestingMatchesGeneralPath) {
+  std::vector<uint8_t> input;
+  const size_t depth = ProtoGroupRewriter::kMaxNestingDepth;
+  for (size_t i = 0; i < depth; ++i) {
+    input.push_back(0x0b);  // field 1, start group
+  }
+  // 200-byte length-delimited leaf payload (field 2).
+  input.push_back(0x12);
+  input.push_back(0xc8);
+  input.push_back(0x01);
+  input.insert(input.end(), 200, 0x5a);
+  for (size_t i = 0; i < depth; ++i) {
+    input.push_back(0x04);  // proto-group end byte
+  }
+
+  ProtoGroupRewriter rewriter;
+  Slices single;
+  single.emplace_back(input.data(), input.size());
+  std::optional<Slice> fast_out;
+  ASSERT_EQ(rewriter.Rewrite(single, &fast_out), RewriteResult::kRewritten);
+  ASSERT_TRUE(fast_out.has_value());
+
+  const size_t split = input.size() / 2;
+  Slices multi;
+  multi.emplace_back(input.data(), split);
+  multi.emplace_back(input.data() + split, input.size() - split);
+  std::optional<Slice> general_out;
+  ASSERT_EQ(rewriter.Rewrite(multi, &general_out), RewriteResult::kRewritten);
+  ASSERT_TRUE(general_out.has_value());
+
+  ASSERT_EQ(fast_out->size, general_out->size);
+  EXPECT_EQ(memcmp(fast_out->start, general_out->start, fast_out->size), 0);
+}
+
 }  // namespace
 }  // namespace perfetto::tracing_v2
