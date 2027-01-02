@@ -13,7 +13,10 @@
 // limitations under the License.
 
 import {BigInteger, RSAKey} from 'jsbn-rsa';
+import {z} from 'zod';
 import {ensureExists, assertTrue} from '../../../../base/assert';
+import {getErrorMessage} from '../../../../base/errors';
+import {errResult, okResult, type Result} from '../../../../base/result';
 import {
   base64Decode,
   base64Encode,
@@ -42,16 +45,18 @@ const SIGNING_ASN1_PREFIX = [
 
 const R32 = BigInteger.ONE.shiftLeft(32); // 1 << 32
 
-interface ValidJsonWebKey {
-  n: string;
-  e: string;
-  d: string;
-  p: string;
-  q: string;
-  dp: string;
-  dq: string;
-  qi: string;
-}
+const VALID_JWK_SCHEMA = z.object({
+  n: z.string().min(1),
+  e: z.string().min(1),
+  d: z.string().min(1),
+  p: z.string().min(1),
+  q: z.string().min(1),
+  dp: z.string().min(1),
+  dq: z.string().min(1),
+  qi: z.string().min(1),
+});
+
+type ValidJsonWebKey = z.infer<typeof VALID_JWK_SCHEMA>;
 
 export class AdbKey {
   // We use this JsonWebKey to:
@@ -61,8 +66,45 @@ export class AdbKey {
   // from the device and deserialize)
   jwkPrivate: ValidJsonWebKey;
 
-  static deserialize(serializedKey: string): AdbKey {
-    return new AdbKey(JSON.parse(serializedKey));
+  static deserialize(serializedKey: string): Result<AdbKey> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(serializedKey);
+    } catch (err) {
+      return errResult(`Invalid ADB key JSON: ${getErrorMessage(err)}`);
+    }
+
+    const schemaRes = VALID_JWK_SCHEMA.safeParse(parsed);
+    if (!schemaRes.success) {
+      return errResult(`Invalid ADB key format: ${schemaRes.error.message}`);
+    }
+
+    const jwk = schemaRes.data;
+    try {
+      const nBytes = base64Decode(jwk.n);
+      if (byteArrayBitLength(nBytes) !== MODULUS_SIZE_BITS) {
+        return errResult(
+          `Invalid ADB key modulus size: expected ${MODULUS_SIZE_BITS} bits`,
+        );
+      }
+      for (const field of [
+        jwk.e,
+        jwk.d,
+        jwk.p,
+        jwk.q,
+        jwk.dp,
+        jwk.dq,
+        jwk.qi,
+      ]) {
+        if (byteArrayBitLength(base64Decode(field)) === 0) {
+          return errResult('Invalid ADB key: empty RSA parameter');
+        }
+      }
+    } catch (err) {
+      return errResult(`Invalid ADB key encoding: ${getErrorMessage(err)}`);
+    }
+
+    return okResult(new AdbKey(jwk));
   }
 
   private constructor(jwkPrivate: ValidJsonWebKey) {
@@ -77,10 +119,11 @@ export class AdbKey {
       ADB_WEB_CRYPTO_OPERATIONS,
     );
     const jwkPrivate = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
-    if (!isValidJsonWebKey(jwkPrivate)) {
+    const parsed = VALID_JWK_SCHEMA.safeParse(jwkPrivate);
+    if (!parsed.success) {
       throw new Error('Could not generate a valid ADB private key');
     }
-    return new AdbKey(jwkPrivate);
+    return new AdbKey(parsed.data);
   }
 
   // Perform an RSA signing operation for the ADB auth challenge.
@@ -167,17 +210,15 @@ export class AdbKey {
   }
 }
 
-function isValidJsonWebKey(key: JsonWebKey): key is ValidJsonWebKey {
-  return (
-    key.n !== undefined &&
-    key.e !== undefined &&
-    key.d !== undefined &&
-    key.p !== undefined &&
-    key.q !== undefined &&
-    key.dp !== undefined &&
-    key.dq !== undefined &&
-    key.qi !== undefined
-  );
+// Compute the bit length of an unsigned big-endian integer byte array.
+function byteArrayBitLength(bytes: Uint8Array): number {
+  let i = 0;
+  while (i < bytes.length && bytes[i] === 0) {
+    i++;
+  }
+  const first = bytes[i];
+  if (first === undefined) return 0;
+  return (bytes.length - i - 1) * 8 + (32 - Math.clz32(first));
 }
 
 // Convert a BigInteger to an array of a specified size in bytes.
