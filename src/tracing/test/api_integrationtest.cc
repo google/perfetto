@@ -8385,6 +8385,51 @@ TEST(PerfettoApiInitTest, AsyncSocketStartupTracing) {
   perfetto::Tracing::ResetForTesting();
   ResetCreateSocketFunction();
 }
+
+// Regression test: non-blocking SetupStartupTracing() without an on_setup
+// callback must still mark startup tracing as set up so DisposeConnection()
+// keeps the arbiter alive while startup TraceWriters are still active.
+TEST(PerfettoApiInitTest, NonBlockingStartupTracingDisconnectBeforeAdopt) {
+  ASSERT_FALSE(perfetto::Tracing::IsInitialized());
+  TracingInitArgs args;
+  args.backends = perfetto::kSystemBackend;
+  args.tracing_policy = g_test_tracing_policy;
+  perfetto::Tracing::Initialize(args);
+  perfetto::TrackEvent::Register();
+
+  perfetto::TraceConfig cfg;
+  cfg.set_duration_ms(500);
+  cfg.add_buffers()->set_size_kb(1024);
+  auto* ds_cfg = cfg.add_data_sources()->mutable_config();
+  ds_cfg->set_name("track_event");
+
+  perfetto::protos::gen::TrackEventConfig te_cfg;
+  te_cfg.add_disabled_categories("*");
+  te_cfg.add_enabled_categories("test");
+  ds_cfg->set_track_event_config_raw(te_cfg.SerializeAsString());
+
+  perfetto::Tracing::SetupStartupTracingOpts opts;
+  opts.backend = perfetto::kSystemBackend;
+  auto session = perfetto::Tracing::SetupStartupTracing(cfg, std::move(opts));
+  while (!TRACE_EVENT_CATEGORY_ENABLED("test")) {
+    std::this_thread::yield();
+  }
+
+  WaitableTestEvent traced;
+  WaitableTestEvent allow_exit;
+  std::thread t([&] {
+    TRACE_EVENT_BEGIN("test", "Event");
+    traced.Notify();
+    allow_exit.Wait();
+  });
+  traced.Wait();
+
+  session->AbortBlocking();
+  session.reset();
+  perfetto::Tracing::ResetForTesting();
+  allow_exit.Notify();
+  t.join();
+}
 #endif  // !PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
 
 struct BackendTypeAsString {
