@@ -18,10 +18,12 @@
 
 #include <stddef.h>
 
+#include <algorithm>
+#include <array>
 #include <cinttypes>
+#include <iterator>
 
 #include "perfetto/base/logging.h"
-#include "perfetto/ext/base/utils.h"
 #include "perfetto/protozero/proto_utils.h"
 
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
@@ -30,9 +32,10 @@ namespace perfetto {
 
 namespace {
 
+using MaskWord = uint64_t;
 using protozero::proto_utils::ProtoWireType;
 
-const uint32_t kReservedFieldIds[] = {
+constexpr uint32_t kReservedFieldIds[] = {
     protos::pbzero::TracePacket::kTrustedUidFieldNumber,
     protos::pbzero::TracePacket::kTrustedPacketSequenceIdFieldNumber,
     protos::pbzero::TracePacket::kTraceConfigFieldNumber,
@@ -51,8 +54,36 @@ const uint32_t kReservedFieldIds[] = {
     protos::pbzero::TracePacket::kTriggerFieldNumber,
 };
 
+constexpr uint32_t kMaxReservedFieldId =
+    *std::max_element(std::begin(kReservedFieldIds),
+                      std::end(kReservedFieldIds));
+constexpr size_t kBitsPerWord = sizeof(MaskWord) * 8;
+constexpr size_t kReservedMaskWords = (kMaxReservedFieldId / kBitsPerWord) + 1;
+
+static_assert(kReservedMaskWords <= 16,
+              "kReservedFieldIds contains an unexpectedly large field ID");
+
+constexpr std::array<MaskWord, kReservedMaskWords> MakeReservedFieldMask() {
+  std::array<MaskWord, kReservedMaskWords> mask{};
+  for (uint32_t id : kReservedFieldIds) {
+    mask[id / kBitsPerWord] |= MaskWord{1} << (id % kBitsPerWord);
+  }
+  return mask;
+}
+
+constexpr auto kReservedFieldMask = MakeReservedFieldMask();
+
+bool IsReservedFieldId(uint32_t field_id) {
+  if (field_id > kMaxReservedFieldId) {
+    return false;
+  }
+  const size_t word_idx = field_id / kBitsPerWord;
+  const size_t bit_off = field_id % kBitsPerWord;
+  return (kReservedFieldMask[word_idx] & (MaskWord{1} << bit_off)) != 0;
+}
+
 // This translation unit is quite subtle and perf-sensitive. Remember to check
-// BM_PacketStreamValidator in perfetto_benchmarks when making changes.
+// BM_PacketStreamValidator_* in perfetto_benchmarks when making changes.
 
 // Checks that a packet, spread over several slices, is well-formed and doesn't
 // contain reserved top-level fields.
@@ -99,11 +130,9 @@ class ProtoFieldParserFSM {
         uint64_t field_type = varint & 7;  // 7 = 0..0111
         auto field_id = static_cast<uint32_t>(varint >> 3);
         // Check if the field id is reserved, go into an error state if it is.
-        for (size_t i = 0; i < base::ArraySize(kReservedFieldIds); ++i) {
-          if (field_id == kReservedFieldIds[i]) {
-            state_ = kWroteReservedField;
-            return 0;
-          }
+        if (IsReservedFieldId(field_id)) {
+          state_ = kWroteReservedField;
+          return 0;
         }
         // The field type is legit, now check it's well formed and within
         // boundaries.
@@ -179,17 +208,26 @@ class ProtoFieldParserFSM {
 // static
 bool PacketStreamValidator::Validate(const Slices& slices) {
   ProtoFieldParserFSM parser;
+  // Payload bytes still to skip from a field that started in an earlier slice.
   size_t skip_bytes = 0;
   for (const Slice& slice : slices) {
-    for (size_t i = 0; i < slice.size;) {
-      const size_t skip_bytes_cur_slice = std::min(skip_bytes, slice.size - i);
-      if (skip_bytes_cur_slice > 0) {
-        i += skip_bytes_cur_slice;
-        skip_bytes -= skip_bytes_cur_slice;
-      } else {
-        uint8_t octet = *(reinterpret_cast<const uint8_t*>(slice.start) + i);
-        skip_bytes = parser.Push(octet);
-        i++;
+    const auto* data = static_cast<const uint8_t*>(slice.start);
+    const size_t size = slice.size;
+    if (skip_bytes >= size) {
+      skip_bytes -= size;
+      continue;
+    }
+    size_t i = skip_bytes;
+    skip_bytes = 0;
+    while (i < size) {
+      const size_t field_skip = parser.Push(data[i++]);
+      if (field_skip > 0) {
+        const size_t skip_in_slice = std::min(field_skip, size - i);
+        i += skip_in_slice;
+        skip_bytes = field_skip - skip_in_slice;
+        if (skip_bytes > 0) {
+          break;
+        }
       }
     }
   }
