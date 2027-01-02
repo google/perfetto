@@ -1226,9 +1226,9 @@ bool TraceBufferV2::CopyChunkV2Untrusted(
     const size_t frag_size = fragments[i].size;
     if ((frag_size && !fragments[i].data) || frag_size > TBChunk::kMaxSize)
       return reject_abi_violation();
-    uint8_t varint[3];  // A varint up to TBChunk::kMaxSize takes 3 bytes.
-    const size_t varint_size = static_cast<size_t>(
-        proto_utils::WriteVarInt(frag_size, varint) - varint);
+    // A varint up to TBChunk::kMaxSize (65535) takes 1, 2, or 3 bytes.
+    const size_t varint_size =
+        frag_size < 0x80 ? 1u : (frag_size < 0x4000 ? 2u : 3u);
     total_payload += varint_size + frag_size;
     if (total_payload > TBChunk::kMaxSize)
       return reject_abi_violation();
