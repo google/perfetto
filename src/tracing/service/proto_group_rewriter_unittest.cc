@@ -22,6 +22,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "perfetto/ext/tracing/core/slice.h"
@@ -81,16 +82,31 @@ enum class Split {
   kThirds,     // Up to three nonempty slices.
 };
 
-// Runs each case on each kind of split.
-class ProtoGroupRewriterTest : public testing::TestWithParam<Split> {
+enum class OutputMode {
+  kOwned,
+  kScratch,
+};
+
+// Runs each case on each kind of split and output mode.
+class ProtoGroupRewriterTest
+    : public testing::TestWithParam<std::tuple<Split, OutputMode>> {
  protected:
+  Split split() const { return std::get<0>(GetParam()); }
+  OutputMode output_mode() const { return std::get<1>(GetParam()); }
+
+  RewriteResult Run(const Slices& slices, std::optional<Slice>* output) {
+    return output_mode() == OutputMode::kScratch
+               ? rewriter_.RewriteIntoScratch(slices, output)
+               : rewriter_.Rewrite(slices, output);
+  }
+
   // Rewrites |in|. Copy the output bytes to |*out| if a slice is returned.
   // Only kRewritten may set the output slice.
   RewriteResult Rewrite(const std::vector<uint8_t>& in,
                         std::vector<uint8_t>* out) {
-    std::vector<Slice> slices = SplitInput(in, GetParam());
+    std::vector<Slice> slices = SplitInput(in, split());
     std::optional<Slice> output;
-    const RewriteResult result = rewriter_.Rewrite(slices, &output);
+    const RewriteResult result = Run(slices, &output);
     out->clear();
     EXPECT_EQ(output.has_value(), result == RewriteResult::kRewritten);
     if (output) {
@@ -133,17 +149,25 @@ class ProtoGroupRewriterTest : public testing::TestWithParam<Split> {
 INSTANTIATE_TEST_SUITE_P(
     All,
     ProtoGroupRewriterTest,
-    testing::Values(Split::kWhole, Split::kEveryByte, Split::kThirds),
+    testing::Combine(
+        testing::Values(Split::kWhole, Split::kEveryByte, Split::kThirds),
+        testing::Values(OutputMode::kOwned, OutputMode::kScratch)),
     [](const testing::TestParamInfo<ProtoGroupRewriterTest::ParamType>& info) {
-      switch (info.param) {
+      std::string name;
+      switch (std::get<0>(info.param)) {
         case Split::kWhole:
-          return std::string("Whole");
+          name = "Whole";
+          break;
         case Split::kEveryByte:
-          return std::string("EveryByte");
+          name = "EveryByte";
+          break;
         case Split::kThirds:
-          return std::string("Thirds");
+          name = "Thirds";
+          break;
       }
-      return std::string();
+      name += std::get<1>(info.param) == OutputMode::kScratch ? "_Scratch"
+                                                              : "_Owned";
+      return name;
     });
 
 // ---------------------------------------------------------------------------
@@ -437,19 +461,20 @@ TEST_P(ProtoGroupRewriterTest, RejectedPacketLeavesOutputUnset) {
   // Write one group, then reject a truncated varint in the next group.
   const std::vector<uint8_t> in =
       Bytes({0x0b, 0x08, 0x01, 0x04, 0x13, 0x18, 0x80});
-  const std::vector<Slice> slices = SplitInput(in, GetParam());
+  const std::vector<Slice> slices = SplitInput(in, split());
   std::optional<Slice> output;
-  EXPECT_EQ(rewriter_.Rewrite(slices, &output), RewriteResult::kMalformedInput);
+  EXPECT_EQ(Run(slices, &output), RewriteResult::kMalformedInput);
   EXPECT_FALSE(output.has_value());
 }
 
 TEST_P(ProtoGroupRewriterTest, ExistingOutputIsPreserved) {
   const std::vector<uint8_t> group = Bytes({0x0b, 0x08, 0x01, 0x04});
   std::optional<Slice> output;
-  ASSERT_EQ(rewriter_.Rewrite(SplitInput(group, GetParam()), &output),
+  ASSERT_EQ(Run(SplitInput(group, split()), &output),
             RewriteResult::kRewritten);
   ASSERT_TRUE(output.has_value());
   const void* const original_start = output->start;
+  const size_t original_size = output->size;
   const std::vector<uint8_t> expected = Bytes({0x0a, 0x02, 0x08, 0x01});
 
   const struct {
@@ -464,12 +489,15 @@ TEST_P(ProtoGroupRewriterTest, ExistingOutputIsPreserved) {
   };
   for (const auto& test : cases) {
     SCOPED_TRACE(testing::PrintToString(test.input));
-    EXPECT_EQ(rewriter_.Rewrite(SplitInput(test.input, GetParam()), &output),
-              test.result);
+    EXPECT_EQ(Run(SplitInput(test.input, split()), &output), test.result);
     ASSERT_TRUE(output.has_value());
     EXPECT_EQ(output->start, original_start);
-    const auto* begin = static_cast<const uint8_t*>(output->start);
-    EXPECT_EQ(std::vector<uint8_t>(begin, begin + output->size), expected);
+    EXPECT_EQ(output->size, original_size);
+    // Subsequent scratch calls may overwrite the underlying buffer bytes.
+    if (output_mode() == OutputMode::kOwned) {
+      const auto* begin = static_cast<const uint8_t*>(output->start);
+      EXPECT_EQ(std::vector<uint8_t>(begin, begin + output->size), expected);
+    }
   }
 }
 
@@ -706,6 +734,72 @@ TEST(ProtoGroupRewriterSingleSliceTest, DeepLargeNestingMatchesGeneralPath) {
 
   ASSERT_EQ(fast_out->size, general_out->size);
   EXPECT_EQ(memcmp(fast_out->start, general_out->start, fast_out->size), 0);
+}
+
+TEST(ProtoGroupRewriterScratchTest, ReusesBufferAndOwnsLargeOutput) {
+  ProtoGroupRewriter rewriter;
+
+  const std::vector<uint8_t> small_a = Bytes({0x0b, 0x08, 0x01, 0x04});
+  const std::vector<uint8_t> small_b = Bytes({0x0b, 0x08, 0x02, 0x04});
+  Slices slices_a;
+  slices_a.emplace_back(small_a.data(), small_a.size());
+  Slices slices_b;
+  slices_b.emplace_back(small_b.data(), small_b.size());
+
+  std::optional<Slice> out_a;
+  ASSERT_EQ(rewriter.RewriteIntoScratch(slices_a, &out_a),
+            RewriteResult::kRewritten);
+  ASSERT_TRUE(out_a.has_value());
+  const void* const scratch_ptr = out_a->start;
+  EXPECT_EQ(std::vector<uint8_t>(
+                static_cast<const uint8_t*>(out_a->start),
+                static_cast<const uint8_t*>(out_a->start) + out_a->size),
+            Bytes({0x0a, 0x02, 0x08, 0x01}));
+
+  std::optional<Slice> out_b;
+  ASSERT_EQ(rewriter.RewriteIntoScratch(slices_b, &out_b),
+            RewriteResult::kRewritten);
+  ASSERT_TRUE(out_b.has_value());
+  EXPECT_EQ(out_b->start, scratch_ptr);
+  EXPECT_EQ(std::vector<uint8_t>(
+                static_cast<const uint8_t*>(out_b->start),
+                static_cast<const uint8_t*>(out_b->start) + out_b->size),
+            Bytes({0x0a, 0x02, 0x08, 0x02}));
+
+  // Exceed kMaxScratchInputSize so the rewriter returns an owned slice.
+  std::vector<uint8_t> large = {0x0b, 0x12};
+  uint8_t len_buf[10];
+  const size_t payload_size = ProtoGroupRewriter::kMaxScratchInputSize;
+  uint8_t* len_end = protozero::proto_utils::WriteVarInt(payload_size, len_buf);
+  large.insert(large.end(), len_buf, len_end);
+  large.insert(large.end(), payload_size, 0x42);
+  large.push_back(0x04);
+  ASSERT_GT(large.size(), ProtoGroupRewriter::kMaxScratchInputSize);
+
+  std::vector<uint8_t> expected_large;
+  ASSERT_EQ(ReferenceRewriteForTesting(large, &expected_large),
+            RewriteResult::kRewritten);
+
+  Slices large_slices;
+  large_slices.emplace_back(large.data(), large.size());
+  std::optional<Slice> out_large;
+  ASSERT_EQ(rewriter.RewriteIntoScratch(large_slices, &out_large),
+            RewriteResult::kRewritten);
+  ASSERT_TRUE(out_large.has_value());
+  EXPECT_NE(out_large->start, scratch_ptr);
+  EXPECT_EQ(out_large->size, expected_large.size());
+  EXPECT_EQ(memcmp(out_large->start, expected_large.data(), out_large->size),
+            0);
+
+  // Subsequent small scratch rewrite remains valid.
+  std::optional<Slice> out_after;
+  ASSERT_EQ(rewriter.RewriteIntoScratch(slices_a, &out_after),
+            RewriteResult::kRewritten);
+  ASSERT_TRUE(out_after.has_value());
+  EXPECT_EQ(std::vector<uint8_t>(static_cast<const uint8_t*>(out_after->start),
+                                 static_cast<const uint8_t*>(out_after->start) +
+                                     out_after->size),
+            Bytes({0x0a, 0x02, 0x08, 0x01}));
 }
 
 }  // namespace

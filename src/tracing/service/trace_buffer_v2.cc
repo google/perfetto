@@ -657,6 +657,16 @@ bool TraceBufferV2::ReadNextTracePacket(
     TracePacket* out_packet,
     PacketSequenceProperties* sequence_properties,
     uint32_t* previous_packet_on_sequence_dropped) {
+  return ReadNextTracePacketInternal(out_packet, sequence_properties,
+                                     previous_packet_on_sequence_dropped,
+                                     RewriteOutputMode::kOwned);
+}
+
+bool TraceBufferV2::ReadNextTracePacketInternal(
+    TracePacket* out_packet,
+    PacketSequenceProperties* sequence_properties,
+    uint32_t* previous_packet_on_sequence_dropped,
+    RewriteOutputMode rewrite_output_mode) {
   *sequence_properties = {0, ClientIdentity(), 0};
   *previous_packet_on_sequence_dropped = 0;
 
@@ -699,7 +709,8 @@ bool TraceBufferV2::ReadNextTracePacket(
           if (out_packet->size() == 0)
             continue;  // Skip empty fragments.
 
-          if (PERFETTO_UNLIKELY(!RewriteProtoGroupPacket(out_packet))) {
+          if (PERFETTO_UNLIKELY(
+                  !RewriteProtoGroupPacket(out_packet, rewrite_output_mode))) {
             out_packet->Clear();
             s.AddDataLoss(DataLossReason::DATA_LOSS_CHUNK_CORRUPTED);
             continue;
@@ -843,18 +854,24 @@ void TraceBufferV2::MaybeCompact() {
   stats_.set_compactions(stats_.compactions() + 1);
 }
 
-bool TraceBufferV2::RewriteProtoGroupPacket(TracePacket* packet) {
+bool TraceBufferV2::RewriteProtoGroupPacket(
+    TracePacket* packet,
+    RewriteOutputMode rewrite_output_mode) {
   PERFETTO_DCHECK(packet->size() > 0);
 
   // The packet's slices point into TBChunks. The rewriter reads them in
-  // place, and writes the output into one slice that the packet owns.
+  // place, and writes the output into one slice.
   //
   // TODO(sashwinbalaji): Allocate the rewritten packets from an arena owned by
-  // the read batch. Today each rewritten packet is one heap allocation.
-  // Readers use packets in batches (an IPC reply or a file write) and drop
-  // them together, so one arena per batch fits their lifetime.
+  // the read batch for the kOwned path. Today each owned rewrite is one heap
+  // allocation. Readers use packets in batches (an IPC reply or a file write)
+  // and drop them together, so one arena per batch fits their lifetime.
   std::optional<Slice> rewritten;
-  switch (rewriter_.Rewrite(packet->slices(), &rewritten)) {
+  const tracing_v2::RewriteResult result =
+      rewrite_output_mode == RewriteOutputMode::kScratch
+          ? rewriter_.RewriteIntoScratch(packet->slices(), &rewritten)
+          : rewriter_.Rewrite(packet->slices(), &rewritten);
+  switch (result) {
     case tracing_v2::RewriteResult::kRewritten:
       break;
     case tracing_v2::RewriteResult::kUnchanged:
