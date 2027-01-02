@@ -820,13 +820,12 @@ void TraceBufferV2::MaybeCompact() {
   wr_ = dst;
   used_size_ = dst;
 
-  // Bytes beyond |old_used_size| are zero from allocation or earlier
-  // compactions.
-  // Clear [dst, old_used_size) on each compaction so the unused tail stays zero
-  // even when used_size_ shrinks.
-  // ReadNextTracePacket() visits offset 0 even when the buffer is empty and so
-  // if dst == 0, this also leaves the empty padding chunk that it needs.
-  memset(begin() + dst, 0, old_used_size - dst);
+  // ReadNextTracePacket() visits offset 0 even when the buffer is empty, so
+  // when dst == 0 leave an empty padding TBChunk header at offset 0. Readers
+  // stop at |used_size_|, so bytes in [used_size_, size_) are not read.
+  if (dst == 0 && old_used_size > 0) {
+    memset(begin(), 0, sizeof(TBChunk));
+  }
 
   const size_t spare_size =
       std::min(old_used_size / kSpareCapacityDivisor, size_ - old_used_size);

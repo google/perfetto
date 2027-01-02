@@ -480,7 +480,8 @@ class TraceBufferV2 : public TraceBuffer {
       uint32_t* previous_packet_on_sequence_dropped) override;
 
   // Compacts the buffer by moving live chunks to the front in ring order.
-  // It clears the unused tail and retains pages for the old |used_size_| plus
+  // If no live chunk remains, it zeroes the padding header at offset 0.
+  // It retains pages for the old |used_size_| plus
   // 1/|kSpareCapacityDivisor| of it, capped at the buffer size.
   // It advises the OS to release the whole pages after that range.
   // If live chunks are on both sides of the write cursor, it skips compaction.
@@ -608,7 +609,8 @@ class TraceBufferV2 : public TraceBuffer {
   // High watermark of the written bytes (<= |size_|).
   // Writes increase it until the write cursor wraps around, and MaybeCompact()
   // sets it to the total size of the remaining chunks.
-  // Reads and overwrites stop here, and [used_size_, size_) is zero-filled.
+  // Reads and overwrites stop here. After MaybeCompact(), [used_size_, size_)
+  // may hold stale bytes (except offset 0, zeroed when used_size_ == 0).
   size_t used_size_ = 0;
 
   // Where the last madvise in MaybeCompact() began.

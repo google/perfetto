@@ -86,10 +86,12 @@ class TraceBufferV2Test : public testing::Test {
 
   void TearDown() override {
     // Test that the used_size() logic works and that all the data after that
-    // is zero-filled.
+    // is zero-filled when compaction has not shrunk used_size_.
     if (trace_buffer_) {
       ASSERT_LE(trace_buffer_->used_size(), trace_buffer_->size());
-      ASSERT_TRUE(IsUnusedTailZero());
+      if (trace_buffer_->stats().compactions() == 0) {
+        ASSERT_TRUE(IsUnusedTailZero());
+      }
     }
   }
 
@@ -5311,33 +5313,54 @@ TEST_F(TraceBufferV2Test, Compaction_RetainsPagesForNextWriteCycle) {
 #endif
 }
 
-// Smaller write cycles must leave the entire unused tail zero.
-TEST_F(TraceBufferV2Test, Compaction_ClearsTailAsUsedSizeShrinks) {
-  ResetBuffer(128 * 1024);
-  // An incomplete packet keeps the first chunk live across compactions.
+// Smaller write cycles leave stale bytes beyond used_size_. Partial writes
+// over that tail and a subsequent wrap must not read back stale chunks.
+TEST_F(TraceBufferV2Test, Compaction_ShrinksUsedSizeAndReusesTail) {
+  ResetBuffer(16 * 1024);
+  // Keep one incomplete chunk live at offset 0 so used_size_ stays at 64.
   CreateChunk(ProducerID(1), WriterID(2), ChunkID(0))
       .AddPacket(64 - 16, 'b', kContOnNextChunk)
       .CopyIntoTraceBuffer();
   ChunkID chunk_id = 0;
-  for (ChunkID num_chunks : {20u, 5u, 1u}) {
-    SCOPED_TRACE(num_chunks);
-    for (ChunkID i = 0; i < num_chunks; ++i) {
-      CreateChunk(ProducerID(1), WriterID(1), chunk_id++)
-          .AddPacket(4 * 1024 - 16, 'a')
-          .CopyIntoTraceBuffer();
-    }
-    trace_buffer()->BeginRead();
-    for (ChunkID i = 0; i < num_chunks; ++i) {
-      ASSERT_THAT(ReadPacket(),
-                  ElementsAre(FakePacketFragment(4 * 1024 - 16, 'a')));
-    }
-    ASSERT_THAT(ReadPacket(), IsEmpty());
-    trace_buffer()->MaybeCompact();
-    ASSERT_EQ(64u, trace_buffer()->used_size());
-    ASSERT_TRUE(IsUnusedTailZero());
+  // Write 3 x 4 KiB valid-checksum chunks, read them, and compact so stale
+  // chunks remain past used_size_ (64 bytes).
+  for (ChunkID i = 0; i < 3; ++i) {
+    CreateChunk(ProducerID(1), WriterID(1), chunk_id++)
+        .AddPacket(4 * 1024 - 16, 'a')
+        .CopyIntoTraceBuffer();
   }
+  trace_buffer()->BeginRead();
+  for (ChunkID i = 0; i < 3; ++i) {
+    ASSERT_THAT(ReadPacket(),
+                ElementsAre(FakePacketFragment(4 * 1024 - 16, 'a')));
+  }
+  ASSERT_THAT(ReadPacket(), IsEmpty());
+  trace_buffer()->MaybeCompact();
+  ASSERT_EQ(64u, trace_buffer()->used_size());
 
-  EXPECT_EQ(0u, trace_buffer()->stats().write_wrap_count());
+  // Overwrite only part of the stale tail, then read back and verify nothing
+  // extra appears.
+  CreateChunk(ProducerID(1), WriterID(1), chunk_id++)
+      .AddPacket(4 * 1024 - 16, 'c')
+      .CopyIntoTraceBuffer();
+  trace_buffer()->BeginRead();
+  ASSERT_THAT(ReadPacket(),
+              ElementsAre(FakePacketFragment(4 * 1024 - 16, 'c')));
+  ASSERT_THAT(ReadPacket(), IsEmpty());
+
+  // Write enough to wrap past the buffer end and verify exact readback.
+  for (ChunkID i = 0; i < 4; ++i) {
+    CreateChunk(ProducerID(1), WriterID(1), chunk_id++)
+        .AddPacket(4 * 1024 - 16, 'd')
+        .CopyIntoTraceBuffer();
+  }
+  EXPECT_GT(trace_buffer()->stats().write_wrap_count(), 0u);
+  trace_buffer()->BeginRead();
+  for (ChunkID i = 0; i < 3; ++i) {
+    ASSERT_THAT(ReadPacket(),
+                ElementsAre(FakePacketFragment(4 * 1024 - 16, 'd')));
+  }
+  ASSERT_THAT(ReadPacket(), IsEmpty());
 }
 
 // After compaction, the buffer fills and the write cursor wraps again,
