@@ -47,6 +47,7 @@ import {registerSkillTools, skillsPromptSection} from './skill_tools';
 import {SYSTEM_PROMPT} from './system_prompt';
 import {registerTimelineTools} from './timeline_tools';
 import {ToolRegistry} from './tools';
+import {PostMessageBridge, type TraceState} from './postmessage_bridge';
 import {registerWebMCPTools} from './webmcp';
 
 const SIDE_PANEL_URI = 'dev.perfetto.Intelletto#Chat';
@@ -89,6 +90,10 @@ export default class IntellettoPlugin
   // Supplies trace-scoped tools and context providers.
   private static activeInstance?: IntellettoPlugin;
 
+  // App-scoped postMessage bridge so trusted embedders/openers can discover
+  // and invoke Intelletto tools and inspect context.
+  private static postMessageBridge?: PostMessageBridge;
+
   // Fallback registries used when no trace is loaded.
   private static readonly emptyTools = new ToolRegistry();
   private static appContext = new ContextRegistry();
@@ -103,6 +108,18 @@ export default class IntellettoPlugin
     return (
       IntellettoPlugin.activeInstance?.context ?? IntellettoPlugin.appContext
     );
+  }
+
+  private static getTraceState(): TraceState {
+    const active = IntellettoPlugin.activeInstance;
+    if (active === undefined) {
+      return {hasTrace: false, traceReady: false};
+    }
+    return {
+      hasTrace: true,
+      traceReady: active.traceReady,
+      traceTitle: active.trace.traceInfo.traceTitle || undefined,
+    };
   }
 
   private static getOrCreateSession(
@@ -157,6 +174,13 @@ export default class IntellettoPlugin
     );
     IntellettoPlugin.appContext = new ContextRegistry();
     registerAppContextProviders(IntellettoPlugin.appContext, app);
+
+    IntellettoPlugin.postMessageBridge?.[Symbol.dispose]();
+    IntellettoPlugin.postMessageBridge = new PostMessageBridge({
+      getTools: () => IntellettoPlugin.getActiveTools(),
+      getContext: () => IntellettoPlugin.getActiveContext(),
+      getTraceState: () => IntellettoPlugin.getTraceState(),
+    });
 
     // App-scoped chat side panel so Intelletto stays available before a trace
     // is loaded and persists across trace switches. Tools and context are
@@ -308,6 +332,9 @@ export default class IntellettoPlugin
   // panel samples it for the context strip and the prompt.
   private readonly context = new ContextRegistry();
 
+  // True once all plugins have finished onTraceLoad (trace.onTraceReady fired).
+  private traceReady = false;
+
   constructor(private readonly trace: Trace) {
     registerCoreTools(this.tools, this.trace);
     registerTimelineTools(this.tools, this.trace);
@@ -326,6 +353,7 @@ export default class IntellettoPlugin
           IntellettoPlugin.session.cancel();
         }
         IntellettoPlugin.activeInstance = undefined;
+        IntellettoPlugin.postMessageBridge?.notifyStateChanged();
       }
     });
   }
@@ -356,6 +384,22 @@ export default class IntellettoPlugin
     // and call them. No-ops gracefully when the API is not available.
     const webmcpController = registerWebMCPTools(this.tools);
     trace.trash.defer(() => webmcpController?.abort());
+
+    const toolListener = this.tools.addToolRegisteredListener(() => {
+      if (IntellettoPlugin.activeInstance === this) {
+        IntellettoPlugin.postMessageBridge?.notifyStateChanged();
+      }
+    });
+    trace.trash.defer(() => toolListener[Symbol.dispose]());
+
+    trace.onTraceReady.addListener(() => {
+      this.traceReady = true;
+      if (IntellettoPlugin.activeInstance === this) {
+        IntellettoPlugin.postMessageBridge?.notifyStateChanged();
+      }
+    });
+
+    IntellettoPlugin.postMessageBridge?.notifyStateChanged();
   }
 }
 

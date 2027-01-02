@@ -38,11 +38,12 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import urllib.request
-from typing import Optional
+from typing import Optional, Tuple
 
 REPO = 'google/perfetto'
 DEFAULT_BRANCH = 'ai-agents'
@@ -68,11 +69,14 @@ AGENT_TARGETS = {
     'codex': '.codex',
     'opencode': os.path.join('.config', 'opencode'),
     'antigravity': '.antigravity',
+    'jetski': os.path.join('.gemini', 'config', 'plugins', 'perfetto'),
     'pi': '.agents',
 }
 
 # The single skill the bundle ships and the only thing this installer manages.
 SKILL_NAME = 'perfetto'
+UI_MCP_SERVER_NAME = 'perfetto-ui'
+UI_MCP_BIN_NAME = 'perfetto_ui_mcp'
 
 # Agents that discover skills through skills/index.json. We only write that file
 # for them; other agents load skills/<name>/SKILL.md directly and never need it.
@@ -205,8 +209,82 @@ def _refresh_index(dst_skills: str) -> None:
     f.write(json.dumps({'skills': merged}, indent=2) + '\n')
 
 
-def install(extracted: str, target: str, agent: Optional[str],
-            assume_yes: bool) -> None:
+def _register_ui_mcp(agent: Optional[str], target: str, mcp_script: str,
+                     ui_origin: Optional[str]) -> bool:
+  """Register the bundled perfetto-ui MCP server for supported agents.
+
+  Returns True if registration succeeded automatically, False if the user should
+  register it manually.
+  """
+  env_map = {'PERFETTO_UI_ORIGIN': ui_origin} if ui_origin else {}
+
+  if agent == 'jetski':
+    plugin_json = {
+        'name': SKILL_NAME,
+        'displayName': 'Perfetto',
+        'description':
+            'Perfetto trace analysis skill, trace_processor, and live '
+            'Perfetto UI MCP bridge.',
+        'version': DEFAULT_VERSION.lstrip('v') or '0.1.0',
+    }
+    with open(os.path.join(target, 'plugin.json'), 'w') as f:
+      f.write(json.dumps(plugin_json, indent=2) + '\n')
+    server_entry = {
+        'command': 'python3',
+        'args': [mcp_script],
+    }
+    if env_map:
+      server_entry['env'] = env_map
+    with open(os.path.join(target, 'mcp_config.json'), 'w') as f:
+      f.write(
+          json.dumps({'mcpServers': {
+              UI_MCP_SERVER_NAME: server_entry
+          }},
+                     indent=2) + '\n')
+    print(f'Registered {UI_MCP_SERVER_NAME} MCP server in Jetski plugin '
+          f'({target}).')
+    return True
+
+  if agent == 'claude' and shutil.which('claude'):
+    subprocess.run(
+        ['claude', 'mcp', 'remove', '-s', 'user', UI_MCP_SERVER_NAME],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    cmd = ['claude', 'mcp', 'add', '-s', 'user', UI_MCP_SERVER_NAME]
+    for k, v in env_map.items():
+      cmd += ['-e', f'{k}={v}']
+    cmd += ['--', 'python3', mcp_script]
+    subprocess.check_call(cmd)
+    print(f'Registered {UI_MCP_SERVER_NAME} MCP server in Claude Code '
+          '(user scope).')
+    return True
+
+  if agent == 'codex' and shutil.which('codex'):
+    subprocess.run(
+        ['codex', 'mcp', 'remove', UI_MCP_SERVER_NAME],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    cmd = ['codex', 'mcp', 'add', UI_MCP_SERVER_NAME]
+    for k, v in env_map.items():
+      cmd += ['--env', f'{k}={v}']
+    cmd += ['--', 'python3', mcp_script]
+    subprocess.check_call(cmd)
+    print(f'Registered {UI_MCP_SERVER_NAME} MCP server in Codex.')
+    return True
+
+  return False
+
+
+def install(extracted: str,
+            target: str,
+            agent: Optional[str],
+            assume_yes: bool,
+            register_mcp: bool = True,
+            ui_origin: Optional[str] = None) -> Tuple[Optional[str], bool]:
   src_skill = os.path.join(extracted, 'plugins', 'perfetto', 'skills',
                            SKILL_NAME)
   if not os.path.isdir(src_skill):
@@ -230,7 +308,7 @@ def install(extracted: str, target: str, agent: Optional[str],
             f'the replacement; re-run with --yes to replace it.')
       if not confirmed:
         print('Aborted: left the existing Perfetto skill untouched.')
-        return
+        return None, False
     shutil.rmtree(dst_skill)
   shutil.copytree(src_skill, dst_skill)
 
@@ -241,9 +319,9 @@ def install(extracted: str, target: str, agent: Optional[str],
       os.path.join(dst_skills, 'index.json')):
     _refresh_index(dst_skills)
 
-  # Convenience copy of the wrapper at <target>/bin so users can put it on
-  # PATH. The canonical copy lives inside the skill (bin/trace_processor),
-  # which is what the skill's $SKILL_ROOT-based instructions use.
+  # Convenience copy of the wrappers at <target>/bin so users can put them on
+  # PATH. The canonical copies live inside the skill (bin/), which is what the
+  # skill's $SKILL_ROOT-based instructions use.
   src_tp = os.path.join(dst_skill, 'bin', 'trace_processor')
   if not os.path.isfile(src_tp):
     err(f'branch is missing skills/{SKILL_NAME}/bin/trace_processor '
@@ -252,19 +330,37 @@ def install(extracted: str, target: str, agent: Optional[str],
   shutil.copy(src_tp, dst_tp)
   os.chmod(dst_tp, 0o755)
 
+  dst_mcp: Optional[str] = None
+  mcp_registered = False
+  src_mcp = os.path.join(dst_skill, 'bin', UI_MCP_BIN_NAME)
+  if os.path.isfile(src_mcp):
+    dst_mcp = os.path.join(target, 'bin', UI_MCP_BIN_NAME)
+    shutil.copy(src_mcp, dst_mcp)
+    os.chmod(dst_mcp, 0o755)
+    if register_mcp:
+      mcp_registered = _register_ui_mcp(agent, target, src_mcp, ui_origin)
+  return dst_mcp, mcp_registered
 
-def print_path_hint(target: str) -> None:
+
+def print_path_hint(target: str, mcp_script: Optional[str],
+                    mcp_registered: bool) -> None:
   bin_dir = os.path.join(target, 'bin')
   print()
   print(f'Installed Perfetto AI agents skills into: {target}')
   print(f'  skills:          {os.path.join(target, "skills")}')
   print(f'  trace_processor: {os.path.join(bin_dir, "trace_processor")}')
+  if mcp_script:
+    print(f'  perfetto_ui_mcp: {mcp_script}')
   print()
   print('Add the bundled trace_processor to your PATH:')
   if os.name == 'nt':
     print(f'  $env:PATH = "{bin_dir};$env:PATH"')
   else:
     print(f'  export PATH="{bin_dir}:$PATH"')
+  if mcp_script and not mcp_registered:
+    print()
+    print('To enable live Perfetto UI control, register this stdio MCP server:')
+    print(f'  python3 {mcp_script}')
 
 
 def main() -> int:
@@ -275,8 +371,8 @@ def main() -> int:
       help='Destination directory. Required unless --agent supplies a default.')
   ap.add_argument(
       '--agent',
-      help='One of: claude, codex, opencode, antigravity, pi. Fills a default '
-      '--target when --target is not given.')
+      help='One of: claude, codex, opencode, antigravity, jetski, pi. Fills a '
+      'default --target when --target is not given.')
   ap.add_argument(
       '--version',
       help='Release version to install (e.g. v56.0); resolves to that '
@@ -286,6 +382,18 @@ def main() -> int:
       '--ref',
       help='Raw git ref to download (branch, tag or SHA). Overrides --version.')
   ap.add_argument(
+      '--local-bundle',
+      help='Install from a local ai-agents tree (built with '
+      'tools/release/build_ai_agents.py) instead of downloading from GitHub.')
+  ap.add_argument(
+      '--no-mcp',
+      action='store_true',
+      help='Skip automatic MCP server registration.')
+  ap.add_argument(
+      '--ui-origin',
+      help='Override PERFETTO_UI_ORIGIN for the registered MCP server '
+      '(e.g. http://127.0.0.1:10000 for local UI development).')
+  ap.add_argument(
       '-y',
       '--yes',
       action='store_true',
@@ -294,13 +402,31 @@ def main() -> int:
   args = ap.parse_args()
 
   target = resolve_target(args.target, args.agent)
-  ref = resolve_ref(args.ref, args.version)
 
-  with tempfile.TemporaryDirectory() as workdir:
-    extracted = download_and_extract(ref, workdir)
-    install(extracted, target, args.agent, args.yes)
+  if args.local_bundle:
+    extracted = os.path.abspath(os.path.expanduser(args.local_bundle))
+    dst_mcp, mcp_registered = install(
+        extracted,
+        target,
+        args.agent,
+        args.yes,
+        register_mcp=not args.no_mcp,
+        ui_origin=args.ui_origin,
+    )
+  else:
+    ref = resolve_ref(args.ref, args.version)
+    with tempfile.TemporaryDirectory() as workdir:
+      extracted = download_and_extract(ref, workdir)
+      dst_mcp, mcp_registered = install(
+          extracted,
+          target,
+          args.agent,
+          args.yes,
+          register_mcp=not args.no_mcp,
+          ui_origin=args.ui_origin,
+      )
 
-  print_path_hint(target)
+  print_path_hint(target, dst_mcp, mcp_registered)
   return 0
 
 

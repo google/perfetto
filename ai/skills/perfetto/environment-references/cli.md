@@ -1,14 +1,14 @@
 ---
-provides: [query, multi_trace, python, record, write_file]
+provides: [query, multi_trace, python, record, write_file, ui_control]
 description: >-
-  Analyze or record Perfetto traces to debug performance problems: slow app
-  startup, jank and dropped frames, ANRs, high CPU, battery drain, memory
-  growth, low-memory kills, and Java/native heap leaks, GPU utilisation,
-  scheduling latency. Use for any trace file (.pftrace, .perfetto-trace,
-  .pb, systrace, ftrace, Chrome JSON) from Android, Linux, Chrome or
-  CUDA/GPU workloads, whether or not the user says "Perfetto". Bundles
-  trace_processor (PerfettoSQL) plus guided workflows for Android memory
-  and GPU analysis.
+  Analyze, record, or visually inspect Perfetto traces to debug performance
+  problems: slow app startup, jank and dropped frames, ANRs, high CPU, battery
+  drain, memory growth, low-memory kills, Java/native heap leaks, GPU
+  utilisation, and scheduling latency. Use for any trace file (.pftrace,
+  .perfetto-trace, .pb, systrace, ftrace, Chrome JSON) from Android, Linux,
+  Chrome or CUDA/GPU workloads, whether or not the user says "Perfetto".
+  Bundles trace_processor (PerfettoSQL), guided workflows for Android memory
+  and GPU analysis, and live Perfetto UI control via MCP.
 ---
 Do this once per session. Set `$SKILL_ROOT` to the absolute path of the
 directory containing this `SKILL.md`; every path below is written relative
@@ -92,3 +92,12 @@ concrete numbers, the validated queries so the analysis can be re-run,
 and open questions or next steps. Mention its path in your final message.
 A single quick question answered by one or two queries does not need a
 file.
+
+### `ui_control`: open and drive Perfetto UI live
+
+When the bundled `perfetto-ui` MCP server (`$SKILL_ROOT/bin/perfetto_ui_mcp`)
+is registered in your session, use `open_trace`, `list_sessions`,
+`get_ui_context`, `list_ui_tools`, and `call_ui_tool` to open traces in the
+browser and drive the live UI. If those MCP tools are not available (skill-only
+install), stick to `trace_processor` CLI or tell the user how to register
+`python3 $SKILL_ROOT/bin/perfetto_ui_mcp` as an MCP server.

@@ -9,5 +9,13 @@
   },
   "homepage": "https://perfetto.dev",
   "repository": "https://github.com/google/perfetto",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "mcpServers": {
+    "perfetto-ui": {
+      "command": "python3",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/skills/perfetto/bin/perfetto_ui_mcp"
+      ]
+    }
+  }
 }

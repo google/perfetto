@@ -11,6 +11,7 @@
   "repository": "https://github.com/google/perfetto",
   "license": "Apache-2.0",
   "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "Perfetto",
     "shortDescription": "Trace analysis skills for PerfettoSQL and trace_processor.",
