@@ -94,14 +94,14 @@ TEST(LibunwindEngineTest, BuildFrameFromPc) {
   ASSERT_NE(state, nullptr);
   uint64_t pc = GetCurrentPcForTest();
 
-  // TODO(safayat): verify SymbolStatus::kResolved and non-empty function_name
-  // in the follow-up symbolization PR.
+  // With resolve_names = true.
   FrameData frame = state->BuildFrameFromPc(pc, CurrentCpuArch(), true);
   EXPECT_EQ(frame.pc, pc - 1);
   ASSERT_NE(frame.map_info, nullptr);
   EXPECT_FALSE(frame.map_info->map_name.empty());
-  EXPECT_EQ(frame.symbol_status, SymbolStatus::kNotAttempted);
-  EXPECT_EQ(frame.function_name, nullptr);
+  EXPECT_EQ(frame.symbol_status, SymbolStatus::kResolved);
+  ASSERT_NE(frame.function_name, nullptr);
+  EXPECT_FALSE(frame.function_name->empty());
 
   // With resolve_names = false.
   FrameData frame_no_sym = state->BuildFrameFromPc(pc, CurrentCpuArch(), false);
@@ -132,9 +132,7 @@ TEST(LibunwindEngineTest, UnwindMultiFrameAndOptions) {
 
   UnwindOptions options;
   options.max_frames = 64;
-  // TODO(safayat): enable resolve_names and assert function names in the
-  // follow-up symbolization PR.
-  options.resolve_names = false;
+  options.resolve_names = true;
 
   std::vector<FrameData> frames;
   UnwindResult res = state->Unwind(sample, options, &frames);
@@ -147,6 +145,12 @@ TEST(LibunwindEngineTest, UnwindMultiFrameAndOptions) {
   EXPECT_GE(frames[1].pc, frames[1].map_info->map_start);
   EXPECT_LT(frames[1].pc, frames[1].map_info->map_end);
   EXPECT_NE(frames[0].pc, frames[1].pc);
+  ASSERT_NE(frames[0].function_name, nullptr);
+  ASSERT_NE(frames[1].function_name, nullptr);
+  EXPECT_THAT(*frames[0].function_name,
+              ::testing::HasSubstr("CaptureUnwindSampleLeaf"));
+  EXPECT_THAT(*frames[1].function_name,
+              ::testing::HasSubstr("CaptureUnwindSampleCaller"));
 
   // Verify max_frames limit sets kMaxFramesExceeded.
   options.max_frames = 2;
@@ -182,6 +186,9 @@ TEST(LibunwindEngineTest, UnwindMultiFrameAndOptions) {
   ASSERT_GE(reparsed_frames.size(), 2u);
   EXPECT_EQ(reparsed_frames[0].pc, frames[0].pc);
   EXPECT_EQ(reparsed_frames[1].pc, frames[1].pc);
+  ASSERT_NE(reparsed_frames[0].function_name, nullptr);
+  EXPECT_THAT(*reparsed_frames[0].function_name,
+              ::testing::HasSubstr("CaptureUnwindSampleLeaf"));
 }
 
 TEST(LibunwindEngineTest, UnwindInvalidPcReturnsInvalidMap) {
