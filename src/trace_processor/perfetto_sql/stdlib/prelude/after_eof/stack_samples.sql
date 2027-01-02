@@ -15,6 +15,15 @@
 
 INCLUDE PERFETTO MODULE prelude.after_eof.counters;
 
+-- Single PipeSQL pass collecting every session, task context, and execution
+-- context referenced by callstack samples so the tables below avoid repeated
+-- full scans over `__intrinsic_profiler_sample`.
+CREATE PERFETTO TABLE _stack_sample_refs AS
+FROM __intrinsic_profiler_sample
+|> WHERE callsite_id IS NOT NULL
+|> SELECT session_id, task_context_id, execution_context_id
+|> DISTINCT;
+
 -- A sampling session: one row per data source instance of a stack profiler
 -- (a linux perf session, a StackSample packet stream, ...).
 CREATE PERFETTO TABLE stack_sample_session(
@@ -30,50 +39,14 @@ CREATE PERFETTO TABLE stack_sample_session(
   cmdline STRING
 )
 AS
-SELECT s.id, s.source, s.timebase_unit, s.cmdline
 FROM __intrinsic_profiler_session AS s
-WHERE
-  s.id IN (
-    SELECT DISTINCT session_id
-    FROM __intrinsic_profiler_sample
-    WHERE
-      callsite_id IS NOT NULL
-      AND session_id IS NOT NULL
-  );
-
--- Stackful asynchronous execution contexts referenced by task contexts.
-CREATE PERFETTO TABLE stack_sample_async_context(
-  -- Unique identifier for this asynchronous context.
-  id ID,
-  -- Human-readable name of the context.
-  name STRING,
-  -- Kind of context, e.g. "goroutine", "fiber" or "coroutine".
-  kind STRING,
-  -- Structural parent of this asynchronous context, if any.
-  parent_id JOINID(stack_sample_async_context.id)
-)
-AS
-WITH RECURSIVE
-  referenced(id) AS (
-    SELECT tc.async_context_id
-    FROM __intrinsic_profiler_sample AS ps
-    JOIN __intrinsic_profiler_task_context AS tc
-      ON tc.id = ps.task_context_id
-    WHERE
-      ps.callsite_id IS NOT NULL
-      AND tc.async_context_id IS NOT NULL
-    UNION
-    SELECT ac.parent_id
-    FROM __intrinsic_profiler_async_context AS ac
-    JOIN referenced AS r
-      ON ac.id = r.id
-    WHERE
-      ac.parent_id IS NOT NULL
-  )
-SELECT id, name, kind, parent_id
-FROM __intrinsic_profiler_async_context
-WHERE
-  id IN (SELECT id FROM referenced);
+|> JOIN (
+  FROM _stack_sample_refs
+  |> WHERE session_id IS NOT NULL
+  |> SELECT session_id AS id
+  |> DISTINCT
+) USING (id)
+|> SELECT s.id, s.source, s.timebase_unit, s.cmdline;
 
 -- Tasks to which stack samples are attributed. A task can identify an OS
 -- process, an OS thread, a stackful asynchronous context, or a combination.
@@ -88,15 +61,44 @@ CREATE PERFETTO TABLE stack_sample_task_context(
   async_context_id JOINID(stack_sample_async_context.id)
 )
 AS
-SELECT id, upid, utid, async_context_id
-FROM __intrinsic_profiler_task_context
-WHERE
-  id IN (
-    SELECT DISTINCT task_context_id
-    FROM __intrinsic_profiler_sample
-    WHERE
-      callsite_id IS NOT NULL
-  );
+FROM __intrinsic_profiler_task_context AS tc
+|> JOIN (
+  FROM _stack_sample_refs
+  |> WHERE task_context_id IS NOT NULL
+  |> SELECT task_context_id AS id
+  |> DISTINCT
+) USING (id)
+|> SELECT tc.id, tc.upid, tc.utid, tc.async_context_id;
+
+-- Stackful asynchronous execution contexts referenced by task contexts.
+CREATE PERFETTO TABLE stack_sample_async_context(
+  -- Unique identifier for this asynchronous context.
+  id ID,
+  -- Human-readable name of the context.
+  name STRING,
+  -- Kind of context, e.g. "goroutine", "fiber" or "coroutine".
+  kind STRING,
+  -- Structural parent of this asynchronous context, if any.
+  parent_id JOINID(stack_sample_async_context.id)
+)
+AS
+GRAPH BFS TREE
+  NODES (
+    FROM __intrinsic_profiler_async_context
+    |> SELECT id, name, kind, parent_id AS orig_parent_id
+  )
+  EDGES (
+    FROM __intrinsic_profiler_async_context
+    |> WHERE parent_id IS NOT NULL
+    |> SELECT id AS src, parent_id AS dst
+  )
+  FROM (
+    FROM stack_sample_task_context
+    |> WHERE async_context_id IS NOT NULL
+    |> SELECT async_context_id AS id
+  )
+|> ORDER BY id
+|> SELECT id, name, kind, orig_parent_id AS parent_id;
 
 -- Execution states in which stack samples were captured.
 CREATE PERFETTO TABLE stack_sample_execution_context(
@@ -108,15 +110,14 @@ CREATE PERFETTO TABLE stack_sample_execution_context(
   cpu_mode STRING
 )
 AS
-SELECT id, ucpu, cpu_mode
-FROM __intrinsic_profiler_execution_context
-WHERE
-  id IN (
-    SELECT DISTINCT execution_context_id
-    FROM __intrinsic_profiler_sample
-    WHERE
-      callsite_id IS NOT NULL
-  );
+FROM __intrinsic_profiler_execution_context AS ec
+|> JOIN (
+  FROM _stack_sample_refs
+  |> WHERE execution_context_id IS NOT NULL
+  |> SELECT execution_context_id AS id
+  |> DISTINCT
+) USING (id)
+|> SELECT ec.id, ec.ucpu, ec.cpu_mode;
 
 -- Callstack samples from all profiler sources (linux perf, chrome, macOS
 -- instruments, the StackSample packet, ...): every profiler sample which
@@ -153,6 +154,21 @@ SELECT
 FROM __intrinsic_profiler_sample
 WHERE
   callsite_id IS NOT NULL;
+
+CREATE PERFETTO TABLE _stack_sample_counter_track_ids AS
+FROM __intrinsic_profiler_sample AS ps
+|> WHERE ps.callsite_id IS NOT NULL AND ps.counter_set_id IS NOT NULL
+|> SELECT ps.counter_set_id
+|> JOIN (
+  FROM __intrinsic_profiler_counter_set
+  |> SELECT counter_set_id, counter_id
+) AS pcs USING (counter_set_id)
+|> JOIN (
+  FROM __intrinsic_counter
+  |> SELECT id AS counter_id, track_id
+) AS c USING (counter_id)
+|> SELECT c.track_id AS id
+|> DISTINCT;
 
 -- Counter tracks whose values are associated with stack samples. A track is a
 -- counter instance within one sampling session and can optionally be scoped to
@@ -198,17 +214,7 @@ SELECT
   extract_arg(ct.dimension_arg_set_id, 'cpu') AS cpu,
   extract_arg(ct.source_arg_set_id, 'is_timebase') AS is_timebase
 FROM counter_track AS ct
-WHERE
-  ct.id IN (
-    SELECT DISTINCT c.track_id
-    FROM __intrinsic_profiler_sample AS ps
-    JOIN __intrinsic_profiler_counter_set AS pcs
-      ON pcs.counter_set_id = ps.counter_set_id
-    JOIN counter AS c
-      ON c.id = pcs.counter_id
-    WHERE
-      ps.callsite_id IS NOT NULL
-  );
+JOIN _stack_sample_counter_track_ids AS ids ON ct.id = ids.id;
 
 -- Counter values recorded at a stack sample point. A sample can have one
 -- primary timebase counter and any number of follower counters.
@@ -227,7 +233,6 @@ SELECT c.id, ps.id AS stack_sample_id, c.track_id, c.value
 FROM __intrinsic_profiler_sample AS ps
 JOIN __intrinsic_profiler_counter_set AS pcs
   ON pcs.counter_set_id = ps.counter_set_id
-JOIN __intrinsic_counter AS c
-  ON c.id = pcs.counter_id
+JOIN __intrinsic_counter AS c ON c.id = pcs.counter_id
 WHERE
   ps.callsite_id IS NOT NULL;
