@@ -54,6 +54,7 @@ export class AndroidInputEventSource {
   constructor(
     private readonly trace: Trace,
     private readonly activeExtensions: ReadonlyArray<InputLifecycleExtension>,
+    private readonly ensureInitialized: () => Promise<boolean>,
   ) {}
 
   use(sliceId: number): AsyncMemoResult<InputChainRow[]> {
@@ -61,6 +62,9 @@ export class AndroidInputEventSource {
       key: {sliceId},
       retainOn: ['sliceId'],
       compute: async () => {
+        if (!(await this.ensureInitialized())) {
+          return [];
+        }
         const resolvedSliceId = await this.resolveSliceId(sliceId);
         const rows = await this.fetchRows(resolvedSliceId);
         await this.enrichAllDepths(rows);
@@ -171,6 +175,9 @@ export class AndroidInputEventSource {
     processName?: string,
     excludeSpeculative = false,
   ): Promise<InputChainRow[]> {
+    if (!(await this.ensureInitialized())) {
+      return [];
+    }
     const processFilter = processName ? `'${processName}'` : 'NULL';
     const speculativeFilter = excludeSpeculative ? '1' : '0';
 
