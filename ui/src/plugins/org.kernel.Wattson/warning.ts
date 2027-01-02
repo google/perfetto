@@ -27,25 +27,23 @@ export async function missingWattsonCpuConfigs(
     FtraceEvent.CPU_IDLE,
   ]);
 
-  const dsuDependencyQuery = await engine.query(
-    `
-    INCLUDE PERFETTO MODULE wattson.curves.utils;
-    SELECT count(*) AS count FROM _cpu_w_dsu_dependency;
-    `,
-  );
+  const queryResult = await engine.query(`
+    INCLUDE PERFETTO MODULE wattson.device_infos;
+    SELECT
+      EXISTS (SELECT 1 FROM _use_devfreq_for_calc) AS needs_devfreq,
+      extract_metadata('trace_config_pbtxt') AS trace_config;
+  `);
+  const row = queryResult.firstRow({
+    needs_devfreq: NUM,
+    trace_config: STR_NULL,
+  });
 
-  if (dsuDependencyQuery.firstRow({count: NUM}).count > 0) {
+  if (row.needs_devfreq) {
     requiredEvents.add(FtraceEvent.DEVFREQ_FREQUENCY);
   }
 
   // 2. Check configured events
-  const query = `
-    SELECT extract_metadata('trace_config_pbtxt') as str_value;
-    `;
-
-  const result = await engine.query(query);
-  const row = result.maybeFirstRow({str_value: STR_NULL});
-  const traceConfig = row?.str_value || '';
+  const traceConfig = row.trace_config ?? '';
 
   const foundEvents = new Set<FtraceEvent>();
 
@@ -66,7 +64,7 @@ export async function missingWattsonCpuConfigs(
     foundEvents.add(FtraceEvent.CPUHP_EXIT);
   }
 
-  for (const event of Object.values(FtraceEvent)) {
+  for (const event of requiredEvents) {
     const eventPattern = new RegExp(`ftrace_events:\\s*"${event}"`);
     if (eventPattern.test(traceConfig)) {
       foundEvents.add(event);
