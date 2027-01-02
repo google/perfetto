@@ -151,3 +151,113 @@ describe('Router.parseFragment', () => {
     expect(args.hideStatusbar).toEqual(undefined);
   });
 });
+
+describe('Router.onHashChange trace selector propagation', () => {
+  function createHashChangeEvent(oldURL: string, newURL: string) {
+    return {oldURL, newURL} as HashChangeEvent;
+  }
+
+  function stubLocationReplace() {
+    const replaceSpy = vi.fn();
+    vi.stubGlobal('location', {
+      href: 'http://localhost/',
+      hash: '',
+      replace: replaceSpy,
+    });
+    return replaceSpy;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    window.onhashchange = null;
+  });
+
+  test('propagates local_cache_key across bare navigations', () => {
+    const replaceSpy = stubLocationReplace();
+    new Router();
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?local_cache_key=abc-123',
+        'http://localhost/#!/info',
+      ),
+    );
+    expect(replaceSpy).toHaveBeenCalledWith('#!/info?local_cache_key=abc-123');
+  });
+
+  test('propagates s across bare navigations', () => {
+    const replaceSpy = stubLocationReplace();
+    new Router();
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?s=deadbeef',
+        'http://localhost/#!/info',
+      ),
+    );
+    expect(replaceSpy).toHaveBeenCalledWith('#!/info?s=deadbeef');
+  });
+
+  test('does not propagate s across explicit trace selectors', () => {
+    const replaceSpy = stubLocationReplace();
+    const onRouteChanged = vi.fn();
+    const router = new Router();
+    router.onRouteChanged = onRouteChanged;
+
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?s=hash1',
+        'http://localhost/#!/viewer?s=hash2',
+      ),
+    );
+    expect(onRouteChanged).toHaveBeenLastCalledWith(
+      expect.objectContaining({page: '/viewer', args: {s: 'hash2'}}),
+    );
+
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?s=hash1',
+        'http://localhost/#!/viewer?local_cache_key=uuid-1',
+      ),
+    );
+    expect(onRouteChanged).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: '/viewer',
+        args: {local_cache_key: 'uuid-1'},
+      }),
+    );
+
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?s=hash1',
+        'http://localhost/#!/?url=https://example.com/a.pftrace',
+      ),
+    );
+    expect(replaceSpy).toHaveBeenCalledWith(
+      '#!?url=https%3A%2F%2Fexample.com%2Fa.pftrace',
+    );
+  });
+
+  test('does not propagate local_cache_key onto explicit s or url navigations', () => {
+    const replaceSpy = stubLocationReplace();
+    const router = new Router();
+    router.onRouteChanged = vi.fn();
+
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?local_cache_key=uuid-1',
+        'http://localhost/#!/?s=hash1',
+      ),
+    );
+    expect(replaceSpy).toHaveBeenCalledWith('#!?s=hash1');
+
+    window.onhashchange!(
+      createHashChangeEvent(
+        'http://localhost/#!/viewer?local_cache_key=uuid-1',
+        'http://localhost/#!/?url=https://example.com/a.pftrace',
+      ),
+    );
+    expect(replaceSpy).toHaveBeenCalledWith(
+      '#!?url=https%3A%2F%2Fexample.com%2Fa.pftrace',
+    );
+  });
+});

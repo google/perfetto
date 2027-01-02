@@ -153,7 +153,10 @@ export async function createPermalink(
  * expected to be a JSON file that respects the schema defined by
  * PERMALINK_SCHEMA.
  */
-export async function loadPermalink(gcsFileName: string): Promise<void> {
+export async function loadPermalink(
+  gcsFileName: string,
+  isStale: () => boolean = () => false,
+): Promise<void> {
   if (!isValidGcsFileName(gcsFileName)) {
     throw new Error(
       `Invalid permalink id: ${gcsFileName}. Expected a 40-char hex hash.`,
@@ -162,10 +165,12 @@ export async function loadPermalink(gcsFileName: string): Promise<void> {
   // Otherwise, this is a request to load the permalink.
   const url = `https://storage.googleapis.com/${BUCKET_NAME}/${gcsFileName}`;
   const response = await fetch(url);
+  if (isStale()) return;
   if (!response.ok) {
     throw new Error(`Could not fetch permalink.\n URL: ${url}`);
   }
   const text = await response.text();
+  if (isStale()) return;
   const permalinkJson = JSON.parse(text);
   let permalink: PermalinkState;
   let error = '';
@@ -196,15 +201,16 @@ export async function loadPermalink(gcsFileName: string): Promise<void> {
       error = parseRes.error;
     }
   }
-  if (permalink.traceUrl) {
-    AppImpl.instance.openTraceFromUrl(
-      permalink.traceUrl,
-      serializedAppState,
-      permalink.traceTitle,
-    );
-  }
+  const openTracePromise = permalink.traceUrl
+    ? AppImpl.instance.openTraceFromUrl(
+        permalink.traceUrl,
+        serializedAppState,
+        permalink.traceTitle,
+        gcsFileName,
+      )
+    : undefined;
 
-  if (error) {
+  if (error && !isStale()) {
     showModal({
       title: 'Failed to restore the serialized app state',
       content: m(
@@ -232,6 +238,10 @@ export async function loadPermalink(gcsFileName: string): Promise<void> {
         },
       ],
     });
+  }
+
+  if (openTracePromise !== undefined) {
+    await openTracePromise;
   }
 }
 

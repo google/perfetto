@@ -345,7 +345,11 @@ async function loadTraceIntoEngine(
   // Plugins may call trace.initialPage.suggest(...) during onTraceLoad to
   // request that the app navigate somewhere other than /viewer.
   const initialRoute = getInitialRoute(trace);
-  Router.navigate(`#!${initialRoute}?local_cache_key=${cacheUuid}`);
+  const routeArg =
+    traceSource.type === 'URL' && traceSource.permalinkId
+      ? `s=${encodeURIComponent(traceSource.permalinkId)}`
+      : `local_cache_key=${cacheUuid}`;
+  Router.navigate(`#!${initialRoute}?${routeArg}`);
 
   decideTabs(trace);
 
